@@ -9,6 +9,7 @@ import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, Sear
 import ErrorNotice from '../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
 import InfoTip from '../components/InfoTip'
+import TruncatedText from '../components/TruncatedText'
 import SimpleSelect from '../components/SimpleSelect'
 import { timeAgo as _timeAgo } from '../utils/timeAgo'
 import { useSortableTable } from '../hooks/useSortableTable'
@@ -597,8 +598,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                         by 32px between them, which pushed this AUTO-layout table 18px
                         past its scroller and slid LAST RUN under the `sticky right-0`
                         ACTIONS column, unreadable as "1m ag…". COMMAND gives the room
-                        back because it is the only column that already truncates behind
-                        a `title`, so nothing here becomes unrecoverable. The capture asserts the
+                        back because it is the only column that already truncates with
+                        its full text in a tip, so nothing here becomes unrecoverable. The capture asserts the
                         overlap is zero, which is what caught 176px being 1px short on a
                         row whose Status holds both a mark and a result. */}
                     <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium min-w-[160px]">{i18nT('pages.hooksPage.command')}</th>
@@ -657,7 +658,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           Stacked, it is max(pill, gloss) instead. Same idiom the Status
                           cell already uses for its mark and result. */}
                       <td className={rowCell(h.enabled, 'text-sm')}><span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span></td>
-                      <td className={rowCell(h.enabled, 'text-sm font-mono text-text/80 truncate max-w-[300px]')} title={h.command}>{h.command}</td>
+                      {/* 280px plus the cell's 20px padding caps this column at 300px. */}
+                      <td className={rowCell(h.enabled, 'text-sm font-mono text-text/80')}>{h.command ? <TruncatedText full={h.command} className="block max-w-[280px]" /> : null}</td>
                       <td className={rowCell(h.enabled, 'text-sm text-muted')}>{h.matcher ? h.matcher : <span className="italic">—</span>}</td>
                       <td className={rowCell(h.enabled, 'text-sm font-mono')}>{h.run_count}</td>
                       <td className={rowCell(h.enabled, 'text-sm')}>
@@ -921,8 +923,9 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
           ) : Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0 ? (
-            // Focusable, named scrollport. This table is read-only — every cell
-            // is plain text — and its columns reserve 700px, so at phone width
+            // Focusable, named scrollport. This table is read-only — no cell holds
+            // a control; a command line is a tab stop only so its tip opens, and a
+            // row with no command has none — and its columns reserve 700px, so at phone width
             // ~412px of the Command column is clipped and can only be reached by
             // scrolling. Two separate problems, and the tabIndex is not the whole
             // fix for either:
@@ -965,7 +968,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                             <td className="px-2.5 py-2 border-b border-border text-sm"><Badge variant={EVENT_BADGE[normalizeEvent(event)] || 'warn'}>{normalizeEvent(event)}</Badge></td>
                             <td className="px-2.5 py-2 border-b border-border text-sm">{entry.source === 'bundled' ? <span className="inline-flex items-center gap-1"><Lock className="w-3 h-3 text-muted" /><Badge variant="ok">{i18nT('pages.hooksPage.bundled')}</Badge></span> : <Badge variant="warn">{i18nT('pages.hooksPage.user')}</Badge>}</td>
                             <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{entry.matcher ? entry.matcher : <span className="italic">—</span>}</td>
-                            <td className="px-2.5 py-2 border-b border-border text-sm font-mono text-text/80" title={entry.command}><div className="truncate max-w-[400px]">{entry.command}</div></td>
+                            <td className="px-2.5 py-2 border-b border-border text-sm font-mono text-text/80">{entry.command ? <TruncatedText full={entry.command} className="block max-w-[400px]" /> : null}</td>
                           </tr>
                         )
                       })
@@ -998,7 +1001,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                         </td>
                         <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{u.matcher ? u.matcher : <span className="italic">—</span>}</td>
                         <td className="px-2.5 py-2 border-b border-border text-sm">
-                          <div className="truncate max-w-[400px] font-mono text-text/80" title={u.command}>{u.command}</div>
+                          {u.command ? <TruncatedText full={u.command} className="block max-w-[400px] font-mono text-text/80" /> : null}
                           <div className="text-[11px] text-muted mt-0.5">{reason}</div>
                         </td>
                       </tr>

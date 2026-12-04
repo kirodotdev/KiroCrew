@@ -150,7 +150,8 @@ describe('query-string builders', () => {
     await api.chatSlotDetail('chat 1')
     expect(call().url).toBe('/api/chat/slots/chat%201?')
     await api.chatSlotDetail('chat-1', 50, 0)
-    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0')
+    // A bounded page also asks for the prompt above it (api/promptAbove).
+    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0&prompt_above=1')
   })
 
   it('suggestions can force regeneration', async () => {
@@ -380,6 +381,11 @@ describe('path encoding', () => {
     await api.editArtifactComment('s', 'c', { text: 'x' })
     expect(call(5).url).toBe('/api/artifacts/s/comments/c')
     expect(call(5).method).toBe('PATCH')
+  })
+
+  it('asks for the comments an app wrote, which this client labels and never submits', async () => {
+    await api.artifactComments('s')
+    expect(call().url).toBe('/api/artifacts/s/comments?include_app_comments=1')
   })
 
   it('percent-encodes provider-native remote ids, which may contain slashes', async () => {

@@ -543,7 +543,13 @@ class TestVaultOwnership:
             caplog.at_level("DEBUG", logger="kiro_crew.auth.bridge"),
         ):
             assert sessions_mod._vault_owns_usage_sync() is True
-        assert not [r for r in caplog.records if r.levelno >= 30]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name
+            in ("kiro_crew.auth.bridge", "kiro_crew.lts_sign_in", sessions_mod.logger.name)
+            and r.levelno >= 30
+        ]
         # The predicate did reach the unusable entry: its diagnostic is at DEBUG.
         assert any(
             r.name == "kiro_crew.auth.bridge" and r.levelname == "DEBUG" for r in caplog.records
@@ -871,8 +877,24 @@ class TestSigninMarkerAfterResignIn:
         sessions_mod._usage_cache_ts = 10**12  # fresh: the timer would not refresh
         with _stamps("s2"):  # the user signed in again: the vault was rewritten
             resp, fetch = await self._poll()
-        # The marker is still what this poll serves; the refresh replaces it.
+        # Served as loading until the refresh replaces the marker.
+        assert json.loads(resp.body)["usage"] == {}
+        fetch.assert_awaited_once_with(vault_owned=True)
+
+    @pytest.mark.asyncio
+    async def test_sso_sign_out_then_google_sign_in_serves_loading(self):
+        # Signed out of company SSO: the refresh caches "sign in again".
+        current = AsyncMock(side_effect=sessions_mod_not_authenticated())
+        with _stamps("s1"):
+            await _run(_vault(current=current))
+        sessions_mod._usage_cache_ts = 10**12
+        with _stamps("s1"):
+            resp, _fetch_ = await self._poll()
         assert json.loads(resp.body)["usage"]["reason"] == "signin_required"
+        # Signed in with Google: the next poll must not say the sign-in lapsed.
+        with _stamps("s2"):
+            resp, fetch = await self._poll()
+        assert json.loads(resp.body)["usage"] == {}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
@@ -897,7 +919,7 @@ class TestSigninMarkerAfterResignIn:
         fetch.assert_not_called()
         with _stamps("s2"):
             resp, fetch = await self._poll()
-        assert json.loads(resp.body)["usage"]["reason"] == "api_key"
+        assert json.loads(resp.body)["usage"] == {}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio

@@ -53,8 +53,7 @@ const SURFACES: ReadonlyArray<readonly [name: string, files: readonly string[]]>
   ['MembersPage', [join(process.cwd(), 'src', 'pages', 'members', 'MembersPageRoster.tsx'), ...membersPagePaths()]],
   // The app column splitters: each mounts the shared grip, so a restyle of it
   // reaches them too.
-  ['Spec Builder column splitter', [join(process.cwd(), 'src', 'apps', 'spec-builder', 'components', 'ColumnSplitter.tsx')]],
-  ['Spec Builder document divider', [join(process.cwd(), 'src', 'apps', 'spec-builder', 'components', 'SpecDetail.tsx')]],
+  ['Issue Radar workspace splitters', [join(process.cwd(), 'src', 'apps', 'issue-radar', 'Workspace.tsx')]],
 ]
 
 describe('column resize grip — one component on both pages', () => {

@@ -28,9 +28,16 @@ vi.mock('./CrewProfilePanel', () => ({
   default: ({ sessionsBody }: { sessionsBody: ReactNode }) => <div>{sessionsBody}</div>,
 }))
 vi.mock('./CrewNotesTab', () => ({ default: () => null }))
-vi.mock('./CrewGoals', () => ({ default: () => null, useMemberGoals: () => ({}) }))
+vi.mock('./CrewGoals', () => ({ default: () => null, CrewSpendSections: () => null, spendSummary: () => '', useMemberGoals: () => ({}) }))
 vi.mock('./CrewProfileSettings', () => ({ default: () => null }))
 vi.mock('../../components/CrewWakeSection', () => ({ default: () => null }))
+vi.mock('./CrewBotPauseControl', () => ({ default: () => null, CrewBotPausedLine: () => null, }))
+// The page's one pause read (the card's Pause pill, its paused line and the
+// Usage card's Paused since); no store is mounted here.
+vi.mock('../chat/command-center/CrewWorkerList', async (orig) => ({
+  ...await orig<typeof import('../chat/command-center/CrewWorkerList')>(),
+  useCrewWorkerSummary: () => ({ rootPaused: false, pausedAt: '' }),
+}))
 
 import { MembersPageProfileCard } from './MembersPageProfile'
 

@@ -91,6 +91,7 @@ function app(over: Record<string, unknown> = {}, decls: unknown = [DECL]): FileM
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+  activeSlot = 'slot-7'
 })
 
 describe('contributedFileMenuItems — resolving untrusted manifest data', () => {

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import CommandBarOverlay from './CommandBarOverlay'
 import { DEBOUNCE_MS } from './commandBarOverlayModel'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The Command Bar's artifacts view.
@@ -151,7 +152,7 @@ const hasRow = (text: string): boolean =>
 /** Enter the artifacts view the way a user does: activate its root row. */
 const enterView = async () => {
   await waitFor(() => expect(hasRow('Search Artifacts')).toBe(true))
-  fireEvent.mouseDown(rowByText('Search Artifacts'))
+  pressMouse(rowByText('Search Artifacts'))
   // The chip naming the view is what proves the scope was entered.
   await waitFor(() => expect(screen.getByRole('button', { name: /Back to all commands/ })).toBeTruthy())
 }
@@ -203,6 +204,17 @@ describe('command bar — artifacts view', () => {
     expect(artifacts).toHaveBeenCalledWith({ q: undefined })
   })
 
+  it('keeps focus in the search field when the view is entered by click', async () => {
+    mount()
+    await waitFor(() => expect(hasRow('Search Artifacts')).toBe(true))
+    const row = rowByText('Search Artifacts')
+    // A press that is not cancelled moves focus to the clicked row in a browser,
+    // taking it off the field the reader is about to type the name into.
+    expect(pressMouse(row)).toBe(false)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Back to all commands/ })).toBeTruthy())
+    expect(document.activeElement).toBe(screen.getByRole('combobox'))
+  })
+
   it('searches by NAME only — no content scan and no snippet', async () => {
     artifacts.mockResolvedValue({ artifacts: [ARTIFACTS[0]] })
     mount()
@@ -247,7 +259,7 @@ describe('command bar — artifacts view', () => {
     const { onClose } = mount()
     await enterView()
     await waitFor(() => expect(hasRow('Onboarding Runbook')).toBe(true))
-    fireEvent.mouseDown(rowByText('Onboarding Runbook'))
+    pressMouse(rowByText('Onboarding Runbook'))
     expect(navigate).toHaveBeenCalledWith('/artifacts/onboarding-runbook')
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
@@ -547,7 +559,7 @@ describe('command bar — artifacts view', () => {
     mount()
     type('Q3 Revenue')
     await waitFor(() => expect(hasRow('Search artifacts for')).toBe(true))
-    fireEvent.mouseDown(rowByText('Search artifacts for'))
+    pressMouse(rowByText('Search artifacts for'))
     await waitFor(() => expect(hasRow('Q3 Revenue Chart')).toBe(true))
     // Carried, not retyped: the field still holds it and the server was asked for it.
     expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('Q3 Revenue')

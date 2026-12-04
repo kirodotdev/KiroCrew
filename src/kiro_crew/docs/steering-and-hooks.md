@@ -391,6 +391,8 @@ get it.
 
 The agent spec hooks Kiro Crew runs in kiro-cli's place also read kiro-cli's own stdin names, so a script written for kiro-cli takes the same branch: `hook_event_name` in camelCase (`preToolUse`, `stop`), `tool_name` as kiro-cli names the tool (`shell`, `read`, `write`, or `@server/tool` for an MCP tool), `tool_tags`, and `assistant_response` on `stop`. `assistant_text` stays beside it. A `write` call's `tool_input` also carries kiro-cli's keys beside the KAS ones: `command` `create` with `content`, or `command` `strReplace` with `replaceAll`. Hooks-page hooks and `~/.kiro/hooks` files keep the names above.
 
+On `postToolUse` such a hook, and a `~/.kiro/hooks` file Kiro Crew runs beside it, gets the tool output uncut, as kiro-cli gives the hooks it runs, rather than its first 2,000 characters. A result longer than the about 8,000 characters Kiro Crew keeps of a tool result reaches it as the redacted result up to 30,000 characters, so an MCP result of one JSON object in that range still parses. `output_length` is the length it got, and `truncated` is `true` only when that 30,000 bound cut the result. The chat's tool row keeps the about 8,000 characters, and Hooks-page hooks keep the 2,000-character cut.
+
 **A hook does not inherit the gateway's environment.** The gateway process holds
 provider keys and tokens, so a hook subprocess gets an allowlisted slice instead
 — `PATH`, the home and temp directories, locale, TLS trust, and `KIROCREW_HOME`.
@@ -398,6 +400,15 @@ The practical consequence: a command that works in your terminal can fail as a
 hook because something like `VIRTUAL_ENV`, `PYTHONPATH`, `JAVA_HOME` or
 `AWS_PROFILE` is not forwarded. Set what you need inside the command, or use
 absolute paths.
+
+A hook's `PATH` also gets the user tool directories Crew adds for kiro-cli, such
+as `~/.local/bin` and Homebrew's, after the gateway's own entries. A CLI
+installed there is found even when the desktop app or a service started the
+gateway with a bare system `PATH`. The gateway's own `PATH` keeps its order and
+the added directories come after it, so a bare-name command resolves by that
+order. A guard that must run a specific system binary names it by absolute path.
+The gateway interpreter's own directory comes last, as for kiro-cli, so a bare
+`python` or `pip` with no other copy on the `PATH` runs the gateway's.
 
 A hook's fields:
 

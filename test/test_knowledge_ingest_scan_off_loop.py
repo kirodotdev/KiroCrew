@@ -223,6 +223,7 @@ async def test_ingest_file_reports_the_committed_ids_without_touching_sqlite(tmp
                 included=None,
                 on_progress=None,
                 keep_edited_group=False,
+                read_stamps=None,
             ):
                 def _insert_and_report() -> None:
                     # Mirrors the real finalize hop: insert, then hand the ids to
@@ -300,6 +301,7 @@ async def test_ingest_file_reports_failure_when_the_pipeline_never_commits(tmp_p
                 included=None,
                 on_progress=None,
                 keep_edited_group=False,
+                read_stamps=None,
             ):
                 # Rolls back internally and does NOT raise.
                 return "job-1"
@@ -361,6 +363,7 @@ async def test_ingest_file_still_reports_a_refused_duplicate_as_deduped(tmp_path
                 included=None,
                 on_progress=None,
                 keep_edited_group=False,
+                read_stamps=None,
             ):
                 assert on_duplicate is not None, "the watcher no longer listens for a refusal"
                 on_duplicate("text-hash-of-body")
@@ -496,6 +499,7 @@ async def test_commit_callback_persists_the_state_row_before_returning(tmp_path)
                 included=None,
                 on_progress=None,
                 keep_edited_group=False,
+                read_stamps=None,
             ):
                 def _insert_report_and_observe() -> None:
                     item_id = store.add_item("T", "body", "document", source_id=source_id)
@@ -599,6 +603,7 @@ async def test_a_failed_callback_persistence_does_not_poison_the_ingest(tmp_path
                 included=None,
                 on_progress=None,
                 keep_edited_group=False,
+                read_stamps=None,
             ):
                 def _insert_and_report() -> None:
                     created.append(store.add_item("T", "body", "document", source_id=source_id))

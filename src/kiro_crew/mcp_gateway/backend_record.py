@@ -104,7 +104,7 @@ def parse(raw: str) -> list[tuple[int, Optional[str]]]:
     return records
 
 
-async def _kill_pinned(pid: int, recorded: str) -> bool:
+async def _kill_pinned(pid: int, recorded: str) -> str:
     """SIGKILL *pid*'s tree only while it is still the process *recorded* names.
 
     The repository's own identity-pinned kills, not a compare followed by a
@@ -113,20 +113,34 @@ async def _kill_pinned(pid: int, recorded: str) -> bool:
     signalled by id; on Windows :func:`platform_compat.kill_process_tree_pinned`
     holds the verified handle across the terminate, so the pid ``taskkill``
     resolves cannot have been recycled in between. SIGKILL because a wrapper that
-    ignores stdin EOF commonly ignores SIGTERM too. Returns whether a tree was
-    signalled.
+    ignores stdin EOF commonly ignores SIGTERM too.
+
+    Returns the outcome: ``killed``; ``refused:<exception class>`` when the kill
+    raised; ``not_found`` when the kill or a fresh identity read finds nothing
+    under *pid*; otherwise, from that read, ``identity_mismatch`` (another
+    process) or ``unconfirmed`` (the pid still reads as the recorded process,
+    but no kill of its tree was confirmed).
     """
     try:
         if platform_compat.IS_WINDOWS:
-            return await asyncio.to_thread(
+            signalled = await asyncio.to_thread(
                 platform_compat.kill_process_tree_pinned, pid, recorded, platform_compat.SIGKILL
             )
-        pgid = process_identity.isolated_group_of(pid, recorded)
-        if pgid is None:
-            return False
-        return platform_compat.kill_process_group(pgid, platform_compat.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError, ValueError):
-        return False
+        else:
+            pgid = process_identity.isolated_group_of(pid, recorded)
+            signalled = pgid is not None and platform_compat.kill_process_group(
+                pgid, platform_compat.SIGKILL
+            )
+    except ProcessLookupError:
+        return "not_found"
+    except (OSError, ValueError) as exc:
+        return f"refused:{type(exc).__name__}"
+    if signalled:
+        return "killed"
+    current = platform_compat.get_process_start_id(pid)
+    if current is None:
+        return "not_found"
+    return "unconfirmed" if current == recorded else "identity_mismatch"
 
 
 async def reap(path: Path, *, reason: str) -> int:
@@ -134,32 +148,33 @@ async def reap(path: Path, *, reason: str) -> int:
 
     Best-effort and never raises. The record is removed afterwards whatever
     happened to each entry: it describes a generation that is gone, and leaving
-    it would only let a later reap read it again. Returns how many trees were
-    signalled.
+    it would only let a later reap read it again. The summary line lists every
+    entry it did not kill under its outcome, so a backend that may still be
+    running is told apart from one the reap found nothing under. Returns how
+    many trees were signalled.
     """
     try:
         raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
     except OSError:
         return 0
     killed = 0
-    skipped: list[int] = []
+    left: dict[str, list[int]] = {}
     for pid, recorded in parse(raw):
-        if recorded is not None and await _kill_pinned(pid, recorded):
+        # A line without a start id names no backend this record can vouch for.
+        outcome = "no_identity" if recorded is None else await _kill_pinned(pid, recorded)
+        if outcome == "killed":
             killed += 1
         else:
-            # Already gone, recycled onto another process, or written without an
-            # identity. None of those is a backend this record can vouch for.
-            skipped.append(pid)
+            left.setdefault(outcome, []).append(pid)
     with contextlib.suppress(OSError):
         path.unlink()
-    if killed or skipped:
+    if killed or left:
         logger.warning(
-            "mcp-gateway: reaped %d orphaned backend tree(s) from %s (%s); "
-            "left %d entr(ies) whose identity did not match: %s",
+            "mcp-gateway: reaped %d orphaned backend tree(s) from %s (%s); left %d entr(ies): %s",
             killed,
             path,
             reason,
-            len(skipped),
-            skipped,
+            sum(len(pids) for pids in left.values()),
+            " ".join(f"{outcome}={pids}" for outcome, pids in left.items()) or "none",
         )
     return killed

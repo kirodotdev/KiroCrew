@@ -755,7 +755,9 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
 
     # ── bind ────────────────────────────────────────────────────────────────
 
-    async def ensure(self, binding: Any, *, strict: bool = False) -> WorkspaceRecord | None:
+    async def ensure(
+        self, binding: Any, *, strict: bool = False, bar: bool = True
+    ) -> WorkspaceRecord | None:
         """Make (or reuse) the channel's workspace and publish its context bar.
 
         The bind itself (worktree creation, which can take a while on a large
@@ -766,6 +768,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         None when the gate is shut or there is no channel. A setup failure is
         logged and also answers None, unless ``strict``: then it is raised, so
         a caller can tell "no workspace wanted" from "the workspace failed".
+        ``bar=False`` skips the bar (:meth:`plan_session`'s stand-in passes no write fence).
         """
         team, channel = str(binding.team_id or ""), str(binding.channel_id or "")
         if not channel or not _gate_open():
@@ -832,7 +835,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         # known channel costs no git or Slack call. The bar is cosmetic: its
         # failure is logged and never fails the workspace it describes.
         try:
-            if (fresh or not record.bar_hash) and not await asyncio.to_thread(_archived, binding):
+            due = bar and (fresh or not record.bar_hash)
+            if due and not await asyncio.to_thread(_archived, binding):
                 async with self._lock(key):
                     current = await asyncio.to_thread(self._store.get, team, channel)
                     if current is not None:
@@ -1128,7 +1132,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             project_dir=project_dir,
             title=title,
         )
-        record = await self.ensure(pending)
+        record = await self.ensure(pending, bar=False)
         if record is None or not record.worktree:
             return None
         session_dir = await asyncio.to_thread(self._session_dir, record)
@@ -1691,7 +1695,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             if _activation_admits(binding):
                 # Asked again: the bar's work above takes seconds.
                 await self._publish_resource(record, binding)
-                await publishing.publish_pr_status(self, record, binding)
+                unread = board is None and (passing or self._board_still_admitted(binding))
+                await publishing.publish_pr_status(self, record, binding, board, unread=unread)
         except Exception:
             # The channel's own steps need git and gh; the board needs neither,
             # so their failure never keeps the board from going out.
@@ -1725,9 +1730,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             held = board is None
             # The PR tabs before the board, so the board (and its Workers tab)
             # can link each one; the channel's own PR gets its tab with no board.
-            # It never raises. (The Code tab, published above, can displace a PR
-            # tab at the cap; :func:`.publishing.call` then runs one more pass so
-            # the board drops that link.)
+            # It never raises.
             await self._publish_pr_tabs(binding, record, board)
             if board is not None and self._publish_board is not None:
                 # The board's pointers live on the channel's surface record,
@@ -1834,7 +1837,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         """Native pull-request tabs for the channel's newest open PRs (:mod:`..tabs`).
 
         The channel's own PR and its workers' -- the ones the context bar and the
-        board show, from this same pass -- at most two, newest first.
+        board show, from this same pass -- newest first, up to Slack's limit.
         """
         if record.slack_off:
             return

@@ -317,7 +317,14 @@ def _read_mcp_registry_mode() -> bool:
     --local`` writes. Reading only the base file would ignore an overlay that
     declares the mode, emit no marker, and reproduce the silent drop this whole
     change exists to prevent.
+
+    The admin's security policy can also turn the mode on for the whole fleet
+    (``registry_mode_set_by_policy``); local config cannot turn that off.
     """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return True
     try:
         # Function-local like spec_build._background_agent_model's: importing the
         # loader at module scope closes an import cycle through the config plane.

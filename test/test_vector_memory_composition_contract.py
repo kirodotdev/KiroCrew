@@ -65,6 +65,7 @@ STORE_LOGGER = "kiro_crew.vector_memory"
 RUNTIME_MODULES = frozenset(
     {
         "bulk_ingest",
+        "count_cache",
         "derived_state",
         "embedding",
         "embedding_repair",
@@ -349,7 +350,7 @@ _STORE_SIGNATURES = {
     "db": "(self) -> 'sqlite3.Connection'",
     "delete_episodic": "(self, mem_id: 'str', source: 'str' = 'user_explicit') -> 'bool'",
     "delete_lesson": "(self, rule_substring: 'str', repo_scope: 'str | None' = None, *, exact: 'bool' = False, keep_one: 'bool' = False) -> 'bool'",
-    "delete_semantic": "(self, key: 'str', source: 'str', *, expect_value_json: 'str | None' = None, superseded_by: 'str | None' = None, supersede_reason: 'str | None' = None) -> 'bool'",
+    "delete_semantic": "(self, key: 'str', source: 'str', *, expect_value_json: 'str | None' = None, refuse_source: 'str | None' = None, superseded_by: 'str | None' = None, supersede_reason: 'str | None' = None) -> 'bool'",
     "embed_episodic": "(self, text: 'str') -> 'list[float] | None'",
     "embed_lesson": "(self, rule: 'str') -> 'list[float] | None'",
     "embed_semantic": "(self, key: 'str', value: 'object') -> 'list[float] | None'",

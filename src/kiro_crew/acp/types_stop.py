@@ -23,6 +23,12 @@ STOP_REASON_REFUSAL = "refusal"
 # (see ``RefusalInfo``), so no consumer outside ``acp/`` ever compares against
 # it; named here so the parser and its tests share one literal.
 STOP_REASON_CONTENT_FILTERED_WIRE = "CONTENT_FILTERED"
+# ACP's limit stops: the turn made the most model requests one turn may make
+# (kiro-cli's per-turn request cap), or the model's reply reached its output
+# token limit. Either way the turn was cut before it finished, after its steps
+# ran, so it is a known ``failed`` that is never re-sent.
+STOP_REASON_MAX_TURN_REQUESTS = "max_turn_requests"
+STOP_REASON_MAX_TOKENS = "max_tokens"
 # Signalled by the ACP layer when a genuinely-wedged (stale) turn was probed via
 # session/cancel and got no ack within the grace window — a confirmed wedge, not
 # a done-but-missing-frame turn (which acks and completes normally). The
@@ -134,6 +140,8 @@ def classify_stop_reason(
       ACP layer recorded the compaction failure as transient
       (*compaction_transient*)
     - ``refusal`` → ``failed`` (never retried: the same prompt refuses again)
+    - ``max_turn_requests`` / ``max_tokens`` → ``failed`` (never retried: the
+      turn's steps already ran)
     - any other ``error:*`` → ``failed`` (retryable: transport / process death)
     - anything else → ``failed``, ``known=False``
 
@@ -153,7 +161,7 @@ def classify_stop_reason(
         if compaction_transient:
             return StopClass(STOP_CLASS_RECOVERING, reason, recoverable=True)
         return StopClass(STOP_CLASS_FAILED, reason)
-    if reason == STOP_REASON_REFUSAL:
+    if reason in (STOP_REASON_REFUSAL, STOP_REASON_MAX_TURN_REQUESTS, STOP_REASON_MAX_TOKENS):
         return StopClass(STOP_CLASS_FAILED, reason)
     if reason.startswith(_STOP_REASON_ERROR_PREFIX):
         return StopClass(STOP_CLASS_FAILED, reason, retryable=True)

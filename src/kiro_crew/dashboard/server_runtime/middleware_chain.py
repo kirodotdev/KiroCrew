@@ -15,7 +15,6 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.server import (
-        _STRICT_INTERNAL_API_PATHS,
         AMBIGUOUS_LOOPBACK_HOSTS,
         DashboardState,
         DirectGate,
@@ -27,6 +26,7 @@ if TYPE_CHECKING:
         _holds_every_loopback_family,
         _is_spa_shell_request,
         _mixed_internal_api_paths,
+        _strict_internal_api_paths,
         audit_actor,
         build_allowed_origins,
         build_host_canonical_redirect,
@@ -177,7 +177,7 @@ def _install_dashboard_middlewares(
     # Uses the same _is_spa_shell_request predicate as the auth middleware so
     # the two layers never drift. Bare /apps/{name} paths (no sub-path) are
     # treated as SPA navigations and served index.html — this fixes browser
-    # refresh on e.g. /apps/code-review-sage which has no server-side route.
+    # refresh on e.g. /apps/<name> for an app with no server-side route.
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
     # frontend translates, instead of a generic 500. And it answers a method a
@@ -270,6 +270,8 @@ def _install_dashboard_middlewares(
         shared_turn_owner_data_middleware,
     )
 
+    # Read now, after the boot's adoption pass, not at import (see the helper).
+    strict_internal_paths = _strict_internal_api_paths()
     # Explicit middleware ordering — self-documenting and immune to future insertions
     app.middlewares[:] = [
         # Outermost: privacy-safe per-route latency. Times the FULL
@@ -291,7 +293,7 @@ def _install_dashboard_middlewares(
         # other request goes on unchanged to the strip below. Outer to the
         # deny-audit boundary so that boundary, and every layer inside it, sees the
         # rewritten relayed request (proxied, never loopback).
-        relay_ingress_middleware(strict_internal_paths=_STRICT_INTERNAL_API_PATHS),
+        relay_ingress_middleware(strict_internal_paths=strict_internal_paths),
         # Just inside the relay-path rule, and ahead of every barrier, auth layer
         # and handler: a client-sent ``x-kiro-relay-*`` identity header is dropped
         # before anything reads it (dashboard/relay_headers.py). Both layers read
@@ -335,7 +337,7 @@ def _install_dashboard_middlewares(
         no_cache_middleware,
         csrf_middleware,
         token_auth_middleware(
-            internal_paths=_STRICT_INTERNAL_API_PATHS,
+            internal_paths=strict_internal_paths,
             mixed_internal_paths=_mixed_internal_api_paths(),
             internal_secret=internal_secret,
             port=port,
@@ -465,6 +467,8 @@ def _install_api_middlewares(
         shared_turn_owner_data_middleware,
     )
 
+    # The same strict set as start_dashboard's, read when this chain is built.
+    strict_internal_paths = _strict_internal_api_paths()
     # Explicit ordering mirrors start_dashboard: latency → shared-user arrival →
     # relay rule → relay strip → deny-audit → host → compressed body → csrf → token →
     # redaction audience → audit → shared-user refusal → slot ownership.
@@ -479,7 +483,7 @@ def _install_api_middlewares(
         shared_turn_arrival_middleware,
         # Same relay-path header rule as the dashboard chain. This server builds no
         # relay ingress, so the layer hands every request on to the strip below.
-        relay_ingress_middleware(strict_internal_paths=_STRICT_INTERNAL_API_PATHS),
+        relay_ingress_middleware(strict_internal_paths=strict_internal_paths),
         # Same client-sent relay-header strip as the dashboard chain, just inside
         # the rule and ahead of every barrier, auth layer and handler.
         relay_header_strip_middleware,
@@ -492,7 +496,7 @@ def _install_api_middlewares(
         reject_compressed_body_middleware,
         csrf_middleware,
         token_auth_middleware(
-            internal_paths=_STRICT_INTERNAL_API_PATHS,
+            internal_paths=strict_internal_paths,
             mixed_internal_paths=_mixed_internal_api_paths(),
             internal_secret=internal_secret,
             port=port,

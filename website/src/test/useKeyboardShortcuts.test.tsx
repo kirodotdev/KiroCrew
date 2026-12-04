@@ -22,6 +22,15 @@ import { api } from '../api/client'
 
 beforeEach(() => localStorage.clear())
 
+// Tests here set navigator.platform as an OWN property, and some never undo it,
+// so a later test inherited Mac glyphs by order. Each test ends on the
+// platform the file started with: the exact prior descriptor, or none.
+const startPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+afterEach(() => {
+  if (startPlatform) Object.defineProperty(navigator, 'platform', startPlatform)
+  else Reflect.deleteProperty(navigator, 'platform')
+})
+
 describe('formatShortcut', () => {
   const setPlatform = (val: string) => Object.defineProperty(navigator, 'platform', { value: val, configurable: true })
 
@@ -52,8 +61,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows Tab as ⇥ on macOS and as Tab elsewhere', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Tab', shift: true, group: 'actions' })).toBe('\u21e7\u21e5')
     setPlatform('Win32')
@@ -61,8 +68,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows a bare Escape as Esc on every platform', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Escape', group: 'actions' })).toBe('Esc')
     setPlatform('Win32')

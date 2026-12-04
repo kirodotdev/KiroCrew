@@ -279,7 +279,8 @@ class CdpRelay:
         self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
         #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
-        #: session): the guard's browser-wide block of sign-in hosts. Never forwarded.
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
         self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
@@ -442,6 +443,10 @@ class CdpRelay:
             reply = await asyncio.wait_for(fut, SEND_TIMEOUT_SECS)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                # A hang-up or close() can fail the request while its send is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                fut.exception()
         if "error" in reply:
             if quiet:
                 return {}
@@ -452,10 +457,13 @@ class CdpRelay:
     async def attach(self, target_id: str, on_event: EventCallback) -> str:
         """Attach a relay-owned flat session to *target_id*; events go to *on_event*.
 
-        The session id is returned. Nothing on it ever reaches a daemon client.
+        The session id is returned. Nothing on it ever reaches a daemon client. A
+        reply that names no session raises :class:`CdpError` and registers nothing.
         """
         res = await self.send("Target.attachToTarget", {"targetId": target_id, "flatten": True})
-        sid = str(res["sessionId"])
+        sid = res.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            raise CdpError("Target.attachToTarget", {"message": "the reply named no session"})
         self._own_sessions[sid] = on_event
         return sid
 
@@ -719,7 +727,12 @@ class CdpRelay:
             raw = json.dumps(msg)
         if self._up is None or self._closed:
             return
-        await self._send_upstream(raw)
+        try:
+            await self._send_upstream(raw)
+        except RelayClosed:
+            # The browser hung up mid-send or the relay is closing; either way the reader
+            # or close() closes every client.
+            return
         self.forwarded_up += 1
 
     # ── the browser side ──
@@ -728,7 +741,17 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
-            await self._up.send(raw)
+            if self._closed or self._up is None:
+                # A send queued on the lock can outlast the relay: close() marks it closed,
+                # fails the waiting replies and only later clears the upstream, all without
+                # the lock. A send that went out now would run in a browser its caller was
+                # told never got it.
+                raise RelayClosed("relay is not connected")
+            try:
+                await self._up.send(raw)
+            except OSError as exc:
+                # A browser that hung up mid-send, before the reader saw it go.
+                raise RelayClosed("browser connection closed") from exc
 
     async def _read_upstream(self) -> None:
         assert self._up is not None
@@ -850,6 +873,14 @@ class CdpRelay:
             tid = params.get("targetId")
             if isinstance(tid, str):
                 self.forget_target(tid)
+            return
+        if method == "Target.detachedFromTarget":
+            # The browser detaches a relay-owned session when its tab closes; the
+            # session's callback and its children leave the table with it.
+            sid = params.get("sessionId")
+            if isinstance(sid, str) and sid in self._own_sessions:
+                self._own_sessions.pop(sid, None)
+                self._drop_children(sid)
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})

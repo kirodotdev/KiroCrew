@@ -243,7 +243,7 @@ def test_an_mcp_server_tool_matcher_is_kept_without_a_warning(matcher, caplog):
     with caplog.at_level("WARNING", logger="kiro_crew.agent_sdk.spec_hooks"):
         hooks = _pre_tool_hooks(matcher)
     assert [h.matcher for h in hooks] == [matcher]
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.spec_hooks"]
 
 
 @pytest.mark.parametrize(

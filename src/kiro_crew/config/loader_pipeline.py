@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -149,7 +149,11 @@ from kiro_crew.config.sections import (
     _validate_activation,
     coerce_effort,
 )
-from kiro_crew.config.superseded_defaults import SupersededDefault, auto_adoptable
+from kiro_crew.config.superseded_defaults import (
+    SupersededDefault,
+    adoption_held,
+    auto_adoptable,
+)
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
@@ -190,7 +194,8 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported.
+    reported. The read retries the Windows sharing-violation window, so only a read
+    still refused after it reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -207,7 +212,7 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(read_config_text(p).encode("utf-8"))
+        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 
     return _read
@@ -1076,6 +1081,19 @@ def build_config(
                 # Both stay as written and the resolvers refuse them;
                 # ``agent list`` renders a malformed ``memory_store``.
                 raw_worker_model = crew.get("worker_model")
+                # Imported here, as the other loader owners import a helper: a module-level
+                # import would change the names the loader facade serves.
+                from kiro_crew.member_starters import clean_starters
+
+                # No credential check here: it needs the platform's redactor, and an
+                # enterprise boot loads this config before the platform is composed.
+                # The roster row and the config view each leave a credential-shaped
+                # starter out on their own.
+                starters = clean_starters(crew.get("starters"), check_credentials=False)
+                # Named on a disk read only, as the misspelled-key warnings are, so a
+                # cached load does not repeat them.
+                for warning in starters.warnings if doc.disk_read else ():
+                    logger.warning("config: agents[%r].starters: %s", name, warning)
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1130,6 +1148,9 @@ def build_config(
                     # honoured; anything else reads as the default (off).
                     dashboard_card_send=crew.read("dashboard_card_send", _safe_bool),
                     show_sessions_in_list=crew.read("show_sessions_in_list", _safe_bool),
+                    # Hand-editable text a button will send: each value that does not
+                    # pass is left out with a warning, so a bad one never fails the load.
+                    starters=starters.kept,
                     # Same guard family as model/triggers: config.json is
                     # hand-editable, so a junk value must collapse to 0
                     # (inherit the global window), never crash the load.
@@ -1532,7 +1553,11 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # deferral, the degraded-sections branch below, an exception caught by
         # the handler at the end -- leaves it False and drops the cache in the
         # ``finally``.
-        if needs_migration and not cfg._degraded_sections:
+        if needs_migration and adoption_held():
+            # ``kirocrew config defaults`` reviews the file as stored: any write
+            # restamps it, and the old stamp is what an ``applies`` row reads.
+            persisted = False
+        elif needs_migration and not cfg._degraded_sections:
             persisted = _persist_config_migration(
                 path,
                 frozenset(pending),

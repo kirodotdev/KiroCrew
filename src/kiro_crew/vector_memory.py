@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
@@ -338,7 +339,9 @@ def _semantic_scoring_max_bytes() -> int:
     floor = _SEMANTIC_SCORING_MAX_BYTES
     ceiling = _SEMANTIC_SCORING_CEILING_MULTIPLE * floor
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        # The standalone reader answers from the owner without loading the sub-agent
+        # manager (about 1,000 modules), and follows a patch of the facade.
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         available_gb = _available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
@@ -709,6 +712,12 @@ class VectorMemoryStore:
         # episodic row. Backs the debounce in _touch_last_accessed; swept when it
         # grows past _LAST_ACCESSED_CACHE_MAX.
         self._last_accessed_touch: dict[str, float] = {}
+        # Row counts with the change token they were counted under, the rows the
+        # access stamp changed, which the token leaves out, and the number of
+        # connection swaps, which keeps two connections' tokens apart (see count_cache).
+        self._count_cache: dict[str, tuple[object, object]] = {}
+        self._count_cache_ignored = 0
+        self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
         # store is long-lived and read on the retrieval hot path, so point-of-use
@@ -1095,6 +1104,7 @@ class VectorMemoryStore:
         source: str,
         *,
         expect_value_json: str | None = None,
+        refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
     ) -> bool:
@@ -1104,6 +1114,7 @@ class VectorMemoryStore:
             key,
             source,
             expect_value_json=expect_value_json,
+            refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
         )
@@ -1408,7 +1419,16 @@ class VectorMemoryStore:
     _memory_version: int
 
     def _touch_last_accessed(self, mem_ids: list[str]) -> None:
-        """Record an access timestamp for episodic rows, debounced per row."""
+        """Record that recall returned *mem_ids*.
+
+        V1: an access timestamp on episodic rows, debounced per row. V2: any
+        ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        """
+        if self.algorithm_version == "v2":
+            from kiro_crew import memory_usage
+
+            memory_usage.note(self, mem_ids)
+            return None
         return _episodic_search.touch_last_accessed(self, mem_ids)
 
     # ── Lessons ──

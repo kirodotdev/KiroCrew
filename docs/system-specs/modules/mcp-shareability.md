@@ -80,7 +80,12 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   (`folder_use.SOURCE_LAUNCH`, from `FolderDeclarations.launch_free`): every read
   declaration has a command that is not a path relative to the folder
   (`./scripts/server`), and no arg or env value is `.`, a relative path or a
-  folder placeholder (`change_card_mcp_server.detects_chat_folder`). An answer of
+  folder placeholder (`change_card_mcp_server.detects_chat_folder`). Only a flag
+  whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
+  `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
+  roots and folder placeholders still win. Values with whitespace, positional
+  arguments, other flags' values and all env values keep the usual path rule.
+  An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own
   reading says the server uses the folder.
@@ -492,11 +497,13 @@ review dialog or folder question for such a server.
   spawned), a never-pooled one (`rewriter_spec.is_unpoolable`), Kiro Crew's own
   `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
   choice), a remote one, a server answered `uses_cwd`, and one with any declaration
-  whose command, args or env name the chat's folder (`detects_chat_folder`; an IANA time
-  zone name such as `America/Chicago` is not read as a relative path), and one
+  whose command, args or env name the chat's folder (`detects_chat_folder`), and one
   with any declaration that opts into the per-session label
   (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
   the literal `true` opts in), since a shared backend could carry no chat's label.
+  An IANA time zone such as `America/Chicago` does not name a folder. The filter-flag
+  rule above also clears `--agent-sop-filter foo/*`, but `-cp lib/*` names a relative
+  classpath and keeps the Java server per chat.
   A server that asks a chat for its roots is kept per chat by the rewriter afterwards
   (`folder_use.roots_keeps_per_chat`).
 - **The label opt-in holds on every start.** The gateway start's rewrite pass adds
@@ -553,7 +560,17 @@ review dialog or folder question for such a server.
   switched back on with nothing new to share, applies without one. An unrelated
   spec edit restarts nothing.
   A launch is keyed by its declaring file too, so the same server added to one
-  more agent counts as a change. The watch runs for the gateway's lifetime and
+  more agent counts as a change. That change is not a restart: when only the
+  files that declare a routed server moved and its launch did not
+  (`auto_share.edited_launch_names` names no routed server), the daemon already
+  holds the launch, so the watch rewrites the agent overlays in place
+  (`_refresh_mcp_overlays`) and resets no chat. New chats of the agent that
+  gained the server get its stub, and an open chat whose backend applies an MCP
+  change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
+  after an MCP Servers write. A refresh that did not rewrite the overlays (it
+  refused, or no broker is up yet) falls back to the forced restart. Without this, a program that writes its
+  server into a spec after every rebuild restarts the broker on each turn. A
+  forced restart logs a WARNING that names why. The watch runs for the gateway's lifetime and
   starts even when sharing is off at boot: a poll while sharing is off does
   nothing, and the first poll after it is turned on runs the pass once. A pass
   that fails (the config write raises, or the live apply left no broker at all,

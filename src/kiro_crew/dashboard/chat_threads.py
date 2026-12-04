@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     goose_side_home_supported,
 )
 from kiro_crew.agent_sdk.host_auth import signed_out_message
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
@@ -1208,6 +1209,8 @@ async def _thread_turn_body(
                         agent=slot_agent or "kirocrew",
                         app=slot._app or "",
                         on_chunk=_on_chunk,
+                        # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                        spec_hooks=SessionSpecGate(provider, session_key),
                     )
                 ),
             )

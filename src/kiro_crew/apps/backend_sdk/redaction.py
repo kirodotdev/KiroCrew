@@ -19,9 +19,10 @@ def scrub_outbound(text: str) -> ScrubResult:
     exfiltration URLs through the ACTIVE policy, so an edition companion's extra
     patterns apply. Only ``ScrubResult.text`` may leave. In a backend that booted no
     platform the policy is the one boot would compose, resolved on the first call
-    (seam level 21). It raises ``PlatformCompositionError`` on a host whose companion
-    could not compose; abandon the send when it does. Neither single pass is offered
-    alone, as on ``ctx.scrub``.
+    (seam level 21) and, on a profile other than standalone, again on the first call
+    after one of its files changed. It raises ``PlatformCompositionError`` when that
+    first resolve fails (a later one that fails keeps the policy in force); abandon the
+    send when it does. Neither single pass is offered alone, as on ``ctx.scrub``.
     """
     _platform.ensure_context()
     return ScrubSDK().outbound(text)

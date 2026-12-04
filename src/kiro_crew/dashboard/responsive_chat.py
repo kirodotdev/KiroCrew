@@ -96,6 +96,10 @@ class ResponsiveTurn:
     # flight, so a later send cannot write its row above an earlier one's.
     claims_in_flight: int = 0
     row_backlog: list[dict] = field(default_factory=list)
+    # A compaction a harness that compacts on its own started inside this turn,
+    # from its ``started`` status to its terminal (``_on_compaction_status``). A
+    # cancel then aborts the summary. ``is_compacting`` holds only Crew's own.
+    harness_compacting: bool = False
 
     def cancel_grace(self) -> None:
         """Drop a timer still waiting; a claimed cancel finishes under its own bound."""
@@ -126,6 +130,15 @@ def begin_turn(slot: Any, *, protected: bool) -> None:
     turn.protected = protected
     turn.attempted = False
     turn.interrupted = False
+    turn.harness_compacting = False
+
+
+def _compacting(state: Any, turn: ResponsiveTurn, key: str) -> bool:
+    """A compaction holds the session: one Crew started, or the live turn's harness's."""
+    owner = turn.owner
+    return compaction_in_flight(state.sessions, key) or bool(
+        turn.harness_compacting and owner is not None and not owner.done()
+    )
 
 
 def steer_message(slot: Any, message: str) -> str:
@@ -588,10 +601,11 @@ async def accept(
                     await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
         receipt["responsive"] = "queued"
-    elif slot._compact_command_turn or compaction_in_flight(
-        state.sessions, effective_session_key(slot)
-    ):
+    elif slot._compact_command_turn or _compacting(state, turn, effective_session_key(slot)):
         # A compaction holds the session: the send waits, nothing is cancelled.
         receipt["responsive"] = "compacting"
     elif turn.protected or turn.attempted or turn.owner is None:
@@ -645,7 +659,7 @@ async def _cancel_owned(
         or slot._stop_state != "idle"
         or pending_interaction(slot)
         or not native_turn_active(slot)
-        or compaction_in_flight(state.sessions, key)
+        or _compacting(state, turn, key)
     ):
         return None
     cut = getattr(slot, "_steer_segment_cut", None)
@@ -709,7 +723,7 @@ def _steer_ready(state: Any, slot: Any, turn: ResponsiveTurn) -> bool:
         and slot._active_turn_session_key == key
         and not pending_interaction(slot)
         and native_turn_active(slot)
-        and not compaction_in_flight(state.sessions, key)
+        and not _compacting(state, turn, key)
     )
 
 

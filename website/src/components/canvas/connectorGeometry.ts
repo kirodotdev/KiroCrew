@@ -12,7 +12,7 @@ export const SIDES: Side[] = ['top', 'right', 'bottom', 'left']
 const NORMAL: Record<Side, Pt> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 
 /** A box: a shape, or a bare point while a connector end is being dragged. */
-type Box = Pick<Shape, 'x' | 'y' | 'w' | 'h'>
+export type Box = Pick<Shape, 'x' | 'y' | 'w' | 'h'>
 
 /** The midpoint of one side; for ellipses and diamonds it is on the outline too. */
 export function sideAnchor(s: Box, side: Side): Pt {
@@ -292,13 +292,17 @@ function trimmed(pts: Pt[], startGap: number, endGap: number): Pt[] {
   return out
 }
 
+/** A box with no size: a free end's point, or an end following the pointer. */
+const bare = (b: Box) => b.w === 0 && b.h === 0
+
 function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'line' | 'route' | 'arrows'>): Route {
   const a = sideAnchor(from, sa)
   const b = sideAnchor(to, sb)
   const line = c.line ?? 'elbow'
   const arrows = c.arrows ?? 'end'
-  const endGap = EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP)
-  const startGap = EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0)
+  // A free end has no edge to stand clear of: the line, or its arrow's tip, ends on the point.
+  const endGap = bare(to) ? 0 : EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP)
+  const startGap = bare(from) ? 0 : EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0)
   if (line === 'straight') {
     const [s, e] = trimmed([a, b], startGap, endGap)
     return { d: `M${s.x},${s.y} L${e.x},${e.y}`, a, b, points: [a, b] }

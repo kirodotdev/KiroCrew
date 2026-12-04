@@ -114,6 +114,22 @@ def test_apply_adds_missing_rows_with_their_provenance(env):
     assert env.store.get_semantic("project.region") is not None
 
 
+def test_a_merged_row_clears_its_search_row_by_index_lookup(env):
+    statements: list[str] = []
+    env.store.db.set_trace_callback(statements.append)
+    try:
+        member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
+    finally:
+        env.store.db.set_trace_callback(None)
+    deletes = [s for s in statements if s.upper().startswith("DELETE FROM MEMORY_FTS")]
+    assert deletes
+    for statement in deletes:
+        plan = env.store.db.execute(
+            "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
+        ).fetchall()
+        assert any("INDEX memory_fts_path" in row[-1] for row in plan), (statement, plan)
+
+
 def test_rows_already_present_are_skipped_and_a_second_merge_adds_nothing(env):
     first = member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
     # project.database is in both copies.

@@ -218,6 +218,32 @@ async def _guard_and_pin_private_store(
         return "", _store_unavailable_response(member_store, exc)
 
 
+def _bind_thread(slug: str, member: str, previous: dict | None, slot_key: str, store: str) -> None:
+    """Bind *member*'s DM thread to *slot_key*; a paused Bot's pause moves with it. BLOCKING.
+
+    The pause record moves from *previous*'s thread key in the same step, so a Bot
+    rebound to a new thread stays paused there; its old thread's stopped turn is
+    not carried over. Raises ``OSError`` when the binding cannot be written or the
+    pause cannot move; then *previous* is written back, so the binding still names
+    the thread the pause stands on and the next open retries the move.
+    """
+    from kiro_crew import crew_pause
+
+    members_mod.write_dm_binding(slug, member=member, slot_key=slot_key, memory_store=store)
+    if previous is None:
+        return
+    try:
+        crew_pause.rename_root(previous["slot_key"], slot_key)
+    except OSError:
+        members_mod.write_dm_binding(
+            slug,
+            member=previous["member"],
+            slot_key=previous["slot_key"],
+            memory_store=previous.get("memory_store", ""),
+        )
+        raise
+
+
 async def api_member_thread(request: web.Request) -> web.Response:
     """POST /api/members/{slug}/thread — idempotent get-or-create of a DM thread.
 
@@ -623,11 +649,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
     )
     if created:
         try:
-            await asyncio.to_thread(
-                lambda: members_mod.write_dm_binding(
-                    slug, member=member_name, slot_key=slot.key, memory_store=generation
-                )
-            )
+            await asyncio.to_thread(_bind_thread, slug, member_name, binding, slot.key, generation)
         except OSError:
             logger.warning("failed to persist dm binding for %r", slug, exc_info=True)
             return web.json_response(

@@ -16,14 +16,14 @@ What these routes serve:
 * The machine owner alone, as ``POST /v1/responses`` does. A Shared Crew teammate, an
   app credential and an internal caller get ``403 owner_only`` before a record is read.
 * ``POST /v1/conversations``: a conversation with no turn in it. ``items`` must be
-  empty; the ``Idempotency-Key`` header is not read.
+  empty. ``Idempotency-Key`` is read (``crew_api_idempotency``).
 * ``GET /v1/conversations/{conversation_id}``: the conversation, with ``crew.status``
   ``running`` while a turn runs in it. An id that names no conversation, an id of
   another shape and a conversation whose retention is over are one ``404 not_found``.
 * ``POST /v1/conversations/{conversation_id}``: replaces the conversation's
   ``metadata`` whole. The body holds ``metadata`` and nothing else. The
-  conversation's retention is not renewed, and the ``Idempotency-Key`` header is
-  not read.
+  conversation's retention is not renewed. ``Idempotency-Key`` is read: a retry
+  answers the first update again, whatever changed since.
 * ``DELETE /v1/conversations/{conversation_id}``: removes the conversation and the
   records of the turns it lists. ``409 response_in_progress`` while a turn runs in
   it; the delete holds the conversation as a turn does, so a turn asked for during
@@ -64,6 +64,7 @@ from aiohttp import web
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -582,7 +583,7 @@ async def audit(request: web.Request, operation: str, resources: str) -> None:
         logger.warning("No audit row written for %s", operation)
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request) -> web.StreamResponse:
     denied = await _host_owner_refusal(request, CREATE_OPERATION)
     if denied is not None:
         return denied
@@ -599,6 +600,10 @@ async def _create(request: web.Request) -> web.Response:
     refusal = metadata_refusal(metadata)
     if refusal is not None:
         return _bad(request, refusal)
+    return await idempotency.run_once(request, body, lambda: _created(request, metadata))
+
+
+async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     try:
         record = await asyncio.to_thread(store.create, metadata, OWNER)
@@ -627,7 +632,7 @@ async def _read(request: web.Request) -> web.Response:
     return web.json_response(served(record, store.is_busy(conversation_id)))
 
 
-async def _update(request: web.Request) -> web.Response:
+async def _update(request: web.Request) -> web.StreamResponse:
     denied = await _host_owner_refusal(request, UPDATE_OPERATION)
     if denied is not None:
         return denied
@@ -640,12 +645,14 @@ async def _update(request: web.Request) -> web.Response:
     refusal = metadata_refusal(body["metadata"])
     if refusal is not None:
         return _bad(request, refusal)
+    return await idempotency.run_once(request, body, lambda: _updated(request, body["metadata"]))
+
+
+async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(
-            store.set_metadata, conversation_id, OWNER, body["metadata"]
-        )
+        record = await asyncio.to_thread(store.set_metadata, conversation_id, OWNER, metadata)
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not updated: %s", type(exc).__name__)
         return unavailable(request)

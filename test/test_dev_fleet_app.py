@@ -234,8 +234,12 @@ async def test_discover_worktrees_git_failure_is_bounded(tmp_path):
     ):
         with pytest.raises(RuntimeError) as exc:
             await mod._discover_worktrees()
-    # bounded: the git portion is clipped to _GIT_ERR_MAX plus the fixed prefix
-    assert len(str(exc.value)) <= mod._GIT_ERR_MAX + 200
+    msg = str(exc.value)
+    # Only git's stderr is clipped. The checkout path is named whole so the
+    # operator can find it, so its length belongs to the host, not the bound.
+    prefix = f"git worktree discovery failed in {repo}: "
+    assert msg.startswith(prefix)
+    assert len(msg) - len(prefix) == mod._GIT_ERR_MAX
 
 
 @pytest.mark.asyncio
@@ -1125,16 +1129,21 @@ def test_backend_spawn_env_includes_kirocrew_home(monkeypatch):
     assert "KIROCREW_HOME" not in registry.minimal_env()
 
 
-def test_backend_spawn_env_passes_project_dir(monkeypatch):
+def test_backend_spawn_env_passes_project_dir(monkeypatch, tmp_path):
     """KIROCREW_PROJECT_DIR is a platform var like KIROCREW_HOME — backends
     (e.g. dev-fleet worktree discovery) need the gateway's source checkout."""
     import inspect
 
     import kiro_crew.apps.backend as backend_mod
+    from kiro_crew.apps.backend_settings_env import backend_settings_env
 
     src = inspect.getsource(backend_mod)
     assert "KIROCREW_HOME=str(config_dir())" in src
-    assert '"KIROCREW_PROJECT_DIR"' in src
+    # The spawn adds the settings its owner names, the project checkout among them.
+    assert "backend_settings_env()" in src
+    checkout = str(tmp_path / "checkout")
+    monkeypatch.setenv("KIROCREW_PROJECT_DIR", checkout)
+    assert backend_settings_env()["KIROCREW_PROJECT_DIR"] == checkout
 
 
 def test_app_secret_loader_does_not_cache_empty(monkeypatch, tmp_path):

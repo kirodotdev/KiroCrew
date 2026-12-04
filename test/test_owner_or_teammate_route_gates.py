@@ -329,6 +329,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/cron-folders/{folder_id}"),
         ("DELETE", "/api/cron-folders/{folder_id}"),
         # sub-agent runs
+        ("POST", "/api/spawn"),
         ("GET", "/api/spawn"),
         ("POST", "/api/spawn/stop-all"),
         ("POST", "/api/spawn/lost"),
@@ -336,6 +337,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/spawn/{agent_id}"),
         ("DELETE", "/api/spawn/{agent_id}"),
         ("POST", "/api/spawn/{agent_id}/retry"),
+        ("POST", "/api/spawn/{agent_id}/continue"),
         ("POST", "/api/spawn/{agent_id}/steer"),
         ("POST", "/api/spawn/{agent_id}/release"),
     }
@@ -382,6 +384,8 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/taskrunner"),
         ("GET", "/api/tasks"),
         ("GET", "/api/tasks/{task_id}"),
+        ("GET", "/api/tasks/summary"),
+        ("GET", "/api/taskrunner/refine"),
         ("GET", "/api/taskrunner/{task_id}/plan-context"),
         ("GET", "/api/taskrunner/{task_id}/plan.yaml"),
     }
@@ -400,6 +404,7 @@ def _route_table() -> dict[tuple[str, str], Any]:
         for name in (
             "agent_config",
             "chat",
+            "connections",
             "memory",
             "messaging",
             "sessions",
@@ -712,10 +717,11 @@ REMAINING_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # speech status reads
         ("GET", "/api/stt/status"),
         ("GET", "/api/stt/vocabularies"),
-        # workflow runs: the list, the snapshot and the cancel share the run scope
+        # workflow runs: the list, the snapshot, the cancel and the rerun share the run scope
         ("GET", "/api/workflows/runs"),
         ("GET", "/api/workflows/runs/{run_id}"),
         ("POST", "/api/workflows/runs/{run_id}/cancel"),
+        ("POST", "/api/workflows/runs/{run_id}/rerun"),
         # the milestones table
         ("GET", "/api/milestones"),
         ("POST", "/api/milestones/event"),
@@ -1006,3 +1012,121 @@ async def test_a_non_owner_reads_a_stdio_mcp_server_without_its_env_token(who: s
         return
     assert resp.status == 200
     assert set(json.loads(resp.body)["spec"]["env"]) == {"ISSUES_TOKEN"}
+
+
+# ── Every route of these families, walked ─────────────────────────────────────
+#
+# The sections above list their rows by hand. This walk reads the gateway's whole
+# route table and holds every route of the families they name to one of two
+# places: a row above, judged by that section's cases, or ``ELSEWHERE`` below,
+# with the control that governs it instead. A route added to one of these
+# families later fails here until it is placed.
+
+
+def _in_walked_family(method: str, canonical: str) -> bool:
+    """The families the sections above name, read the way their headings do."""
+
+    def under(*prefixes: str) -> bool:
+        return any(canonical == p or canonical.startswith(p + "/") for p in prefixes)
+
+    if under(
+        "/api/approvals",
+        "/api/lessons",
+        "/api/cron-folders",
+        "/api/spawn",
+        "/api/upload",
+        "/api/voice",
+        "/api/config/stt",
+        "/api/stt",
+        "/api/ws",
+        "/api/workflows/runs",
+        "/api/milestones",
+    ):
+        return True
+    if under("/api/notifications", "/api/themes"):
+        return method != "GET"  # the writes: the feed and the themes stay readable
+    return method == "GET" and under(
+        "/api/crons",
+        "/api/hooks",
+        "/api/webhooks",
+        "/api/security",
+        "/api/governance",
+        "/api/config/schema",
+        "/api/logs",
+        "/api/workflows/definitions",
+        "/api/tasks",
+        "/api/taskrunner",
+        "/api/agents/detail",
+        "/api/agent/config",
+        "/api/mcp/custom",
+        "/api/steering",
+        "/api/kiro-hooks",
+        "/api/sel",
+    )
+
+
+#: Routes of the walked families that this file does not judge, with the control
+#: that governs each instead.
+ELSEWHERE: dict[tuple[str, str], str] = {
+    # The stricter owner check (is_owner_dashboard_request, asked through
+    # require_owner_dashboard_request or a module's own wrapper), which refuses
+    # app tokens and internal callers too.
+    ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
+    ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/safety-switches"): "stricter owner check",
+    ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
+    ("GET", "/api/sel/events"): "stricter owner check",
+    ("GET", "/api/sel/recurring-failures"): "stricter owner check",
+    ("POST", "/api/workflows/runs/{run_id}/promote"): "stricter owner check",
+    ("GET", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
+    ("POST", "/api/workflows/runs/{run_id}/update-definition"): "stricter owner check",
+    ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): "stricter owner check",
+    ("POST", "/api/notifications/push/subscribe"): "stricter owner check",
+    ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
+    ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
+    "app acks only its own notes",
+    # The machine owner alone: teammates are refused too.
+    ("GET", "/api/security/credential-redaction"): "the machine owner alone",
+    ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",
+    # Callers that are not a dashboard session.
+    ("GET", "/api/spawn/session-memory"): "internal callers only",
+    ("POST", "/api/notifications/agent"): "internal callers only",
+    ("POST", "/api/notifications/agent/dismiss"): "internal callers only",
+    ("POST", "/api/notifications/push"): "app tokens only",
+    ("POST", "/api/spawn/{agent_id}/release-deferred"): "the run's own session only",
+    ("GET", "/api/hooks/agent/status"): "the webhook source's bearer only",
+    # Reads every dashboard renders from, open on purpose.
+    ("GET", "/api/spawn/adaptive"): "open: the chat page's load reading",
+    ("GET", "/api/logs/level"): "open: the Logs view's level chips",
+    ("GET", "/api/voice/voices"): "open: a voice list",
+    ("GET", "/api/voice/system-voices"): "open: a voice list",
+    ("GET", "/api/governance/channels"): "open: the Settings channel tabs' on/off flags",
+    ("GET", "/api/security/trusted-apps"): "open: test_r6_owner_gate_regression keeps it so",
+    ("GET", "/api/security/trusted-registries"): "open: test_r6_owner_gate_regression keeps it so",
+    ("POST", "/api/voice/cancel"): "stops one synthesis its caller names; reads nothing",
+}
+
+
+def _walked_routes() -> set[tuple[str, str]]:
+    """Every walked-family route of the gateway's table, registered as the server does."""
+    from kiro_crew.dashboard.routes import register_all
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    app = web.Application()
+    _register_mcp_routes(app)
+    register_all(app)
+    walked = set()
+    for route in app.router.routes():
+        canonical = route.resource.canonical if route.resource else ""
+        if route.method != "HEAD" and _in_walked_family(route.method, canonical):
+            walked.add((route.method, canonical))
+    return walked
+
+
+def test_every_route_of_the_walked_families_is_judged_or_placed() -> None:
+    rows = FOLLOWUP | NAMED_ROUTES | REMAINING_ROUTES | SPEC_READ_ROUTES
+    walked = _walked_routes()
+    assert len(walked) >= 100, "the walk found too little to prove anything"
+    assert sorted(walked - rows - ELSEWHERE.keys()) == []
+    assert sorted(ELSEWHERE.keys() - walked) == []
+    assert sorted(ELSEWHERE.keys() & rows) == []

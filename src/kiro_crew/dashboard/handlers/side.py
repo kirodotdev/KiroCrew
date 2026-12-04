@@ -1,10 +1,10 @@
 """HTTP handlers for /side: ephemeral Q&A attached to a parent slot.
 
 Sidecar buffer on ``slot._side``; isolated ``side:{slot.key}`` LLM session;
-read-only tool calls auto-approved and everything else hard-rejected via
-``READ_ONLY`` (the Reads approval mode's classifier with reject as the
-fallback instead of the approval card). Side messages never enter
-``slot.messages`` or any persistent store.
+read-only tool calls auto-approved (unless a spec PreToolUse hook refuses one)
+and everything else hard-rejected via ``READ_ONLY`` (the Reads approval mode's
+classifier with reject as the fallback instead of the approval card). Side
+messages never enter ``slot.messages`` or any persistent store.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     refresh_materialized_agents,
@@ -803,6 +804,9 @@ async def _run_side_turn(
                 app=slot._app or "",
                 on_chunk=_on_chunk,
                 on_steer_consumed=_on_steer_consumed,
+                # The session's spec PreToolUse hooks (on KAS the user's ``~/.kiro/hooks``
+                # files too), asked before that gate where Kiro Crew fires them.
+                spec_hooks=SessionSpecGate(provider, side_key),
             )
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust

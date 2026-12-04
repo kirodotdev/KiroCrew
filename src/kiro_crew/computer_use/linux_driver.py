@@ -24,9 +24,10 @@ Implementation plan for whoever writes the real driver:
   ``xdg-desktop-portal``'s ``org.freedesktop.portal.Screenshot``, which shows an
   interactive consent dialog — unusable from a background sidecar. So a first
   Linux cut is very likely **tree-only**. That is already accommodated: the
-  contract lets ``snapshot()`` return a tree with no image, ``want_image`` is a
-  request rather than a requirement, and the renderer simply omits the
-  screenshot line.
+  contract lets ``snapshot()`` return a tree with no image and ``want_image`` is a
+  request rather than a requirement; a tree-only driver stamps its own
+  ``Snapshot.image_omitted`` code, or the service's generic "capture failed" note
+  tells the model why there is no screenshot line.
 * **Input** — ``XTestFakeKeyEvent`` on X11 (global, not per-window). Wayland has
   no equivalent for an unprivileged client; ``libei``/``xdg-desktop-portal``
   ``RemoteDesktop`` is the forward path and again requires consent. Decide the

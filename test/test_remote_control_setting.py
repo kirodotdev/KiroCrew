@@ -470,7 +470,13 @@ class TestTheTerminalCommand:
                 "http://lease.example.com",
                 "the lease service URL must be https:// (http:// only for a loopback port-forward)",
             ),
-            ("https://lease.example.com", None),
+            (
+                "https://lease.example.com",
+                "the lease service URL must name a built-in Kiro lease service host (leave "
+                "tunnel.relay_lease_url empty and set tunnel.relay_lease_region to pick one), "
+                "a host KIROCREW_RELAY_LEASE_HOSTS names, or this machine's loopback",
+            ),
+            ("https://management.us-east-1.kiro.dev", None),
         ],
     )
     def test_status_says_a_lease_url_the_start_refuses_cannot_start(

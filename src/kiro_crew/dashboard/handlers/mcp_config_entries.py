@@ -35,6 +35,37 @@ from kiro_crew.mcp_utils import mcp_server_alias
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
+#: The Kiro Crew store's record, beside ``mcpServers``, of each server the list's Apply
+#: switched off while it ran: row name -> that entry's launch digest
+#: (:func:`_switched_off_digest`, the entry together with every shared declaration under a
+#: key for the row, so an edit in a shared file changes it too). All on turns a row back on
+#: only while its entry keeps that launch. Outside the entries, so no rebuild, copy or
+#: launch comparison ever reads it.
+_SWITCHED_OFF_KEY = "x-kirocrew-switched-off"
+
+
+def _shared_mcp_servers() -> list[Any]:
+    """Each shared scope's ``mcpServers``: the provider globals, then the Kiro global."""
+    paths = (*[s.global_json for s in _extra_mcp_scopes()], _global_mcp_json())
+    return [_load_json_or_empty(path).get("mcpServers") for path in paths]
+
+
+def _switched_off_digest(name: str, entry: dict, shared: list[Any]) -> str:
+    """The launch All on compares: the store *entry* and, per shared scope, every entry
+    under a key that names the row, since the rebuild merges the store entry onto one."""
+    from kiro_crew.project_mcp_approvals import fingerprint
+
+    alias = mcp_server_alias(name)
+    declared = [
+        sorted(
+            (key, fingerprint(spec))
+            for key, spec in (servers if isinstance(servers, dict) else {}).items()
+            if isinstance(spec, dict) and mcp_server_alias(key) == alias
+        )
+        for servers in shared
+    ]
+    return fingerprint({"entry": fingerprint(entry), "shared": declared})
+
 
 def _find_server_spec_anywhere(name: str) -> dict | None:
     """Locate a server's full spec from any known source.
@@ -204,6 +235,7 @@ def _set_kirocrew_entry(
     spec: dict | None = None,
     preferred: str | None = None,
     existing_only: bool = False,
+    record_switch_off: bool = False,
 ) -> str:
     """Set the server's ``disabled`` state in ``<data home>/mcp.json``.
 
@@ -236,6 +268,12 @@ def _set_kirocrew_entry(
     ``"disabled"``, ``"ambiguous"``, ``"noop"``, ``"unreadable"`` or
     ``"corrupt"``, and with ``existing_only`` also ``"absent"``. A spec aimed at
     a ``"type": "registry"`` pointer writes nothing and answers ``"registry"``.
+
+    ``record_switch_off`` (the list's Apply) also records, under
+    :data:`_SWITCHED_OFF_KEY`, the launch of a server this call switches off while the
+    store did not mute it, together with every shared declaration under a key for the row;
+    an install passes a spec instead and is never recorded.
+    Switching the server on drops its record.
     """
     data = _load_config_or_reason(_kirocrew_mcp_json())
     if not isinstance(data, dict):
@@ -322,6 +360,7 @@ def _set_kirocrew_entry(
             entry = {k: v for k, v in base.items() if k != "disabled"}
             entry["disabled"] = True
             servers[name] = entry
+            was_on = True
             action = "disabled"
         elif existing.get("disabled") is True and not filled:
             # The literal, not the predicate: a non-boolean already mutes the
@@ -329,11 +368,44 @@ def _set_kirocrew_entry(
             # wants, so only a real ``true`` is a no-op.
             return "noop"
         else:
+            # A non-boolean ``disabled`` repaired to ``true`` was already off.
+            was_on = not mcp_entry_is_muted(existing)
             existing["disabled"] = True
+            entry = existing
             action = "disabled"
+        if record_switch_off and spec is None and was_on:
+            record = data.get(_SWITCHED_OFF_KEY)
+            record = record if isinstance(record, dict) else {}
+            digest = _switched_off_digest(name, entry, _shared_mcp_servers())
+            data[_SWITCHED_OFF_KEY] = {**record, name: digest}
 
+    if enabled and isinstance(data.get(_SWITCHED_OFF_KEY), dict):
+        data[_SWITCHED_OFF_KEY].pop(name, None)
     _atomic_write(_kirocrew_mcp_json(), data)
     return action
+
+
+def _kirocrew_switched_off_names() -> frozenset[str]:
+    """The rows All on may switch back on, from the record :func:`_set_kirocrew_entry` keeps.
+
+    A name counts while the store still mutes its entry and the entry's launch digest is
+    the one recorded when it was switched off: an edited command, arguments, env or URL,
+    in the store or any shared declaration under a key for the row, or a later install
+    under the name, needs the row's own switch again. Blocking file I/O.
+    """
+    data = _load_json_or_empty(_kirocrew_mcp_json())
+    record = data.get(_SWITCHED_OFF_KEY)
+    servers = data.get("mcpServers")
+    if not isinstance(record, dict) or not isinstance(servers, dict):
+        return frozenset()
+    shared = _shared_mcp_servers()
+    return frozenset(
+        name
+        for name, digest in record.items()
+        if isinstance(entry := _config_entry_for(servers, name), dict)
+        and mcp_entry_is_muted(entry)
+        and _switched_off_digest(name, entry, shared) == digest
+    )
 
 
 def _get_kirocrew_entry(name: str) -> dict | None:
@@ -381,7 +453,9 @@ def _replace_kirocrew_spec(name: str, spec: dict) -> bool:
     return True
 
 
-def _rmw_remove_entry(path: Path, name: str, *, preferred: str | None = None) -> str:
+def _rmw_remove_entry(
+    path: Path, name: str, *, preferred: str | None = None, record_key: str | None = None
+) -> str:
     """Remove the server *name* from the ``mcpServers`` map at *path* in ONE
     read-modify-write, and say what happened.
 
@@ -394,6 +468,7 @@ def _rmw_remove_entry(path: Path, name: str, *, preferred: str | None = None) ->
     ``"noop"`` when the read holds nothing for the name, ``"ambiguous"`` when
     the read holds several raw keys for it and *preferred* is not one of them --
     then nothing is written, because one of them may be a distinct server.
+    With *record_key*, the same write also drops *name* from that top-level map.
     """
     data = _load_json_or_empty(path)
     servers = data.get("mcpServers", {})
@@ -404,6 +479,8 @@ def _rmw_remove_entry(path: Path, name: str, *, preferred: str | None = None) ->
     if key is None or not isinstance(servers, dict) or key not in servers:
         return "noop"
     del servers[key]
+    if record_key is not None and isinstance(data.get(record_key), dict):
+        data[record_key].pop(name, None)
     _atomic_write(path, data)
     return "removed"
 
@@ -411,8 +488,13 @@ def _rmw_remove_entry(path: Path, name: str, *, preferred: str | None = None) ->
 def _remove_kirocrew_entry(name: str, *, preferred: str | None = None) -> str:
     """Delete the server from ``<data home>/mcp.json`` -- :func:`_rmw_remove_entry`
     on the store. The row asks by its canonical alias, the file may hold the raw
-    ``npm:@...`` spelling; the key comes from the read this call writes back."""
-    return _rmw_remove_entry(_kirocrew_mcp_json(), name, preferred=preferred)
+    ``npm:@...`` spelling; the key comes from the read this call writes back.
+
+    Its :data:`_SWITCHED_OFF_KEY` record goes with it, in the same write: a later
+    install under the name is confirmed by its own switch, even with the same launch."""
+    return _rmw_remove_entry(
+        _kirocrew_mcp_json(), name, preferred=preferred, record_key=_SWITCHED_OFF_KEY
+    )
 
 
 def _remove_from_agent_file(path: Path, name: str, *, preferred: str | None = None) -> bool:

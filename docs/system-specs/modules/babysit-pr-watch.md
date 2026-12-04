@@ -435,11 +435,15 @@ The reading itself:
   rows, or two runs of one workflow that must fold, and nothing else on the row says
   which. An unshared name needs no qualifier, so the ordinary board resolves nothing
   and spends no call: measured at 40 rows across 19 runs with no name shared, where
-  resolving every run would cost 19 calls a tick to separate nothing. Where a shared
-  name cannot be resolved, recency stops meaning supersession for that identity: the
-  conservative bucket is kept and the reading reports itself `partial` with a note
-  naming the unresolved identity. A redundant look costs a turn, a dropped gate
-  costs the merge.
+  resolving every run would cost 19 calls a tick to separate nothing. A run belongs
+  to one workflow for its whole life, so a run resolved once is remembered for the
+  gateway process, keyed on host, repo and run id, and a later tick of any watch
+  asks about it no more until the memo is emptied at its cap; only an answer is
+  remembered, so an unreadable run is asked about again on the next tick. Where a
+  shared name cannot be resolved, recency stops meaning supersession for that
+  identity: the conservative bucket is kept and the reading reports itself
+  `partial` with a note naming the unresolved identity. A redundant look costs a
+  turn, a dropped gate costs the merge.
 * A duplicate that cannot be ordered by time -- either row carries no start time --
   keeps the more conservative bucket. Saying so is the READING's job rather than
   the row's: where the two rows disagree, the reading reports itself `partial`

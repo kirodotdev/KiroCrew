@@ -86,6 +86,14 @@ def test_load_with_parses_through_a_safe_subclass() -> None:
     assert doc == {"Name": "value"}
 
 
-def test_load_with_refuses_an_unsafe_loader() -> None:
+# FullLoader's constructor subclasses SafeConstructor, so a guard keyed on the
+# constructor instead of the loader class would let it through.
+_UNSAFE_LOADERS = ["BaseLoader", "Loader", "FullLoader", "UnsafeLoader"]
+if yaml.__with_libyaml__:
+    _UNSAFE_LOADERS += [f"C{name}" for name in _UNSAFE_LOADERS]
+
+
+@pytest.mark.parametrize("name", _UNSAFE_LOADERS)
+def test_load_with_refuses_an_unsafe_loader(name: str) -> None:
     with pytest.raises(TypeError):
-        load_with(yaml.UnsafeLoader, "a: 1\n")
+        load_with(getattr(yaml, name), "a: 1\n")

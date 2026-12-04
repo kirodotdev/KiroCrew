@@ -9,9 +9,10 @@ because their silent removal adopts a row another dispatcher holds, lifts an ada
 squeeze for a run that waits on no child, hands the slot kept for children to a root,
 yields the slot of a parent that is still working, or re-reads every waiting row on
 every pump pass. Lines whose deletion an existing test already reds are left to that
-test, and a line whose case no product caller reaches, or whose guard another line
-already enforces, is left unpinned: a pin on it would freeze dead code instead of
-protecting behaviour.
+test, unless that test misses the line's loosening, in which case a class here pins
+the loosening; and a line whose case no product caller reaches, or whose guard
+another line already enforces, is left unpinned: a pin on it would freeze dead code
+instead of protecting behaviour.
 
 ``AUTOSDE.yaml``'s ``an-invariant-line-needs-a-mutation-pin`` requires each pin to
 red under three mutations, not one:
@@ -28,6 +29,9 @@ description.
 
 from __future__ import annotations
 
+import asyncio
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 from unittest.mock import MagicMock
@@ -336,3 +340,246 @@ class TestWaitDeadlinesAreSweptAtMostOncePerSecond:
         mono.advance(1.0)
         assert hz.mgr._admission.taskq_expire_waits_store() == ["late"]
         assert hz.store.state_of("late") == model.FAILED
+
+
+class _MonotonicAt:
+    """``time`` as ``kiro_crew.subagent`` reads it, with ``monotonic()`` on *clock*."""
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+
+    def monotonic(self) -> float:
+        return self._clock()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+def _sixty_percent_into_the_stagger(
+    hz: ManagerHarness, monkeypatch: pytest.MonkeyPatch, mono: Clock
+) -> None:
+    """A 10 s stagger whose last start was 6 s ago on the pump's (injected) clock."""
+    import kiro_crew.subagent as subagent_mod
+
+    monkeypatch.setattr(subagent_mod, "time", _MonotonicAt(mono))
+    hz.mgr._spawn_stagger_secs = 10.0
+    hz.mgr._last_spawn_ts = mono()
+    mono.advance(6.0)
+
+
+@contextmanager
+def _pump_rearms(hz: ManagerHarness, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[float]]:
+    """Record the delays the pump re-arms itself at; every other timer runs as usual."""
+    loop = asyncio.get_running_loop()
+    real_call_later = loop.call_later
+    delays: list[float] = []
+
+    def _call_later(delay: float, callback: Any, *a: Any, **k: Any) -> Any:
+        if callback == hz.mgr._drain_queue:
+            delays.append(delay)
+            return None
+        return real_call_later(delay, callback, *a, **k)
+
+    # Scoped: the loop's own ``call_later`` is back before teardown runs.
+    with monkeypatch.context() as timers:
+        timers.setattr(loop, "call_later", _call_later)
+        yield delays
+
+
+class TestTheDrainPumpHoldsAStartForTheWholeStagger:
+    """``_drain_queue_sync_impl``'s ``if elapsed < self._manager._spawn_stagger_secs:``.
+
+    At most one start per ``subagent_spawn_stagger_secs``: a slot that frees too soon
+    after the last start leaves the queued row where it is and re-arms the pump at
+    the interval's boundary, instead of bursting.
+
+    - deleted (``if False:``): held by ``test_subagent_sizing.py``'s
+      ``TestDrainPump::test_too_soon_does_not_pop``, and by this class;
+    - loosened (``elapsed < stagger / 2``): a start 60% of the way through the
+      interval is let through;
+    - healthy: the pump re-arms at the remaining 40%, and once the interval has
+      passed the re-armed pass starts the row.
+    """
+
+    @staticmethod
+    async def _slot_freed_mid_stagger(
+        h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, mono: Clock
+    ) -> tuple[ManagerHarness, SubagentInfo, list[float]]:
+        hz = await h()
+        blocker = hz.spawn("blocker", parent="dash:stagger")
+        await hz.settle()
+        queued = hz.spawn("queued", parent="dash:stagger")
+        assert hz.started == [blocker.id]
+        _sixty_percent_into_the_stagger(hz, monkeypatch, mono)
+        with _pump_rearms(hz, monkeypatch) as delays:
+            await hz.end(hz.live(blocker))
+        return hz, queued, delays
+
+    @pytest.mark.asyncio
+    async def test_a_slot_freed_mid_interval_does_not_start_the_row(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hz, queued, delays = await self._slot_freed_mid_stagger(h, monkeypatch, Clock(T0))
+
+        assert queued.id not in hz.started
+        assert [p.get("_preassigned_id") for p in hz.mgr._queue] == [queued.id]
+        assert delays == [pytest.approx(4.0)]
+
+    @pytest.mark.asyncio
+    async def test_the_healthy_side_the_re_armed_pass_starts_the_row(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mono = Clock(T0)
+        hz, queued, delays = await self._slot_freed_mid_stagger(h, monkeypatch, mono)
+        assert delays == [pytest.approx(4.0)]
+
+        mono.advance(4.0)
+        hz.mgr._drain_queue()
+        await hz.settle()
+        assert queued.id in hz.started
+        assert hz.mgr._queue == []
+
+
+class TestAnApprovedStartIsReleasedOnlyAfterTheWholeStagger:
+    """``_release_admitted_start_impl``'s ``if not info._admitted_shared and elapsed <
+    self._manager._spawn_stagger_secs:``.
+
+    A spawn released from its approval prompt re-enters through the pump, which
+    meters it into startup under the same stagger a fresh spawn passes: released too
+    soon after the last process launch, it waits and the pump re-arms at the
+    interval's boundary.
+
+    - deleted (``if False:``): no other test reds it; this class does;
+    - loosened (``elapsed < stagger / 2``): a release 60% of the way through the
+      interval starts at once;
+    - healthy: the pump re-arms at the remaining 40%, and the re-armed pass starts it.
+    """
+
+    @staticmethod
+    async def _approved_mid_stagger(
+        h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, mono: Clock
+    ) -> tuple[ManagerHarness, SubagentInfo, list[float]]:
+        hz = await h()
+        prompts: list[asyncio.Future] = []
+
+        async def _prompt(request_id: str, description: str, parent_session_key: str = "") -> bool:
+            prompts.append(asyncio.get_running_loop().create_future())
+            return bool(await prompts[-1])
+
+        hz.mgr._sessions.get_approval_policy = MagicMock(return_value="")
+        hz.mgr._ctx_builder.hooks.auto_approve_subagent_spawn = False
+        hz.mgr._on_spawn_approval = _prompt
+        approved = hz.spawn("approved", parent="dash:approve")
+        await hz.settle()
+        assert len(prompts) == 1 and hz.started == []
+        _sixty_percent_into_the_stagger(hz, monkeypatch, mono)
+        with _pump_rearms(hz, monkeypatch) as delays:
+            prompts[0].set_result(True)
+            await hz.settle()
+        return hz, approved, delays
+
+    @pytest.mark.asyncio
+    async def test_a_start_approved_mid_interval_waits(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mono = Clock(T0)
+        hz, approved, delays = await self._approved_mid_stagger(h, monkeypatch, mono)
+
+        assert hz.started == []
+        assert [p.get("_resume_id") for p in hz.mgr._queue] == [approved.id]
+        assert delays == [pytest.approx(4.0)]
+        # Let the start go, so teardown finds no waiter parked on its release.
+        mono.advance(4.0)
+        hz.mgr._drain_queue()
+        await hz.settle()
+
+    @pytest.mark.asyncio
+    async def test_the_healthy_side_the_re_armed_pass_starts_it(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mono = Clock(T0)
+        hz, approved, delays = await self._approved_mid_stagger(h, monkeypatch, mono)
+        assert delays == [pytest.approx(4.0)]
+
+        mono.advance(4.0)
+        hz.mgr._drain_queue()
+        await hz.settle()
+        assert hz.started == [approved.id]
+        assert hz.mgr._queue == []
+
+
+class TestADedicatedStartPassedToUnderPressureIsStillStaggered:
+    """``_release_admitted_start_impl``'s ``info is not head and not info._admitted_shared
+    and elapsed < self._manager._spawn_stagger_secs`` hold.
+
+    Under the kernel memory-pressure hold the pump passes a held root at the head by
+    and releases the nested start behind it instead. A head admitted to share its
+    parent's runtime skipped the stagger, but the dedicated start it passes to
+    launches a process, so it is spaced like any launch.
+
+    - deleted (``False``): held by ``test_admission_gate_pressure_hold.py``'s
+      ``test_a_dedicated_release_behind_a_held_shared_root_is_still_spaced``, and by
+      this class;
+    - loosened (``elapsed < stagger / 2``): the dedicated start 60% of the way through
+      the interval is released at once;
+    - healthy: the pump re-arms at the remaining 40%, and the re-armed pass releases
+      the nested start while the root stays held.
+    """
+
+    @staticmethod
+    async def _shared_root_ahead_of_a_dedicated_child(
+        h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, mono: Clock
+    ) -> tuple[ManagerHarness, SubagentInfo, SubagentInfo]:
+        from kiro_crew import platform_compat
+
+        hz = await h(max_concurrent=3)
+        # A dedicated runtime of ours is running, and the kernel reports pressure.
+        hz.mgr._agents["busy"] = SubagentInfo(
+            id="busy", task="w", parent_session_key="sess-0", _pid=4242
+        )
+        monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: 2)
+        loop = asyncio.get_running_loop()
+        root = SubagentInfo(id="root", task="t", parent_session_key="sess-1")
+        root._admitted_shared = True
+        child = SubagentInfo(id="child", task="t", parent_session_key="subagent:busy")
+        for info in (root, child):
+            info._start_release = loop.create_future()
+            hz.mgr._queue.append(
+                {
+                    "_resume_id": info.id,
+                    "_startup_release": True,
+                    "_start_info": info,
+                    "parent_session_key": info.parent_session_key,
+                }
+            )
+        _sixty_percent_into_the_stagger(hz, monkeypatch, mono)
+        return hz, root, child
+
+    @pytest.mark.asyncio
+    async def test_the_dedicated_start_mid_interval_is_held(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hz, root, child = await self._shared_root_ahead_of_a_dedicated_child(
+            h, monkeypatch, Clock(T0)
+        )
+
+        with _pump_rearms(hz, monkeypatch) as delays:
+            assert hz.mgr._admission._release_admitted_start_impl() == "held"
+        assert not child._start_release.done() and not root._start_release.done()
+        assert delays == [pytest.approx(4.0)]
+
+    @pytest.mark.asyncio
+    async def test_the_healthy_side_the_re_armed_pass_releases_it(
+        self, h: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mono = Clock(T0)
+        hz, root, child = await self._shared_root_ahead_of_a_dedicated_child(h, monkeypatch, mono)
+        with _pump_rearms(hz, monkeypatch) as delays:
+            assert hz.mgr._admission._release_admitted_start_impl() == "held"
+        assert delays == [pytest.approx(4.0)]
+
+        mono.advance(4.0)
+        with _pump_rearms(hz, monkeypatch):
+            assert hz.mgr._admission._release_admitted_start_impl() == "released"
+        assert child._start_release.done() and child._start_release.result() is True
+        assert not root._start_release.done()

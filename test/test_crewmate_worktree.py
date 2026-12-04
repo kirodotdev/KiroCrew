@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -156,6 +157,44 @@ def test_a_path_outside_any_repository_has_no_worktree(tmp_path, git_here):
     assert cw.repo_root("relative/path") is None
 
 
+def test_a_path_with_no_git_entry_above_it_runs_no_git(repo, tmp_path, monkeypatch):
+    """Each sandboxed git call costs several spawns; git cannot find a checkout without ``.git``."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ran: list[str] = []
+    real_run_git = wt._run_git
+
+    def counting_run_git(args, cwd, **kw):
+        ran.append(cwd)
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", counting_run_git)
+    # The host may keep the test's temporary folder inside a checkout of its own.
+    real_lexists = os.path.lexists
+    inside = os.path.realpath(tmp_path)
+
+    def no_checkout_above(path):
+        if os.path.basename(path) == ".git" and not cw._contains(inside, path):
+            return False
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", no_checkout_above)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    plain = tmp_path / "plain" / "notes"
+    plain.mkdir(parents=True)
+    assert cw.repo_root(str(plain / "todo.md")) is None
+    assert cw.ensure("atlas", str(tmp_path / "ws"), str(plain)) is None
+    assert ran == []
+    # A checkout still answers through git, from a subfolder and from a new file alike.
+    assert cw.repo_root(os.path.join(repo, "docs", "new.md")) == os.path.realpath(repo)
+    assert ran == [os.path.realpath(os.path.join(repo, "docs"))]
+    # GIT_DIR names a repository without any ``.git`` entry, so git is asked.
+    monkeypatch.setenv("GIT_DIR", os.path.join(repo, ".git"))
+    ran.clear()
+    cw.repo_root(str(plain))
+    assert ran == [os.path.realpath(plain)]
+
+
 def test_a_repository_holding_the_crewmates_workspace_has_no_worktree(repo, tmp_path):
     """A home folder under git is not a repository the crewmate was handed."""
     ws = os.path.join(repo, "ws-atlas")
@@ -210,7 +249,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
-    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f"build {repo}/docs"))
+    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f'build "{repo}/docs"'))
     assert out == "" and slot.project == repo and slot._dirty is False
     assert _git(repo, "branch", "--list", "crew/*") == ""
 
@@ -442,7 +481,7 @@ def test_an_unlistable_worktree_table_is_refused(repo, tmp_path, monkeypatch):
 
 def test_a_repository_with_a_checkout_filter_is_refused(repo, tmp_path):
     marker = tmp_path / "filter-ran"
-    _git(repo, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    _git(repo, "config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat")
     with pytest.raises(cw.WorktreeRefused, match="checkout filter"):
         cw.ensure("atlas", str(tmp_path / "ws-atlas"), repo)
     assert not marker.exists()
@@ -723,7 +762,12 @@ def test_removal_keeps_a_worktree_whose_repository_names_a_filter(repo, tmp_path
     """``worktree remove`` checks the files for changes, which can run a clean filter."""
     ws = str(tmp_path / "ws-atlas")
     found = cw.ensure("atlas", ws, repo)
-    _git(repo, "config", "filter.evil.clean", f"touch {tmp_path / 'filter-ran'}; cat")
+    _git(
+        repo,
+        "config",
+        "filter.evil.clean",
+        f"touch {shlex.quote(str(tmp_path / 'filter-ran'))}; cat",
+    )
     assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
     assert os.path.isdir(found.path)
     assert not (tmp_path / "filter-ran").exists()
@@ -846,7 +890,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
         slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
-        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {named}"))
+        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
 
@@ -858,7 +902,7 @@ def test_a_brief_naming_another_repository_moves_the_turn_there(tmp_path, git_he
     first = cw.ensure("atlas", ws, alpha)
     scope, config = _scope_env(monkeypatch, ws)
     new_file = os.path.join(beta, "new_package", "module.py")
-    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f"Create {new_file}")
+    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f'Create "{new_file}"')
     assert got is not None and got.repo == os.path.realpath(beta)
     assert got.path == cw.path_for(ws, "atlas", beta) and got.cwd == got.path
 
@@ -1086,7 +1130,7 @@ async def test_a_workers_cwd_is_its_crewmates_worktree(home, repo, monkeypatch):
 
     turn_state.sessions.get_or_create = _claim
     await _finished(
-        chat_runner._run_chat(turn_state, worker, f"Fix the failing tests in {repo}."),
+        chat_runner._run_chat(turn_state, worker, f'Fix the failing tests in "{repo}".'),
         "worker turn",
     )
 

@@ -62,6 +62,7 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.instances import run_marker
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
@@ -167,14 +168,17 @@ def test_the_adapter_is_told_to_run_the_launcher(monkeypatch, tmp_path) -> None:
     assert len(rig.adapter._mcp_key) == 32
 
 
-def test_only_a_bots_worker_and_own_chat_keep_pi_own_mcp_config_out(monkeypatch, tmp_path) -> None:
-    """A worker's and a Bot's own chat's grant is the handed-off servers: their read-back
-    and their child tell the gate to leave pi's built-in MCP support out; a chat's
-    inherited flag is dropped."""
+def test_only_a_bots_worker_and_own_chat_and_a_conductor_keep_pi_own_mcp_config_out(
+    monkeypatch, tmp_path
+) -> None:
+    """A worker's, a Bot's own chat's and a conductor's grant is the handed-off servers:
+    their read-back and their child tell the gate to leave pi's built-in MCP support out;
+    a chat's inherited flag is dropped."""
     seen = {}
+    crew_only = (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT, *sorted(INSTALLER_MERGED_TEMPLATES))
     for agent, inherited in (
-        (MATE_WORKER_AGENT, {}),
-        (MATE_CONDUCTOR_AGENT, {}),
+        *((agent, {}) for agent in crew_only),
+        ("kirocrew-team-lead", {"KIROCREW_PI_MCP_GRANT_ONLY": "1"}),
         ("kirocrew", {"KIROCREW_PI_MCP_GRANT_ONLY": "1"}),
     ):
         (tmp_path / agent).mkdir()
@@ -184,8 +188,8 @@ def test_only_a_bots_worker_and_own_chat_keep_pi_own_mcp_config_out(monkeypatch,
         rig.adapter.apply_spawn_env(env)
         seen[agent] = (rig.args_of("verify")[4], env.get("KIROCREW_PI_MCP_GRANT_ONLY"))
     assert seen == {
-        MATE_WORKER_AGENT: (True, "1"),
-        MATE_CONDUCTOR_AGENT: (True, "1"),
+        **{agent: (True, "1") for agent in crew_only},
+        "kirocrew-team-lead": (False, None),
         "kirocrew": (False, None),
     }
 

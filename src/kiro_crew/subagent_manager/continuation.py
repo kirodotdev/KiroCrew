@@ -25,6 +25,18 @@ def _run_silent(original, recorded) -> bool:
     return isinstance(recorded, dict) and recorded.get("silent") is True
 
 
+def _not_running(agent_id: str) -> str:
+    """The refusal of a steer or follow-up on a finished run, naming the call that works.
+
+    The ``not_running:`` prefix is the contract: the steer route answers 409 with
+    ``code: not_running`` when the detail starts with it.
+    """
+    return (
+        f"not_running: run {agent_id} has finished; to give it more work call "
+        f'spawn_continue(conversation="{agent_id}", task=<your message>)'
+    )
+
+
 if TYPE_CHECKING:
     from ..subagent import (
         _CONVERSATION_TTL_SECS,
@@ -566,6 +578,7 @@ class ContinuationCoordinator(ManagerComponent):
         *,
         approval_mode: str | None = None,
         silent: bool = False,
+        _settings_from: str = "",
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
         prelude, then ``spawn_async`` (write-before-ack with the store write on
@@ -573,7 +586,12 @@ class ContinuationCoordinator(ManagerComponent):
 
         ``approval_mode`` and ``silent`` are the follow-up run's own, as on
         ``spawn``: an app continuing its unattended run has no user to approve a
-        tool call, so it passes ``"auto"`` the way its first spawn did."""
+        tool call, so it passes ``"auto"`` the way its first spawn did.
+
+        ``_settings_from`` names the run whose launch record the new run takes
+        its settings from, when that is not *conv_id* itself: a restart resuming
+        a cut continuation starts it again exactly as it was launched, while
+        *conv_id* still names the conversation it loads."""
         # Keep map/busy/promotion mutations on-loop. Only the missing owner's
         # immutable record is read by the worker, then the prelude rechecks busy.
         from kiro_crew.execution_context import stricter_memory_mode
@@ -606,7 +624,8 @@ class ContinuationCoordinator(ManagerComponent):
                     "on the parent's process — retry shortly"
                 ),
             )
-        original = self._manager._agents.get(conv_id)
+        settings_id = _settings_from or conv_id
+        original = self._manager._agents.get(settings_id)
         execution = original.execution_context if original is not None else None
         state = ...
         try:
@@ -618,9 +637,9 @@ class ContinuationCoordinator(ManagerComponent):
             if execution is None or not self._manager._sessions.resumable_sid(conv_key):
 
                 def read_snapshot():
-                    row = self._persistence.read_state(conv_id)
+                    row = self._persistence.read_state(settings_id)
                     captured = (
-                        self._persistence.read_run_execution(conv_id, state=row)
+                        self._persistence.read_run_execution(settings_id, state=row)
                         if row is not None
                         else None
                     )
@@ -656,6 +675,7 @@ class ContinuationCoordinator(ManagerComponent):
             _crew_log_asked,
             _execution_context=execution,
             _captured_state=state,
+            **({"_settings_from": _settings_from} if _settings_from else {}),
         )
         if not isinstance(prelude, dict):
             return prelude
@@ -680,8 +700,14 @@ class ContinuationCoordinator(ManagerComponent):
         *,
         _execution_context=None,
         _captured_state=...,
+        _settings_from: str = "",
     ) -> "SubagentInfo | dict[str, Any] | None":
         """Dispatch a follow-up *task* into conversation *conv_id*.
+
+        With ``_settings_from``, the launch settings (model, effort, app,
+        delegation, backend, depth, silence, context groups) come from that
+        run's live or recorded record instead of *conv_id*'s; the caller passes
+        that run's row as ``_captured_state``.
 
         ``_preassigned_id`` mirrors ``spawn``: a caller that must persist the
         dispatch identity BEFORE the side effect (so a crash in between is
@@ -705,6 +731,7 @@ class ContinuationCoordinator(ManagerComponent):
         - ``conversation_gone`` — no resumable session files remain.
         """
         conv_key = f"subagent:{conv_id}"
+        settings_id = _settings_from or conv_id
         busy_key = self._busy_key_for_requested_run(conv_id)
         busy = self._manager._conversation_busy(busy_key)
         if busy is not None:
@@ -789,7 +816,7 @@ class ContinuationCoordinator(ManagerComponent):
             elif _captured_state is not ...:
                 raise ValueError("run record is unavailable")
             else:
-                memory_store = self._manager._inherited_memory_store(conv_id)
+                memory_store = self._manager._inherited_memory_store(settings_id)
         except (OSError, ValueError) as exc:
             return SubagentInfo(
                 id=_preassigned_id or self._manager._mint_agent_id(),
@@ -803,13 +830,13 @@ class ContinuationCoordinator(ManagerComponent):
         # can establish the canonical HTTP caller. Writable state is not proof
         # that a legacy run belonged to the dashboard user.
         try:
-            original = self._manager._agents.get(conv_id)
+            original = self._manager._agents.get(settings_id)
             if _execution_context is not None:
                 app = _execution_context.app
             elif original is not None:
                 app = original.app
             else:
-                app = self._persistence.read_run_app(conv_id)
+                app = self._persistence.read_run_app(settings_id)
             if not isinstance(app, str):
                 raise ValueError("protected app ownership unavailable; start a new conversation")
         except (OSError, ValueError) as exc:
@@ -853,9 +880,9 @@ class ContinuationCoordinator(ManagerComponent):
                 ),
             )
         inc_memory, inc_lessons, inc_project = (
-            self._manager._inherited_context_groups(conv_id)
+            self._manager._inherited_context_groups(settings_id)
             if _captured_state is ...
-            else self._inherited_context_groups_impl(conv_id, state=_captured_state)
+            else self._inherited_context_groups_impl(settings_id, state=_captured_state)
         )
         # A continuation is another turn of the SAME run, so it keeps the model
         # the caller pinned at spawn and the effort that went with it, unless the
@@ -877,7 +904,7 @@ class ContinuationCoordinator(ManagerComponent):
             run_model, run_effort = original.model or "", original.reasoning_effort
         else:
             recorded_row = (
-                (read_state(conv_id) or {}) if _captured_state is ... else _captured_state
+                (read_state(settings_id) or {}) if _captured_state is ... else _captured_state
             )
             run_model = str(recorded_row.get("pinned_model") or "")
             run_effort = str(recorded_row.get("reasoning_effort") or "")
@@ -1060,7 +1087,7 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
 
         def _resolve_provider() -> Any:
             if info._session_sharing and info._shared_provider is not None:  # type: ignore[union-attr]
@@ -1077,7 +1104,7 @@ class ContinuationCoordinator(ManagerComponent):
             while time.monotonic() < deadline:
                 await asyncio.sleep(_STEER_STARTUP_POLL_SECS)
                 if info.done:
-                    return False, "not_running: run finished — use spawn_continue"
+                    return False, _not_running(agent_id)
                 provider = _resolve_provider()
                 if provider is not None and hasattr(provider, "steer"):
                     break
@@ -1138,7 +1165,7 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
         if self._manager._shutting_down:
             # Refuse rather than accept-and-drop: an accepted follow-up
             # promises a completion event, and a shutting-down gateway can

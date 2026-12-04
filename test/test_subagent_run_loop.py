@@ -184,6 +184,12 @@ class TestSubagentPostToolUseHook:
         assert output == redacted[:2000]
         assert response["truncated"] is True
         assert response["output_length"] == len(redacted)
+        # The spec's own hooks get the same redacted text, uncut.
+        assert post_calls[0].kwargs["extra_hooks_tool_response"] == {
+            "output": redacted,
+            "truncated": False,
+            "output_length": len(redacted),
+        }
 
     @pytest.mark.asyncio
     async def test_post_tool_use_no_hook_store_is_noop(self) -> None:
@@ -643,7 +649,8 @@ class TestSubagentUsageRow:
                 entered.set()
                 # Parked until the test cancels the run; the cleanup sets it too.
                 await blocked.wait()
-            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial")
+            # Ends in a space, so the run's text stream sends it inside the loop.
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial ")
 
         async def on_event(kind, info, extra):
             if kind == "subagent_chunk":

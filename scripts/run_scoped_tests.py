@@ -72,9 +72,9 @@ files under ``test/`` that is millions of offers per xdist worker, minutes befor
 the first test runs. The plugin ignores every path pytest asks about, which is
 only ever a sibling no argument names, so the collected node IDs are unchanged.
 
-``--tree-scans`` adds the backend tests that guard the whole source tree when the
-diff touches ``src/``: they name no changed file, so the related set never reaches
-them (:func:`tree_scan_tier`).
+``--tree-scans`` adds the backend tests that guard a whole tree, which name no changed
+file, so the related set never reaches them (:func:`tree_scan_tier` says which a diff
+needs).
 
 Frontend is the same shape over vitest specs, re-rooted to ``cwd=website``.
 
@@ -113,24 +113,30 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The facade scan's parser (run_scoped_tests_facades.py) and the whole-tree guard
-# judge (run_scoped_tests_tree_scans.py) are siblings. scripts/ joins sys.path for
-# them here, because `-P` and PYTHONSAFEPATH keep a script's own directory off the path.
+# The facade scan's parser (run_scoped_tests_facades.py), the whole-tree guard
+# judge (run_scoped_tests_tree_scans.py) and the argv batcher (run_scoped_tests_argv.py)
+# are siblings. scripts/ joins sys.path for them here, because `-P` and
+# PYTHONSAFEPATH keep a script's own directory off the path.
 _SCRIPTS_DIR = str(REPO_ROOT / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+from run_scoped_tests_argv import (  # noqa: E402  (path set immediately above)
+    ARGV_CHAR_LIMIT,
+    CMD_ARGV_CHAR_LIMIT,
+    _launcher_through_cmd,
+    argv_batches,
+)
 from run_scoped_tests_facades import (  # noqa: E402  (path set immediately above)
     SRC_ROOT,
     ChangedModules,
     module_of,
 )
-from run_scoped_tests_tree_scans import needs_tree_scans, scans_the_whole_tree  # noqa: E402
+from run_scoped_tests_tree_scans import scans_the_whole_tree  # noqa: E402
 
 # The collector's own platform ignore list, through the collector's own reader.
 # `test/conftest.py` re-exports that helper's `pytest_ignore_collect` hook, and the
@@ -208,6 +214,7 @@ BROAD_IMPACT_PATH_PREFIXES = (
     "website/integration/mocks/",
     ".github/workflows/",
     "scripts/run_scoped_tests.py",
+    "scripts/run_scoped_tests_argv.py",
     "scripts/run_scoped_tests_facades.py",
     "scripts/run_scoped_tests_tree_scans.py",
 )
@@ -739,82 +746,6 @@ def frontend_argv(targets: list[str] | None) -> list[str]:
     ]
 
 
-# Windows caps a CreateProcess command line at 32,767 characters; a related set
-# for a widely-referenced module (1,045 files for `session.py`, ~36K chars of
-# argv) blows through it and the gate dies with WinError 206 before pytest
-# starts. POSIX ARG_MAX is ~2MB and never hits this, but the gate has to work on
-# a Windows checkout too, so every runner invocation is split into batches whose
-# joined argv stays under this bound. The margin below 32,767 covers the
-# per-argument quoting Windows adds that a plain `" ".join` does not see.
-ARGV_CHAR_LIMIT = 24_000
-
-# 32,767 is the CreateProcess ceiling, and the backend runner (`sys.executable
-# -m pytest`) is launched that way -- but a Node launcher can resolve to a
-# batch-file shim on a Windows checkout (`npm.cmd`, or a version manager's
-# `node.cmd`). A `.cmd`/`.bat` shim is run THROUGH cmd.exe, whose command line is
-# capped at ~8,191 chars, far below CreateProcess's. A batch sized by
-# ARGV_CHAR_LIMIT (24,000) sails under CreateProcess but blows through cmd.exe,
-# so the whole selected set lands in one argv and the gate dies with "The
-# command line is too long." before Vitest even starts (#22727). When the
-# resolved launcher is such a shim the batch budget drops to this cmd-safe bound
-# -- the complete selected set and its order are kept, just split into more,
-# smaller batches. The margin below 8,191 covers the per-argument quoting cmd.exe
-# adds that a plain `" ".join` does not see, same reasoning as ARGV_CHAR_LIMIT.
-CMD_ARGV_CHAR_LIMIT = 7_000
-
-# Launcher suffixes that route a command line through cmd.exe rather than being
-# executed directly by CreateProcess. Lower-cased for a case-insensitive match,
-# because Windows paths are case-insensitive (`NPX.CMD` is the same shim).
-_CMD_SHIM_SUFFIXES = (".cmd", ".bat")
-
-
-def _launcher_through_cmd(launcher: str) -> bool:
-    """True when ``launcher`` is a cmd.exe batch shim (``*.cmd`` / ``*.bat``)."""
-    return Path(launcher).suffix.lower() in _CMD_SHIM_SUFFIXES
-
-
-def argv_batches(
-    build: Callable[[list[str] | None], list[str]],
-    targets: list[str],
-    limit: int = ARGV_CHAR_LIMIT,
-) -> list[list[str]]:
-    """Split ``targets`` into runner argvs whose joined length stays under ``limit``.
-
-    Order is preserved and every target lands in exactly one batch. Each batch
-    goes through ``build`` (and so through ``validated_targets``) once; the
-    fixed cost of the argv is measured from one real build rather than guessed,
-    so a change to the runner's flags cannot silently push a batch over the
-    limit.
-
-    The ``limit`` is further clamped to :data:`CMD_ARGV_CHAR_LIMIT` when the
-    resolved launcher is a cmd.exe batch shim (a Windows ``npx.cmd`` / ``npm.cmd``),
-    because that launcher's command line is bounded by cmd.exe's ~8,191, not by
-    CreateProcess's 32,767. The clamp is driven by the launcher the ``build``
-    callable actually resolved, so a POSIX checkout (bare ``npx``) and the
-    backend runner (``sys.executable``) are untouched (#22727).
-    """
-    if not targets:
-        return []
-    probe = build([targets[0]])
-    if probe and _launcher_through_cmd(probe[0]):
-        limit = min(limit, CMD_ARGV_CHAR_LIMIT)
-    fixed = len(" ".join(probe)) - len(targets[0])
-    batches: list[list[str]] = []
-    current: list[str] = []
-    length = fixed
-    for target in targets:
-        cost = len(target) + 1
-        if current and length + cost > limit:
-            batches.append(current)
-            current = []
-            length = fixed
-        current.append(target)
-        length += cost
-    if current:
-        batches.append(current)
-    return [build(batch) for batch in batches]
-
-
 def _diff_tests(surface: str, paths: list[str]) -> list[str]:
     """(a) Test files the diff itself touches, in the runner's own path space."""
     out: list[str] = []
@@ -834,9 +765,10 @@ def _name_matched_tests(surface: str, paths: list[str], tree: tuple[str, ...]) -
 
     The frontend mirror is vitest's own convention -- ``Foo.test.ts`` and
     ``Foo.<aspect>.test.ts`` beside ``Foo.tsx`` -- so the join is on the stem
-    followed by a dot, not on a bare substring.
+    followed by a dot, not on a bare substring. A spec is never named after a
+    Python file, so a ``.py`` stem joins the backend tree only.
     """
-    stems = {PurePosixPath(p).stem for p in paths}
+    stems = {PurePosixPath(p).stem for p in paths if surface == "backend" or not p.endswith(".py")}
     stems = {s for s in stems if s}
     if not stems:
         return []
@@ -854,16 +786,25 @@ def _name_matched_tests(surface: str, paths: list[str], tree: tuple[str, ...]) -
     return out
 
 
-def _referencing_tests(paths: list[str], tree: tuple[str, ...], root: Path) -> list[str]:
+def _referencing_tests(
+    surface: str, paths: list[str], tree: tuple[str, ...], root: Path
+) -> list[str]:
     """(c) Test files that textually reference a changed file.
 
     The heuristic an earlier revision removed, restored deliberately and with a
     different job: it no longer decides whether a test may be SKIPPED (CI runs
     everything either way), only which tests are worth running first, locally.
+
+    A vitest spec cannot import a Python module, and one that reads Python source
+    names its path, so on the frontend a ``.py`` file's bare stem is dropped:
+    ``render.py`` would otherwise select every spec that calls ``render(``.
     """
     tokens: set[str] = set()
     for path in paths:
-        tokens |= reference_tokens(path)
+        found = reference_tokens(path)
+        if surface == "frontend" and path.endswith(".py"):
+            found.discard(PurePosixPath(path).stem)
+        tokens |= found
     matcher = _reference_matcher(tokens)
     if matcher is None:
         return []
@@ -976,7 +917,7 @@ def related_targets(
     for label, found in (
         ("in the diff", _diff_tests(surface, paths)),
         ("name-matched", _name_matched_tests(surface, paths, tree)),
-        ("referencing a changed file", _referencing_tests(paths, tree, tree_root)),
+        ("referencing a changed file", _referencing_tests(surface, paths, tree, tree_root)),
         ("reaching a changed module through a facade", _facade_tests(surface, paths, tree, root)),
     ):
         fresh = {f for f in found if f not in selected}
@@ -1038,12 +979,27 @@ def tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str
     """The whole-tree guards a diff of *paths* needs beyond *related*, and a note saying so.
 
     The ``--tree-scans`` tier, shared by this runner's backend gate and ``local-gate.py``.
+    A guard can read the whole checkout (``source_corpus.repo_files``) or the test trees,
+    not only ``src/``, so every path outside ``website/`` and ``temp-screenshots/`` brings
+    :func:`tree_scan_targets`, and a ``test/`` change also brings the gates CI's leaf-test
+    lane runs beside it (``leaf_test_scope.gates_for``). A frontend-only diff brings
+    neither: CI then runs only its cross-surface set, which the related set holds.
     """
-    if not needs_tree_scans(paths):
-        return [], "tree scans: no src/ change, none needed"
-    already = set(related)
-    tier = [target for target in tree_scan_targets() if target not in already]
-    return tier, f"tree scans: {len(tier)} whole-tree guard file(s) not already related"
+    if not {surface_bucket(path) for path in paths} & {"backend", "meta"}:
+        return [], "tree scans: no change outside website/ and temp-screenshots/, none needed"
+    tier = set(tree_scan_targets())
+    test_edits = [path for path in paths if path.startswith("test/")]
+    if test_edits:
+        import leaf_test_scope  # here, not at load: it imports this module as it loads
+
+        gates = leaf_test_scope.gates_for(test_edits)
+        if gates is None:
+            raise SelectionUntrustworthy("the corpus-gate derivation found no test/ scan")
+        tier |= set(gates) - platform_uncollected_targets()
+    tier -= set(related)
+    lane = ", with the gates CI's leaf-test lane runs beside a test/ edit" if test_edits else ""
+    note = f"tree scans: {len(tier)} whole-tree guard file(s) not already related{lane}"
+    return sorted(tier), note
 
 
 def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str], str]:
@@ -1074,8 +1030,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--tree-scans",
         action="store_true",
-        help="with --surface backend, also run every test that scans the whole src/ tree "
-        "when the diff touches src/ (the pre-push tier)",
+        help="with --surface backend, also run the whole-tree guards and, for a test/ "
+        "change, CI's leaf-lane gates, when anything outside website/ changed (pre-push)",
     )
     args = parser.parse_args(argv)
 
@@ -1596,4 +1552,6 @@ def _self_test() -> int:
 
 
 if __name__ == "__main__":
+    # One module, so a SelectionUntrustworthy leaf_test_scope raises is the class main() catches.
+    sys.modules.setdefault("run_scoped_tests", sys.modules[__name__])
     sys.exit(main(sys.argv[1:]))

@@ -462,7 +462,12 @@ export function useBusyTurnControls({
     // a live WS, /api/chat can resolve with an HTTP error (for
     // example Kiro becoming unavailable), which would otherwise
     // leave the answer only in a non-persisted optimistic bubble.
-    setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
+    //
+    // This runs when the POST settles, from the render the card was answered
+    // in: when another chat's composer is on screen by then, the answer goes
+    // to the draft of the chat it was given in, as a retired card's does.
+    if (activeSlot && composerSlotRef.current !== activeSlot) restoreToComposer(activeSlot, text)
+    else setInput((prev) => (prev.trim() ? `${prev}\n${text}` : text))
     // The submit was rejected, so this is an error row (ErrorNotice), not a warn notice.
     if (activeSlot) dispatch(appendSlotMessage({ slot: activeSlot, message: answerRejectedMessage(questions) }))
   }

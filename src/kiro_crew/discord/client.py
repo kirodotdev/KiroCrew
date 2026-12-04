@@ -1002,7 +1002,7 @@ class DiscordClient:
             resp.raise_for_status()
             fh = await asyncio.to_thread(open, dest, "wb")
             try:
-                async for chunk in resp.content.iter_chunked(8192):
+                async for chunk in resp.content.iter_chunked(65536):
                     await asyncio.to_thread(fh.write, chunk)
             finally:
                 await asyncio.to_thread(fh.close)

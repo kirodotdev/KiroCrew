@@ -250,16 +250,6 @@ def migrate_relocated_skill_uris() -> int:
                 if data is None:
                     continue
                 name = data.get("name") or spec_path.stem
-                try:
-                    enrolled = agent_state.get_capabilities(str(name)) is not None
-                except (ValueError, OSError):
-                    enrolled = True
-                if enrolled:
-                    # An enrolled member's spec is a saved generation whose
-                    # digest its capability intent records; rewriting it in
-                    # place would make reconcile refuse new sessions. It is
-                    # left for a re-save in Capabilities.
-                    continue
                 resources = data.get("resources")
                 if not isinstance(resources, list):
                     continue
@@ -278,6 +268,19 @@ def migrate_relocated_skill_uris() -> int:
                         updated.append(new_uri)
                         present.add(new_uri)
                 if not changed:
+                    continue
+                # Asked only for a spec this pass would rewrite: each answer reads
+                # the whole capability sidecar, and a spec with nothing to move is
+                # left alone either way.
+                try:
+                    enrolled = agent_state.get_capabilities(str(name)) is not None
+                except (ValueError, OSError):
+                    enrolled = True
+                if enrolled:
+                    # An enrolled member's spec is a saved generation whose
+                    # digest its capability intent records; rewriting it in
+                    # place would make reconcile refuse new sessions. It is
+                    # left for a re-save in Capabilities.
                     continue
                 # The skill-URI migration is a managed WRITER of this spec. For the
                 # dashboard-author stem, decide ownership from the PRE-rewrite bytes and renew

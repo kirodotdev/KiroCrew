@@ -4,17 +4,17 @@ import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { ComposerEscapeKey } from './optimizeEscape'
 
 /**
- * The send key a non-editable rich composer still answers. A running-turn
- * typing lock routes it to steer; a streaming dictation lock routes it to send.
- * Neither path edits the draft.
+ * The send key a non-editable rich composer still answers while a turn runs:
+ * it steers the turn without editing the draft.
  *
  * Lexical drops key events once it is non-editable, so this listener accepts a
  * press aimed inside that editor, or at the page body while it last held focus.
+ * The locked textarea's handler it returns also hands a bare Escape to the
+ * composer's Escape gate, turn or no turn.
  */
-export function useTypingLockKeys({ lockedRich, isRunning, allowIdleSend = false, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef, escapeKey, ime }: {
+export function useTypingLockKeys({ lockedRich, isRunning, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef, escapeKey, ime }: {
   lockedRich: boolean
   isRunning: boolean
-  allowIdleSend?: boolean
   sendOnEnter: SendMode
   connected: boolean
   fireComposer: (alternate?: boolean) => void
@@ -26,7 +26,7 @@ export function useTypingLockKeys({ lockedRich, isRunning, allowIdleSend = false
   ime: ReturnType<typeof useImeGuard>
 }): (e: React.KeyboardEvent<HTMLTextAreaElement>) => void {
   useEffect(() => {
-    if (!lockedRich || (!isRunning && !allowIdleSend)) return
+    if (!lockedRich || !isRunning) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
       const target = e.target as Element | null
@@ -45,14 +45,14 @@ export function useTypingLockKeys({ lockedRich, isRunning, allowIdleSend = false
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [lockedRich, isRunning, allowIdleSend, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef])
+  }, [lockedRich, isRunning, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef])
   return (e) => {
-    if (!isRunning) return
     const command = e.metaKey || e.ctrlKey
     if (e.key === 'Escape' && !command && !e.altKey && !e.shiftKey) {
       escapeKey(e, { native: e.nativeEvent, composing: ime.isComposing(e) })
       return
     }
+    if (!isRunning) return
     const sendKey = sendOnEnter === 'ctrl-enter'
       ? e.key === 'Enter' && command && !e.shiftKey
       : e.key === 'Enter' && !e.shiftKey && !(sendOnEnter === 'enter-ctrl-newline' && command)

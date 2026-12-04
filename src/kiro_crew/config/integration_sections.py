@@ -1422,7 +1422,9 @@ class TunnelConfig:
             "hold its lease and get host tokens. Empty (the default) uses the built-in "
             "Kiro control plane URL for the Crew's Region: the sign-in profile's on the "
             "Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is "
-            "empty. Must be https:// (http:// only for a loopback port-forward).",
+            "empty. A set URL must name a built-in Kiro lease service host over https://, "
+            "a host the KIROCREW_RELAY_LEASE_HOSTS environment variable names, or this "
+            "machine's loopback for a local test lease service.",
             restart=True,
         ),
     )

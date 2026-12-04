@@ -2,8 +2,8 @@
 
 One module now owns trusted-binary resolution, the minimal child environment,
 and the SEL-audited spawn chokepoint for every ``gh``-spawning surface (the
-dashboard PR sidebar, Issue Radar, Code Review Sage). These tests lock in the
-properties that would otherwise drift between the three callers:
+dashboard PR sidebar, Issue Radar, an app's ``ctx.github_cli``). These tests lock in
+the properties that would otherwise drift between the three callers:
 
 * resolver precedence (caller override → ``KIROCREW_GH_BIN`` → candidates),
   including the fail-loud rule for an override that is SET but empty or wrong
@@ -677,7 +677,7 @@ class TestRunGh:
             with pytest.raises(PermissionError):
                 runner.run_gh(["/usr/bin/gh", "api", "user"], timeout=5, audit_caller="core:test")
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="PermissionError"
+            "core:test", "gh api user", "failure", error="PermissionError", source="builtin-app"
         )
 
     def test_audits_invoked_before_the_spawn_then_ok(self):
@@ -708,7 +708,7 @@ class TestRunGh:
             )
         assert proc.returncode == 1
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="exit 1"
+            "core:test", "gh api user", "failure", error="exit 1", source="builtin-app"
         )
 
     def test_audits_timeout_then_reraises(self):
@@ -721,7 +721,7 @@ class TestRunGh:
             with pytest.raises(subprocess.TimeoutExpired):
                 runner.run_gh(["/usr/bin/gh", "api", "user"], timeout=5, audit_caller="core:test")
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="timeout after 5s"
+            "core:test", "gh api user", "failure", error="timeout after 5s", source="builtin-app"
         )
 
     def test_audit_event_carries_the_caller_namespace(self, monkeypatch):

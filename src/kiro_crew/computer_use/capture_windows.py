@@ -63,6 +63,9 @@ from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_BLANK_FRAME,
+    OMITTED_CAPTURE_FAILED,
+    OMITTED_MINIMIZED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     Snapshot,
@@ -531,11 +534,21 @@ def _has_content(pixels: bytes, *, width: int = 0, bits_per_pixel: int = _BITSPI
     return False
 
 
+class BlankFrame(Exception):
+    """``PrintWindow`` succeeded and the pixels were uniform, so the frame was dropped.
+
+    Distinct from the ``None`` of a failed GDI call because the two reach the model
+    as different notes: a swapchain window that draws no capturable pixels is a
+    known shape of the window (WindowsTerminal measured), not a fault.
+    """
+
+
 def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
     """Capture *hwnd* into a GDI+ bitmap. Returns ``(bitmap, width, height)``.
 
     ``PrintWindow`` with ``PW_RENDERFULLCONTENT`` is the ONLY path, and the PIXELS
-    decide rather than the return value.
+    decide rather than the return value: a uniform buffer raises :class:`BlankFrame`,
+    and every failed native call returns ``None``.
 
     There is deliberately no ``BitBlt`` fallback. A window DC is a view onto the
     SCREEN, not onto the window's own backing store, so ``BitBlt`` from it copies
@@ -544,8 +557,8 @@ def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
     confinement ``apps_windows.hwnd_owns_point`` enforces for the pointer, and it
     breaks it on the OBSERVATION path, where the secure-field floor cannot help:
     that floor walks the TARGET's tree, so a password box belonging to the window
-    on top is not something it can see, let alone suppress. A blank frame is a
-    failed capture and degrades to a tree-only snapshot; a frame containing another
+    on top is not something it can see, let alone suppress. A blank frame
+    degrades to a tree-only snapshot that says so; a frame containing another
     application is a disclosure, so the two are not interchangeable fallbacks.
 
     The buffer is sized from the window's rect **as the TARGET reports it**, which
@@ -604,7 +617,7 @@ def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
         if not _has_content(pixels, width=width):
             logger.debug("computer-use capture of hwnd %#x produced a blank frame", hwnd)
             gdi32.SelectObject(mem_dc, previous)
-            return None
+            raise BlankFrame
         gdi_bitmap = ctypes.c_void_p()
         status = gdiplus.GdipCreateBitmapFromHBITMAP(
             ctypes.c_void_p(bitmap), None, ctypes.byref(gdi_bitmap)
@@ -779,8 +792,16 @@ def capture_snapshot_image(
     * **the walk was truncated or depth-truncated** — ``has_secure`` then means
       "none seen", NOT "none present", so a password field beyond the cut would
       leave rendered credentials capturable;
-    * the window handle is unknown, the capture produced no usable pixels, the
-      encode failed, or persisting failed.
+    * the window handle is unknown (the Windows walk requires a live window, so
+      this does not arise here).
+
+    The secure and truncated refusals are announced by ``render`` from the
+    snapshot's own flags. A capture that is ATTEMPTED and attaches nothing instead
+    returns the snapshot with ``image_omitted`` set to the ``OMITTED_*`` code
+    saying why — the window is minimized, ``PrintWindow`` drew a blank frame, or
+    the capture, encode or persist failed — because a model that asked for a
+    screenshot and silently got none retries in a loop, and the debug log is not
+    where the model reads.
 
     Never raises. The tree is the primary channel, so a capture failure degrades
     the result rather than failing the observation.
@@ -802,7 +823,7 @@ def capture_snapshot_image(
                 "computer-use capture skipped: window 0x%X is minimized",
                 snap.app.window_id,
             )
-            return snap
+            return replace(snap, image_omitted=OMITTED_MINIMIZED)
     except Exception:
         # Never fatal: the tree is the primary channel, so an unreadable window
         # state degrades to attempting the capture rather than failing the read.
@@ -814,7 +835,7 @@ def capture_snapshot_image(
         with windows_ffi.dpi_awareness_scope():
             captured = _capture_window_bitmap(snap.app.window_id)
             if captured is None:
-                return snap
+                return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
             bitmap, width, height = captured
             try:
                 raw, out_w, out_h = _encode_jpeg(
@@ -822,14 +843,16 @@ def capture_snapshot_image(
                 )
             finally:
                 _gdi_libraries()[2].GdipDisposeImage(bitmap)
+    except BlankFrame:
+        return replace(snap, image_omitted=OMITTED_BLANK_FRAME)
     except Exception:
         logger.debug("computer-use window capture failed", exc_info=True)
-        return snap
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     if not raw:
-        return snap
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     path = persist_jpeg(raw)
     if not path:
-        return snap
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # out_w/out_h are the ACTUAL encoded dimensions (see _encode_jpeg): the encode
     # may have declined to scale, so recomputing from max_px here could mislabel a
     # full-size image as downscaled.

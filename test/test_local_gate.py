@@ -1035,6 +1035,26 @@ def test_a_second_tree_at_the_same_path_is_walked_afresh(
     assert selector.tree_scan_targets(root) == both
 
 
+def test_a_python_change_reaches_a_vitest_spec_only_through_its_path(tmp_path, monkeypatch) -> None:
+    """A vitest spec cannot import a Python module, so a ``.py`` file's bare stem
+    selects no spec, by name or by text: ``render.py`` once selected every spec
+    that calls ``render(``. A spec that reads the file names its path."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "cross_surface_targets", lambda surface: ())
+    root = tmp_path / "repo"
+    specs = root / "website" / "src" / "test"
+    specs.mkdir(parents=True)
+    (specs / "Widget.test.tsx").write_text("render(<Widget />)\n", encoding="utf-8")
+    (specs / "render.labels.test.ts").write_text("it('labels', () => {})\n", encoding="utf-8")
+    (specs / "doctorSource.test.ts").write_text(
+        "read('src/kiro_crew/doctor_checks/render.py')\n", encoding="utf-8"
+    )
+    targets, _verdict = selector.related_targets(
+        "frontend", ["src/kiro_crew/doctor_checks/render.py"], root=root
+    )
+    assert targets == ["src/test/doctorSource.test.ts"]
+
+
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
 
 # Every case that needs an interpreter without site-packages is answered by this
@@ -1151,117 +1171,6 @@ def test_a_windows_excluded_suite_is_not_re_enabled_by_the_related_set(
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
     targets, _verdict = selector.related_targets("backend", [rel])
     assert rel in targets
-
-
-# ---------------------------------------------------------------------------
-# the --tree-scans tier: guards that scan the whole source tree
-# ---------------------------------------------------------------------------
-
-
-def test_the_tree_scan_set_is_read_from_how_a_test_reads_the_tree(tmp_path, monkeypatch, collect_ignore_helpers) -> None:
-    """A test reading ``src/`` through source_corpus or walking a ``src`` root is a
-    whole-tree guard; a test that reads one named file is not."""
-    selector = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    root = tmp_path / "repo"
-    tests = {
-        "test/test_corpus_guard.py": "from source_corpus import iter_source_texts\n",
-        "test/test_walk_guard.py": "SRC = ROOT / 'src'\nfiles = sorted(SRC.rglob('*.py'))\n",
-        "test/test_one_file.py": "TEXT = (ROOT / 'src' / 'kiro_crew' / 'a.py').read_text()\n",
-        "test/test_module_root_guard.py": (
-            "import kiro_crew\nroot = Path(kiro_crew.__file__).parent\nfiles = list(root.rglob('*.py'))\n"
-        ),
-        "test/test_marked_guard.py": (
-            "import pytest\nfrom scan_helpers import offenders\n"
-            "pytestmark = pytest.mark.xdist_group(name=\"tree_scan_marked\")\n"
-        ),
-    }
-    for rel, text in tests.items():
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-    assert selector.tree_scan_targets(root) == [
-        "test/test_corpus_guard.py",
-        "test/test_marked_guard.py",
-        "test/test_module_root_guard.py",
-        "test/test_walk_guard.py",
-    ]
-
-
-def test_a_guard_that_hands_its_walk_to_a_helper_is_in_the_tree_scan_set(
-    monkeypatch, collect_ignore_helpers
-) -> None:
-    """``test_core_auto_research_decoupling.py`` scans ``src/`` through
-    ``core_app_independence``, so its own text neither walks nor reads the corpus;
-    its ``tree_scan_*`` xdist group is what names it a whole-tree guard."""
-    selector = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    assert "test/test_core_auto_research_decoupling.py" in selector.tree_scan_targets()
-
-
-def test_a_src_change_brings_the_import_boundary_guard_into_the_tree_scan_tier(
-    gate, monkeypatch, collect_ignore_helpers
-) -> None:
-    """The reported shape, on the real tree: a new import in
-    ``cron_script_mcp.py`` broke ``test_hooks_composition_contract.py``, which scans
-    every source file and names none of them. With ``--tree-scans`` any ``src/``
-    change runs it; without the flag the plan is unchanged."""
-    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    guard = "test/test_hooks_composition_contract.py"
-    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/cron_script_mcp.py"])
-    plan = gate.build_plan(_args(tree_scans=True))
-    tier = [cmd for label, cmd, _cwd in plan.commands if label == "backend (tree scans)"]
-    related = [cmd for label, cmd, _cwd in plan.commands if label == "backend (related)"]
-    assert any(guard in cmd for cmd in tier + related)
-    assert not any(guard in cmd for cmd in related), "the guard is not expected in the related set"
-    plain = gate.build_plan(_args())
-    assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plain.commands)
-
-
-def test_the_tree_scan_tier_adds_nothing_without_a_src_change(gate, monkeypatch) -> None:
-    monkeypatch.setattr(gate, "changed_files", lambda base: ["docs/README.md"])
-    plan = gate.build_plan(_args(tree_scans=True))
-    assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plan.commands)
-    assert "tree scans: no src/ change, none needed" in plan.notes
-
-
-def test_the_backend_gate_adds_the_tree_scan_tier_it_is_asked_for(
-    monkeypatch, collect_ignore_helpers
-) -> None:
-    """``run_scoped_tests.py --surface backend --tree-scans`` is the prepare-pr floor's
-    backend gate. A change to ``cron_turn.py`` alone never selects the guard that pins
-    the names code outside the messaging pipeline imports from it, so only the tier
-    runs it, after the related set."""
-    selector = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
-    changed = ["src/kiro_crew/slack/gateway_runtime/cron_turn.py"]
-    monkeypatch.setattr(selector, "changed_files", lambda base: changed)
-    guard = "test/test_channel_turn_structure.py"
-    related, _verdict = selector.plan("backend", "origin/main")
-    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
-    assert guard not in related
-    assert guard in targets
-    assert targets[: len(related)] == related
-    assert "whole-tree guard file(s) not already related" in verdict
-
-
-def test_the_backend_gate_tree_scan_tier_needs_a_src_change(monkeypatch) -> None:
-    selector = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
-    monkeypatch.setattr(selector, "changed_files", lambda base: ["docs/README.md"])
-    related, _verdict = selector.plan("backend", "origin/main")
-    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
-    assert targets == related
-    assert verdict.endswith("; tree scans: no src/ change, none needed")
-
-
-def test_the_tree_scan_tier_is_refused_for_the_frontend_surface(capsys) -> None:
-    selector = importlib.import_module("run_scoped_tests")
-    with pytest.raises(SystemExit) as raised:
-        selector.main(["--surface", "frontend", "--tree-scans"])
-    assert raised.value.code == 2
-    assert "pass it with --surface backend" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

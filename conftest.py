@@ -426,6 +426,7 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_model_download,
     _pin_agent_state_sidecar,
     _pin_kill_and_reap_group_probe,
+    _pin_own_host_names,
     _reset_member_eventlog_singleton,
     _reset_platform_context,
     _sandbox_mount_source_root,
@@ -1683,12 +1684,12 @@ def _isolate_tempfile_base(tmp_path_factory):
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
-        if not leaked:
-            return
-        report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
-        if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
-            raise AssertionError(report)
-        warnings.warn(report, stacklevel=1)
+        # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
+        if leaked:
+            report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
+            if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
+                raise AssertionError(report)
+            warnings.warn(report, stacklevel=1)
 
 
 # ── the repository checkout is host state too ─────────────────────────

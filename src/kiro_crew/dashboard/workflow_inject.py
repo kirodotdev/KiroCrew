@@ -213,8 +213,8 @@ def inject_workflow_result(
         if slot is None:
             if snapshot.get("memory_mode", "persistent") != "persistent":
                 return False
-            # Never adopt an app-owned slot under the run's key: linking it would
-            # hand the app the originating session's transcript.
+            # Never adopt a slot an app owns or a script cron opened under the run's
+            # key: linking it would hand that holder the originating session's transcript.
             if app_holds_gateway_key(state, f"workflow-{run_id}", "workflow.inject_result"):
                 return False
             # A re-fire reuses its existing fallback slot; only a NEW slot is
@@ -447,6 +447,7 @@ def _mint_result_tab(
         _restore_model_fields,
         _restore_source_links_off,
     )
+    from kiro_crew.dashboard.tab_marks import seed_tab_marks
     from kiro_crew.dashboard.transcript_binding import (
         agent_holders,
         joined_agent_holder,
@@ -463,9 +464,11 @@ def _mint_result_tab(
     if not joined_agent_holder(slot, held):
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
-    # The chips-off switch comes from the same read, or stays on disk.
+    # The chips-off switch comes from the same read, or stays on disk; the pin,
+    # tags and colour are the line's, which a new tab starts from.
     if line is not None:
         _restore_source_links_off(slot, line)
+        seed_tab_marks(state, slot, line)
     else:
         _mark_source_links_off_unread(slot)
     return slot

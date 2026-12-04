@@ -945,8 +945,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
 
         # The permission ladder reads the routed conversation, its agent and this
         # turn's presentation off the turn (``_answer_permission_request``); none of
-        # them is rebound past this point. Its spec hooks are the template's, so a
-        # channel bound to a Crew record is gated by the agent the record runs.
+        # them is rebound past this point. Its spec hooks are those of the agent the
+        # session runs, else the template's, so a channel bound to a Crew record is
+        # gated by the agent the record runs.
         turn.session_key = session_key
         # The prompt opens below: a shared user's message marks this session so its
         # Crew tools stay off the owner's data, and the owner's own typed words clear

@@ -21,9 +21,11 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Generic, NamedTuple, TypeVar
 
@@ -31,6 +33,7 @@ from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_lists import (
     _CREW_HOME_PREFIXES,
+    _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _MCP_REGISTRY_ROWS,
@@ -43,6 +46,7 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _expanded_spellings,
     _fold_windows_alias,
     _realpath_or_none,
     _realpaths_or_none,
@@ -54,6 +58,37 @@ from .paths_resolver import (
 )
 
 logger = logging.getLogger("kiro_crew.security.paths")
+
+#: The one spelling the running gate call's caller resolved itself, or ``None``.
+#: Set only by :func:`caller_canonicalised`, for the length of its block.
+_caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", default=None)
+
+
+@contextmanager
+def caller_canonicalised(resolved: str) -> Iterator[None]:
+    """Mark *resolved* as the caller's own ``realpath`` output for the gates in this block.
+
+    Inside the block, a gate asked about exactly *resolved* (the same string, which
+    expanding ``~`` and variables leaves as it is) matches it as given instead of resolving
+    it again on the ``mc-pathres`` pool: the child would return ``realpath`` and
+    ``Path.resolve`` of a path with no link left to follow, which is that path. Every other
+    path a gate is asked about inside the block is resolved as usual, and the anchors as
+    that gate always resolves them, so on the bounded gate an anchor stall still refuses.
+    The marked spelling is never sent, so the refusals that guard sending a candidate do not
+    apply to it; the anchor request each bounded decision sends still meets them, so a spent
+    wait allowance or judgment budget, or a saturated pool, still refuses the read.
+
+    *resolved* MUST come from a strict ``os.path.realpath`` that completed (or the kernel's
+    path for an open descriptor) on this thread, as the read floor's is before the open: a
+    non-strict one can stop at a link loop with a link left in what it returns. Marking a
+    spelling that was never resolved lets a link in it pass unfollowed. A relative string
+    is never honoured, because ``realpath`` does not return one.
+    """
+    token = _caller_canonical.set(resolved if os.path.isabs(resolved) else None)
+    try:
+        yield
+    finally:
+        _caller_canonical.reset(token)
 
 
 def _candidate_forms(
@@ -75,9 +110,21 @@ def _candidate_forms(
     input and its ``normpath``, which is exactly what :func:`_resolved_spellings`
     returns for a path that has no link left to follow. Reserved for
     :func:`is_sensitive_resolved_path`; see there for why a caller may claim it.
+    The spelling a :func:`caller_canonicalised` block marks gets the same
+    treatment, with the anchors still resolved by the calling gate.
     """
-    # Expand ~ and $HOME
-    raw = os.path.expanduser(os.path.expandvars(path_str))
+    spellings = _expanded_spellings(path_str)
+    # A caller_canonicalised spelling is canonical too, unless expanding ~ or a variable changed it.
+    if not pre_resolved:
+        pre_resolved = spellings == [path_str] and path_str == _caller_canonical.get()
+    candidates: set[str] = set()
+    for raw in spellings:
+        candidates |= _spelling_forms(raw, base_dir, pre_resolved=pre_resolved)
+    return candidates
+
+
+def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> set[str]:
+    """The candidate forms of one expanded spelling (see :func:`_candidate_forms`)."""
     # Fold before resolving (a ``\\?\`` spelling would skip resolution as UNC-shaped);
     # the raw spelling stays a lexical candidate, so folding only adds candidates.
     expanded = _fold_windows_alias(raw)
@@ -122,8 +169,8 @@ class _BuiltTargets(set[str]):
     CALLER'S ``home_dirs`` list anchored under ``$HOME``, each such entry that
     carries a crew prefix, re-anchored under ``KIROCREW_HOME``, each path in
     ``_KIRO_CLI_WRITE_TIER_LEAVES`` -- the agents dir, the MCP registry leaf, the
-    permission rule files, the crewmate folder and its state files -- re-anchored
-    under ``KIRO_HOME``, and each
+    permission rule files, the crewmate folder and its state files -- and KAS's
+    key store (``_KAS_KEYS_DIR``), re-anchored under ``KIRO_HOME``, and each
     harness credential leaf re-anchored under its own home override. Every other member of the set -- the
     copies re-anchored under the logical home, the home's realpath and
     ``KIROCREW_OS_HOME`` -- comes from ``_anchor`` or ``_anchor_both_separators``,
@@ -455,8 +502,13 @@ def _anchor_targets(
     # read gate. No validity check on the override: an unsafe ``KIRO_HOME`` falls
     # back to ``~/.kiro`` in ``kiro_home()`` (already covered by the default form),
     # so an extra target under a bogus value is harmless and fail-safe.
+    #
+    # KAS's key store is the one read-tier entry that follows ``KIRO_HOME``, so it
+    # joins the loop by name. The same membership guard keeps each half honest: the
+    # read gate's build lists the key store and none of the write-tier leaves, so it
+    # gains ``<KIRO_HOME>/keys`` and nothing else.
     if kiro_home_override:
-        for _cli_leaf in _KIRO_CLI_WRITE_TIER_LEAVES:
+        for _cli_leaf in (*_KIRO_CLI_WRITE_TIER_LEAVES, _KAS_KEYS_DIR):
             if _cli_leaf not in listed:
                 continue
             _under = _leaf_segments(_cli_leaf)[1:]

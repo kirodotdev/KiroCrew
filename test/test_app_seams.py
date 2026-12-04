@@ -280,24 +280,6 @@ class TestTheShippedProviders:
         )
         assert asyncio.run(policy.is_sso_profile("x")) is False
 
-    def test_the_staging_provider_is_the_storage_modules(self, monkeypatch):
-        from kiro_crew.apps.builtins.aws_control.backend import storage
-
-        calls = []
-        monkeypatch.setattr(storage, "pinned_staging", lambda prefix: calls.append(prefix) or 7)
-        staging = seams.transfer_staging()
-        assert staging is not None
-        assert staging.pinned_staging("kirocrew-x-") == 7
-        assert calls == ["kirocrew-x-"]
-
-    def test_the_bundle_digest_is_the_packaging_builders(self, monkeypatch, tmp_path):
-        from kiro_crew.apps.builtins.aws_control.crew.packaging import build
-
-        monkeypatch.setattr(build, "bundle_digest", lambda path: f"digest:{path.name}")
-        runtime = seams.crew_runtime()
-        assert runtime is not None
-        assert runtime.bundle_digest(tmp_path) == f"digest:{tmp_path.name}"
-
 
 class TestCoreCallersWithNoProvider:
     """What each core caller does when no app provides its seam."""
@@ -327,10 +309,164 @@ class TestCoreCallersWithNoProvider:
         assert asyncio.run(handler._profile_status("dev")) == handler.STATUS_UNAVAILABLE
         assert seen == [("dev", deploy_profiles.DEFAULT_REGION)]
 
-    def test_the_microvm_staging_refuses_rather_than_using_tmp(self, registry):
-        from kiro_crew.cloud.microvm import api
 
-        del registry[seams.SEAM_TRANSFER_STAGING]
-        with pytest.raises(RuntimeError, match="no sandbox-masked staging root"):
-            with api.staging_dir("kirocrew-x-"):
-                pass
+_ADOPTED_SEAMS = """
+APP_ID = "fixture-app"
+
+
+class _Provider:
+    def answer(self):
+        from . import helper
+
+        return helper.ANSWER
+
+
+def register(registry):
+    problems = []
+    try:
+        registry.register(registry.SEAM_FIXTURE, APP_ID, _Provider())
+    except ValueError as exc:
+        problems.append(str(exc))
+    return problems
+"""
+
+_ADOPTED_HELPER = 'ANSWER = "from the adopted tree"\n'
+
+
+@pytest.fixture()
+def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
+    """A pin row with no wheel copy, adopted under pin trust, whose tree ships the hook."""
+    from kiro_crew.apps import adopted_seams
+
+    tree = tmp_path / "fixture-app"
+    (tree / "backend").mkdir(parents=True)
+    (tree / "backend" / "seams.py").write_text(_ADOPTED_SEAMS, encoding="utf-8")
+    (tree / "backend" / "helper.py").write_text(_ADOPTED_HELPER, encoding="utf-8")
+    state: dict = {
+        "trusted": True,
+        "denied": None,
+        "governance": None,
+        "admission": None,
+        "asked": [],
+        "rows": [],
+    }
+    monkeypatch.setattr(seams, "SEAM_FIXTURE", "fixture_seam", raising=False)
+    monkeypatch.setattr(
+        "kiro_crew.apps.builtin_adoption_pins.load_adoption_pins", lambda: {"fixture-app": None}
+    )
+
+    def _trusted(name):
+        state["asked"].append(name)
+        return state["trusted"]
+
+    monkeypatch.setattr("kiro_crew.apps.builtin_adoption_gate.adopted_under_pin_trust", _trusted)
+    monkeypatch.setattr(
+        "kiro_crew.apps.execution.app_execution_denied", lambda name, **_kw: state["denied"]
+    )
+
+    def _answer(key):
+        def _decide(name, **_kw):
+            if isinstance(state[key], Exception):
+                raise state[key]
+            return state[key]
+
+        return _decide
+
+    monkeypatch.setattr("kiro_crew.apps.manager._app_activation_denied", _answer("governance"))
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", _answer("admission"))
+    monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", lambda name: None)
+
+    class _Rows:
+        def log_api_access(self, **row):
+            state["rows"].append(row)
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Rows())
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
+    root = adopted_seams.namespace_root("fixture-app")
+    yield state
+    for key in [k for k in sys.modules if k == root or k.startswith(root + ".")]:
+        del sys.modules[key]  # flake-ok: only the namespace this fixture's own load created
+
+
+class TestAnAdoptedTreeWhoseWheelCopyIsGone:
+    """§ 33 row 5: the tree adopted under pin trust registers what the deleted copy did."""
+
+    def test_its_providers_answer_from_their_own_namespace(self, adopted_tree):
+        from kiro_crew.apps import adopted_seams
+
+        provider = seams.provider("fixture_seam")
+        assert provider is not None, "the adopted tree registered nothing"
+        assert provider.answer() == "from the adopted tree"
+        assert type(provider).__module__.startswith(adopted_seams.namespace_root("fixture-app"))
+        assert seams._builtin_providers["fixture_seam"][0] == "fixture-app"
+        assert adopted_tree["asked"] == ["fixture-app"]
+
+    def test_the_running_copys_unload_hands_the_seam_back_to_it(self, adopted_tree):
+        from kiro_crew.apps import module_loader
+
+        adopted = seams.provider("fixture_seam")
+        running = object()
+        seams.register("fixture_seam", "fixture-app", running)
+        assert seams.provider("fixture_seam") is running
+        module_loader.unload_app_modules("fixture-app")
+        assert seams.provider("fixture_seam") is adopted
+        assert adopted.answer() == "from the adopted tree"
+
+    @pytest.mark.parametrize("why", ["untrusted", "denied"])
+    def test_a_record_without_pin_trust_is_never_loaded(self, adopted_tree, why):
+        from kiro_crew.apps import adopted_seams
+
+        if why == "untrusted":
+            adopted_tree["trusted"] = False
+        else:
+            adopted_tree["denied"] = "not granted"
+        assert seams.provider("fixture_seam") is None
+        root = adopted_seams.namespace_root("fixture-app")
+        assert not [k for k in sys.modules if k.startswith(root)]
+
+    @pytest.mark.parametrize(
+        "key, value",
+        [
+            ("governance", "app 'fixture-app' is not allowed by the apps scope"),
+            ("admission", "app 'fixture-app' is banned (kill-switch)"),
+            ("governance", RuntimeError("policy unreadable")),
+            ("admission", OSError("policy unreadable")),
+        ],
+    )
+    def test_a_banned_or_disallowed_record_is_never_loaded(self, adopted_tree, key, value):
+        """The ceilings boot and enable apply hold here too, and an unreadable one refuses."""
+        from kiro_crew.apps import adopted_seams
+
+        adopted_tree[key] = value
+        assert seams.provider("fixture_seam") is None
+        root = adopted_seams.namespace_root("fixture-app")
+        assert not [k for k in sys.modules if k.startswith(root)], "its code ran"
+        assert [r["outcome"] for r in adopted_tree["rows"]] == ["denied"]
+        assert adopted_tree["rows"][0]["operation"] == "app_seams_load"
+
+    def test_a_tree_without_the_hook_registers_nothing(self, adopted_tree, tmp_path):
+        (tmp_path / "fixture-app" / "backend" / "seams.py").unlink()
+        assert seams.provider("fixture_seam") is None
+
+    def test_a_broken_tree_is_skipped(self, adopted_tree, tmp_path):
+        (tmp_path / "fixture-app" / "backend" / "seams.py").write_text("raise RuntimeError\n")
+        assert seams.provider("fixture_seam") is None
+        assert seams.crew_runtime() is not None, "one broken tree took the wheel copies down"
+
+    def test_a_shipped_copy_is_never_loaded_from_its_tree(self, adopted_tree, tmp_path):
+        root = tmp_path / "builtins"
+        (root / "fixture_app").mkdir(parents=True)
+        (root / "fixture_app" / "app.json").write_text("{}", encoding="utf-8")
+        seams._load_adopted_seams(root)
+        assert adopted_tree["asked"] == []
+
+    def test_a_tree_registers_under_its_own_id_alone(self, registry):
+        from kiro_crew.apps.adopted_seams import OwnIdRegistry
+
+        own = OwnIdRegistry("fixture-app", seams)
+        with pytest.raises(ValueError, match="cannot register as 'other-app'"):
+            own.register("probe", "other-app", object())
+        assert seams.provider("probe") is None
+        assert own.SEAM_CREW_RUNTIME == seams.SEAM_CREW_RUNTIME
+        with pytest.raises(AttributeError):
+            own._providers  # noqa: B018 - the registry's state is not served

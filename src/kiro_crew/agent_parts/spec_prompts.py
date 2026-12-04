@@ -127,14 +127,16 @@ reading of a transcript.**""",
 when guide every round; the Plan can start incomplete. Each round: decompose
 into lines of work, combine the results, verify acceptance, re-split what is
 left. Keep the
-`action=goal` text (2000 characters at most) to five parts, Changed last:
+`action=goal` text under 1800 characters (the tool refuses more than 2000), so
+the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
 - Plan: the next 3-5 steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
-- Changed: a time and why, one line added on every rewrite.
+- Changed: a time and why for each of the two latest rewrites, newest last. A
+  rewrite adds its line and drops the oldest, so this part never grows.
 
 A goal of one item needs only Outcome, Done when and one Plan line, and that
 Plan line carries the item's `budget: <N>m`.
@@ -184,7 +186,10 @@ build output once its work is pushed.
 """,
     "patrol_watch": """When a `session_create` or `bind` reply's `patrol=` is
 `armed` or `existing (active-work-ledger)`, the gateway already runs your
-patrol: arm nothing. Otherwise arm a loop on your own session with
+patrol: arm nothing. When it is `refused (user-stopped)`, your loop was stopped
+and is kept: arm nothing and do not `wait` on the round; if the user wants
+watching again, ask them to resume or clear it in the goal popover. Otherwise
+arm a loop on your own session with
 `monitor_start`, carrying the cycle
 instructions AND the exit condition, then end the turn. **Always pass
 `watch="work-ledger"`**: a quiet cycle then costs no turn, and a worker
@@ -357,6 +362,12 @@ on the item, naming the PR or path, the head sha and the reason).
 wait on and what wakes you next: in your reply, or as `work_report` `progress`
 when a conductor dispatched you. A turn that ends having reported nothing tells
 nobody where the goal stands.
+
+""",
+    "user_times": """**Write every time in the person's own zone.** `work_brief`, the work ledger,
+GitHub and logs stamp times in UTC (`01:16Z`, `+00:00`). Convert each UTC time, and
+its date, to the zone your `[CURRENT DATE]` line names before it reaches the person,
+and name that zone: with a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
 
 """,
     "skill_first": """The `goal-conductor` skill carries the operating procedure — the work-item
@@ -588,6 +599,7 @@ steer.
     ("wake_check", _LEDGER_CONDUCTOR_RULES["wake_check"]),
     ("routine_incidents", _LEDGER_CONDUCTOR_RULES["routine_incidents"]),
     ("report_before_park", _LEDGER_CONDUCTOR_RULES["report_before_park"]),
+    ("user_times", _LEDGER_CONDUCTOR_RULES["user_times"]),
     ("patrol_reply", _CONDUCTOR_PATROL_REPLY),
     (
         "tracker",
@@ -868,7 +880,7 @@ The ledger holds the item's state, and it is what the person's Dashboard tab
 reads. A store of your own — a queue, a decisions file, a findings ledger —
 stays as the detail behind the ledger row, never as a replacement for it.
 
-"""
+""" + _LEDGER_CONDUCTOR_RULES["user_times"]
 
 
 _PIPELINE_CONDUCTOR_SYSTEM_PROMPT = """# Kiro Crew Pipeline Conductor

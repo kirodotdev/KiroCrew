@@ -397,6 +397,7 @@ from kiro_crew.dashboard.server_runtime.security_middleware import (  # noqa: F4
     _make_deny_audit_middleware,
     _make_host_validation_middleware,
     _mixed_internal_api_paths,
+    _strict_internal_api_paths,
     _would_soften_a_strict_path,
     audit_actor,
     build_host_canonical_redirect,
@@ -706,7 +707,7 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1"}
+SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list

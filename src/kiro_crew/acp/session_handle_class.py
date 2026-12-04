@@ -319,6 +319,7 @@ class AcpSessionHandle:
     command_is_native = _sh_turn.command_is_native
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
+    close_abandoned_turn = _sh_turn.close_abandoned_turn
     # Turns the agent starts on its own: ``kiro_crew.acp.session_handle_agent_turns``.
     watch_agent_turns = _sh_agent_turns.watch_agent_turns
     _note_queued_frame = _sh_agent_turns._note_queued_frame
@@ -627,6 +628,12 @@ class AcpSessionHandle:
         # ``last_compaction_transient``: the dashboard reads it through getattr
         # on whichever client class serves the slot.
         self.last_infra_error: InfraError | None = None
+        # This turn's own refusals whose notice no steer delivered, as
+        # ``(title, reason, cause)``: ``_reject_with_host_notice`` is the writer, the
+        # consumer reads it at the turn's end, and every prompt starts it empty.
+        self.undelivered_host_refusals: list[tuple[str, str, str]] = []
+        #: How many of this turn's refusals the full record could not list.
+        self._host_refusals_dropped = 0
         # Monotonically increasing count of NOTIFICATION frames delivered to this
         # session by the shared queue. Incremented in _wait_for_response whenever
         # it consumes a notification (not a response) from the queue while

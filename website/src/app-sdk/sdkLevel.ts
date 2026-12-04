@@ -72,5 +72,100 @@
  * agent and workspace on `open`, the own-slot list and status, a former built-in's
  * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
  * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
+ *
+ * Level 25 adds `permissions.mcpInventory` with the backend's `ctx.mcp_inventory` (the
+ * person's MCP server and tool names, and a probe of a server they turned on), shown at
+ * the trust prompt.
+ *
+ * Level 26 adds backend reads and a one-shot made for a person (the one-shot charged
+ * to the person whose request it answers, the sealed owner-enable read, the data home,
+ * the dashboard's model list and agent roster, the plugin admission answer for the
+ * app's own entry points, the UI language and the model picker's id shape); the
+ * dashboard gains nothing at that level.
+ *
+ * Level 27 adds backend file, process and cron helpers (the atomic write through a
+ * pinned parent, the identity-keyed liveness of a process a record names, and the
+ * cron SDK's fresh list of an app's own jobs with the unreadable-store probe); the
+ * dashboard gains nothing at that level.
+ *
+ * Level 28 adds the backend SDK's stdio MCP server for an app's own tools and the
+ * `neutralizeAmbient` key of an agent's MCP policy; the dashboard gains nothing at that
+ * level.
+ *
+ * Level 29 adds the backend's long-lived sandboxed child (`ctx.start_sandboxed_child`
+ * and `start_sandboxed_child`, granted by `permissions.sandboxedChildren`): bounded,
+ * redacted output and a stop that ends only that child's tree. The dashboard shows the
+ * grant at the trust prompt; a page gains nothing at that level.
+ *
+ * Level 30 adds the crew log of an app's own chat slots to the backend's chat slot
+ * SDK (an entry appended under the app's own type namespace, and read back alone);
+ * the dashboard gains nothing at that level.
+ *
+ * Level 31 adds the backend's `ctx.is_local_internal_caller`, the gateway's own
+ * verdict that a route's request came from a local Kiro Crew process, and JSON on the
+ * pod CLI's read verbs; the dashboard gains nothing at that level.
+ *
+ * Level 32 adds the backend's `ctx.github_cli`, granted by `permissions.githubCli`: the
+ * gateway runs the app's declared `gh` commands with the person's login and hands back
+ * redacted output. The dashboard lists the commands at the trust prompt and holds an
+ * added one on the app's page; a page gains nothing at that level.
+ *
+ * Level 33 adds the backend's AWS CLI through the gateway's chokepoint (`ctx.aws_cli`,
+ * granted by `permissions.awsCli`), with paid calls only under the person's recorded
+ * consent. The dashboard shows the grant at the trust prompt; a page gains nothing at
+ * that level.
+ *
+ * Level 34 adds the live-target routes under `/api/gateway/live-target`: the cutover,
+ * which a page calls with the owner's session through an exact `permissions.api` entry,
+ * and the pointer state and removal lease, which answer an app token holding the
+ * route's exact entry. The dashboard client gains no name at that level.
+ *
+ * Level 35 adds the backend's `ctx.workflows`, granted by `permissions.workflows`: the
+ * app runs the Dynamic Workflows it ships as itself, and reads and cancels only its own
+ * runs. The dashboard lists the workflows at the trust prompt and holds an added one on
+ * the app's page; a page gains nothing at that level.
+ *
+ * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
+ * own, created, run and retired, never anyone else's), shown at the trust prompt and held
+ * on the app's page when an update adds it; a page gains nothing at that level.
+ *
+ * Level 37 adds the backend's pause and revival of its own AutoNudge loops and the read
+ * of its worker's auto-approve grant. The dashboard gains nothing at that level.
+ * Level 38 adds the backend's bounded turn pool (`ctx.turns.pool()`): one session per
+ * task, in a work dir inside the app's data, at its own model and effort, with a
+ * redacted tool feed. The dashboard gains nothing at that level.
+ *
+ * Level 39 adds the backend's `ctx.aws_profiles` (the deploy profile registry, read and
+ * edited under its own lock) and `ctx.artifact_library` (the person's artifact library,
+ * read-only), granted by `permissions.hostData`. The dashboard lists the entries at the
+ * trust prompt and holds an added one on the app's page; a page gains nothing at that
+ * level.
+ *
+ * Level 40 adds the backend's `ctx.chat_launch.prepare`, which readies the chat a
+ * page's `createChat` then opens: its declared folder, and the check of a pooled turn
+ * the gateway recorded as the app's own. `createChat` gains `resume`, that checked
+ * record's id, which the create alone applies to the new chat it makes.
+ *
+ * Level 41 adds the backend's `ctx.host_exports`: redacted copies of the person's data
+ * (the snapshot, the chat sessions, kiro-cli's conversations) the gateway makes into the
+ * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
+ * lists; a page gains nothing at that level.
+ *
+ * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
+ * panel's chat an app can remove (the follow-up option chips).
+ *
+ * Level 43 adds the backend pool's tool allowlist and step and credit caps; a page gains
+ * nothing at that level.
+ *
+ * Level 44 adds the backend pool's unattended tasks, granted by `permissions.unattended`,
+ * which the trust prompt shows and the app's page holds when an update adds it; a page
+ * gains nothing at that level.
+ *
+ * Level 45 adds `ChatPanel`'s `onStatus` prop, which tells the app whether the panel's
+ * chat is opening, shown (with the `meta.mid` of each row it drew), failed or gone.
+ *
+ * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
+ * refuses a hardlinked file, and the host's refuse-only provenance check of an
+ * executable); the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 24
+export const APP_SDK_LEVEL = 46

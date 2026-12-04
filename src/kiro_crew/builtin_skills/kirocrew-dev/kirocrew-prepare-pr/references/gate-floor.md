@@ -105,6 +105,11 @@ the npm script fails every fresh worktree with `Cannot find module 'electron'`.
 developer's own install there is something they rely on (constraint 2), so it is
 left alone.
 
+A gate run without `setup[]` (by hand, or by a runner that reads only `gates[]`) does
+not install anything either, since gates are pure checks. Instead the suite's
+preload, `website/electron/test/_preload.cjs`, exits 2 before any spec loads when a
+package `website/electron/package.json` declares is missing, and names the install.
+
 ## For a pinned external tool, run it ephemerally rather than installing it
 
 `uv tool run --from "cfn-lint==1.22.3" cfn-lint …` fetches CI's exact version,
@@ -121,7 +126,8 @@ Both obvious alternatives fail one of the three constraints:
 They are not always the same check, and the difference is usually invisible from
 the script name. The `Bundle Size Gate` is the live example: `npm run build`
 deliberately writes no `dist/bundle-report.json`, so CI runs
-`vite build --mode analyze` FIRST and only then `scripts/check-bundle-size.mjs`.
+`npm run gen:ui:auto` (the auto stamp manifest the build reads), then
+`vite build --mode analyze`, and only then `scripts/check-bundle-size.mjs`.
 Reproduce the gate with `npm run build` alone and the checker exits 2 on a missing
 report — a floor entry built from the convenience script would be enforced in
 appearance only, which is strictly worse than a missing gate because nobody goes
@@ -198,8 +204,9 @@ so with one xdist worker per core, starving every other session on a shared box.
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
-each changed module; test files that textually reference a changed file; backend
-test files that reference a facade offering names from a changed module (an import
+each changed module; test files that textually reference a changed file (a vitest
+spec reaches a changed Python file only through its path, never its bare name);
+backend test files that reference a facade offering names from a changed module (an import
 flake8 keeps although unused or one listed in `__all__`, an owner-keyed name table
 such as `_EXPORTS_BY_OWNER`, or a mirror or compose facade over it) and name one of
 them; and,
@@ -229,11 +236,15 @@ through xdist's own knob keeps those and adds the gate's cap on top. A human who
 wants the machine saturated runs a bare `python -m pytest` and gets the budget's
 default.
 `scripts/local-gate.py` is the same selection for both surfaces in one command.
-Its `--tree-scans` flag adds a pre-push tier: when the diff touches `src/`, every
-backend test that scans the whole source tree (a ratchet or import-boundary guard,
-found by `run_scoped_tests.tree_scan_targets` from how the test reads the tree) runs
-too, because such a guard fails on files it never names. It costs a few minutes,
-so run it before a push rather than on every inner-loop pass. The floor's backend
+Its `--tree-scans` flag adds a pre-push tier: when the diff touches anything outside
+`website/`, every backend test that scans a whole tree (a ratchet or import-boundary
+guard, found by `run_scoped_tests.tree_scan_targets` from how the test reads the
+tree) runs too, because such a guard fails on files it never names. Some of those
+guards read the whole checkout or the test trees, not only `src/`, so a test-only
+diff can fail one as a source change can. A change under `test/` also runs the
+gates CI's leaf-test lane runs beside a test edit (`leaf_test_scope.gates_for`, the
+list `leaf_test_scope.py --gates` prints for a leaf diff). It costs minutes, so run
+it before a push rather than on every inner-loop pass. The floor's backend
 gate passes the same flag (`run_scoped_tests.py --surface backend --tree-scans`;
 both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
 the run before a push: a guard it skips fails the branch in CI after every gate

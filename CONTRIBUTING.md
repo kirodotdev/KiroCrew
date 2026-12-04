@@ -502,4 +502,8 @@ own licenses, recorded in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
 
 Contributions are accepted under the same license as the project. If your change
 adds or updates a third-party dependency, say so in the pull request, because it
-affects what has to be recorded in the notices file.
+affects what has to be recorded in the notices file. The notices file's npm
+section is generated from the dashboard's production packages: after a change to
+`website/package-lock.json`, run `npm ci` in `website/`, then
+`python3 scripts/npm_notices.py`, and commit the result. CI fails when the section
+is stale.

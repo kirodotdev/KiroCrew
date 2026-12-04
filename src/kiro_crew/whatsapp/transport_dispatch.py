@@ -84,6 +84,8 @@ from kiro_crew.whatsapp.transport import WHATSAPP_CAPABILITIES, WhatsAppTranspor
 from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.whatsapp.client import WhatsAppClient
 
@@ -519,6 +521,7 @@ class WhatsAppDispatcher:
         user_text = inbound.text
         if unprompted:
             user_text = build_silence_contract(verdict.rules) + "\n\n" + user_text
+        images = transport.pending_images.get(id(inbound), ())
         await self._react(inbound, REACTION_WORKING, session_key=session_key)
         await drive_turn(
             ChannelTurn(
@@ -571,7 +574,9 @@ class WhatsAppDispatcher:
                 # group is visible to the group anyway.
                 minimal_context=group or not is_operator,
                 persist=(
-                    None if unprompted else lambda u, r, n: self._persist_turn(session_key, u, r, n)
+                    None
+                    if unprompted
+                    else lambda u, r, n: self._persist_turn(session_key, u, r, n, images)
                 ),
                 # The channel's ONLY reach into context accounting: this is what
                 # calls check_context_usage, which is in turn the sole trigger
@@ -791,12 +796,24 @@ class WhatsAppDispatcher:
                 await self._say(scope, CONTEXT_LONG_TEXT)
 
     def _persist_turn(
-        self, session_key: str, user_text: str, reply_text: str, is_new: bool
+        self,
+        session_key: str,
+        user_text: str,
+        reply_text: str,
+        is_new: bool,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures the transport downloaded for the message: the log
+        keeps a copy with the session, because ``receive`` deletes their temp files
+        once the turn ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(session_key, "assistant", reply_text, mid=mint_row_mid())
         if is_new:

@@ -26,6 +26,7 @@ import pytest
 
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.apps import backend_sdk as sdk
+from kiro_crew.apps.backend_sdk import _platform as sdk_platform
 from kiro_crew.apps.backend_sdk import spawn as sdk_spawn
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -293,6 +294,8 @@ def test_a_survivor_of_the_kill_leaves_memory_bounded_by_the_cap(
         task.cancel()
         await asyncio.wait_for(task, timeout=FALLBACK_TIMEOUT_SECS)
 
+    # The suite resets the platform context per test; composing it is not the cleanup traced.
+    sdk_platform.ensure_context()
     raised, peak = asyncio.run(_traced(scenario))
     assert isinstance(raised, expected), raised
     (child,) = fake_child["procs"]

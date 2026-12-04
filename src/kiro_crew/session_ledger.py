@@ -90,6 +90,7 @@ from kiro_crew.platform_compat import (
     strip_extended_length_prefix,
     try_acquire_lock,
 )
+from kiro_crew.resolved_pass import in_one_pass as _in_one_pass
 from kiro_crew.session_ledger_control import (
     _carry_committed,
     _claim_carry,
@@ -308,6 +309,7 @@ def _grew(seq_before: int | None, seq_after: int | None) -> bool:
     return seq_before is not None and seq_after is not None and seq_after > seq_before
 
 
+@_in_one_pass
 def read_state(slot_key: str, live_session_id: str = "") -> dict[str, Any]:
     """The state record for *slot_key* -- a FOLD of its ``ledger/recorded`` entries.
 
@@ -367,6 +369,7 @@ def _has_content(state: dict[str, Any]) -> bool:
     return any(state.get(field) for field in _CONTENT_FIELDS)
 
 
+@_in_one_pass
 def record_update(
     slot_key: str,
     *,
@@ -1095,6 +1098,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.resolved_pass import held, hold  # noqa: F401
     from kiro_crew.session_ledger_control import (  # noqa: F401
         LedgerExclusionError,
         SlotExclusion,
@@ -1144,4 +1148,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ledger_key,
         require_lock_inode,
         resolved_within,
+        resolved_within_once,
     )

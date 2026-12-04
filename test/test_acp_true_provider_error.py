@@ -243,10 +243,11 @@ class TestMalformedRequestIsTerminalAndActionable:
         assert "structural" in out.lower()
         # It says retrying as-is won't help.
         assert "will not help" in out.lower()
-        # It offers a concrete repair affordance. Only `/compact` is accepted;
-        # the non-existent `/chat new` is not, per
-        # docs/system-specs/common/error-handling.md.
-        assert "/compact" in out
+        # It names the one repair that works, a new conversation, and says
+        # `/compact` will not help: it sends the same conversation to be
+        # summarized, per docs/system-specs/common/error-handling.md.
+        assert "neither will `/compact`" in out
+        assert "Start a new conversation" in out
 
     def test_request_id_is_preserved(self):
         out = _format_acp_error(self._MALFORMED)

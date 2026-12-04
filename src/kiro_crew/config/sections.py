@@ -439,6 +439,7 @@ from kiro_crew.config.sections_shared_crew import (  # noqa: F401
     CREW_CPU_QUOTA_PERCENT,
     CREW_QUEUE_DEPTH,
     MAX_REQUEST_BYTES,
+    NO_CREW_LIMIT,
     PRINCIPAL_CHILD_LIMIT,
     PRINCIPAL_CPU_QUOTA_PERCENT,
     PRINCIPAL_MEMORY_MAX_MB,

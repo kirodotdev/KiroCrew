@@ -172,8 +172,11 @@ async def _refuse_foreign_app_job(
     person the token was minted for, not the app acting.
 
     Every id is checked before the caller acts on any, so a batch that names one
-    foreign job changes nothing. The lookup is cache-only: ``created_by`` never
-    changes after creation, and a stale miss can only refuse, never allow.
+    foreign job changes nothing. The lookup is cache-only: ``created_by`` is set
+    when a job is created and no update, release or adopt writes it, so a stale
+    miss can only refuse, never allow. A job released from an app's job keeps that
+    app only in ``released_app_origin``, which this check does not read, so the app
+    cannot manage it here.
     """
     app = _app_caller(request)
     if not app:

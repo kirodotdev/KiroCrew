@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { experiencePack, readExperience, saveExperienceChoice } from '../utils/themeConsent'
 import { registerThemeBranding } from '../themeBranding'
 import type { ThemeSchedule } from '../utils/themeSchedule'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The rail mounts one item at a time; each describe sets the item it exercises
 // in its beforeEach and renders through this helper.
@@ -321,6 +322,7 @@ describe('DisplayPanel – theme install', () => {
       renderPanel()
       await chooseLocalFolder()
       expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+      await waitForMenuFocusRestore()
     })
 
     it('is absent for a GitHub source even when the shell can pick', async () => {
@@ -1094,6 +1096,15 @@ describe('DisplayPanel – sidebar session colors', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Horizon' }))
     expect(state().sessionColorsPalette).toBe('horizon')
+
+    const band = screen.getByRole('switch', { name: 'Color the thread header' })
+    expect(band).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(false)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('0')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(true)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('1')
 
     const defaults = within(
       screen.getByText('Default for New Sessions').parentElement as HTMLElement,

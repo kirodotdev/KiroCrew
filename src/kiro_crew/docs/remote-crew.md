@@ -419,8 +419,11 @@ opens it there.
   nothing else. A copy of the header set by the page is dropped.
 - The page gets no preload script, so its JavaScript can't read the token.
 - Permission prompts (camera, notifications and the like) are refused.
-- A link to another site opens in your browser. A pop-up window on the Crew's own
-  address is refused.
+- A link to another site opens in your browser. A window the Crew opens on its own
+  address, such as **Pop out to window**, opens as a desktop window with the same
+  session and the same rules as its tab: the token is added the same way, and the
+  page gets no preload script. When the Crew's tab closes, or the Crew is
+  unloaded, its pop-out windows close too.
 - One tab per Crew. Opening a Crew from its row when it is already open brings
   its tab forward.
 - The five Crews you opened most recently, SSH and relay together, stay loaded
@@ -461,12 +464,14 @@ don't renew in step.
 While a tab is behind another, or the window is minimized or hidden, it renews
 once and then pauses until you show it again.
 
-- If the Crew's page answers 401, main gets a new token once and reloads. A second
-  401 soon after stops renewal for that Crew.
+- If the relay answers the Crew's page with 401 or 403, main gets a new token once
+  and reloads. A second refusal soon after stops renewal for that Crew, and the
+  tab says the Crew refused access, with **Check again**.
 - If access is refused (no longer granted, remote access off, or the Crew
-  offline), renewal stops. The tab stays open but
-  sends no token from then on. Opening that Crew from its row again tries a fresh
-  token and reloads.
+  offline), renewal stops and the tab shows a notice saying which, in place of
+  the Crew's page. The tab sends no token from then on. **Check again** (where
+  the notice has it), reloading, or opening that Crew from its row again tries a
+  fresh token and reloads.
 - If your Kiro sign-in has ended, main stops every renewal and closes every relay
   Crew tab when a renewal or opening a Crew from its row gets the signed-out
   answer. Sign out and Switch account in any desktop dashboard window close every

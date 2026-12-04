@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         REDACTED_CREDENTIAL_TAG,
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
@@ -792,7 +793,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)
@@ -1352,6 +1356,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         turn._recovering_compaction = _recovering_compaction
     elif (
         _stop_reason != STOP_REASON_CANCELLED
+        # A turn cut at the request cap gets its own card in
+        # _turn_ending_chain; an automatic continue would spend another cap.
+        and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
         and not _refusal_reasons

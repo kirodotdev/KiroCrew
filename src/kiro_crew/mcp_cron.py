@@ -666,12 +666,12 @@ _SCOPED_EMPTY = (
 def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) -> str:
     """Why the row just written may already be unmanageable, or ``""``.
 
-    ``cron_add`` stamps the CALLER's key as the owner and every mutating tool then
-    demands an exact match, so a caller whose own key does not outlive the job has
-    just written a row only ``kirocrew cron adopt`` can rescue. Both branches below
-    succeed today and report a bare success, which is the defect: the loss is
-    silent at the one moment the caller still has the id in front of it and could
-    act.
+    ``cron_add`` stamps the CALLER's key as the owner (a Bot's helper chat: the Bot's
+    thread) and every mutating tool then demands an exact match, so a caller whose
+    own key does not outlive the job has just written a row only ``kirocrew cron
+    adopt`` can rescue. Both branches below succeed today and report a bare success,
+    which is the defect: the loss is silent at the one moment the caller still has
+    the id in front of it and could act.
 
     A WARNING appended to a success, deliberately, not a refusal. A sub-agent
     scheduling a job nobody ever pauses is a working flow -- only management is
@@ -1022,6 +1022,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # _UNOWNED). Any session the gateway can name keeps creating jobs; so
             # does `kirocrew cron add`, which reaches the store directly.
             return _unidentified_caller_refusal("cron_add")
+        # A Bot's helper records the Bot's thread as the owner, as the Bot's own
+        # cron_add would; only the gateway route sets it, from the live lineage.
+        owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
         persistent_session = args.get("persistent_session")
         new_chat_per_run = args.get("new_chat_per_run") is True
         if not isinstance(persistent_session, bool):
@@ -1052,7 +1055,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             _agent_id, _member_id = split_cron_agent_member(agent or "", args.get("member_id", ""))
             chat_folder_id, chat_folder_err = resolve_chat_folder(
                 args.get("chat_folder_id"),
-                session_key=session_key,
+                session_key=owner_key,
                 agent_id=_agent_id,
                 member_id=_member_id,
             )
@@ -1087,7 +1090,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     command=command or "",
                     script=script or "",
                     persistent_session=persistent_session,
-                    session_key=session_key,
+                    session_key=owner_key,
                     minimal_context=minimal_context if isinstance(minimal_context, bool) else False,
                     timeout=timeout_val or 0,
                     timeout_secs=timeout_secs_val or 0,
@@ -1096,7 +1099,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     person_owner=getattr(current_caller(), "person_tab", False),
                     # A Bot's job keeps the Profile mode the Bot holds now, across a
                     # restart; each fire re-checks it against the live Profile.
-                    owner_grant=_creator_grant(session_key),
+                    owner_grant=_creator_grant(owner_key),
                 ),
             )
         except CronStoreBusy:
@@ -1121,9 +1124,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # Every input is read from ``args``, the way persistent_session and
         # command/script above are, so this site depends on the stored row for
         # nothing but ``job.id`` -- which the success string already used.
-        caveats = _owner_unusable_caveat(svc, session_key, job.id) + _ephemeral_authority_caveat(
+        caveats = _owner_unusable_caveat(svc, owner_key, job.id) + _ephemeral_authority_caveat(
             persistent_session, not (command or script)
         )
+        if owner_key != session_key:
+            caveats += (
+                " Note: the owner recorded is the Bot's thread that started this session "
+                f"({owner_key}), so the job is managed from that thread and this session "
+                "does not list it."
+            )
         ignored = at_ts and (every or cron_expr)
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
@@ -1592,6 +1601,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
         _fold_runs,
+        _format_never_runs,
         _format_next_run,
         _job_kind,
         _json_folder,
@@ -1680,6 +1690,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,
+        never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
         loopback_urlopen,

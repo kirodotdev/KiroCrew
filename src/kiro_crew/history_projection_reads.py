@@ -50,6 +50,8 @@ from kiro_crew.transcript_count import count_messages, message_row
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from kiro_crew.history import ConversationLog
     from kiro_crew.history_files import CacheIdentity
 
@@ -345,6 +347,117 @@ class TranscriptReadProjection:
             messages.extend(self._log._read_messages(chained_key))
         return messages or self._log._read_messages(key)
 
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over :meth:`read_messages` (*chained*: :meth:`read_messages_chained`), newest row first.
+
+        The same rows in reverse. A transcript the message cache cannot hold is
+        decoded a page at a time from the end through the row index, and only
+        as far back as *consume* reads, so a caller that wants the last few
+        hundred rows of a 100 MB transcript holds only those pages in memory.
+        A warm cache entry or a cacheable file is served by the full read.
+        *consume* may run more than once (a file that changes during the paged
+        read is read again), so it must not have side effects. A file the row
+        index cannot frame the way the full reader does is handed to the full
+        reader, which answers or raises for it.
+        """
+        from kiro_crew.jsonl_util import UnreadableRecord
+
+        if self._too_big_to_cache(key, chained=chained):
+            for _attempt in range(_TRANSCRIPT_PAGE_READ_ATTEMPTS):
+                keys = self._chain_keys(key) if chained else [key]
+                try:
+                    indexed = [(k, self._row_index(k)) for k in keys]
+                    if chained and keys != [key] and not any(i.row_count for _k, i in indexed):
+                        # read_messages_chained's terminal fallback to *key*'s own file.
+                        indexed = [(key, self._row_index(key))]
+                    result = consume(self._pages_newest_first(indexed))
+                    stable = (not chained or self._chain_keys(key) == keys) and all(
+                        self._file_stamp(self._log._path(k)) == i.stamp
+                        and self._log._cache_gen(k) == i.generation
+                        for k, i in indexed
+                    )
+                except (UnreadableRecord, ValueError, OSError):
+                    break
+                if stable:
+                    return result
+        rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
+        return consume(reversed(rows))
+
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over :meth:`read_messages` (*chained*: :meth:`read_messages_chained`), oldest row first.
+
+        The same rows in the same order. A transcript the message cache cannot
+        hold is streamed one line at a time with the full reader's own line
+        rule (:func:`~kiro_crew.transcript_count.message_row`), so a caller that
+        keeps a few hundred rows of a 100 MB transcript holds only those. A
+        warm cache entry or a cacheable file is served by the full read.
+        *consume* may run twice (a read error mid-stream hands the read to the
+        full reader, which retries or raises), so it must not have side effects.
+        """
+        if self._too_big_to_cache(key, chained=chained):
+            keys = self._chain_keys(key) if chained else [key]
+            try:
+                return consume(self._stream_rows(key, keys))
+            except (OSError, UnicodeDecodeError, ValueError):
+                pass
+        rows = self.read_messages_chained(key) if chained else self._log._read_messages(key)
+        return consume(iter(rows))
+
+    def _stream_rows(self, key: str, keys: list[str]) -> Iterator[dict]:
+        """The rows of *keys*' files in order, as ``read_messages_chained`` concatenates them."""
+        found = False
+        for k in keys:
+            for row in self._stream_file_rows(k):
+                found = True
+                yield row
+        if not found and keys != [key]:
+            # read_messages_chained's terminal fallback to *key*'s own file.
+            yield from self._stream_file_rows(key)
+
+    def _stream_file_rows(self, key: str) -> Iterator[dict]:
+        """``_read_messages_locked``'s rows for one file, yielded as they are read."""
+        try:
+            handle = open(self._log._path(key), encoding="utf-8")
+        except FileNotFoundError:
+            return
+        with handle:
+            for line in _iter_splitlines(handle):
+                data = message_row(line)
+                if data is not None:
+                    yield data
+
+    def _too_big_to_cache(self, key: str, *, chained: bool) -> bool:
+        """Whether a full read of *key* would parse a file the message cache cannot hold."""
+        from kiro_crew.history_cache import _PARSED_BYTES_PER_FILE_BYTE, _TRANSCRIPT_CACHE_MAX_BYTES
+
+        for k in self._chain_keys(key) if chained else [key]:
+            try:
+                size = self._log._path(k).stat().st_size
+            except OSError:
+                continue
+            if size * _PARSED_BYTES_PER_FILE_BYTE > _TRANSCRIPT_CACHE_MAX_BYTES:
+                return True
+        return False
+
+    def _pages_newest_first(
+        self, indexed: list[tuple[str, _TranscriptRowIndexEntry]]
+    ) -> Iterator[dict]:
+        """The indexed files' rows, newest first, decoded one page at a time."""
+        for k, index in reversed(indexed):
+            # Each range read decodes from the checkpoint at or before its start,
+            # so a page of several strides keeps that overhead a fraction of it.
+            points = index.checkpoints
+            stride = (
+                points[1][0] - points[0][0] if len(points) > 1 else _TRANSCRIPT_PAGE_INDEX_STRIDE
+            )
+            page = stride * 4
+            for end in range(index.row_count, 0, -page):
+                yield from reversed(self._read_message_range(k, max(0, end - page), end, index))
+
     def read_messages_chained_tail(self, key: str, limit: int) -> list[dict]:
         """The newest *limit* rows of :meth:`read_messages_chained`, read from the end.
 
@@ -378,7 +491,7 @@ class TranscriptReadProjection:
         the corpus once per page and archives change only on a rotation, so the
         multi-MB parse must not repeat per scroll step.
         """
-        from kiro_crew.history_archive_text import rotated_segment_paths
+        from kiro_crew.history_archive_text import page_row_count, rotated_segment_paths
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -397,9 +510,13 @@ class TranscriptReadProjection:
                 # archive would hit a stale entry and serve the wrong corpus.
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
-        cache: dict[str, tuple[list[tuple[str, int, int]], list[dict]]] | None = getattr(
-            self, "_rotated_cache", None
-        )
+        cache: (
+            dict[
+                str,
+                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None],
+            ]
+            | None
+        ) = getattr(self, "_rotated_cache", None)
         if cache is None:
             cache = {}
             self._rotated_cache = cache
@@ -408,6 +525,9 @@ class TranscriptReadProjection:
             return hit[1]
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
+        # Each ``rotate`` segment's row count, for ``record_full_read``; ``None``
+        # once a segment repeats rows of another, when no per-segment count adds up.
+        seg_counts: list[tuple[Path, int]] | None = []
         # A transient segment read failure is neither cached nor served. A
         # finished rotation's stat signature never changes, so a cached empty
         # entry would hide the transcript's head until restart. Serving it
@@ -502,6 +622,11 @@ class TranscriptReadProjection:
                     p.name,
                     dropped,
                 )
+            seg_count = page_row_count(seg_rows)
+            if dropped or seg_count is None:
+                seg_counts = None
+            elif seg_counts is not None:
+                seg_counts.append((p, seg_count))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:
@@ -514,7 +639,7 @@ class TranscriptReadProjection:
                     key,
                     len(segs),
                 )
-            cache[key] = (sig, rows)
+            cache[key] = (sig, rows, seg_counts)
             # One entry per key is enough; a stale key's rows would pin MBs forever.
             if len(cache) > 8:
                 cache.pop(next(iter(cache)))
@@ -560,9 +685,18 @@ class TranscriptReadProjection:
             # Rotation archives first and rewrites the live head second, so it
             # never loses the only copy; a crash in between leaves rows in both
             # files. A duplicate would shift every cursor and fork index above it.
-            live = drop_persisted_tail_prefix(rotated, live)
+            deduped = drop_persisted_tail_prefix(rotated, live)
+            # No row in two files: the segments' row counts add up to `rotated`
+            # and all of it comes before the live file's first row, which is what
+            # a page read from the live file alone needs (`rotated_row_count`).
+            # Only the counts of the list this read checked are recorded.
+            hit = getattr(self, "_rotated_cache", {}).get(chained_key)
+            if deduped is live and live and hit and hit[1] is rotated and hit[2]:
+                from kiro_crew.history_archive_text import record_full_read
+
+                record_full_read(self._log._dir, chained_key, hit[2], live[0])
             messages.extend(rotated)
-            messages.extend(live)
+            messages.extend(deduped)
         return messages
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
@@ -1425,7 +1559,7 @@ class TranscriptReadProjection:
         # cycle. By preview time the dashboard module is long since loaded.
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
         from kiro_crew.dashboard.state import is_stop_event_row
-        from kiro_crew.dashboard.system_notices import is_speech_row
+        from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
         from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
         path = self._log._path(key)
@@ -1481,6 +1615,10 @@ class TranscriptReadProjection:
                 if not isinstance(data, dict):
                     continue
                 if data.get("_type") == "metadata":
+                    continue
+                # A boot's row about the thread's Trust is nobody's: neither recency
+                # nor the newest real row, as the live roster writer treats it.
+                if is_restart_notice(data.get("role"), data.get("meta")):
                     continue
                 # A Stop press's card is a `system` row whose content IS the
                 # JSON stop payload (see the is_stop_event_row docstring), so

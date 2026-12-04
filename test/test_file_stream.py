@@ -508,3 +508,64 @@ async def test_mp3_with_jpeg_cover_art_streams(tmp_path, mock_sel):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/file-stream", params={"path": str(f)})
             assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the_loop(
+    tmp_path, mock_sel
+):
+    """The media open shares file-download's shape: its open file crosses back to
+    the loop in the probe's result, so an open that outlives the ceiling answers
+    500 and the late file is closed on a thread of its own, never the loop's.
+    """
+    import io
+    import json
+    import threading
+
+    f = tmp_path / "demo.mp4"
+    f.write_bytes(_MP4_BYTES)
+    release = threading.Event()
+    opening = threading.Event()
+    closed = threading.Event()
+    closed_on: list[threading.Thread] = []
+    real_fdopen = os.fdopen
+
+    class _Spy(io.BufferedReader):
+        def close(self):
+            closed_on.append(threading.current_thread())
+            super().close()
+            closed.set()
+
+    def held_fdopen(fd, mode="r", *a, **k):
+        if mode != "rb":
+            return real_fdopen(fd, mode, *a, **k)
+        opening.set()
+        release.wait()
+        return _Spy(io.FileIO(fd, "r"))
+
+    loop_thread = threading.current_thread()
+    # The patches outlive the response: the open they shape runs on after it.
+    with (
+        patch("kiro_crew.dashboard.handlers.files._PATH_PROBE_EXEC_CEILING_SECS", 0),
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch("os.fdopen", held_fdopen),
+    ):
+        try:
+            async with TestClient(TestServer(_make_app())) as client:
+                resp = await client.get("/api/file-stream", params={"path": str(f)})
+                status, raw = resp.status, await resp.read()
+            assert status == 500
+            assert json.loads(raw) == {"error": "cannot read file", "code": "read_failed"}
+            errors = [c.kwargs.get("error") for c in mock_sel.log_tool_invocation.call_args_list]
+            assert "open_stalled" in errors
+            # The caller has answered; the open it stopped waiting for still runs.
+            # Blocking waits on purpose: with the loop held, no loop-side
+            # finalizer can close the file, so the close can only come from
+            # the off-loop hand-over.
+            assert opening.wait(5)
+            assert not closed.is_set()
+        finally:
+            release.set()
+        assert closed.wait(5)
+    assert [t.name for t in closed_on] == ["file-stream-close"]
+    assert closed_on[0] is not loop_thread

@@ -23,6 +23,7 @@ from kiro_crew import platform_compat
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
+from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
@@ -206,7 +207,9 @@ def _wait_healthy(
     *owner_proof*, set for a pod this command started, makes a ready pod also wait,
     within the same budget, for the mint's ownership proof (``port_owner``
     answering ``OWNER_POD``): that proof reads the gateway's pid record, which the
-    gateway writes off its readiness path and which can land after the credential.
+    gateway writes before its credential, best-effort; when that early write is
+    skipped (the lock was busy or the write failed), ``write_marker`` may write it
+    after readiness, so it can still land after the credential.
     A pod whose ownership is still unproven when the budget ends is returned as
     ready, and the mint says why.
 
@@ -556,6 +559,18 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # probing would find it taken and move a running pod out from under every
         # reader. Only a pod that is not running is choosing a port at all.
         was_active = rt.is_active(cfg, name)
+        if not was_active and rt.IS_WINDOWS and rt.win_backend.pid_record_present(cfg, name):
+            # A record that reads as no process may still be a running pod's (held
+            # by another program, or mid-rewrite), and `start` refuses it anyway.
+            _audit("pod.up", "denied", f"name={name}", error="pid record unproven")
+            _die(
+                f"refusing: pod {name!r} may be running, but its pid record "
+                f"{rt.win_backend.pid_record_path(cfg, name)} cannot be read, is empty "
+                f"or names no live gateway, so :{port} was left as it is. If the pod "
+                "still answers there, another program may be holding that file: retry "
+                f"`kirocrew pod up {name}`. If nothing answers, retiring the pod deletes "
+                f"its home. {_retire_hint(name)}"
+            )
         home_was_populated = _home_holds_state(cfg, name)
         # Empty on the already-active path and set only where a gateway is really
         # started (see the capture beside `start_pod`). An already-active pod is not
@@ -1256,7 +1271,7 @@ def _parse_older_than(spec: str) -> float:
     """``"3d"`` → seconds. Raises :class:`rt.PodError` for anything else, so the
     caller can audit the refusal and the dispatch layer still renders the
     documented one-line ``pod: …`` message."""
-    m = _OLDER_THAN_RE.match(spec.strip())
+    m = _OLDER_THAN_RE.fullmatch(spec.strip())
     if not m:
         raise rt.PodError(
             f"invalid --older-than {spec!r} "
@@ -1575,6 +1590,7 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": port,
                     "health": code,
                     **limits.as_json(),
+                    **read_json.identity(cfg, name),
                 }
             )
         )
@@ -1598,7 +1614,8 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    print(f"http://127.0.0.1:{rt.derive_port(cfg, name)}")
+    document = read_json.url(name, rt.derive_port(cfg, name))
+    print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
 def _exec(cfg: PodConfig, args: argparse.Namespace) -> None:
@@ -1713,6 +1730,9 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()
+    if getattr(args, "json", False):
+        print(json.dumps(read_json.logs(cfg, name, args.lines)))
+        return
     if rt.IS_MACOS or rt.IS_WINDOWS:
         # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
         # wrapper route stdout/stderr to files and recent_journal tails them.

@@ -12,6 +12,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -171,6 +172,7 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     Same gates as the chat open: app tokens get 404, and the owner's dashboard
     or a team Crew teammate on a person-created Bot passes.
     """
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard import chat_handlers as ch
     from kiro_crew.dashboard.chat_runner import _answer_slash_without_channel
 
@@ -259,7 +261,27 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     reset_at = datetime.now(timezone.utc).isoformat()
     # Read before the clear, while the rows are those of the conversation it drops.
     written_held = _written_held_ids(slot)
-    outcome = await _answer_slash_without_channel(state, slot, key, "/clear")
+    with contextlib.ExitStack() as releasing:
+        released: dict[str, dict[str, Any]] = {}
+        if crew_pause.root_paused(name):
+            # The Bot stays paused, but Resume must not continue its own stopped
+            # turn on the conversation this drops; its workers keep theirs. Saved
+            # before the clear, put back if the clear stays queued.
+            releasing.enter_context(crew_pause.continuing(name))
+            try:
+                released = await asyncio.to_thread(crew_pause.release, name)
+            except OSError:
+                return web.json_response(
+                    {
+                        "error": "the pause file could not be saved, so nothing was cleared",
+                        "code": "pause_file_unsaved",
+                        "slot": name,
+                    },
+                    status=500,
+                )
+        outcome = await _answer_slash_without_channel(state, slot, key, "/clear")
+        if released and outcome != "discarded":
+            await asyncio.to_thread(crew_pause.rehold, name, released)
     cleared = outcome == "discarded"
     # Whether the fold boundary landed in the member's own log, so the client
     # can tell "durable, survives a reload" from "this session's own fold
