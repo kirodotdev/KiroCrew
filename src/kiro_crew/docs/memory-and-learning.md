@@ -420,6 +420,9 @@ scheduled jobs.
 - `kirocrew memory stats` — counts for the default store: active and deleted
   facts and episodes, how many episodes have embeddings, and the search index.
   Rows that wait for embeddings are still found by keyword search.
+  `--store <name>` reads a named store instead; `memory list` and
+  `memory search` take it too (a named store's search covers its episodes,
+  not the default store's markdown history).
 - `kirocrew memory audit` — scan every memory store for suspicious content,
   such as text that tries to give the agent instructions. It lists each finding
   with its store, or says memory is clean.
