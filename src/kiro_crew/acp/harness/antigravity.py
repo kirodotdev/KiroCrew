@@ -242,7 +242,9 @@ class AntigravityLaunch(ProcessAdapter):
         # or the one step an allowed new-file ask vouches for
         # (``acp.antigravity_new_file_ask``). Fail-closed: any other unasked
         # completion, a tool whose name was never recorded included, stops the
-        # harness after that call ran.
+        # harness after that call ran. Also, a call Crew allowed may still complete
+        # once after Antigravity reported it ``failed``, as it does for every open
+        # call after a step error.
         session._unasked_shell_tripwire = True
         return SpawnPlan(
             argv=[resolution.server],
