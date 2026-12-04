@@ -272,6 +272,47 @@ class TestSharedPermissionSurfaceEligibility:
         assert any("belongs to the project" in line for line in lines)
         assert all("another open Crew session" not in line for line in lines)
 
+    @pytest.mark.parametrize(
+        ("owner_mode", "sibling_mode"),
+        [("default", None), ("bypassPermissions", "default"), ("default", "auto")],
+    )
+    def test_a_sibling_left_out_of_a_crew_seed_still_loads_the_folders_claude_md(
+        self, tmp_path, monkeypatch, owner_mode, sibling_mode
+    ):
+        # Two chats in one folder whose seeds differ: the second leaves the first
+        # one's seed out, and must still load the project tier (CLAUDE.md) as the
+        # first chat does.
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"claude_code": list(_SERVED)})
+        (tmp_path / "CLAUDE.md").write_text("# project rules\n", encoding="utf-8")
+        owner = _client(tmp_path, permission_mode=owner_mode)
+        owner._claude_adapter_disk_version = "0.94.0"
+        owner._write_claude_local_settings()
+        assert "settingSources" not in owner._claude_session_meta()["claudeCode"]["options"]
+
+        sibling = _client(tmp_path, permission_mode=sibling_mode)
+        sibling._claude_adapter_disk_version = "0.94.0"
+        sibling._write_claude_local_settings()
+
+        assert sibling._claude_settings_shared is False
+        assert sibling._claude_local_settings_excluded is True
+        options = sibling._claude_session_meta()["claudeCode"]["options"]
+        assert options["settingSources"] == ["user", "project"]
+        assert sibling.loads_project_memory is True
+
+    def test_a_project_owned_file_still_leaves_both_project_tiers_out(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"claude_code": list(_SERVED)})
+        path = _settings(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}), encoding="utf-8")
+
+        client = _client(tmp_path, permission_mode="default")
+        client._claude_adapter_disk_version = "0.94.0"
+        client._write_claude_local_settings()
+
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert options["settingSources"] == ["user"]
+        assert client.loads_project_memory is False
+
     def test_an_auto_sibling_shares_a_pinned_owners_seed(self, tmp_path, monkeypatch):
         # Another settings source defines availableModels, so the warm cache is written.
         monkeypatch.setattr(
