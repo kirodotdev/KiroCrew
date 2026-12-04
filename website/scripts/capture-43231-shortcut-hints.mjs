@@ -1,9 +1,8 @@
 /** Real-SPA capture: text-style shortcut hints on the canvas toolbar and right-click menu.
  * node scripts/capture-43231-shortcut-hints.mjs <output-directory>
  *
- * Native `title` tooltips are not drawn in headless Chromium, so each toolbar shot
- * paints a labelled stand-in beside the hovered button, filled from the button's
- * LIVE title attribute. The menu shots are the real right-click menu.
+ * Real captures only. Native `title` tooltips are not drawn in headless Chromium,
+ * so the toolbar shot is paired with the title and aria-label read off the same page.
  */
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
@@ -41,25 +40,18 @@ try {
     await first.waitFor()
     const fb = await first.boundingBox()
     await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2)
+    // A native title tooltip is drawn by the browser, not the page, so no screenshot holds it.
+    // The evidence is the real toolbar plus the title and aria-label read off that same page.
+    const rows = []
     for (const name of ['Bold', 'Strikethrough']) {
-      const btn = page.getByLabel(name)
+      const btn = page.getByLabel(name, { exact: true })
       await btn.waitFor()
-      await btn.hover()
-      const title = await btn.getAttribute('title')
-      console.log(form, name, 'title =', title)
-      const bb = await btn.boundingBox()
-      await page.evaluate(({ title, bb }) => {
-        document.getElementById('sim-tip')?.remove()
-        const tip = document.createElement('div')
-        tip.id = 'sim-tip'
-        tip.style.cssText = `position:fixed;z-index:99999;left:${bb.x + bb.width / 2}px;top:${bb.y + bb.height + 14}px;font:12px system-ui,sans-serif;pointer-events:none`
-        tip.innerHTML = `<div style="background:#f6f6c8;color:#000;border:1px solid #767676;padding:2px 6px;white-space:nowrap"></div><div style="margin-top:4px;color:#b00020;font-weight:600;white-space:nowrap">SIMULATED tooltip: text is the button's live title attribute</div>`
-        tip.firstChild.textContent = title
-        document.body.appendChild(tip)
-      }, { title, bb })
-      await page.screenshot({ path: `${output}/toolbar-${form}-${name.toLowerCase()}.png`, clip: { x: Math.max(0, bb.x - 330), y: Math.max(0, bb.y - 50), width: 700, height: 150 } })
+      rows.push(`| ${form} | ${await btn.getAttribute('aria-label')} | ${await btn.getAttribute('title')} |`)
     }
-    await page.evaluate(() => document.getElementById('sim-tip')?.remove())
+    console.log(`| form | aria-label | title |\n|---|---|---|\n${rows.join('\n')}`)
+    const bb = await page.getByLabel('Bold', { exact: true }).boundingBox()
+    await page.getByLabel('Bold', { exact: true }).hover()
+    await page.screenshot({ path: `${output}/toolbar-${form}.png`, clip: { x: Math.max(0, bb.x - 330), y: Math.max(0, bb.y - 50), width: 700, height: 100 } })
     await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2, { button: 'right' })
     const menu = page.getByTestId('canvas-context-menu')
     await menu.waitFor()
