@@ -16123,7 +16123,7 @@
         "scope_switch_on": "{{label}}：已开启（点击关闭，然后点“应用更改”）",
         "scope_switch_off": "{{label}}：已关闭（点击开启，然后点“应用更改”）",
         "builtin": "{{productName}} 内置",
-        "builtin_help": "{{productName}} 自身的功能（记忆、计划任务、会话、指南）运行在这个服务器上，因此无法在此关闭或卸载。",
+        "builtin_help": "{{productName}} 将此服务器添加到它的代理中，因此无法在此关闭或卸载。",
         "scope_builtin": "{{label}}：已开启（{{productName}} 内置，无法关闭）",
         "app_owned": "来自 {{app}} 应用",
         "app_owned_help": "此服务器由 {{app}} 应用提供，因此无法在此卸载：{{productName}} 会从该应用重新添加它。可在此将其关闭，或在“应用”中禁用或卸载该应用。",
