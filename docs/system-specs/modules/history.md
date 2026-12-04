@@ -1629,8 +1629,9 @@ learn-cron-dashboard):
   restore-time reads.
 - `metadata_values.py` -- what a metadata-line value must satisfy before a
   restored slot takes it: the title state, the clamped compaction threshold and
-  turn time limit, the dismissed source links, the retired modes and the model
-  and effort. New validation of a value read back from the line.
+  turn time limit, the dismissed source links, the retired modes, the model and
+  effort, and a fork child's bounded parent key (`_restore_fork_lineage`) and fork
+  point. New validation of a value read back from the line.
 - `takeover_ordering.py` -- the rewrite-vs-takeover rules a save and a reopen
   consult: the dispatch basis, the truncation claim scope, the overtaken-rewrite
   refusal, the close tombstone gate and the deferred dismissal. New ordering
