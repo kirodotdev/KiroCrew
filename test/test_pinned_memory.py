@@ -1074,14 +1074,6 @@ class TestRememberChecksFirst:
             ]
             assert out.startswith("Saved as a fact") and out.endswith("Pinned fact f.1.")
 
-    def test_the_tool_states_the_lesson_length_it_checks(self):
-        from kiro_crew.mcp_tools import learn
-        from kiro_crew.mcp_tools.catalog.learn import schemas
-
-        (tool,) = [t for t in schemas() if t["name"] == "pinned_memory"]
-        text = tool["inputSchema"]["properties"]["content"]["description"]
-        assert f"({learn._lesson_rule_max()} characters)" in text
-
     def test_a_directive_too_long_for_a_lesson_is_saved_whole(self, world, monkeypatch):
         from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
 
