@@ -16,7 +16,7 @@ Endpoints an app calls with a credential the user granted it.
 
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
-| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner only | preview |
+| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner and apps | preview |
 | [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner only | preview |
 | [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner only | preview |
 | [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner only | preview |

@@ -675,6 +675,26 @@ async def _start_next_queued_turn(
                 slot.queue_remove_by_id(item["id"])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
 
+    # Queued app text cannot be re-admitted on an ordinary reopened slot.
+    # Automatic drains have no HTTP caller: settle the refused card with the
+    # same notice, so it cannot hold a new message the owner typed behind it.
+    from kiro_crew.dashboard.crew_api_app_turn import (
+        APP_ROW_REPLAY_CODE,
+        APP_ROW_REPLAY_MESSAGE,
+        app_row_replay_refused,
+    )
+
+    refused_selected = False
+    for item in list(slot._queue):
+        if app_row_replay_refused(slot, item):
+            refused_selected |= item.get("id") == required_queue_id
+            slot.queue_remove_by_id(item["id"])
+            state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+            slot.append("error", APP_ROW_REPLAY_MESSAGE, meta={"code": APP_ROW_REPLAY_CODE})
+    if refused_selected:
+        state.push_slots_update()
+        return False
+
     # Then, before anything else reads the queue: re-assert each entry's
     # admission-time containment and drop every entry that has stopped
     # qualifying.

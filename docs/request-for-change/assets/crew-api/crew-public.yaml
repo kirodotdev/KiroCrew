@@ -204,7 +204,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         request-body:
         - background
@@ -250,7 +252,25 @@ paths:
         is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together
         are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn
         could be given it. A request that large which names no conversation is run as before and starts none:
-        its Response carries no `conversation`.'
+        its Response carries no `conversation`. Amendments, 2026-12-03, accepted by a maintainer on 2026-12-07:
+        (1) A locally authorized app credential runs a turn only with a Bot of its grant as `model`, and only while
+        its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the
+        grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs
+        to the grant. Every tool call in it waits for the owner''s answer, which the owner gives on the Owner approval
+        routes; no route lets the app read or answer an approval. After a session loses its grant ownership,
+        stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation
+        requests return 409 app_message_replay_refused. The owner can send a new message instead.
+        (3) The turn uses the Bot''s memory as the grant''s
+        memory setting says: `read` reads it and writes none, `read_write` can also add to it, `none` does neither.
+        (4) The turn''s conversation belongs to the grant: the same grant continues it with `conversation` or
+        `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner
+        included. The owner''s dashboard still shows the session and can stop it. No route reads a conversation back
+        to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A
+        request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
+        ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
+        is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
+        short reads `cancelled`; one that ends first keeps its own status, and a stop is not forced on a session
+        that is compacting.'
       requestBody:
         required: true
         content:
@@ -1172,8 +1192,9 @@ paths:
       x-crew-coverage: done
       description: 'Lists only what the current credential can use: for a delegated credential, the template id
         of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.
-        Served so far: the owner gets every Bot and agent template a turn can name; an app credential gets an
-        empty list, because no route lets an app run a Bot or an agent yet.'
+        Served so far: the owner gets every Bot and agent template a turn can name. Amendment, 2026-12-03, accepted by a maintainer on 2026-12-07:
+        An app credential is listed the Bots its grant may run a turn with, and none
+        without `bots:chat`.'
   /v1/crew/capabilities:
     get:
       operationId: get_v1_crew_capabilities

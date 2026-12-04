@@ -24,6 +24,7 @@ from typing import Any
 from e2e.crew_api_contract_spec import (
     ANONYMOUS,
     APP,
+    APP_WITH_BOTS,
     INVALID,
     JSON,
     NO_BODY,
@@ -38,6 +39,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _HOST = "127.0.0.1"
 _APP_CLIENT = "crew-api-contract-tests"
+_BOT_APP_CLIENT = "crew-api-contract-tests-bots"
+_SCOPE = "responses:write conversations:read"
+_BOT_SCOPE = "responses:write bots:chat"
 REDIRECT = "http://127.0.0.1:1/callback"  # never opened: the code is read off the redirect
 _FORM = "application/x-www-form-urlencoded"
 #: The fake backend asks for approval of its tool call and waits for the answer.
@@ -52,6 +56,7 @@ class Asking:
     verifier: str
     query: dict[str, str]
     first: Reply
+    bots: tuple[str, ...] = ()
 
     @property
     def request_id(self) -> str:
@@ -120,13 +125,15 @@ class Gateway:
         body = None if payload is None else json.dumps(payload).encode()
         return self._http(method, target, headers=headers, body=body)
 
-    def _ask(self, client_id: str) -> tuple[str, Callable[[], str]]:
-        """Start local authorization for *client_id*.
+    def _ask(
+        self, client_id: str, scope: str = _SCOPE, bots: tuple[str, ...] = ()
+    ) -> tuple[str, Callable[[], str]]:
+        """Start local authorization for *client_id*, asking for *scope* and *bots*.
 
         Returns the pending request's id and a function that redeems it for the app's
         access token once the owner has approved it.
         """
-        asking = self.ask(client_id)
+        asking = self.ask(client_id, scope, bots)
         self._must(asking.first, 202, "GET /oauth/authorize")
 
         def redeem() -> str:
@@ -137,7 +144,9 @@ class Gateway:
 
         return asking.request_id, redeem
 
-    def ask(self, client_id: str | None = None) -> Asking:
+    def ask(
+        self, client_id: str | None = None, scope: str = _SCOPE, bots: tuple[str, ...] = ()
+    ) -> Asking:
         """An app's first ``GET /oauth/authorize``; an app of its own unless one is named."""
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
@@ -146,27 +155,28 @@ class Gateway:
             "client_id": client_id or f"{_APP_CLIENT}-{uuid.uuid4().hex[:8]}",
             "client_name": "Crew API contract tests",
             "redirect_uri": REDIRECT,
-            "scope": "responses:write conversations:read",
+            "scope": scope,
             "state": secrets.token_urlsafe(8),
             "code_challenge": challenge.rstrip(b"=").decode(),
             "code_challenge_method": "S256",
         }
-        return Asking(query["client_id"], verifier, query, self._authorize(query))
+        return Asking(query["client_id"], verifier, query, self._authorize(query, bots), bots)
 
-    def _authorize(self, query: dict[str, str]) -> Reply:
-        target = f"/oauth/authorize?{urllib.parse.urlencode(query)}"
+    def _authorize(self, query: dict[str, str], bots: tuple[str, ...] = ()) -> Reply:
+        asked = [*query.items(), *(("bots", bot) for bot in bots)]
+        target = f"/oauth/authorize?{urllib.parse.urlencode(asked)}"
         return self._http("GET", target, headers={"Accept": JSON})
 
     def ask_again(self, asking: Asking) -> Reply:
         """The app's next ``GET /oauth/authorize``, with the request id it was given."""
         query = {**asking.query, "request_id": asking.request_id}
-        answer = self._authorize(query)
+        answer = self._authorize(query, asking.bots)
         # The route makes an app wait between two asks and says how long (Retry-After).
         for _ in range(3):
             if answer.status != 429:
                 break
             time.sleep(float(answer.headers.get("retry-after", "1")))
-            answer = self._authorize(query)
+            answer = self._authorize(query, asking.bots)
         return answer
 
     def decide(self, asking: Asking, decision: str) -> None:
@@ -230,6 +240,80 @@ class Gateway:
     @functools.cached_property
     def _app(self) -> str:
         return self._grant(_APP_CLIENT)
+
+    @functools.cached_property
+    def _app_with_bots(self) -> str:
+        """An app's token whose grant holds ``bots:chat`` and every Bot the owner lists."""
+        listed = self._must(self._owner_call("GET", "/v1/crew/bots"), 200, "GET /v1/crew/bots")
+        bots = tuple(str(row["id"]) for row in json.loads(listed.body)["data"])
+        request_id, redeem = self._ask(_BOT_APP_CLIENT, _BOT_SCOPE, bots)
+        self._must(
+            self._owner_call(
+                "POST",
+                f"/v1/crew/owner/grant-requests/{request_id}/decision",
+                {"decision": "approve", "scopes": _BOT_SCOPE.split(), "bots": list(bots)},
+            ),
+            200,
+            "the owner's approval of the app and its Bots",
+        )
+        return redeem()
+
+    def bot_app_asks(self, key: str) -> Reply:
+        """The app with Bots runs a turn with its Bot, with *key* as ``Idempotency-Key``."""
+        return self._http(
+            "POST",
+            "/v1/responses",
+            headers={
+                "Authorization": f"Bearer {self._app_with_bots}",
+                "Content-Type": JSON,
+                "Idempotency-Key": key,
+            },
+            body=json.dumps({"model": self.granted_bot, "input": "hello"}).encode(),
+        )
+
+    def bot_app_grant(self) -> str:
+        """The id of the grant the app with Bots holds."""
+        assert self._app_with_bots
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/grants?limit=100"),
+            200,
+            "GET /v1/crew/owner/grants",
+        )
+        ids = [
+            row["id"]
+            for row in json.loads(listed.body)["data"]
+            if row["client_id"] == _BOT_APP_CLIENT
+        ]
+        assert len(ids) == 1, f"the app's grant is not listed once\n{self.diagnostics()}"
+        return str(ids[0])
+
+    def pause(self, grant_id: str) -> None:
+        self._must(
+            self._owner_call("PATCH", f"/v1/crew/owner/grants/{grant_id}", {"status": "paused"}),
+            200,
+            "the owner's pause of the grant",
+        )
+
+    def resume(self, grant_id: str) -> None:
+        self._must(
+            self._owner_call("POST", f"/v1/crew/owner/grants/{grant_id}/resume"),
+            200,
+            "the owner's resume of the grant",
+        )
+
+    @functools.cached_property
+    def granted_bot(self) -> str:
+        """A Bot the app with Bots can name as ``model``."""
+        listed = self._must(
+            self._http(
+                "GET", "/v1/models", headers={"Authorization": f"Bearer {self._app_with_bots}"}
+            ),
+            200,
+            "GET /v1/models as the app with Bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the app's grant lists no Bot it can run\n{self.diagnostics()}"
+        return str(bots[0])
 
     def app_grant(self) -> None:
         """Make sure the app caller's grant exists."""
@@ -391,7 +475,9 @@ class Gateway:
             return None
         if caller == INVALID:
             return "not-a-credential-this-gateway-signed"
-        assert caller in (OWNER, APP), caller
+        assert caller in (OWNER, APP, APP_WITH_BOTS), caller
+        if caller == APP_WITH_BOTS:
+            return self._app_with_bots
         return self._owner if caller == OWNER else self._app
 
     @functools.cached_property

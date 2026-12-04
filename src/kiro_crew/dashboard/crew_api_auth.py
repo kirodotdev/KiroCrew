@@ -118,6 +118,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
 APP_SERVED_ROUTES: Final = frozenset(
     {
         ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),

@@ -40,6 +40,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime
 from typing import Any, Final
 
+from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -145,6 +146,10 @@ def listed(
     if row.get("memory_mode") != "persistent" or pending not in (None, "persistent"):
         return False
     if row.get("app") or getattr(slot, "_dashboard_card_exempt", False) is True:
+        return False
+    if gone_grant_claim(row["key"]):
+        # The session of a local grant's turn stays that grant's when the owner
+        # reopens it from History: its key says so where the reopened slot does not.
         return False
     if (
         getattr(slot, "channel_origin", False) is True
