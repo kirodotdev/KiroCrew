@@ -5,7 +5,7 @@ author: schleidl
 created: 2026-11-25
 last-audited: 2026-11-25
 audited-at: 87a55854da
-doc-pr:
+doc-pr: 47197
 implementation-prs: []
 tracking-issues: [26266]
 supersedes: []
