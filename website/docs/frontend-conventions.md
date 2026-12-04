@@ -900,6 +900,10 @@ Three habits belong to the same concern:
   only reads members out of it, as the sidebar does for `slotStatusDetail`, or
   select what the component draws, as the `spawn_run` card does with its wave's
   counts (the sub-agent map moves on every streamed sub-agent chunk).
+  Subscribe in the component that draws the value, not in the container that
+  hosts it: a container's render re-renders every child it keeps mounted (the
+  side panel's activity views and launcher badges hold the sub-agent map and
+  tool log, not the panel).
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
