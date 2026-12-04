@@ -385,6 +385,20 @@ describe('the canvas', () => {
     expect(latest().shapes[0]).toMatchObject({ x: 12 })
   })
 
+  it('an arrow key pressed mid-drag is ignored, so the drag stays one undo step', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'A')] }} />)
+    press(100, 100)
+    moveTo(160, 140)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    moveTo(184, 140)
+    release(184, 140)
+    expect(latest().shapes[0]).toMatchObject({ x: 84, y: 36 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+  })
+
   it('dragging a shape moves it; Delete removes it; undo brings each step back', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'Move me')] }} />)
     press(100, 100)

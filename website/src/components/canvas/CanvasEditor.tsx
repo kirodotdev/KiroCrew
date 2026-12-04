@@ -1026,7 +1026,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
     if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
     const arrow = ARROWS[e.key]
-    if (arrow && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
+    if (arrow && !drag && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
     if (e.key === 'Enter' && selected.size === 1) {
       e.preventDefault()
       // A picture has no text to edit; editing it would only hide its toolbar and handles.
