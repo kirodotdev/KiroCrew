@@ -167,8 +167,10 @@ export interface Artifact {
   /** The shown `content` had text masked (credentials, suspicious URLs), so it is
    *  not the stored content; saving it back would write the placeholders. */
   content_redacted?: boolean
-  /** Original source path for file-backed artifacts (live pointer). */
+  /** Original source path; a live pointer unless source_copy_only is true. */
   source_path?: string
+  /** The store owns a copy; source_path is retained only for provenance and deduplication. */
+  source_copy_only?: boolean
   /** True when the live state differs from the latest numbered snapshot.
    * Computed at GET time — accounts for both silent saves and external
    * file edits to source_path. Drives the "Snapshot Live" button. */
