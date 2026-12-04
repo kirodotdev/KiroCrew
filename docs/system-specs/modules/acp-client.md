@@ -105,6 +105,7 @@ permission deferral).
 | `acp/client_opencode.py`, `acp/client_deepseek.py`, `acp/client_mimocode.py` | `OpencodeAcpClient`, `DeepseekAcpClient` and `MimocodeAcpClient`, the `AcpClient` subclasses those sessions are built as, binding their session owners |
 | `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`), and its unasked-call tripwire remedy (`MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY`), the stop message's advice that names MiMo Code's own approval routes; every other armed harness, Google Antigravity included, keeps the plain "Start a new chat." |
 | `acp/client_antigravity.py` | Google Antigravity checks on an `AcpClient` session: the verified-release pin at the handshake and its permission-mode checks |
+| `acp/antigravity_new_file_ask.py` | Google Antigravity's allowed new-file ask carried to the step that writes the file under another id, for the unasked-call tripwire: the ask recorded at its permission frame, the step bound at its execution frame, both settled at the step's terminal frame |
 | `acp/client_copilot.py` | GitHub Copilot CLI permission handling: the edit-target seed and its restore, the MCP-identity confirmation against the permission frame, and the handshake refusal of an unverified release |
 | `acp/client_native_children.py` | Claude Code's native subagents on an `AcpClient` session (H16): the `subagent_update` announcements and the child session's re-addressed frames |
 | `acp/client_claude_seed.py` | the `ClaudeAcpClient` session's `settings.local.json` seed: render, create, adopt, re-seed, share and retract |
@@ -1336,7 +1337,12 @@ Claude and Antigravity launches need additional detail here:
   stops the harness unless it is one of the read-only built-ins in Antigravity's
   `HARNESS_UNASKED_TOOL_IDS` row, named from the `Running <name>` title 1.4.4 gives
   an unasked read. It is fail-closed, so any other unasked call, a read whose name
-  was not recorded included, ends the session after that call ran. Its
+  was not recorded included, ends the session after that call ran. One allowed
+  ask vouches for one call under another id: 1.4.4 asks about a new file as
+  `Run create_file?` and writes it as a new `Running edit_file` step under its own
+  id, so that step passes when it opened after Crew allowed a non-MCP ask for the
+  same single path and the ask is still allowed when it completes
+  (`acp/antigravity_new_file_ask.py`); every other unpaired call still trips. Its
   `configOptions` `model` select is the canonical id vocabulary; the separate
   `thinking_level` select carries effort. The response's `models` rows combine the
   two (for example `gemini-3.8-flash-high`), and that combined value is not a model
