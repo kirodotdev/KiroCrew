@@ -593,6 +593,11 @@ class EventLog:
             # The loop is closed: nobody is waiting.
             pass
 
+    @property
+    def closed(self) -> bool:
+        """Whether the gateway is stopping: no wait lasts, and an open stream ends."""
+        return self._closed
+
     def close(self) -> None:
         """End every wait, and let none begin: the gateway is stopping."""
         self._closed = True
