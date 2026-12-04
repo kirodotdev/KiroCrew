@@ -4,10 +4,10 @@ The session metadata line is a file the agent's own tools can write, so each val
 read takes back from it is checked here first: the title state is redacted for
 display and its provenance and refresh budget rebuilt, the compaction threshold and
 the turn time limit are clamped to their ranges, the dismissed source links are
-re-validated and capped, a retired mode comes back as plain chat, and the model and
-effort are canonicalised and re-validated. ``metadata_codec``'s field table calls
-these from its readers; ``channel_slots`` and the History resume reach the model
-restore through it too.
+re-validated and capped, a retired mode comes back as plain chat, the model and
+effort are canonicalised and re-validated, and a fork child's parent key and fork
+point are bounded. ``metadata_codec``'s field table calls these from its readers;
+``channel_slots`` and the History resume reach the model restore through it too.
 """
 
 from __future__ import annotations
@@ -29,6 +29,10 @@ from kiro_crew.dashboard.chat_title import (
     _rehydrated_refresh_mark,
 )
 from kiro_crew.dashboard.chat_utils import _normalize_model
+from kiro_crew.dashboard.slot_buffers import (
+    MAX_FORK_PARENT_KEY_CHARS,
+    bounded_transcript_created_at,
+)
 from kiro_crew.dashboard.state import _MAX_DISMISSED_SOURCE_LINKS
 
 if TYPE_CHECKING:
@@ -343,3 +347,23 @@ def fork_point_text(value: object) -> str | None:
 def fork_direction(value: object) -> str | None:
     """*value* as a fork direction, or None. The type check comes first: a list is unhashable."""
     return value if isinstance(value, str) and value in FORK_DIRECTIONS else None
+
+
+def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
+    """Restore a bounded fork parent key and its transcript identity.
+
+    ``forked_from_created_at`` is that transcript's ``created_at``: a merge back
+    checks a chat on the parent's key against it.
+    """
+    forked_from = meta.get("forked_from")
+    if not isinstance(forked_from, str) or not forked_from:
+        if "forked_from" in meta:
+            logger.warning("Discarding invalid persisted forked_from: %r", forked_from)
+        return
+    if len(forked_from) > MAX_FORK_PARENT_KEY_CHARS:
+        logger.warning(
+            "Discarding invalid persisted forked_from of %d characters", len(forked_from)
+        )
+        return
+    slot.forked_from = forked_from
+    slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
