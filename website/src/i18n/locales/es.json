@@ -16525,7 +16525,7 @@
         "scope_switch_on": "{{label}}: activado (haz clic para desactivar y luego Aplicar)",
         "scope_switch_off": "{{label}}: desactivado (haz clic para activar y luego Aplicar)",
         "builtin": "Integrado en {{productName}}",
-        "builtin_help": "{{productName}} ejecuta sus propias funciones (memoria, programación, sesiones, guía) en este servidor, así que aquí no se puede desactivar ni desinstalar.",
+        "builtin_help": "{{productName}} añade este servidor a sus agentes, así que aquí no se puede desactivar ni desinstalar.",
         "scope_builtin": "{{label}}: activado (integrado en {{productName}}; no se puede desactivar)",
         "app_owned": "De la app {{app}}",
         "app_owned_help": "La app {{app}} proporciona este servidor, así que no se puede desinstalar aquí: {{productName}} lo volvería a añadir desde la app. Desactívalo aquí, o desactiva o desinstala la app en Apps.",

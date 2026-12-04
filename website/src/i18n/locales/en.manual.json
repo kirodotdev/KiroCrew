@@ -8417,7 +8417,7 @@
         "scope_switch_on": "{{label}}: on (click to turn off, then Apply)",
         "scope_switch_off": "{{label}}: off (click to turn on, then Apply)",
         "builtin": "Built into {{productName}}",
-        "builtin_help": "{{productName}} runs its own features on this server (memory, scheduling, sessions, the guide), so it cannot be turned off or uninstalled here.",
+        "builtin_help": "{{productName}} adds this server to its agents, so it cannot be turned off or uninstalled here.",
         "scope_builtin": "{{label}}: on (built into {{productName}}; it cannot be turned off)",
         "app_owned": "From the {{app}} app",
         "app_owned_help": "The {{app}} app provides this server, so it cannot be uninstalled here: {{productName}} would add it back from the app. Switch it off here, or disable or uninstall the app under Apps.",
