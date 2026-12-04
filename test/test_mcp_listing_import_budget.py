@@ -175,11 +175,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
 #: claim), which it imports at its top; every module that pool imports was loaded
 #: already, so that one file is the whole rise.
+#: Raised by 1 for each server: the git/tar floor asks the new owner
+#: ``security.argv_floor_git_tar_local_forms`` whether a typed line is made wholly of a few
+#: fixed local forms, and the facade imports it with the rest of its owners; the module
+#: count rose by that one file, which imports only ``re``.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 514,
-    "mcp-cron": 378,
-    "mcp-guide": 372,
-    "mcp-mate": 375,
+    "mcp-core": 515,
+    "mcp-cron": 379,
+    "mcp-guide": 373,
+    "mcp-mate": 376,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
