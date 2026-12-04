@@ -67,7 +67,7 @@ const NO_SESSION_KEY = [
   'autocomplete', 'spawnList', 'spawnStatus', 'approvals',
   'pendingQuestions', 'logLevel', 'taskRunnerStatus', 'renameTaskRun',
   'updateTask', 'refineStatus', 'planContext', 'checkUpdate',
-  'changelog', 'releases', 'armStatus', 'fileDiff',
+  'changelog', 'releases', 'armStatus', 'fileDiff', 'fileRaw',
   'fileSearch', 'pathComplete', 'uploadFiles', 'uploadToDirectory', 'themes',
   'dashboardConfig', 'themeDetail', 'themeBoot', 'voiceConfig',
   'voiceVoices', 'voiceSystemVoices', 'awsConsent', 'sshAgentConsent', 'credentialRedaction', 'channelsList', 'channelPresets',
@@ -89,6 +89,7 @@ const ARGS: Record<string, unknown[]> = {
   // Same deadline helper: the second / third argument is an AbortSignal, not a string.
   browseFiles: ['sw-1'],
   fileSearch: ['sw-1', 'sw-2'],
+  fileRaw: ['sw-1', new AbortController().signal],
 }
 
 function okJson(): Response {

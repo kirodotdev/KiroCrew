@@ -19,6 +19,8 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
+import { inlineRelativeImages, planRelativeImages } from './htmlPreviewImages'
+import { contentHash } from '../lib/contentHash'
 import {
   MD_EM_CLS,
   MD_HEADING_CLS,
@@ -471,12 +473,36 @@ export const JsonlViewer = memo(function JsonlViewer({ content, truncated = fals
 })
 
 /* ── HTML preview (sandboxed iframe) ── */
-export const HtmlViewer = memo(function HtmlViewer({ content }: { content: string }) {
+export const HtmlViewer = memo(function HtmlViewer({ content, filePath }: { content: string; filePath?: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const inlines = useMemo(() => !!filePath && planRelativeImages(content, filePath) !== null, [content, filePath])
+  return inlines && filePath
+    ? <InlinedHtmlFrame content={content} filePath={filePath} />
+    : <HtmlFrame html={content} />
+})
+
+/** The frame waits for the relative-image pass (bounded by its timeout), so the
+ *  document loads once with its images instead of reloading when they land. */
+function InlinedHtmlFrame({ content, filePath }: { content: string; filePath: string }) {
+  const hash = useMemo(() => contentHash(content), [content])
+  const query = useQuery({
+    queryKey: ['html-preview-images', filePath, content.length, hash],
+    queryFn: ({ signal }) => inlineRelativeImages(content, filePath, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    // A rewrite of the file keeps the last render up while its images are read;
+    // another file never shows this one's.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === filePath ? prev : undefined),
+  })
+  return <HtmlFrame html={query.data ?? (query.isPending ? '' : content)} />
+}
+
+function HtmlFrame({ html }: { html: string }) {
   return (
     <div className="h-full border border-border rounded-md overflow-hidden bg-white">
       <iframe
-        srcDoc={content}
+        srcDoc={html}
         sandbox=""
         className="w-full h-full border-none"
         // Own compositing layer: a sandboxed srcDoc frame with no transform can
@@ -486,7 +512,7 @@ export const HtmlViewer = memo(function HtmlViewer({ content }: { content: strin
       />
     </div>
   )
-})
+}
 
 /* ── PDF viewer (embedded + fallback open externally) ── */
 export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: string }) {
