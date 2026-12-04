@@ -106,6 +106,31 @@ class TestProbeFallbackRestore:
         provider.set_model.assert_awaited_once_with("primary-model")
         assert getattr(provider, TURN_FALLBACK_ATTR) is None
 
+    @pytest.mark.asyncio
+    async def test_a_call_that_continues_the_same_turn_skips_the_probe(self) -> None:
+        """``probe_restore=False`` (cron's post-token continue on a session the turn
+        just moved off a throttled primary): the marker stays, the model is not
+        touched, and the call streams on the fallback."""
+
+        async def _stream(msg):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        provider = AsyncMock()
+        provider.cancel = AsyncMock()
+        provider.shutdown = AsyncMock()
+        provider.stream = _stream
+        provider.served_model = "fb-1"
+        provider._model = "fb-1"
+        provider.set_model = AsyncMock()
+        setattr(provider, TURN_FALLBACK_ATTR, ("primary-model", "fb-1"))
+
+        result = await stream_and_collect(provider, "test", probe_restore=False)
+
+        assert result == "ok"
+        provider.set_model.assert_not_awaited()
+        assert getattr(provider, TURN_FALLBACK_ATTR) == ("primary-model", "fb-1")
+
 
 class TestFallbackRetryBudgetSingleBody:
     """The per-candidate retry budget lives in ONE place."""
