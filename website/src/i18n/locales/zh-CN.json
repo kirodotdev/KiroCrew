@@ -22395,6 +22395,8 @@
     "copy_not_copied": "未复制 {{n}}",
     "copy_undone": "已撤销 {{n}}",
     "copy_left": "保留原样 {{n}}",
+    "copy_failed_rows_other": "有 {{formatted}} 条没能复制。再复制一次即可重试。",
+    "copy_unchecked_rows_other": "有 {{formatted}} 条没能检查，所以留了下来。再撤销一次即可重试。",
     "copy_undo_off": "{{target}} 的记忆无法修改期间，无法撤销。",
     "copy_reason_unreadable": "已停止：现在读不到 {{store}} 的记忆。恢复后再复制一次。",
     "copy_busy": "另一次到 {{store}} 的复制正在进行。等它完成后再试。",

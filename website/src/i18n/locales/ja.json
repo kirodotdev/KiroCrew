@@ -22395,6 +22395,8 @@
     "copy_not_copied": "コピーされなかった {{n}} 件",
     "copy_undone": "元に戻した {{n}} 件",
     "copy_left": "そのまま残した {{n}} 件",
+    "copy_failed_rows_other": "{{formatted}} 件をコピーできませんでした。もう一度コピーすると再試行します。",
+    "copy_unchecked_rows_other": "{{formatted}} 件は確認できなかったため、残っています。もう一度元に戻すと再試行します。",
     "copy_undo_off": "{{target}} の記憶を変更できない間は、元に戻せません。",
     "copy_reason_unreadable": "停止：{{store}} の記憶を今は読み込めません。戻ったら、もう一度コピーしてください。",
     "copy_busy": "{{store}} への別のコピーが進行中です。終わってから、もう一度お試しください。",

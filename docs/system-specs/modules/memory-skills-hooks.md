@@ -3402,7 +3402,14 @@ undo it, which is when Undo shows. Each row is titled
 copied N" (forgotten at the source plus failed) only when not zero; an undo
 line reads "Undone N" (forgotten plus already gone), then "Left in place N"
 (kept because changed since, plus not checked) when not zero. How far a copy
-or an undo got is the bar's, not a word on the line. A copying or undoing row
+or an undo got is the bar's, not a word on the line. Failures are
+`ErrorNotice`s with the agent hand-off, under the line they belong to: the
+rows that failed (`failed`, not the ones forgotten at the source) once the
+copy has stopped reading, and the copies an ended undo could not check
+(`undo.unchecked`, not the ones kept because they changed), each counting only
+those rows and absent at zero; so is a pressed Undo that did not start. A copy
+the owner's own change stopped (a deleted bot, a restore, a memory provider)
+and "Undo is off" stay lines: they are states, not failures. A copying or undoing row
 carries the dashboard's `Progress` bar, determinate from the view (`percent`; reached of the copies the undo
 reaches), shown below 100% until the server says done (`barValue`), with
 `aria-valuenow` and a value label; done, undone and ended rows carry none,

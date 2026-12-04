@@ -330,10 +330,16 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
       <p className="min-w-0 tabular-nums">{segments(copyLine)}</p>
       {bar !== null && job.state === 'copying' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>
+    {/* Rows that failed (not the ones forgotten at the source), once the copy has stopped reading. */}
+    {job.failed > 0 && job.state !== 'copying'
+      && <ErrorNotice message={t('memoryPage.copy_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })} askAgent />}
     {undoLine.length > 0 && <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 tabular-nums">{segments(undoLine)}</p>
       {bar !== null && job.state === 'undoing' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>}
+    {/* Copies the undo could not check (not the ones kept because they changed), once it has ended. */}
+    {job.undo.unchecked > 0 && (job.phase === 'undone' || job.phase === 'undo_ended')
+      && <ErrorNotice message={t('memoryPage.copy_unchecked_rows', { count: job.undo.unchecked, formatted: fmtNumber(job.undo.unchecked) })} askAgent />}
     {/* Why Undo is off now (a deleted bot, a store that can't change): a state, not a failure. */}
     {blockedLine && <p>{blockedLine}</p>}
     {/* A pressed Undo that did not start: a failed request. */}

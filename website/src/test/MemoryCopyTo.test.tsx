@@ -340,6 +340,32 @@ describe('each row says what is happening and offers only what can work now', ()
     expect(within(row).getByText(n('copy_undone', 4))).toBeVisible()
   })
 
+  it('failed rows and unchecked copies each get a notice that counts only them, and none at zero', async () => {
+    const failed = (count: number) => tx('copy_failed_rows', { count, formatted: String(count) })
+    const unchecked = (count: number) => tx('copy_unchecked_rows', { count, formatted: String(count) })
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(
+      // 3 forgotten at the source and 2 failed: "Not copied 5", and the notice says 2.
+      doneView({ job_id: 'a'.repeat(32), deleted: 3, failed: 2 }),
+      // An undo that kept 4 changed copies and could not check 1: the notice says 1.
+      doneView({ job_id: 'b'.repeat(32), phase: 'undone', state: 'undone', undo: { forgot: 2, kept: 4, absent: 0, unchecked: 1, left: 0 } }),
+      // Forgotten and kept rows only: no notice.
+      doneView({ job_id: 'c'.repeat(32), phase: 'undone', state: 'undone', deleted: 3, undo: { forgot: 2, kept: 4, absent: 0, unchecked: 0, left: 0 } }),
+      // Still copying: the copy may still reach them, so no notice yet.
+      view({ job_id: 'd'.repeat(32), failed: 2 }),
+    ))
+    renderWithProviders(<Harness />)
+    const copy = await rowOf('a'.repeat(32))
+    expect(within(copy).getByText(n('copy_not_copied', 5))).toBeVisible()
+    expect(within(copy).getByText(failed(2)).closest('[role="alert"]')).not.toBeNull()
+    expect(within(copy).getByRole('button', { name: /Ask the agent/ })).toBeVisible()
+    const undo = await rowOf('b'.repeat(32))
+    expect(within(undo).getByText(n('copy_left', 5))).toBeVisible()
+    expect(within(undo).getByText(unchecked(1)).closest('[role="alert"]')).not.toBeNull()
+    const none = await rowOf('c'.repeat(32))
+    expect(within(none).queryByRole('alert')).toBeNull()
+    expect(within(await rowOf('d'.repeat(32))).queryByText(failed(2))).toBeNull()
+  })
+
   it('a finished row whose Undo is off says why, and says nothing when there is nothing to undo', async () => {
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(
       doneView({ job_id: 'a'.repeat(32), actions: [], blocked: 'provider_active' }),
@@ -402,7 +428,9 @@ describe('each row says what is happening and offers only what can work now', ()
     for (const line of [n('copy_copied', 6), n('copy_existing', 2), n('copy_kept_own', 1, { store: 'juniper' }), n('copy_not_copied', 4)]) {
       expect(within(done).getByText(line)).toBeVisible()
     }
-    expect(buttons(done)).toEqual([UNDO()])
+    // The 3 failed rows get their notice, whose Ask the agent comes before Undo.
+    expect(within(done).getByText(tx('copy_failed_rows', { count: 3, formatted: '3' }))).toBeVisible()
+    expect(buttons(done).slice(-1)).toEqual([UNDO()])
     // Copied always shows; the other counts only when not zero.
     const plain = await rowOf('b'.repeat(32))
     expect(within(plain).queryByText(n('copy_existing', 0))).toBeNull()
@@ -412,7 +440,9 @@ describe('each row says what is happening and offers only what can work now', ()
       expect(within(undone).getByText(line)).toBeVisible()
     }
     // Copies the undo could not check can be tried again.
-    expect(buttons(undone)).toEqual([UNDO()])
+    // The copy it could not check gets its notice (with Ask the agent) above Undo.
+    expect(within(undone).getByText(tx('copy_unchecked_rows', { count: 1, formatted: '1' }))).toBeVisible()
+    expect(buttons(undone).slice(-1)).toEqual([UNDO()])
   })
 })
 

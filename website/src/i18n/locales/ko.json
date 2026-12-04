@@ -22395,6 +22395,8 @@
     "copy_not_copied": "복사 안 됨 {{n}}개",
     "copy_undone": "실행 취소됨 {{n}}개",
     "copy_left": "그대로 둠 {{n}}개",
+    "copy_failed_rows_other": "{{formatted}}개를 복사하지 못했습니다. 다시 복사하면 다시 시도합니다.",
+    "copy_unchecked_rows_other": "{{formatted}}개는 확인하지 못해 그대로 있습니다. 다시 실행 취소하면 다시 시도합니다.",
     "copy_undo_off": "{{target}}의 기억을 바꿀 수 없는 동안에는 실행 취소할 수 없습니다.",
     "copy_reason_unreadable": "멈춤: 지금 {{store}}의 기억을 읽을 수 없습니다. 돌아오면 다시 복사하세요.",
     "copy_busy": "{{store}}(으)로 가는 다른 복사가 진행 중입니다. 끝나면 다시 시도하세요.",
