@@ -89,6 +89,10 @@ def _kiro_capabilities(agent_capabilities: dict[str, Any]) -> dict[str, Any]:
 class KasCloudSandboxHarness(KasHarness):
     """KAS, with every session it starts placed in a Kiro cloud sandbox."""
 
+    #: A cloud session's servers run in the sandbox, and no capture shows a view's
+    #: ``_kiro/mcp/callTool`` reaching one, so a cloud spawn declares no MCP Apps.
+    renders_mcp_apps = False
+
     def __init__(self, repositories: Iterable[str] = ()) -> None:
         self.repositories: tuple[str, ...] = tuple(str(r) for r in repositories)
         self.loading: dict[str, asyncio.Future[AcpSessionHandle | None]] = {}

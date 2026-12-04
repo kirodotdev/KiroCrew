@@ -755,11 +755,14 @@ start on KAS through kiro-cli 2.33.1 or later, and on Crew's bundled engine from
 put on the wire definition (`template://<agent>#prompt`), and the session-start block
 is left out when it is that text word for word. A Bot's essentials then keep only the
 header of the `#prompt` document that would repeat it. Any other text keeps the
-block: a persona with Crew's placeholders, a remote-workspace session (whose wire
-prompt carries an added notice), and an older or unreadable kiro-cli or engine. Crew
-replaces a prompt on the wire in two cases: a session's own agent on a managed
-`file://` pointer is sent the stub (above; a sub-agent target or the engine's helper
-keeps the file's text), and through kiro-cli 2.33.1 or later (not on Crew's bundled engine) a
+block: a remote-workspace session (whose wire prompt carries an added notice), and an
+older or unreadable kiro-cli or engine. Crew replaces a prompt on the wire in three
+cases. A session's own agent on a managed `file://` pointer is sent the stub (above;
+a sub-agent target or the engine's helper keeps the file's text). A session's own
+agent whose persona carries Crew's placeholders is sent it as the block renders it
+(`acp/kas_prompt.py`), so the block is left out unless a reading such as the
+delegation cap moved before the first turn; a Bot's own session keeps the raw text
+its essentials compare. And through kiro-cli 2.33.1 or later (not on Crew's bundled engine) a
 dashboard chat on the default agent sends its session head in place of the stub
 (`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
@@ -1009,7 +1012,9 @@ once the new `SKILL.md` exists and the old one is gone. Workspace-relative
 entries, wildcards and markdown specs are left alone, and so is an enrolled
 member's spec: it is a saved capability generation whose digest the intent
 records, so it picks up the new path when the member is re-saved in
-Capabilities.
+Capabilities. The enrolment is read only for a spec whose mapping the pass
+would rewrite, so the pass reads no capability state for a spec with nothing
+to move.
 
 `file://<glob>` is a steering glob, and a narrower mechanism than it looks:
 `_load_steering_resources` in `src/kiro_crew/context_assembly/agent_spec.py` reads `resources` from
@@ -1405,6 +1410,14 @@ otherwise run its own code. Only the switch-off keys of the project spec's
 `mcpServers` apply (`disabledTools`, and `disabled` when it mutes), layered onto
 the user-level spec of the same name, or kept on a project-only spec whose other
 fields still apply (`acp/session_mcp.py`, `_project_mcp_trusted`).
+
+On the Kiro CLI backend, kiro-cli reads the project spec itself, so the same rule
+takes the form of a refusal: a session whose agent is a project spec that declares
+an MCP server or a hook does not start, and the chat names the file. To run that
+agent, copy its spec into your own agents folder (`~/.kiro/agents`) under a name the
+project does not use and choose that agent, or choose an agent Kiro Crew installs. A
+project spec whose `mcpServers` holds only switch-off keys, or that has no
+`mcpServers` and no `hooks`, still runs (`acp/project_agent_commands.py`).
 
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`

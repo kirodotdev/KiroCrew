@@ -466,19 +466,20 @@ name. A
 patch through `kiro_crew.artifacts` (`monkeypatch`, or `mock.patch` without
 `create`) and a patch of the owner module therefore both reach every reader that
 looks the name up on the owner or the facade when it runs (a module that imports a
-forwarded name by name keeps its own copy, as `code_review_sage`'s report module
-does with `_SLUG_RE`), and the store reads these names through the owner module too (`create_image`
+forwarded name by name keeps its own copy), and the store reads these names through the owner module too (`create_image`
 truncates to `MAX_NAME_LEN` / `MAX_DESCRIPTION_LEN`, and `update` pre-checks
 `ALLOWED_EVENT_TYPES`). That covers the field limits and grammar
 (`MAX_NAME_LEN`, `MAX_DESCRIPTION_LEN`, `MAX_TAGS`, `MAX_TAG_LEN`,
-`MAX_SOURCE_PATH_LEN`, `_SLUG_RE`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
+`MAX_SOURCE_PATH_LEN`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
 (`ALLOWED_KINDS`, `ALLOWED_SOURCES`, `DOC_EXTENSIONS`, `_EXT_KIND_MAP`,
 `_HTML_SNIFF_MARKERS`, `_MD_HEADING_RE`, `_SVG_ROOT_RE`), the theme-colour lint
 patterns (`_HARDCODED_COLOR_RE`, `_HREF_ATTR_RE`) and `_strip_session_scope` in
 `rules`, the event-type vocabulary (`ALLOWED_EVENT_TYPES`) in `records`, the
 folder limits (`FOLDER_PATH_SEP`, `MAX_FOLDER_DEPTH`, `_NO_GENERATIONS`) in
 `folders`, and the per-format sniffers (`_sniff_jpeg_dimensions`,
-`_sniff_webp_dimensions`) in `images`. The moved classes stay ordinary bindings
+`_sniff_webp_dimensions`) in `images`. The slug grammar `_SLUG_RE` is not forwarded:
+it stays in `rules`, which every reader reads it from, and nothing imports it through
+the facade. The moved classes stay ordinary bindings
 of the facade, since a class is never rebound and the store's string annotations
 resolve through them. The module-level `__getattr__` is hidden from type checkers,
 which see each forwarded name through a `TYPE_CHECKING` import from its owner.
@@ -535,7 +536,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version) |
+| `artifact_get` | Read content + metadata (optionally a specific version). A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps its closing re-emit hint or reference link |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -605,7 +606,7 @@ with a message before any request, and a given N always reads that version.
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
 | `POST` | `/api/artifacts/{slug}/events` | Record a `referenced` impression event without touching content or version |
-| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` |
+| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` (every path comes from one `breadcrumbs()` call: one lock hold and one folder-id map, not one per folder) |
 | `POST` | `/api/artifact-folders` | Create folder `{name, parent?\|parent_id?, color?}`; spawns background emoji-icon task (at most one in flight per folder: a rename during it queues only the latest name, deleting the folder drops that queued request, and the in-flight task is never cancelled; an entry bound to an event loop other than the running one is pruned before each spawn, since its cleanup can never run) |
 | `PATCH` | `/api/artifact-folders/{id}` | Rename / reparent / reorder / icon / color |
 | `DELETE` | `/api/artifact-folders/{id}` | `?delete_contents=` picks keep (re-parent, default) vs cascade (delete subtree incl. artifacts) |
@@ -822,6 +823,12 @@ the Home view (`ArtifactsPageHome.tsx`); the quick-create tiles
 options, column sort and import-refusal wording (`artifactsPageModel.ts`).
 Every other module imports the page, never an owner.
 
+The library query and the tag options both read `GET /api/artifacts`. With no
+tag, kind or chat-scope filter they share one cache entry
+(`['artifacts', 'all-tags']`), so an open, an `artifact_update` frame or a
+socket recovery reads the library once; a filtered list adds the unfiltered
+read the tag options need.
+
 The `/artifacts/<slug>` page is `website/src/pages/ArtifactDetailPage.tsx`
 (the pop-out window renders the same page). It calls the owner hooks beside it in
 the page's hook order, which `ArtifactDetailPage.owners.test.tsx` pins, and keeps
@@ -1010,8 +1017,9 @@ own, because the store lock is not the lock publication state is decided under. 
 decisive one is `publish_sync.publication_guard`, the per-slug lock every path holds when
 it reads whether an artifact has a live publication and then ACTS on that reading. The
 cascade holds it across BOTH the withdrawal and the destruction of each artifact, so a
-publish cannot land between them. It is taken in exactly three places -- `publish`, the
-single-artifact delete route, and the folder-cascade route -- and `unpublish` is
+publish cannot land between them. It is taken in exactly four places -- `publish`, the
+single-artifact delete route, the folder-cascade route, and the Crew API's
+`DELETE /v1/crew/artifacts/{artifact_id}` -- and `unpublish` is
 deliberately not one of them: it clears a record after a network withdrawal while holding
 no guard, so there the identity comparison below is the ONLY thing standing between it and
 clearing a newcomer's handle. The registry backing the guard is refcounted: the count is
@@ -2333,7 +2341,11 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   in a frame that runs scripts, `svg` is drawn into the page, and the markdown
   renderer runs a `<mcwidget>` block in such a frame, so none of those is open
   to an app. The dashboard shows such an
-  artifact like any other and does not name the app.
+  artifact like any other and does not name the app. An app's change of such an
+  artifact keeps its kind and is recorded with the actor `app`, never `user`; an
+  app deletes one through `delete(refuse_if_published=True)`, so a published one
+  stays. An app reads and adds comments on such an artifact (see "Comments an app
+  wrote").
 - **An artifact an installed app created names the app, and only that app's own
   delete reaches it by that name.** A create through `POST /api/artifacts` with
   an app's own token records `created_by_app`, the app claim token auth verified
@@ -2452,6 +2464,27 @@ Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
 
+**Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
+(`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
+`created_by_grant` set to its grant and the fixed author `app`, taken from the
+credential token auth verified; no request field sets the author, `is_agent` or the
+grant. Such a comment is the app's text, never the user's: `GET
+/api/artifacts/{slug}/comments` reports it with `from_app: true`, the comments
+sidebar names it "From an app" with an app icon, Submit never forwards it
+(`pendingSubmitComments` and `formatArtifactCommentsMessage` both drop it), and
+`artifact_get_comments` prefixes it with a marker saying it is data an app wrote.
+It stays `local_only` and is never pushed to a provider. It never pushes out a
+comment without its grant: past `MAX_COMMENTS_PER_ARTIFACT`, `add_comment` drops the
+oldest of that grant's own (a root only with replies that are all its own too,
+`artifact_store.comments.oldest_own_unit`), and when none can go it raises
+`CommentsFullError` and writes nothing; the route answers 403
+`comment_limit_reached`. `GET /api/artifacts/{slug}/comments` lists such a comment
+only to a caller that asks with `?include_app_comments=1` (the dashboard's own client
+and `artifact_get_comments`, which both handle `from_app`). Without it they are left
+out, so a tab still running a script from before the stamp existed never shows one
+as a person's nor submits one. A reply in a thread whose root is an app's is left
+out with it, so it never reads as an open thread of its own.
+
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits
 its root's status (`filter_comments_for_forward` in `artifact_store/comments.py`).
@@ -2460,8 +2493,8 @@ forwards only unresolved threads, through the client mirror
 `lib/commentFilter.ts`, which also drives the agent-facing open-comment count.
 The comments sidebar still lists every thread, with resolved ones behind its
 show-resolved toggle, by design. The Submit batch itself is
-`pendingSubmitComments` in the same module (unresolved, human-authored, and not
-in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
+`pendingSubmitComments` in the same module (unresolved, written by the user — not
+by an agent and not by an app — and not in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
 sidebar marks each row of that batch "To send", from the same function, so the
 bar's count can be matched to the rows. Both surfaces that share the sidebar (the
 chat side panel and the standalone artifact page) mark rows, and a host with no
@@ -2815,7 +2848,10 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). Fire-and-forget.
+new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+`/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
+A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
+wrote reaches a published copy only through a snapshot the owner's own surfaces take.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing
@@ -2825,12 +2861,17 @@ surface kept rendering pre-edit content. The frontend closes that gap with
 (hence also `/popout/artifact/:slug`) and on the side-panel `ArtifactPanel`:
 
 - It subscribes to the existing `GET /api/file-watch` SSE for `source_path` as
-  a **change signal only** — the frame's `content` is discarded and the
+  a **change signal only** — the frame's `content` is never rendered and the
   artifact is refetched through `GET /api/artifacts/{slug}` instead, so
   redaction, the live/snapshot fallback and the `live_dirty` recompute all keep
   running on the one serving path. This also sidesteps the 512KB cap on what
   the watch stream can *deliver* — the separate cap on what it can *detect*
   still applies, see the known limits below.
+- A stream's first frame is the connect-time read of the file as it is
+  (`FileWatchFrame.initial`). It refetches only when its content differs from
+  the cached artifact's `content` or a read of the artifact is still in flight,
+  so opening an unchanged file reads it once; a first frame that differs (a
+  write after the artifact read, a file past the cap) refetches like any change.
 - 400ms debounce, then `invalidateQueries(['artifact', slug])` — an active
   refetch, not a staleness mark, because the shared QueryClient runs
   `staleTime: Infinity` and freshness is push-driven.

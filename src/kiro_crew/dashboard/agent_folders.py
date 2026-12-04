@@ -6,7 +6,9 @@ crewmate whose template covers it unless it has notes of its own (``briefing.md`
 its agent-writable folder). Nothing announces a file a turn writes there with a shell
 or a file tool, and a ``turn_end`` refresh does not re-read the catalog, so the end
 of each turn compares those files with what it saw last and pushes one ``agents``
-refresh when one moved. Everything is stat-only; no file is opened.
+refresh when one moved. A ``save_notes`` write announces itself and records the notes
+file as seen (:func:`announce_briefing`), so the turn end does not announce it twice.
+Everything is stat-only; no file is opened.
 """
 
 from __future__ import annotations
@@ -58,6 +60,24 @@ def _signatures(
     for slug in slugs:
         current[("briefing", slug)] = _briefing_signature(slug)
     return current
+
+
+async def announce_briefing(state: "DashboardState", slug: str) -> None:
+    """Push one ``agents`` refresh for a write to *slug*'s notes file and record it as seen.
+
+    The next turn end compares the file with that record, so it does not announce the
+    same write again. The signature is taken before the push: a change that lands
+    before it is on disk when the pickers re-read, and one that lands after it differs
+    from the record, so the turn end announces it. The stat runs in a thread, as the
+    route's write does: on the bounded discovery pool the route's reply would wait
+    behind the catalog re-reads that earlier refreshes started.
+    """
+    signature = await asyncio.to_thread(_briefing_signature, slug)
+    state.push_refresh("agents")
+    state._agent_folder_signatures = {
+        **state._agent_folder_signatures,
+        ("briefing", slug): signature,
+    }
 
 
 async def announce_moved(state: "DashboardState") -> None:

@@ -165,6 +165,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
         try:
             disk_state = read_state(agent_id)
             if disk_state:
+                from kiro_crew.subagent import SubagentInfo
                 from kiro_crew.subagent_persistence import read_run_worktree_record
 
                 record = await asyncio.to_thread(read_run_worktree_record, agent_id)
@@ -227,6 +228,9 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                     return web.json_response(disk_data)
                 disk_data["outcome"] = outcome
                 disk_data["stopped"] = stopped
+                stale_note = SubagentInfo.stale_turn_end_note_from_state(disk_state)
+                if stale_note:
+                    disk_data["stale_turn_end"] = stale_note
                 disk_data["error"] = _redact(error) if error else ""
                 shown_dir = await asyncio.to_thread(agent_dir_for_display, agent_id)
                 disk_data["result_path"] = str(shown_dir / "result.txt")
@@ -277,6 +281,9 @@ async def api_spawn_status(request: web.Request) -> web.Response:
             unverified = getattr(info, "served_model_unverified", None)
             if isinstance(unverified, bool):
                 data["served_model_unverified"] = unverified
+        stale = getattr(info, "stale_turn_end_note", "")
+        if isinstance(stale, str) and stale:
+            data["stale_turn_end"] = stale
         # A run whose session had none of Crew's tools, on any outcome: the note the
         # completion event carries (``SubagentInfo.crew_tools_withheld_note``).
         withheld = getattr(info, "crew_tools_withheld_note", "")

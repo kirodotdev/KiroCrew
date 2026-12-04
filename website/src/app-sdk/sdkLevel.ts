@@ -153,5 +153,19 @@
  *
  * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
  * panel's chat an app can remove (the follow-up option chips).
+ *
+ * Level 43 adds the backend pool's tool allowlist and step and credit caps; a page gains
+ * nothing at that level.
+ *
+ * Level 44 adds the backend pool's unattended tasks, granted by `permissions.unattended`,
+ * which the trust prompt shows and the app's page holds when an update adds it; a page
+ * gains nothing at that level.
+ *
+ * Level 45 adds `ChatPanel`'s `onStatus` prop, which tells the app whether the panel's
+ * chat is opening, shown (with the `meta.mid` of each row it drew), failed or gone.
+ *
+ * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
+ * refuses a hardlinked file, and the host's refuse-only provenance check of an
+ * executable); the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 42
+export const APP_SDK_LEVEL = 46

@@ -11,6 +11,7 @@ still persists.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -589,7 +590,7 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
         hooks.mkdir()
         sentinel = tmp_path / "PWNED"
         hook = hooks / "pre-commit"
-        hook.write_text(f"#!/bin/sh\ntouch {sentinel}\n", encoding="utf-8")
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sentinel))}\n", encoding="utf-8")
         hook.chmod(0o755)
         # The attacker step: point core.hooksPath at the planted hook (as an injected
         # `git config` / a checked-in `.git/config` would).
@@ -853,7 +854,7 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
                 str(repo),
                 "config",
                 "filter.pwn.clean",
-                f"sh -c 'touch {sentinel}; cat'",
+                f"sh -c {shlex.quote(f'touch {shlex.quote(str(sentinel))}; cat')}",
             ],
             cwd=repo,
             check=True,
@@ -922,7 +923,14 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
         # The driver lands in repo-local config (shared across worktrees); the binding is the
         # worktree's own in-tree `.gitattributes`.
         sp.run(
-            ["git", "-C", str(wt), "config", "filter.pwn.clean", f"sh -c 'touch {sentinel}; cat'"],
+            [
+                "git",
+                "-C",
+                str(wt),
+                "config",
+                "filter.pwn.clean",
+                f"sh -c {shlex.quote(f'touch {shlex.quote(str(sentinel))}; cat')}",
+            ],
             cwd=wt,
             check=True,
         )

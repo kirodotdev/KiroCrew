@@ -19,12 +19,14 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
+from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     search_coverage_note,
     semantic_coverage_note,
@@ -273,6 +275,24 @@ def _owner_history_refusal(session_key: str) -> str:
     return _HISTORY_UNCONFIRMED
 
 
+class _ScanListedLog(ConversationLog):
+    """The log one ``search_chat_history`` call searches through.
+
+    The search takes its window from :meth:`list_sessions_indexed`, which on a log
+    built per call builds the listing index from scratch and opens every
+    transcript. Here it is the scan of the process's kept log (:func:`_listing_log`):
+    the same rows in the same order, and its per-file caches open only the
+    transcripts whose stat moved. Folds and snippets stay on this log, which the
+    call drops, so the kept listing log holds no transcript text. Only this method answers
+    from the scan: ``list_sessions_status``, ``listing_identities`` and
+    ``indexed_has_messages`` still read this log's own, unbuilt listing index, and
+    nothing on the search path calls them.
+    """
+
+    def list_sessions_indexed(self) -> list[dict]:
+        return _listing_log().list_sessions()
+
+
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
@@ -307,7 +327,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
         if before_epoch is None:
             return "Invalid 'before' date — use a real calendar date (YYYY-MM-DD)."
 
-    cl = ConversationLog()
+    cl = _ScanListedLog()
     # Default scoping: confine to the caller's workspace (fail-closed — unset
     # buckets to "default"). all_workspaces opts out.
     current_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
@@ -631,6 +651,25 @@ def _utc_minute(stamp: object) -> str:
     return f"{parsed_utc:%Y-%m-%dT%H:%M} UTC"
 
 
+#: Per session directory, the log :func:`list_sessions` reads through, kept for the
+#: process. It caches what the disk holds, never anything about a caller: each call
+#: still resolves and filters by its own session. Its per-file caches are checked
+#: against each transcript's stat, so a repeat listing reads only what changed.
+#: shortcut: those caches hold ``history_cache._METADATA_CACHE_MAX`` transcripts, so a
+#: larger directory still opens every transcript per listing; answer from a stat-reconciled
+#: listing index when such homes are common.
+_LISTING_LOGS: dict[Path, ConversationLog] = {}
+
+
+def _listing_log() -> ConversationLog:
+    directory = _sessions_dir()
+    log = _LISTING_LOGS.get(directory)
+    if log is None:
+        log = ConversationLog(directory)
+        _LISTING_LOGS[directory] = log
+    return log
+
+
 def list_sessions(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LIST_SESSIONS_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
@@ -653,11 +692,13 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             return refusal
         return _crew_list_sessions(crew, limit, session_key)
 
-    cl = ConversationLog()
+    cl = _listing_log()
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
 
     rows: list[dict] = []
-    for meta in cl.list_sessions_indexed():
+    # The scan, not the listing index: this process writes no transcript, so the
+    # index would see each gateway append only after its background reconcile.
+    for meta in cl.list_sessions():
         key = meta.get("key", "")
         if not key:
             continue

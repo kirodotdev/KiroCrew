@@ -249,8 +249,8 @@ def _available_memory_gb(*, measured_only: bool = False) -> float:
     ``compute_max_subagents`` falls back to the legacy default cap, and the
     TaskRunner's ``compute_memory_sized_parallel_cap`` to its floor.
 
-        • Linux  — ``/proc/meminfo`` ``MemAvailable`` (via ``check_memory_available``),
-                   then clamped by cgroup headroom so the tighter of a
+        • Linux  — ``/proc/meminfo`` ``MemAvailable`` clamped by cgroup headroom,
+                   both read by ``check_memory_available``, so the tighter of a
                    container's limit and the agents slice's ceiling binds.
         • macOS  — the kernel's available figure via Mach ``host_statistics64``
                    (ctypes, in-process, no subprocess); see ``_macos_available_memory_gb``.
@@ -269,18 +269,13 @@ def _available_memory_gb(*, measured_only: bool = False) -> float:
     counted as zero headroom, and still records its cause.
     """
     if platform_compat.IS_LINUX:
+        # check_memory_available already takes the minimum with the cgroup
+        # headroom, so its figure is the answer and the tree is walked once.
         if measured_only:
-            _ok, host_gb = check_memory_available(min_gb=0.0, measured_only=True)
+            _ok, available_gb = check_memory_available(min_gb=0.0, measured_only=True)
         else:
-            _ok, host_gb = check_memory_available(min_gb=0.0)
-        if host_gb <= 0:
-            return host_gb  # unreadable → caller fails open
-        cg_gb = (
-            _cgroup_available_gb(measured_only=True) if measured_only else _cgroup_available_gb()
-        )
-        if cg_gb < 0:
-            return host_gb  # no cgroup cap (unconstrained)
-        return min(host_gb, cg_gb)
+            _ok, available_gb = check_memory_available(min_gb=0.0)
+        return available_gb
     if platform_compat.IS_MACOS:
         return _macos_available_memory_gb()
     if platform_compat.IS_WINDOWS:

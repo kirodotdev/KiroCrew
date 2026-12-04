@@ -76,6 +76,23 @@ def _normalized(value: str) -> str:
     return unicodedata.normalize("NFKC", value).casefold()
 
 
+def folded_search_text(row: Any) -> str:
+    """The text of *row* a search word is looked for in, folded for comparison.
+
+    The key, the value decoded from its JSON (an experience's text as stored), the
+    tags, and the record's category, subject and predicate. *row* carries ``key``,
+    ``text``, ``value_json``, ``tags`` and the three ``_m_`` metadata columns.
+    """
+    text = row["text"]
+    if row["value_json"] is not None:
+        try:
+            text = _search_text(json.loads(row["value_json"]))
+        except (ValueError, TypeError, RecursionError):
+            pass
+    searchable = f"{row['key'] or ''} {text} {row['tags']} {row['_m_category'] or ''} {row['_m_subject'] or ''} {row['_m_predicate'] or ''}"
+    return _normalized(searchable)
+
+
 _FILTER_KEYS = {
     *memory_record_facets.FACET_GROUPS,
     "ref",
@@ -319,14 +336,7 @@ def _rows(
             folded = ""
             # A summary carries the search text too, so the page can search a loaded store itself.
             if tokens or summaries:
-                text = row["text"]
-                if row["value_json"] is not None:
-                    try:
-                        text = _search_text(json.loads(row["value_json"]))
-                    except (ValueError, TypeError, RecursionError):
-                        pass
-                searchable = f"{row['key'] or ''} {text} {row['tags']} {row['_m_category'] or ''} {row['_m_subject'] or ''} {row['_m_predicate'] or ''}"
-                folded = _normalized(searchable)
+                folded = folded_search_text(row)
                 if tokens and not all(token in folded for token in tokens):
                     continue
             if summaries or filters:

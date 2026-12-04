@@ -76,16 +76,20 @@ _DROP_NO_SESSION = "-"
 _DROP_KEY_PLACEHOLDER = "?"
 
 #: Notifications kiro-cli sends at every ``session/new`` and ``session/load`` that
-#: Crew does not read (``classify_notification`` skips them on a registered
+#: no session reads (``classify_notification`` skips them on a registered
 #: session). Those that name the session arrive before it is registered, and those
 #: that name none arrive while a fresh runtime has no session yet (measured on
-#: kiro-cli 3.5.0). The reader drops them uncounted: counting them measured session
-#: starts and buried real routing loss in ``method_class=other``.
+#: kiro-cli 3.5.0, and ``_kiro/sandbox/status`` on 3.7.1 and 3.8.1). The reader
+#: drops them uncounted: counting them measured session starts and buried real
+#: routing loss in ``method_class=other``. The reader still hands
+#: ``_kiro/governance/state`` and ``_kiro/sandbox/status`` to
+#: ``kas_registry_loopback.note_sandbox_frame`` first.
 KAS_UNREAD_SESSION_START_NOTICES = frozenset(
     (
         "_kiro/governance/state",
         "_kiro/memory/syncStatus",
         "_kiro/powers/items_changed",
+        "_kiro/sandbox/status",
         "_kiro/sessions/changed",
         "_kiro/steering/documents_changed",
     )

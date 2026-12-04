@@ -1505,11 +1505,11 @@ class RealSlackClient(SlackClientOps):
                             "Slack sent a sign-in page instead of the file: add the"
                             " files:read bot scope to the Slack app and reinstall it"
                         )
-                    # Off-loop: a 20 MiB document is ~2,500 write() calls, and this
+                    # Off-loop: a 20 MiB document is ~320 write() calls, and this
                     # runs on the gateway's single event loop.
                     fh = await asyncio.to_thread(open, dest, "wb")
                     try:
-                        async for chunk in resp.content.iter_chunked(8192):
+                        async for chunk in resp.content.iter_chunked(65536):
                             await asyncio.to_thread(fh.write, chunk)
                     finally:
                         await asyncio.to_thread(fh.close)

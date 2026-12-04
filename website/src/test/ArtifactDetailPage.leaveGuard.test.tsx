@@ -12,7 +12,8 @@
  * ArtifactDetailPage.dirtyDelete.test.tsx: Monaco renders no input under jsdom.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { screen, waitFor, fireEvent, act, within, renderHook } from '@testing-library/react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
@@ -186,5 +187,94 @@ describe('ArtifactDetailPage Escape inside the More menu', () => {
     await enterEditMode()
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+})
+
+describe('ArtifactDetailPage Escape through the Escape stack (#25202)', () => {
+  const unclaimed = vi.fn()
+  const onUnclaimed = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) unclaimed() }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetArtifactEditing()
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({ slug: 'cr-queue', events: [] })
+    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+    // A listener that acts only on an unclaimed press, as the notification banner does.
+    window.addEventListener('keydown', onUnclaimed)
+  })
+  afterEach(() => {
+    window.removeEventListener('keydown', onUnclaimed)
+    document.querySelectorAll('[data-test-dialog]').forEach(el => el.remove())
+    vi.restoreAllMocks()
+  })
+
+  it('a layer opened over the editor closes first, the next Escape cancels the edit, and neither press goes further', async () => {
+    await enterEditMode()
+    const closeFlyout = vi.fn()
+    const flyout = renderHook(({ open }) => useEscapeLayer(open, closeFlyout, ESCAPE_PRIORITY.flyout), { initialProps: { open: true } })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    flyout.rerender({ open: false })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(unclaimed).not.toHaveBeenCalled()
+    flyout.unmount()
+  })
+
+  it('a press the companion composer takes (cancelling an optimize) keeps the edit', async () => {
+    await enterEditMode()
+    // The composer's own layer during an optimize: it takes a press aimed at it
+    // or at the body, and must be asked before the editor's.
+    const cancelOptimize = vi.fn(() => 'take' as const)
+    const composer = renderHook(() => useEscapeLayer(true, cancelOptimize, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(cancelOptimize).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    composer.unmount()
+  })
+
+  it('a press the composer passes on still cancels the edit', async () => {
+    await enterEditMode()
+    const notMine = vi.fn(() => 'pass' as const)
+    const composer = renderHook(() => useEscapeLayer(true, notMine, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+    expect(notMine).toHaveBeenCalledTimes(1)
+    composer.unmount()
+  })
+
+  it('an Escape the editor itself claims still cancels the edit', async () => {
+    const editor = await enterEditMode()
+    // The code editor claims every Escape typed in it (it collapses the selection).
+    editor.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+
+  it('an Escape stopped on its way keeps the edit', async () => {
+    const editor = await enterEditMode()
+    editor.addEventListener('keydown', e => e.stopPropagation())
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+  })
+
+  it('an Escape from inside a dialog in front of the page is that dialog\'s', async () => {
+    await enterEditMode()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.dataset.testDialog = ''
+    const button = document.createElement('button')
+    dialog.appendChild(button)
+    document.body.appendChild(dialog)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    expect(unclaimed).toHaveBeenCalledTimes(1)
   })
 })

@@ -88,6 +88,8 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
 #   ``argv_floor_git_grammar`` -- the git grammar the git/tar floor reads a git argv with
 #   ``argv_floor_git_tar_carried`` -- the git/tar floor's reads of a command git or tar carries
+#   ``argv_floor_git_tar_local_forms`` -- the fixed local file-operation forms a whole line
+#   is recognised by, for the git/tar floor's refusal of a line its two readings split on
 #   ``argv_floor_git_tar`` -- the git/tar self-target floor
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -102,6 +104,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
+    "kiro_crew.security.argv_floor_git_tar_local_forms",
     "kiro_crew.security.argv_floor_git_tar_parallel",
     "kiro_crew.security.argv_floor_git_grammar",
     "kiro_crew.security.argv_floor_git_tar_carried",
@@ -218,6 +221,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reenter_floors,
         _value_names_literal_self,
         _value_word_names_literal_self,
+    )
+    from kiro_crew.security.argv_floor_git_tar_local_forms import (  # noqa: F401
+        _LOCAL_FORM_ASSIGNMENT_RE,
+        _LOCAL_FORM_CHARS_RE,
+        _LOCAL_FORM_EMPTY_COMMAND_RE,
+        _LOCAL_FORM_MAX_LINE,
+        _LOCAL_FORM_OWNED_NAMES,
+        _LOCAL_FORM_OWNED_PREFIXES,
+        _LOCAL_FORM_PATH_CHARS,
+        _LOCAL_FORM_REFERENCE_RE,
+        _is_known_local_line,
     )
     from kiro_crew.security.argv_floor_git_tar_parallel import (  # noqa: F401
         _GIT_TAR_WORD_CAP,

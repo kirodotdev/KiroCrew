@@ -1539,15 +1539,14 @@ Full-suite throughput and the five-minute goal require remote evidence, not an
 extrapolation from shard count. Full-run coverage combines ordinary shards with
 the required hosted IPv6 artifact.
 
-The Linux coverage command retains the `kiro_crew` and `sage_lib` package-name
-boundary. It additionally selects only the AWS Control crew packaging directory
-and the Sage tests directory: both contain source already included in that
-boundary's reports, but synthetic builder module names and app-local fixture
-imports can otherwise lose executed lines depending on import order. Selecting
+The Linux coverage command retains the `kiro_crew` package-name boundary. It
+additionally selects only the AWS Control crew packaging directory: it contains
+source already included in that boundary's reports, but synthetic builder module
+names can otherwise lose executed lines depending on import order. Selecting
 all of `src/kiro_crew` instead also admits vendored libraries, standalone skill
 scripts and container code outside the package-name boundary. No new exclusions
 or baseline entries are needed; omit rules, branch measurement and floors stay
-unchanged. Sage's path alias remains in place. Combined data can contain both
+unchanged. Combined data can contain both
 native separators and POSIX remapped keys: comparisons normalize separators,
 while coverage queries use the exact recorded key and reject duplicate identities.
 

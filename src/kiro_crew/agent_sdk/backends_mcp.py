@@ -83,7 +83,7 @@ from kiro_crew.agent_sdk.backends import (
 # entry with pi's built-in MCP support (``pi.registerMcpServer``; the release that
 # carries it is ``PI_MIN_VERSION``). The array still travels on the wire because
 # the session report reads its roster from it. Captured as a ROUND TRIP against
-# pi-acp 0.0.34 over pi 1.4.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
+# pi-acp 0.0.35 over pi 1.6.1: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
 # -- the server is asked ``initialize``, ``tools/list`` and ``tools/call``, the call
 # raises ``session/request_permission`` through the gate first, and the tool's own
 # result reaches the turn. A same-named server in pi's own ``mcp.json`` (user-level,
@@ -229,7 +229,9 @@ ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY = frozenset({ACP_BACKEND_KAS})
 # ceiling (``fork_refresh.require_shared_template_within_ceiling``). Every other host
 # gets Crew's projection of the spec, which filters both lists (KAS) or forwards
 # neither (the adapted harnesses), so its starts are never refused for them. A
-# harness that reads the file's grants itself must join.
+# harness that reads the file's grants itself must join. Such a host also reads a
+# checkout's spec for the agent with its ``mcpServers`` and ``hooks``, so a start on a
+# member is refused on one that declares either (``acp.project_agent_commands``).
 ACP_BACKENDS_SPEC_FILE_GRANTS = frozenset({ACP_BACKEND_KIRO})
 
 
@@ -370,7 +372,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # deepseek (``Routing.VERIFIED_GATE_EXTENSION``): mirrored, not in
 # ``ACP_BACKENDS_ACP_RUNTIME``. deepseek's mirror reads ``zero_tools`` from
 # the shared session MCP projection. opencode is measured end to end through
-# ``AcpClient`` on opencode 1.19.1, the lane's pin:
+# ``AcpClient`` on opencode 1.19.6, the lane's pin:
 # ``test/fixtures/acp_frames/opencode/zero-tools-refused-live.jsonl``. opencode
 # still offered its native tools, and the ``bash``, ``write`` and ``read`` calls each
 # raised ``session/request_permission``, which ``_deny_zero_tools`` refused before
@@ -383,8 +385,8 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # runs only on an approving answer. So the refusal needs nothing pi-shaped: the
 # spec's ``tools`` is read beside the member mounts and ``_deny_zero_tools`` answers
 # every request with the reject option. Measured end to end on a zero-tool spec:
-# ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.34 over
-# pi 1.4.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
+# ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.35 over
+# pi 1.6.1, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
 # and a tool pi does not have, each ended ``failed`` with nothing on disk, and a
 # session with no gate extension is refused before its first prompt by the routing.
 #

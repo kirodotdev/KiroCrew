@@ -1089,6 +1089,22 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
   })
 
+  it('rises with a card the next prompt is pushing up, so no gap opens under it', () => {
+    // The push moves the card and shrinks the band's mask from the bottom by
+    // the same amount, so the stop line has to come up with it.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    // The next prompt's top is 40px below the fold, inside the card's 64px
+    // travel, so it pushes the card 24px up.
+    setRect(g.rows[4], 140, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.idx).toBe(2)
+    expect(h.result.current.pinned?.push).toBe(24)
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('144px')
+  })
+
   it('writes it on a scroller that mounts while nothing is pinned', () => {
     // The main chat swaps the welcome hero for a fresh scroller when a
     // conversation starts, with pinning off, so nothing pinned changes.

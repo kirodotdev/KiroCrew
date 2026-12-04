@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Eight apps ship inside the Kiro Crew package (Dev Fleet,
+backend process. Seven apps ship inside the Kiro Crew package (Dev Fleet,
 Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -67,7 +67,6 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Dev Fleet** (`dev-fleet`) | A control panel for working on Kiro Crew itself: every feature worktree with its pull-request state, and any of them brought up as a preview pod. |
-| **Code Review Sage** (`code-review-sage`) | Deep-reviews GitHub pull requests and tells you which changes actually deserve your attention. |
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
 | **Issue Radar** (`issue-radar`) | An issue triage assistant that remembers — GitHub, GitLab and Azure DevOps items with suggested labels and a local findings ledger. |
 
@@ -104,7 +103,7 @@ may ship its own. Registration happens on enable and is undone on disable.
   its scheduled jobs run on). They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Code Review Sage, Auto-Improvement and Dev Fleet each add one or
+- **Skills.** Auto-Improvement and Dev Fleet each add one or
   more. They behave exactly
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
@@ -112,9 +111,8 @@ may ship its own. Registration happens on enable and is undone on disable.
 - **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
   enable and removed on disable.
 
-An app can also declare command-line tools it wants on your `PATH` — `gh` for Code
-Review Sage, `aws` and `gh` for Ops Mission
-Control, `gh` / `glab` / `az` for Issue Radar. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH` — `aws` and
+`gh` for Ops Mission Control, `gh` / `glab` / `az` for Issue Radar. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 

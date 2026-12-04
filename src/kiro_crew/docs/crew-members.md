@@ -195,6 +195,18 @@ A pause does not hold a scheduled run already going, a schedule that runs severa
 agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
 default, a channel thread run as the Bot). The confirm says so before you pause.
 
+To pause or resume several Bots at once, use the **Pause or resume bots** button
+at the right end of the Bots page's count line ("3 bots"): **Pause bots…** or
+**Resume bots…** (each offered only while a listed Bot is in that state; the menu
+is the owner's). The dialog lists the Bots the page lists in that state, in the
+page's order, read fresh when it opens, with nothing ticked; tick the ones you
+want (or **Select all**) and press
+**Pause N bots** or **Resume N bots**. That press is the confirmation, and each
+ticked Bot gets the same pause its profile card gives, one Bot after another. The
+dialog then names which Bots were paused (or resumed), which were paused but are
+still finishing a turn the stop could not end, and which could not be; the
+roster shows each **Paused** chip. A Bot on another crew is not listed.
+
 ## Creating and editing
 
 **New Bot** — the hero button on an empty roster, or the **+** menu in the

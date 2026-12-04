@@ -423,20 +423,38 @@ def _doc_embedding(store, doc: DocRef) -> list[float] | None:
     return pooled
 
 
-def _build_doc(store, *, source_id, source_type, filename, item_ids, file_path,
-               recency, inlines=False) -> DocRef | None:
+ItemMeta = dict[str, tuple[str | None, str | None, str]]
+
+
+def _item_meta(store, item_ids: list[str] | None = None) -> ItemMeta:
+    """``item_id -> (content_hash, embedding_sig, created_at)`` in one read.
+
+    With no *item_ids* it covers every item, which is what ``enumerate_docs``
+    needs: one query for the whole Library instead of one per document.
+    """
+    sql = "SELECT id, content_hash, embedding_sig, created_at FROM items"
+    args: list[str] = []
+    if item_ids is not None:
+        if not item_ids:
+            return {}
+        sql += f" WHERE id IN ({','.join('?' * len(item_ids))})"
+        args = list(item_ids)
+    return {r["id"]: (r["content_hash"], r["embedding_sig"], r["created_at"])
+            for r in store.db.execute(sql, args)}
+
+
+def _build_doc(*, source_id, source_type, filename, item_ids, file_path,
+               recency, meta: ItemMeta, inlines=False) -> DocRef | None:
     if not item_ids:
         return None
-    placeholders = ",".join("?" * len(item_ids))
-    rows = store.db.execute(
-        f"SELECT content_hash, embedding_sig, created_at FROM items "  # noqa: S608
-        f"WHERE id IN ({placeholders})",
-        item_ids).fetchall()
+    # Sorted ids give the order the former ``WHERE id IN (...)`` read returned
+    # rows in (the primary-key index), so the first non-empty hash is the same.
+    rows = [meta[i] for i in sorted(set(item_ids)) if i in meta]
     if not rows:
         return None
-    content_hash = next((r["content_hash"] for r in rows if r["content_hash"]), None)
-    embedding_sig = next((r["embedding_sig"] for r in rows if r["embedding_sig"]), None)
-    resident_since = min((_iso_to_epoch(r["created_at"]) for r in rows), default=0.0)
+    content_hash = next((h for h, _, _ in rows if h), None)
+    embedding_sig = next((s for _, s, _ in rows if s), None)
+    resident_since = min((_iso_to_epoch(c) for _, _, c in rows), default=0.0)
     return DocRef(
         source_id=source_id, source_type=source_type, filename=filename,
         item_ids=list(item_ids), content_hash=content_hash, embedding_sig=embedding_sig,
@@ -492,6 +510,7 @@ def enumerate_docs(store) -> list[DocRef]:
     """Build the de-dup unit list: one DocRef per DOCUMENT."""
     docs: list[DocRef] = []
     folder_source_ids: set[str] = set()
+    meta = _item_meta(store)
     folder_rows = store.db.execute(
         "SELECT ffs.source_id, ffs.file_path, ffs.item_ids, ffs.mtime, s.source_type "
         "FROM folder_file_state ffs JOIN sources s ON s.id = ffs.source_id "
@@ -501,9 +520,9 @@ def enumerate_docs(store) -> list[DocRef]:
         folder_source_ids.add(r["source_id"])
         item_ids = json.loads(r["item_ids"] or "[]")
         doc = _build_doc(
-            store, source_id=r["source_id"], source_type=r["source_type"],
+            source_id=r["source_id"], source_type=r["source_type"],
             filename=r["file_path"].rsplit("/", 1)[-1], item_ids=item_ids,
-            file_path=r["file_path"], recency=r["mtime"],
+            file_path=r["file_path"], recency=r["mtime"], meta=meta,
             inlines=(r["source_id"], r["file_path"]) in includers)
         if doc:
             docs.append(doc)
@@ -552,9 +571,9 @@ def enumerate_docs(store) -> list[DocRef]:
                 # either, until the document's next add replaces the group.
                 continue
             doc = _build_doc(
-                store, source_id=r["source_id"], source_type=r["source_type"],
+                source_id=r["source_id"], source_type=r["source_type"],
                 filename=(r["label"] or r["slug"]), item_ids=ids, file_path=None,
-                recency=_iso_to_epoch(r["updated_at"]))
+                recency=_iso_to_epoch(r["updated_at"]), meta=meta)
             if doc:
                 docs.append(doc)
 
@@ -576,9 +595,9 @@ def enumerate_docs(store) -> list[DocRef]:
             continue
         filename = next((labels[i] for i in item_ids if i in labels), r["source_name"])
         doc = _build_doc(
-            store, source_id=r["source_id"], source_type=r["source_type"],
+            source_id=r["source_id"], source_type=r["source_type"],
             filename=filename, item_ids=item_ids, file_path=None,
-            recency=_iso_to_epoch(r["updated_at"]))
+            recency=_iso_to_epoch(r["updated_at"]), meta=meta)
         if doc:
             docs.append(doc)
     return docs
@@ -1131,11 +1150,12 @@ def _build_doc_for(store, source_id: str, file_path: str | None,
             "WHERE source_id = ? AND file_path = ?", (source_id, file_path)).fetchone()
         if not row:
             return None
+        item_ids = json.loads(row["item_ids"] or "[]")
         return _build_doc(
-            store, source_id=source_id, source_type=s["source_type"],
-            filename=file_path.rsplit("/", 1)[-1],
-            item_ids=json.loads(row["item_ids"] or "[]"),
+            source_id=source_id, source_type=s["source_type"],
+            filename=file_path.rsplit("/", 1)[-1], item_ids=item_ids,
             file_path=file_path, recency=row["mtime"],
+            meta=_item_meta(store, item_ids),
             inlines=(source_id, file_path) in _includers(store, source_id))
     if not content_hash:
         row = store.db.execute(
@@ -1153,8 +1173,9 @@ def _build_doc_for(store, source_id: str, file_path: str | None,
     labels = _doc_labels(store)
     filename = next((labels[i] for i in item_ids if i in labels), s["name"])
     return _build_doc(
-        store, source_id=source_id, source_type=s["source_type"], filename=filename,
-        item_ids=item_ids, file_path=None, recency=_iso_to_epoch(s["updated_at"]))
+        source_id=source_id, source_type=s["source_type"], filename=filename,
+        item_ids=item_ids, file_path=None, recency=_iso_to_epoch(s["updated_at"]),
+        meta=_item_meta(store, item_ids))
 
 
 def dedup_document(store, source_id: str, *, file_path: str | None = None,

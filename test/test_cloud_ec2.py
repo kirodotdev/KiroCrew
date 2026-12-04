@@ -265,7 +265,7 @@ class TestValidation:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.cloud.ec2"):
             ec2._validate_cidr("192.168.1.0/24")  # /24+ is fine, no warning
             ec2._validate_cidr("1.2.3.4/32")
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.cloud.ec2"]
 
     def test_repo_ref_charset(self):
         from kiro_crew.validation import validate_field

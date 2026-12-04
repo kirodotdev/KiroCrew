@@ -49,7 +49,8 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``bot_grant_store.APP_BOT_GRANTS_KIND``, ``local_authorization.LOCAL_GRANTS_KIND``,
 #: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
 #: ``crew_api_response_records.RESPONSES_KIND``,
-#: ``crew_api_conversations.CONVERSATIONS_KIND`` and ``app_turn_transcripts.KIND``;
+#: ``crew_api_conversations.CONVERSATIONS_KIND``, ``app_turn_transcripts.KIND`` and
+#: ``crew_api_idempotency.IDEMPOTENCY_KIND``;
 #: a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
@@ -70,6 +71,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-conversations",
     "crew-api-events",
     "app-turn-transcripts",
+    "crew-api-idempotency",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

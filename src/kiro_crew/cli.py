@@ -69,6 +69,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     build_provider_factory,
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
+from kiro_crew.config.superseded_defaults import hold_auto_adoption
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -322,6 +323,8 @@ def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
         except PendingEditBlocksSave as exc:
             print(f"❌ {exc}", file=sys.stderr)
             raise SystemExit(1) from None
+        finally:
+            hold_auto_adoption(False)  # ``config defaults`` holds it for its own run
 
     return run
 
@@ -602,6 +605,7 @@ def main() -> None:
     cli_parser_gateway.register_sandbox_parser(sub)
     cli_parser_gateway.register_kas_parser(sub)
     cli_parser_admin.register_cloud_parser(sub)
+    cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
@@ -797,6 +801,12 @@ def main() -> None:
         from kiro_crew.config.validation import prime_extension_config_keys
 
         prime_extension_config_keys()
+    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+        # Where the auto-adopting superseded defaults are answered by name: no load
+        # before ``--keep`` or the listing may adopt one, or restamp the file
+        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+        # so its boot load adopts every row first, as any other command's does.
+        hold_auto_adoption()
     _setup_cli_logging(args.command, args.verbose)
     platform_compat.log_malloc_arena_cap(arena_cap)
 
@@ -1327,7 +1337,14 @@ def main() -> None:
 
         sys.exit(kas_cmd(args))
     elif args.command == "cloud":
-        sys.exit(handle_cloud(args))
+        try:
+            sys.exit(handle_cloud(args))
+        finally:  # a verb can also end in sys.exit(1)
+            print_cloud_held_back_line()
+    elif args.command == "crew-bundle":
+        from kiro_crew.crew_packaging.build import main as crew_bundle_main
+
+        sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
         from kiro_crew.cli_server import _logs_cmd
 
@@ -1440,6 +1457,7 @@ from kiro_crew.cli_knowledge import _consolidate_cmd, _knowledge  # noqa: E402
 from kiro_crew.cli_logging import (  # noqa: E402
     _setup_cli_logging,
     _start_gateway_log_after_lock,
+    print_cloud_held_back_line,
     print_doctor_held_back_line,
 )
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
@@ -1500,11 +1518,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CliLogQueueHandler,
         _ConsoleQueueHandler,
         _ConsoleQueueListener,
-        _DoctorConsoleFilter,
+        _CountingConsoleFilter,
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
         _forget_at_shutdown,
+        _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
         _own_stream,

@@ -174,6 +174,7 @@ class TestScanHonoursThePolicy:
                         "source_type": "local_folder",
                         "properties": "{}",
                         "sync_status": None,
+                        "last_synced": None,
                     }
                 ]
             return []

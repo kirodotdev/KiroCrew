@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -884,7 +885,7 @@ async def test_a_rejected_credential_never_makes_git_prompt(tmp_path, upstream_r
     )
     asked = tmp_path / "askpass-ran"
     askpass = tmp_path / "askpass.sh"
-    askpass.write_text(f"#!/bin/sh\necho ran >> {asked}\necho secret\n")
+    askpass.write_text(f"#!/bin/sh\necho ran >> {shlex.quote(str(asked))}\necho secret\n")
     askpass.chmod(0o755)
     try:
         env = {**_client_env(tmp_path, port_file), "GIT_ASKPASS": str(askpass)}

@@ -65,6 +65,7 @@ from kiro_crew.memory_graph_files import (
     STATUS_READY,
     building_name,
 )
+from kiro_crew.memory_graph_progress import progress_path, read_progress, staging_path
 from kiro_crew.memory_graph_sidecar import LayoutSidecar, PlaceItem
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, MEMORY_STORES_DIR_NAME
 from kiro_crew.sqlite_uri import read_only_uri
@@ -160,7 +161,8 @@ def _revision_seq(db: sqlite3.Connection, last: int | None = None) -> int | None
 
 
 def _drop_unadopted_builds(store_dir: Path) -> None:
-    """Remove every unadopted build file (and its SQLite journals) in *store_dir*.
+    """Remove every unadopted build file (with its SQLite journals and its status
+    file, :func:`~kiro_crew.memory_graph_progress.progress_path`) in *store_dir*.
 
     Called only as a new build starts, while this process holds the store's
     lock, so no build of ours still needs one. A file an old build child still
@@ -173,18 +175,20 @@ def _drop_unadopted_builds(store_dir: Path) -> None:
 
 
 def _remove_output(out: Path) -> None:
-    """Remove a build's output and the one side file its writes make: the child's
-    connections use SQLite's default ``delete`` journal, ``<out>-journal``.
+    """Remove a build's output and the side files beside it: the journal of the
+    child's connections (SQLite's default ``delete`` journal, ``<out>-journal``)
+    and the attempt's status file with its stage (:mod:`kiro_crew.memory_graph_progress`).
 
     On Windows only the output is removed, and only a missing file is tolerated;
-    the next build's start drops a journal left beside it."""
+    the next build's start drops a journal left beside it. The plain child there
+    writes no status file."""
     if not memory_graph_files.child_tied_to_gateway():
         try:
             out.unlink()
         except FileNotFoundError:
             pass
         return
-    for p in (out, Path(f"{out}-journal")):
+    for p in (out, Path(f"{out}-journal"), progress_path(out), staging_path(progress_path(out))):
         try:
             p.unlink()
         except FileNotFoundError:
@@ -320,6 +324,16 @@ class StoreGraph:
         build = self._build
         return build is not None and build.proc.poll() is None
 
+    def build_progress(self) -> dict:
+        """What the running build's status file says (``phase``, ``rows``, and
+        ``done``/``total`` in a counted phase); empty with no build or no file."""
+        build = self._build
+        if build is None:
+            return {}
+        # A poll that finds no usable file answers none; the tab keeps the
+        # largest share it was given.
+        return read_progress(progress_path(build.out))
+
     # --- full builds -------------------------------------------------------
 
     def _needs_rebuild(self, stamp: tuple) -> bool:
@@ -403,6 +417,10 @@ class StoreGraph:
                     built[gl.BUILD_SECONDS],
                     size,
                 )
+            if tied:
+                # The work file is renamed in; this drops the status file left
+                # beside it. The plain child on Windows writes none.
+                _remove_output(build.out)
             self._failed_at = 0.0
             # Stamp first: a write that lands during the reconcile changes the
             # files after this stamp, so the next read reconciles it.
@@ -584,11 +602,14 @@ class StoreGraph:
         self._weights_key = self._weight_key(tier, now)
 
 
-def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
+def node_labels(
+    db_path: Path, nodes: list[dict], on_read: Callable[[int], None] = lambda _n: None
+) -> dict[str, str]:
     """The full label text per node, read from the store: an experience's text,
     a lesson's rule, a fact's ``key = value``. Unredacted and uncut: the route
     redacts the whole text first and then cuts it to :data:`~kiro_crew.memory_graph_files.LABEL_CHARS`, so a
-    secret that straddles the cut is never left half-redacted."""
+    secret that straddles the cut is never left half-redacted. *on_read* hears
+    how many nodes were looked up after each batch."""
     import json
 
     from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text
@@ -603,6 +624,7 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
             q = f"SELECT id, text FROM episodic_memories WHERE id IN ({','.join('?' * len(part))})"
             for rid, text in db.execute(q, part):
                 out[str(rid)] = str(text or "")
+            on_read(s + len(part))
         for s in range(0, len(sem), 500):
             part = sem[s : s + 500]
             q = f"SELECT key, value_json FROM semantic_memory WHERE key IN ({','.join('?' * len(part))})"
@@ -616,6 +638,7 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
                 else:
                     text = f"{key} = {value if isinstance(value, str) else json.dumps(value)}"
                 out[str(key)] = text
+            on_read(len(epi) + s + len(part))
     finally:
         db.close()
     return out

@@ -58,6 +58,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
+        # warning from every consumer that reads the stream through the provider.
+        stale_idle_secs=e.stale_idle_secs,
         request_id=e.request_id,
         options=e.options,
         tool_input=e.tool_input,
@@ -79,6 +82,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # here would leave every non-dashboard consumer of the provider
         # interface unable to tell a failure from a call still in progress.
         tool_status=e.tool_status,
+        # The MCP App a KAS tool call names. Dropping it leaves an app from a
+        # server the engine connects with no render.
+        mcp_app=e.mcp_app,
+        mcp_app_input=e.mcp_app_input,
         usage=e.usage,
         raw_tool_params=e.raw_tool_params,
         # PROVENANCE flags for the child-fidelity gate. Dropping these

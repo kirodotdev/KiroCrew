@@ -77,8 +77,8 @@ describe('mobile nav drawer (left) — compositor pairing', () => {
     // gated on the drawer being open — both halves pinned here.
     const scrim = app.slice(app.indexOf('data-testid="nav-backdrop"') - 400, app.indexOf('data-testid="nav-backdrop"') + 400)
     expect(scrim).toContain('aria-hidden="true"')
-    const esc = app.slice(app.indexOf("mobileNavPhase !== 'open'") - 200, app.indexOf("mobileNavPhase !== 'open'") + 400)
-    expect(esc).toContain("e.key === 'Escape'")
+    // The Escape answers through the Escape stack (#25202).
+    const esc = app.slice(app.indexOf("useEscapeLayer(isMobile && mobileNavPhase === 'open'"), app.indexOf("useEscapeLayer(isMobile && mobileNavPhase === 'open'") + 600)
     expect(esc).toContain('closeMobileNavDrawer()')
   })
 })

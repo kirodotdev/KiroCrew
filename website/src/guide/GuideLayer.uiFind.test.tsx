@@ -21,6 +21,7 @@ import { store } from '../store'
 import { setActiveSlot } from '../store/chatSlice'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { type Guide, type GuideAction } from '../api/guide'
+import { TAB_ID } from '../api/tabId'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GuideProvider } from './GuideContext'
@@ -290,6 +291,25 @@ describe('ui.find: point at a control by its name', () => {
     expect(screen.getByTestId('guide-next')).not.toBeDisabled()
     expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
     window.history.pushState({}, '', '/')
+  })
+
+  it.each([
+    ['away from its page', '/chat/slot-A'],
+    ['on its page, under a repeated query key', '/settings/memory?tag=a&tag=b'],
+  ])('a page guide gone missing %s offers only Cancel: its way back never leaves this page', async (_where, at) => {
+    // The "you're here" step of a page guide. Its enter plan keeps the
+    // address (the guide never takes the person there), so a button naming
+    // the page would open nothing.
+    pending = [{ ...findGuide({ label: 'Memory', route: '/settings/memory', page: true }), status: 'target_missing', owner_tab: TAB_ID, step_index: 1, revision: 4 }]
+    const before = { state: window.history.state as unknown, url: `${window.location.pathname}${window.location.search}` }
+    window.history.replaceState({}, '', at)
+    try {
+      renderGuide(at)
+      expect(await screen.findByText(L('target_missing'), {}, { timeout: 3000 })).toBeTruthy()
+      expect(screen.getByRole('button', { name: L('cancel_guide') })).toBeTruthy()
+      expect(screen.queryByText(L('open_page', { page: 'Memory' }))).toBeNull()
+      expect(screen.queryByTestId('guide-go-back')).toBeNull()
+    } finally { window.history.replaceState(before.state, '', before.url) }
   })
 
   it('a step that points at nothing is never reported missing, however long it waits', () => {

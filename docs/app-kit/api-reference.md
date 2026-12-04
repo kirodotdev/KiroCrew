@@ -372,6 +372,30 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `hide` | `readonly ChatEmbedHideKey[]` | none | Parts of the embed not to mount (see [Hiding parts](#hiding-parts)). |
 | `renderers` | `readonly MessageRenderer[]` | none | Transcript row renderers, handed to the embed's `ChatMessageList` and merged over the built-ins (see [Restyling rows](#restyling-rows)). |
 | `proseFences` | `readonly string[]` | none | Fence tags the transcript draws wrapped, as it draws `markdown` and `text` fences. The tag is the first word of the info string, matched without regard to case. Use it for a fence your app defines for prose or a record, such as a proposed reply. Other fences keep their horizontal scroll. |
+| `onRead` | `(read: ChatEmbedRead) => void` | none | Called once for each read of the session that lands, from a push signal or a poll, and never for a failed read (see [Knowing a read landed](#knowing-a-read-landed)). |
+
+### Knowing a read landed
+
+A host that keeps embeds mounted but hidden, and shows one when a card opens,
+can tell whether what the embed shows is newer than the moment the card opened.
+`onRead` receives `{ at, running }` for each read that lands: `at` is when the
+read landed, in epoch milliseconds, and `running` is that read's own running
+flag. A failed read reports nothing, so the last `at` stays the time of the
+newest page on screen. A page the embed shows from cache when it mounts reports
+that page's own, older `at`.
+
+```tsx
+const openedAt = useRef(Date.now())
+const [fresh, setFresh] = useState(false)
+
+<ChatEmbed
+  slotKey={slotKey}
+  onRead={({ at }) => { if (at >= openedAt.current) setFresh(true) }}
+/>
+```
+
+The embed calls `onRead` once per read, whatever callback identity the host
+passes on a later render.
 
 ### Restyling rows
 
@@ -643,12 +667,22 @@ described below.
 The signal carries no rows and no text, so the transcript read stays the only
 way content reaches the app and its `permissions.api` grant and the gateway's
 slot checks still apply. The dashboard's hosts (`AppHost` and the builtin
-pages) pass one that signals only for slots the app owns -- the slots an app
-token receives slot events for with no `slots:*` declaration. A slot the app
-does not own, such as one the generic `POST /api/chat` created, is not signalled
-and the embed keeps polling it at the full pace: `connected(slotKey)` is
-`false` for such a slot even while the socket is up. An app needs no new
-permission for this.
+pages) pass one that signals the slots the gateway sends the app's token slot
+events for:
+
+| Slot | Signalled when |
+|---|---|
+| One the app owns | always; no declaration needed |
+| A person's own tab (origin `user`) | the app's approved `permissions.events` holds `slots:user` |
+| Any listed slot | the approved events hold `slots:all` (or `*`) |
+
+A `slots:*` entry an app update added counts only once the owner approves it.
+`slots:app:<name>` is not signalled, because it also needs `<name>`'s
+`exposeToApps` opt-in, which the dashboard page does not hold. Any slot not in
+the table, such as one the generic `POST /api/chat` created for another app, is
+not signalled, and the embed keeps polling it at the full pace:
+`connected(slotKey)` is `false` for such a slot even while the socket is up.
+An app needs no new permission for its own slots.
 
 ```ts
 interface SlotPush {
@@ -886,12 +920,38 @@ const ownOptions = sdk.APP_SDK_LEVEL >= 42
 {ownOptions && <MyOptionBar slotKey="coder-abc123" />}
 ```
 
+Set `onStatus` to learn what the panel's chat shows, for an app that keeps its own cover up
+until the chat has caught up with a session it read itself. It is called once the panel is on
+screen and again whenever that changes, with a `ChatPanelStatus`:
+
+| `state` | Meaning |
+|---|---|
+| `opening` | The panel's session is not on screen yet |
+| `shown` | The chat drew the session; `mids` are the server row ids (`meta.mid`) of its transcript, oldest first |
+| `failed` | The session failed to open; `error` is the message the panel shows |
+| `gone` | The session no longer exists |
+
+`shown` is reported after the chat page has committed and while no session switch is in
+flight, so the ids describe what is on screen. Compare them with your own read's newest
+`meta.mid` rather than matching the drawn text, which differs from the source for markdown,
+tables and diff cards. A host before `APP_SDK_LEVEL` 45 never calls it.
+
+```tsx
+const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
+<sdk.ChatPanel
+  slotKey="coder-abc123"
+  conversationOnly
+  onStatus={s => setCaughtUp(s.state !== 'opening' && (s.state !== 'shown' || s.mids.includes(newestMid)))}
+/>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
 | `conversationOnly` | `boolean` | no | Hide ChatPage's sessions rail and disable ChatPage URL synchronization |
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
+| `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
 
 ## Pull Request Panel
 
@@ -3069,10 +3129,81 @@ print(done.reply)
 | `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
 | `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
 
-It returns a `PooledTurn(reply, resume)`, `resume` being `""` unless the task kept its
-transcript. A malformed `label`, `model` or `effort`
+It returns a `PooledTurn(reply, resume, credits, turns, stopped)` (the last three from
+level 43, below), `resume` being `""` unless the task kept its transcript. A malformed `label`, `model` or `effort`
 raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
 leaves a Security Event Log row.
+
+#### A task's limits (level 43)
+
+```python
+done = await pool.run(
+    prompt,
+    agent="scout",
+    work_dir=clone_dir,
+    tools=["fs_read", "grep", "glob"],
+    max_turns=40,
+    max_credits=5.0,
+)
+spent += done.credits
+if done.stopped:
+    log.info("task stopped at its %s cap after %d steps", done.stopped, done.turns)
+```
+
+| Argument | What it does |
+|----------|--------------|
+| `tools` | An allowlist in your agent spec's vocabulary: a built-in (`fs_read`, or `read`, `@builtin/read`), one MCP tool (`@server/tool`) or a whole server (`@server`), never a wildcard, at most 64. It only narrows: it is intersected with the `tools` your agent's registered spec declares, a name the agent does not have is dropped, and nothing left raises `AgentTurnRefused`. A tool call off it is refused, and nobody is asked about it. Needs `agent` |
+| `max_turns` | A positive int: the most tool calls the agent may make. The call past it stops the task |
+| `max_credits` | A positive number: the most credits the task may be billed, every attempt of its turn counted (a retried or continued prompt's too). Kiro and KAS bill a prompt when it closes, so this stops a task there and no sooner; keep a total across tasks with `PooledTurn.credits` |
+
+`PooledTurn.credits` is what the backend billed for the task, `turns` the tool calls the
+agent made, and `stopped` is `""`, `"max_turns"` or `"max_credits"` when a cap stopped it
+(the reply is what the agent had said by then). A task with an allowlist whose agent's
+spec approves calls itself (`allowedTools`, a server's `autoApprove`, an allow rule under
+`permissions`, a `toolsSettings` grant such as `allowedPaths` or `web_fetch.trusted`, any
+`toolsSettings` key other than the ones that only narrow, or no `"includeMcpJson": false`)
+raises `AgentTurnRefused`, since those calls never reach the gate that applies the
+allowlist; leave them out of an agent you run this way. So does an allowlist that leaves
+out a tool your agent has that runs without asking (`fs_read`, `grep`, `glob`, `code` and
+the like read inside the session's folder unasked): name it in `tools`, or take it out of
+the agent. Your app's own MCP server is `@<app>:<server>`. A malformed `tools`, `max_turns` or `max_credits` raises
+`ValueError`. Each refusal leaves a Security Event Log row.
+
+#### Unattended tasks (level 44)
+
+```python
+done = await pool.run(
+    prompt,
+    agent="engineer",
+    work_dir=candidate_dir,
+    tools=["fs_read", "fs_write", "grep", "glob"],
+    unattended=True,
+    max_turns=40,
+)
+```
+
+`unattended=True` is for an app that declares `"unattended": true` under `permissions`
+(shown at install; an update that adds it waits for the owner). A tool call is approved
+without a prompt only when its tool is on `tools` (when given), every path it touches is
+inside `work_dir` and your owner's policy does not deny it. `work_dir` is required: a
+directory under `ctx.data_dir`, never `ctx.data_dir` itself, whose top holds your app's
+own files the gateway reads (`agent_mcp_policy.json`). Any other call is refused and
+nobody is asked: an MCP tool (its server decides what it touches), a shell command, a
+web fetch or search, a tool whose files cannot be told from the call (`code` among them), a path outside
+`work_dir` or through a link out of it, a call your owner's policy denies or that only a
+person may approve, and a call whose task grant ended before its approval was sent. It needs `agent` and
+the gateway's tool gate, and an agent whose spec approves no call itself; a task the
+declaration, the owner's approval and enable, or the approval-mode policy does not back
+raises `AgentTurnRefused` before its session opens. Every approval and refusal is written
+to the Security Event Log, an approval before the call runs. A call that raises no
+permission request would skip all of that, so the agent you run unattended may declare
+only built-ins its harness asks about on every call, and no MCP tool: on KAS (the
+default) `fs_read`, `grep`, `fs_write` and `execute_bash`, of which the shell is refused
+unattended; on Kiro CLI, which reads and searches inside the session's folder without
+asking, `fs_write` and the tools that always ask, so no reads. Anything else raises
+`AgentTurnRefused` before the session opens. A `gh` command, a fetch, a script or any
+other effect outside them runs from your app's own code: `gh` through
+[`ctx.github_cli`](#github-cli-ctxgithub_cli), never as an agent's shell or MCP call.
 
 ### Chat launch (`ctx.chat_launch`)
 
@@ -3724,11 +3855,15 @@ loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view)
 [artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
 [`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
 `createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports),
-and level 42 adds `ChatPanel`'s [`hide`](#native-chat-panel);
+and level 42 adds `ChatPanel`'s [`hide`](#native-chat-panel), and level 43 adds
+the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), and level 44 adds
+[unattended tasks](#unattended-tasks-level-44), and level 45 adds
+`ChatPanel`'s [`onStatus`](#native-chat-panel), and level 46 adds
+the backend SDK's `read_prefix_nofollow` and `vetted_executable`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27 and 46 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -3837,7 +3972,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `contains_sensitive_path(directory)` | `True` when such a location lies under `directory`. Check it before a bulk operation rooted there (`git add -A`, an archive, a recursive copy). |
 | `WINDOWS_DEVICE_STEMS` | Level 21. The lowercase names Windows reserves for devices (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`), as a `frozenset`. A file or folder whose lowercased stem is one of them cannot be created on Windows, so refuse such a name. |
 | `DENIED_ROOT_PARTS` | Level 17. The credential directory names (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` today) the Gateway refuses as a component at any depth of a folder a person picks, as a `frozenset`. Check it on top of `is_sensitive_path`, which anchors these under the home directory, never instead of it. |
-| `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused: a link at the last component, a hardlinked or non-regular file, a sensitive path, or a file whose opened descriptor resolves outside `within_root`. Raises `FileTooLargeError` past `max_bytes`. |
+| `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused. The path is resolved once, every link followed, and its real target is what is judged and read: a sensitive target, a link swapped in at the last component after that check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root` is refused. Raises `FileTooLargeError` past `max_bytes`. |
+| `read_prefix_nofollow(path, n, *, within_root=None, within_root_is_canonical=False)` | Level 46. The first `n` bytes of the file, or `None` when refused, for the same reasons as `read_bytes_nofollow`: a sensitive real target, a link swapped in at the last component after the check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root`. A longer file is cut at `n` instead of raising `FileTooLargeError`, so it previews a file of any size; read `cap + 1` bytes to learn whether it was cut. A hardlinked file is refused whatever its length. `n` is an `int` of at least 0. Look it up with `getattr(sdk, "read_prefix_nofollow", None)` and refuse the preview when it is `None`. |
 | `canonical_file_path(path)` | Level 14. The canonical path of `path`, every link followed, or `None` when the Gateway's file path gate refuses it: an empty path, a Windows UNC path outside the trusted roots, a Windows link the Gateway refuses, or a path whose real target is sensitive. It judges the name, not the file, so read the bytes with `read_bytes_nofollow` or through a descriptor you opened and checked, never a plain `open()` of the answer. It blocks: call it off the event loop. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "canonical_file_path", None)` and refuse the path when it is `None`. |
 | `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False, parent_dir_fd=None)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. `parent_dir_fd` (level 27) is a descriptor for `path`'s folder you pinned (`pin_parent`): the temp file is created and renamed relative to it, so a folder swapped in at the name after your check cannot redirect the write. Where `pinned_parent_replace_supported()` is `False`, or with `restrict_to_owner`, it raises `ValueError` instead of writing unpinned. |
 | `ensure_owner_only_dir(path)` | `mkdir -p`, owner-only (`0700`) inside the data home and a plain `mkdir -p` elsewhere. |
@@ -3889,6 +4025,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `address_covers_loopback(address)` | Level 18. `True` when a listener bound to `address` answers a connect to `127.0.0.1`: `127.0.0.1` (also in its `::ffff:` spelling) and the wildcards `0.0.0.0`, `*` and `::`. `::1` answers `False`. It only reads the string you pass. |
 | `trusted_git_bin()` | Level 18. The `git` the Gateway itself runs, found only in the fixed system directories (and Git for Windows' install folders), never through `PATH`, or `None`. Treat `None` as "do not run git"; never fall back to a bare `"git"`. |
 | `trusted_system_bin(name)` | Level 18. `name` found only in the fixed system directories, never through `PATH`, or `None` (unavailable). For system tools such as `lsof` or `osascript`. |
+| `vetted_executable(path)` | Level 46. `None` when the Gateway would refuse to run the executable at `path`, the check its own file search runs on the `rg` it found: a path that is not absolute, missing, not a regular executable file, inside the project checkout or workspace the agent writes, or owned by another account or writable by every account (the file or a folder above it); a Gateway running as root on POSIX; or anything the operator's strict provider-binary mode refuses. In a spawned backend the check reads the Gateway's own strict mode and workspace, which it is started with; a process the Gateway started that was not told the mode gets the strict rule. In a backend inside the Linux sandbox, which maps only the Gateway's own account, root's files read as another account's, so it answers `None` for every path there. Otherwise the path the Gateway would launch the same file by. It only refuses: it searches no `PATH` (pass what `shutil.which` found), starts nothing, and has no option that relaxes the check, so run what it accepts through `run_sandboxed` as any child. It blocks: call it off the event loop. On a host without it (`getattr(sdk, "vetted_executable", None)` is `None`), do not run the binary. |
 | `uv_executable()` | Level 18. The absolute path of a usable `uv` (the copy installed with Kiro Crew first, then an absolute `PATH` hit), or `None`: the `uv` the Gateway puts in an agent template's `{UV_BIN}`. |
 | `nvm_version_bin_dirs()` | Level 18. Every existing nvm Node version `bin` folder, newest first, from `~/.nvm` and the XDG config folder, as a tuple. |
 | `node_bin_dirs()` | Level 22. Every folder that holds a Node the Gateway would use, best first, as a tuple: the operator's override, the folder the Gateway's own Node setup recorded, then the newest version under each version manager. It searches the disk once per process, so call it off the event loop. |

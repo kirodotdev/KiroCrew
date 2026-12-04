@@ -53,7 +53,7 @@ const SURFACES: ReadonlyArray<readonly [name: string, files: readonly string[]]>
   ['MembersPage', [join(process.cwd(), 'src', 'pages', 'members', 'MembersPageRoster.tsx'), ...membersPagePaths()]],
   // The app column splitters: each mounts the shared grip, so a restyle of it
   // reaches them too.
-  ['Code Review Sage workspace splitter', [join(process.cwd(), 'src', 'apps', 'code-review-sage', 'Workspace.tsx')]],
+  ['Issue Radar workspace splitters', [join(process.cwd(), 'src', 'apps', 'issue-radar', 'Workspace.tsx')]],
 ]
 
 describe('column resize grip — one component on both pages', () => {

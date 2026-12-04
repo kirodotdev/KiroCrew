@@ -1585,7 +1585,9 @@ class AgentConfig:
             "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
             "threads, app-owned and scheduled sessions, Temporary chats, and from "
             "every session once anyone else can reach this Crew, because the "
-            "memories are yours alone. Off by default.",
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
         ),
     )
     session_manager_chain: bool = field(

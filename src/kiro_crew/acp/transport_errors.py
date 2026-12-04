@@ -1043,10 +1043,14 @@ def registration_rate_limited_error(base: str, cause: str) -> "AcpRegistrationRa
 # must be one of these NAMED spellings, not any word before "limit", so a genuine
 # "hit your rate limit" stays a retryable throttle, not a terminal usage limit.
 # Kiro's cap on paid overage ("You've reached your overage limit.") is a spent
-# allowance too; "overage" alone, without "limit", is not.
+# allowance too; "overage" alone, without "limit", is not. So is Codex's
+# usageLimitExceeded refusal ("You've hit your usage limit."), which names the
+# allowance itself instead of a window; it needs its "hit" or "reached", so a
+# warning that a limit is near ("approaching your usage limit") is not one.
 _RE_USAGE_LIMIT = re.compile(
     r"\b(?:monthly|daily|weekly|session)\s+(?:usage\s+)?limit\b"
     r"|\boverage\s+limit\b"
+    r"|\b(?:hit|reached)\s+your\s+usage\s+limit\b"
     r"|\b(?:5|five)[\s-]?hour\s+limit\b"
     r"|\busage\s+limit\s+has\s+been\s+reached\b"
     r"|\b(?:MonthlyLimitError|FreeTierLimitExceeded)\b",

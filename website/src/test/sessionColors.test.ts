@@ -328,6 +328,11 @@ describe('headerBandStyle', () => {
     expect(contrast(style['--muted'], '#000000', bg, style)).toBeGreaterThan(3)
   })
 
+  it('returns only the session colour, for the header dot, when the band is off', () => {
+    expect(headerBandStyle({ hex: '#222222', index: 1 }, boost, boostFor, false)).toEqual({ '--session-color': '#222222' })
+    expect(headerBandStyle({ hex: '#abcdef', index: null }, boost, boostFor, false)).toEqual({ '--session-color': '#abcdef' })
+  })
+
   it('leaves the band to the CSS default when no boost is available', () => {
     expect(headerBandStyle({ hex: '#abcdef', index: null }, boost, () => ({ idlePct: [], activePct: [], hoverPct: [], mutedColors: [] })))
       .toEqual({ '--session-color': '#abcdef' })

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,16 +113,22 @@ class _Claim:
     seed: bool = False
 
 
-def _claims() -> dict[str, list[_Claim]]:
-    """Every source's row for every name the caches hold, in search order.
+def _claims(names: Collection[str] | None = None) -> dict[str, list[_Claim]]:
+    """Every source's row for each of *names*, in search order.
 
     The order is ``published_index``'s: the published catalog, then the bundled
-    seed, then each configured registry in config order.
+    seed, then each configured registry in config order. ``None`` means every
+    name the caches hold. A registry row for another name is skipped before its
+    cached ``app.json`` is opened, so stamping one app never reads the manifest
+    of every versionless registry row.
     """
     claims: dict[str, list[_Claim]] = {}
 
+    def _wanted(name: Any) -> bool:
+        return isinstance(name, str) and bool(name) and (names is None or name in names)
+
     def _add(name: Any, claim: _Claim) -> None:
-        if isinstance(name, str) and name:
+        if _wanted(name):
             claims.setdefault(name, []).append(claim)
 
     entries, catalog_mtime = official_catalog.cached_entries()
@@ -157,6 +164,9 @@ def _claims() -> dict[str, list[_Claim]]:
             continue
         mtime = _cache_mtime(_external_registry_cache_path(cache_name))
         for entry in cached:
+            if not _wanted(entry.get("name")):
+                # Skipped before its cached app.json is opened below.
+                continue
             version, seen = entry.get("version"), mtime
             if not publishable_version(version):
                 # A registry whose rows carry no version (the app's own app.json
@@ -256,6 +266,7 @@ def _pinned_claim(claims: list[_Claim], url: str, registry: str) -> _Claim | Non
 
 def published_index(
     installed: list[dict[str, Any]] | None = None,
+    names: Collection[str] | None = None,
 ) -> dict[str, tuple[str, float | None]]:
     """Every published version the caches name: ``app -> (version, mtime)``.
 
@@ -278,13 +289,15 @@ def published_index(
     true when the catalog cache is cold.
 
     *installed* is the installed records to answer for; ``None`` reads them.
+    *names* limits the index to those app names, with the same answer for each
+    as the whole index gives; ``None`` answers for every name the caches hold.
 
     A source that names an app without a usable version claims it with an empty
     version string rather than being skipped. That is what stops the search at
     the claimant instead of falling through to a source that would describe a
     different app's releases, and an empty version yields no answer downstream.
     """
-    claims = _claims()
+    claims = _claims(names)
     index = {name: _first_claim(rows).published for name, rows in claims.items()}
     if installed is None:
         from kiro_crew.apps.manager import list_apps
@@ -379,7 +392,7 @@ def attach_update(name: str, detail: dict[str, Any]) -> dict[str, Any]:
 
     For several rows use :func:`attach_updates`, which reads the caches once.
     """
-    return _stamp(detail, published_index([{**detail, "name": name}]).get(name))
+    return _stamp(detail, published_index([{**detail, "name": name}], {name}).get(name))
 
 
 def attach_updates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -393,7 +406,8 @@ def attach_updates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Keyed by each row's own ``name``; a row without one is left untouched.
     """
-    index = published_index(rows)
+    names = {name for name in (row.get("name") for row in rows) if isinstance(name, str) and name}
+    index = published_index(rows, names)
     for row in rows:
         name = row.get("name")
         if isinstance(name, str) and name:

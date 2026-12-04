@@ -85,7 +85,8 @@ A backend whose session contract differs gets a client class of its own:
 backend, so no caller names it. `AcpClient` declares each hook with the behaviour
 every other backend keeps (`_harness_session_mcp_servers`,
 `_refuse_harness_default_model`, `_defers_shell_permission` /
-`_defer_shell_permission`, `_gate_tripwire_remedy`), the subclass fills it from its
+`_defer_shell_permission`, `_gate_tripwire_remedy`, `_unasked_call_tripwire_remedy`),
+the subclass fills it from its
 `acp/client_<backend>_session.py` owner, and `__new__` refuses to build a class that
 lacks a hook its backend needs (settings seeding, session-mode read-back, shell
 permission deferral).
@@ -102,7 +103,7 @@ permission deferral).
 | `acp/client_opencode_session.py` | the opencode session contract (`OpencodeAcpClient`): holding a shell permission back until its command reaches the security cache, refusing a session left on opencode's hosted fall-back model, and its MCP array |
 | `acp/client_deepseek_session.py` | the DeepSeek Harness session contract (`DeepseekAcpClient`, whose constructor holds the gate nonce and READ_ONLY proof the launch records): its MCP array and its gate tripwire remedy (`DEEPSEEK_GATE_TRIPWIRE_REMEDY`) |
 | `acp/client_opencode.py`, `acp/client_deepseek.py`, `acp/client_mimocode.py` | `OpencodeAcpClient`, `DeepseekAcpClient` and `MimocodeAcpClient`, the `AcpClient` subclasses those sessions are built as, binding their session owners |
-| `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`) |
+| `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`), and its unasked-call tripwire remedy (`MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY`), the stop message's advice that names MiMo Code's own approval routes; every other armed harness, Google Antigravity included, keeps the plain "Start a new chat." |
 | `acp/client_antigravity.py` | Google Antigravity checks on an `AcpClient` session: the verified-release pin at the handshake and its permission-mode checks |
 | `acp/client_copilot.py` | GitHub Copilot CLI permission handling: the edit-target seed and its restore, the MCP-identity confirmation against the permission frame, and the handshake refusal of an unverified release |
 | `acp/client_native_children.py` | Claude Code's native subagents on an `AcpClient` session (H16): the `subagent_update` announcements and the child session's re-addressed frames |
@@ -1899,9 +1900,8 @@ own row when `approve_tool` returns `False` still labels a batch-guard refusal
 `rejected_transport_floor`, the same as a security-floor one: the CLI
 (`cli_chat.py`), the eval runner (`eval/runner.py`), the dashboard hooks handler
 (`dashboard/handlers/hooks.py`), the channel and messaging transports
-(`channel.py`, `messaging/driver.py`), the task planner (`task_planner.py`), the
-auto-improvement loop (`apps/builtins/auto_improvement/spine/agent_runner.py`) and
-the code-review pool (`apps/builtins/code_review_sage/sage_lib/review_pool.py`).
+(`channel.py`, `messaging/driver.py`), the task planner (`task_planner.py`) and the
+auto-improvement loop (`apps/builtins/auto_improvement/spine/agent_runner.py`).
 The guard's own `source=batch_guard` row for the same `request_id` is the
 one that names the cause there.
 
@@ -2094,7 +2094,8 @@ engine.
 The yield is parked like a permission (`_awaiting_permission` / `_parked_on_permission`):
 the human's time is not a stall. `AcpProvider._to_llm_event` forwards the `elicitation`
 field (pinned by `test_acp_provider.py`'s field-parity test); the replay corpus carries
-one synthesized fixture per wire (`kas/mcp-elicitation.jsonl`, `codex/mcp-elicitation.jsonl`)
+one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
+`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.12.1)
 so a change to either parser shows up as an event diff.
 
 **No trust tier answers an elicitation, and never will.** Trust, hooks and grants
@@ -2280,6 +2281,39 @@ home directory dispatches its worker on the derived spec instead of refusing it 
 checkout's copy. A project spec under any other name is still the documented
 discovery feature.
 
+**A checkout's own spec never chooses what launches, on kiro-cli too**
+(`acp/project_agent_commands.py`). The rule is `session_mcp._project_mcp_trusted`,
+which no checkout passes today: an array-backed host takes the user-level spec's
+servers instead of the checkout's, the hooks Crew fires skip the checkout's
+(`session_mcp.trusted_project_agent_spec`), and KAS projects only
+`kas_spec_projection.PROJECT_SPEC_HONOURED_KEYS`. kiro-cli reads the spec of the
+agent it runs from `<process cwd>/.kiro/agents` first, by itself, and nothing Crew
+sends removes that file's servers or hooks. So a kiro-cli session whose agent is a
+checkout's spec declaring an MCP server (an `mcpServers` entry with any key besides
+`disabled` and `disabledTools`) or a hook (a `hooks` event with an entry) does not
+start. The refusal names the file and says how to run the agent: copy the spec into
+the user's own agents folder under a name the checkout does not use, or choose an
+agent Kiro Crew installs. A checkout spec with neither field runs as before. The
+check runs wherever kiro-cli reads the spec off disk: both spawns
+(`AcpRuntime._spawn_admitted`, `AcpClient._spawn`), each session start on a kiro-cli
+runtime (`AcpRuntime._refuse_over_ceiling_start`, for create and load) and each
+`session/set_mode` it sends (`_activate_mode_bracketed`, which ends the session
+first). A runtime is judged in its kiro-cli process cwd
+(`kiro_runtime_command_refusal`): an app launch copy runs from its own empty
+directory (`apps.agent_launch.launch_process_cwd`), so a checkout's spec of the same
+name is never read and never refuses it. It scans the checkout through `managed_agent_shadow.scan_project_claims`, so
+every form the managed-name check covers counts here: nested and linked directories,
+JSON and Markdown, a claim by declared name or filename stem, compared
+case-insensitively, with the same refusals for an unreadable spec, a refused link, a
+tree past the caps and a cwd the sensitive-path resolver could not check. A checkout
+whose agents directory is the installed one (the home directory) is the user's own
+and is not checked, and a cwd with no `.kiro` entry is answered by one `lstat`
+before the resolver runs. The session-start and mode-switch sites run for the hosts in
+`ACP_BACKENDS_SPEC_FILE_GRANTS`, the hosts that read the spec file themselves. The
+workspace `.kiro/settings/mcp.json` a spec opts into with
+`includeMcpJson` is held per server at session start
+(`agent_sdk/project_mcp_holds.py`), so it is not part of this refusal.
+
 App command bindings scan no checkout: an app-owned turn runs the app's registered
 file on both backends that allow it (see app-kit-platform). `agents_dir_competing_claim`
 checks that the registered file is the only user-level spec declaring the agent, with
@@ -2296,7 +2330,8 @@ that references either gate or the refusal above; the gate each function does no
 reach, and whether that gap is covered elsewhere; and every function that writes
 `--agent` into a child's argv, together with the admission sites that govern it. A
 governed `--agent` site must count a site that refuses a shadowed managed name among
-its governors. A new start path that references a gate, or that names its spec with
+its governors. The functions that refuse a project agent declaring commands are
+pinned as well (`COMMAND_SITES`). A new start path that references a gate, or that names its spec with
 `--agent`, fails that test until it is classified there. A spawn through a harness
 that selects its spec some other way and references neither gate creates no site,
 so that test does not see it. Mode activation on a shared runtime is the recorded
@@ -2549,10 +2584,11 @@ record (KAS's teardown verb, `_kiro/session/delete`, removes it) -- and then
 that SID actually stated (recorded on its handle, `""` when it stated none) into
 the load, so the refreshed custom-agent frame retains the matching memory-tool
 mount without trying to change KAS's stored policy, whatever
-`agent.orchestrator_memory` reads now. A local KAS load that states a policy
-does so for a missing record and validates the response's native memory
-acknowledgement before returning a handle; a SID that stated none is reloaded
-with none and checked for none. The
+`agent.orchestrator_memory` reads now. A local KAS load states a policy,
+which the engine applies to a missing record or one saved with no choice, and
+validates the response's native memory acknowledgement before returning a
+handle; a cloud SID, which stated none, is reloaded with none and checked for
+none. The
 load's failure arms end the
 session through `terminate_session`, whose KAS verb deletes the stored record,
 and inside that scope the call evicts instead. The engine replays the
@@ -3547,10 +3583,11 @@ spec the same way kiro-cli v2 does where the wire allows it:
   and names the file the session's own agent was read from
   (`acp/kas_shell_refused.py` `shell_refused_notice`, called where
   `KasHarness.session_extras` resolves that file), with what to change when the
-  file carries the upgrade's `kiroUpgrade` stamp. The file is found by name
-  after the spec was read, so it is read again and named only when its
-  document is the one the session's reader returns for that agent and its own
-  block holds the rule; a spec that is a link gets no line. A block the projection refuses
+  file carries the upgrade's `kiroUpgrade` stamp. The spec read hands back the
+  path it took (`kas_agents.load_agent_spec` *read_from*, through
+  `resolve_projected_spec`), and the line names that path, so no lookup made
+  after the read can name another file of the agent's name; a path that is a
+  link, or is gone by then, gets no line. A block the projection refuses
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
   refused" and "such a command runs without a refusal" (`shell_refused_mark` on
@@ -4109,7 +4146,8 @@ because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66
 read the mark); this gateway holds the loopback listener (`set_listening`, so a port
 another process holds is never handed the calls); and the route is not the kiro-cli
 relay on Windows, where the engine below kiro-cli is not looked for. The listener is
-bound only where `agent.mcp_registry_mode` is declared, so a host that does not
+bound only where `agent.mcp_registry_mode` is declared, or the security policy's
+`mcp_registry_mode` declares it ([governance](governance.md)), so a host that does not
 declare it sends what it sent before the mark existed. Read from the pinned engine
 (`resolveRegistryEntries`, `clientPointerOutsideRegistryMode`): in registry access
 mode it runs the catalog entry of that name and strips the client's `env` and
@@ -4672,7 +4710,10 @@ A retired walk that fails afterwards has its exception consumed via a done-callb
 The compatibility reap emits `EVENT_COMPLETE` with `stop_reason=end_turn` so
 existing consumers finalize normally, but also sets `synthetic_completion=true`.
 The provenance distinguishes it from the provider's genuine `end_turn` result;
-accounting consumers must reject the synthetic form. Its `Stale turn detected`
+accounting consumers must reject the synthetic form. Only a watchdog cutoff sets
+`stale_idle_secs` to the measured silence; other completions leave it unset.
+The value resets under the turn lock so it cannot carry into the next turn.
+Its `Stale turn detected`
 WARNING names the request id and the client's session key, because one gateway
 log carries every session and a request id alone maps to none of them.
 
@@ -5990,7 +6031,7 @@ congestion and continues on a session `subagent_manager/run_start.py` adopted la
 
 ### Tool audit for non-chat clients (`AcpClient(audit_source=…)`)
 
-The `audit_source` constructor param of `AcpClient` (default `None`) tags a client that runs tools **outside** the chat_runner / SubagentManager audit loop: the knowledge `llm_pool` worker-pool client, whose tool calls would otherwise never reach the security audit log. When set, `_maybe_audit_tool_call()` emits a per-tool-call SEL `tool_invocation` record; when `None` (chat / subagent clients) it is a no-op so those paths never double-log. The `sel().log_tool_invocation` call is offloaded onto `subprocess_executor()` (so SEL-backend I/O can never block the event loop) and bounded by `asyncio.wait_for(..., _SEL_AUDIT_TIMEOUT_SECONDS=5.0)`; a timeout or any SEL failure is swallowed (logged at `WARNING`) so tool dispatch always proceeds. **Note:** Code Review Sage's `ReviewPool` runs on the shared `AcpRuntime` path, or on a per-task provider for a backend that runtime does not serve (see "Additional consumers" below), never as an `audit_source` client. Neither has an `audit_source`, so the pool emits the same per-tool SEL `tool_invocation` audit itself from `sage_lib/review_pool.py`, which is what keeps audit parity.
+The `audit_source` constructor param of `AcpClient` (default `None`) tags a client that runs tools **outside** the chat_runner / SubagentManager audit loop: the knowledge `llm_pool` worker-pool client, whose tool calls would otherwise never reach the security audit log. When set, `_maybe_audit_tool_call()` emits a per-tool-call SEL `tool_invocation` record; when `None` (chat / subagent clients) it is a no-op so those paths never double-log. The `sel().log_tool_invocation` call is offloaded onto `subprocess_executor()` (so SEL-backend I/O can never block the event loop) and bounded by `asyncio.wait_for(..., _SEL_AUDIT_TIMEOUT_SECONDS=5.0)`; a timeout or any SEL failure is swallowed (logged at `WARNING`) so tool dispatch always proceeds.
 
 ## Image Support
 
@@ -6955,16 +6996,18 @@ frame. Below the bound the frame is never a counted drop and reaches no session
 queue. The set is process-wide because every runtime reads the same directory and a
 runtime starts for most sessions.
 
-**A session-start notice Crew does not read is not a drop.** kiro-cli sends
-`_kiro/governance/state`, `_kiro/powers/items_changed`,
+**A session-start notice no session reads is not a drop.** kiro-cli sends
+`_kiro/governance/state`, `_kiro/sandbox/status`, `_kiro/powers/items_changed`,
 `_kiro/steering/documents_changed`, `_kiro/sessions/changed` and
-`_kiro/memory/syncStatus` at every `session/new` and `session/load`, and Crew reads
-none of them (`classify_notification` skips them; Crew acts on none of the feature
-flags in `_kiro/governance/state`). The three that name a session arrive before it
-is registered. The two that name none arrive while a fresh runtime has no
-registered session (measured on kiro-cli 3.5.0). The reader drops such a frame
-without `_note_dropped_frame`, so `dropped_frames{method_class=other}` counts
-frames Crew lost, not session starts.
+`_kiro/memory/syncStatus` at every `session/new` and `session/load`, and no session
+reads them (`classify_notification` skips them; Crew acts on none of the feature
+flags in `_kiro/governance/state`). The reader itself keeps what
+`_kiro/governance/state` and `_kiro/sandbox/status` say of the sandbox rule
+(`note_sandbox_frame`, above) before it drops them. The four that name a session
+arrive before it is registered. The two that name none arrive while a fresh runtime
+has no registered session (measured on kiro-cli 3.5.0, and `_kiro/sandbox/status`
+on 3.7.1 and 3.8.1). The reader drops such a frame without `_note_dropped_frame`, so
+`dropped_frames{method_class=other}` counts frames Crew lost, not session starts.
 The set is `KAS_UNREAD_SESSION_START_NOTICES` in `acp/runtime_frame_accounting.py`.
 A registered session still receives these notices, and any other unroutable
 `_kiro/*` notice is still counted.
@@ -7048,24 +7091,8 @@ branches on `is_acp_runtime_backend` and wraps an `AcpSessionHandle` in
 `AcpSessionProvider` — so main chat, dashboard, cron, and subagents all run on
 the runtime rather than a per-session `AcpClient`. The Claude backend keeps the
 per-session `AcpClient`. Additional consumers:
-`AcpRuntime` also powers the `_bg` pool, (when `agent.session_sharing` is on)
-the shared parent+subagents runtime, and **Code Review Sage's `ReviewPool`**
-(`apps/builtins/code_review_sage/sage_lib/review_pool.py`) — one batch-scoped
-`AcpRuntime` multiplexing one `AcpSessionHandle` per PR under a concurrency
-semaphore (`review.max_concurrent`, default 5, ceiling 30), spawned on batch
-start and `kill()`ed when the batch drains, with each per-PR session
-`destroy()`ed on completion for context isolation. Because the runtime layer has
-no `audit_source`, the pool re-emits the equivalent per-tool SEL audit itself
-(see the `audit_source` note above). On a configured backend the runtime does not
-serve but `acp_client_spawnable` answers for (`claude`, `opencode`, ...), the pool
-spawns no runtime: each task starts its own `AcpProvider` (built through
-`agent_sdk.drivers.acp.build_acp_provider` with the runtime's `sandbox_mode="auto"`
-and app-root cwd, `review.effort` keyed on the reviewer model, or carried unkeyed
-when that model is the unpinned default, and `memory_mode="temporary"`, which turns
-claude's auto-memory off and removes its transcript at shutdown), shields its PID from the orphan sweep while it runs, and shuts
-it down after the task or at pool shutdown, with the same approval and audit. There
-`review.max_concurrent` bounds processes, one per in-flight task, and no follow-up
-is offered. See `providers.md` and `subagent.md`.
+`AcpRuntime` also powers the `_bg` pool and (when `agent.session_sharing` is on)
+the shared parent+subagents runtime. See `providers.md` and `subagent.md`.
 
 **A process exit has a fixed reason format.** `AcpRuntime._exit_reason` reports
 `process exited (rc=N)`, and for a signal death names the signal beside it
@@ -7220,8 +7247,8 @@ poisoned. `kill(*, expected=False)` plumbs it through, and both defaults are
 fail-safe (WARNING), so `initialize()`'s failed-handshake cleanup and any
 call site that does not opt in warns. A call site passes `expected=True` when the
 death is deliberate: the deliberate teardowns of a healthy runtime (session
-shutdown via `AcpSessionProvider`, `_bg`/subagent runtime recycling and shutdown,
-`ReviewPool` batch drain), and cleanup kills that have already logged their own
+shutdown via `AcpSessionProvider`, `_bg`/subagent runtime recycling and shutdown),
+and cleanup kills that have already logged their own
 cause, such as `AcpProvider`'s failed-session-setup kill, which emits a WARNING
 naming the setup failure before it kills. This list is illustrative, not closed. `_mark_dead` refuses the downgrade when the process already
 exited on its own (`returncode` set), so a replacement path reaping a death

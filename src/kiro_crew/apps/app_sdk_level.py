@@ -248,6 +248,26 @@ redacted, under core's own credential-read audit.
 Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
 the parts of the panel's chat an app can remove (the follow-up option chips); the backend
 gains nothing at that level.
+
+Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
+own agent's tools, a step cap and a credit cap that stop the task, and the credits and
+steps on ``PooledTurn``.
+
+Level 44 adds ``permissions.unattended`` (shown at install, held on an update that adds
+it): a pooled task run ``unattended=True`` has a call approved without a prompt only when
+its tool is on the allowlist, every path it touches is inside the task's work dir and
+``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
+refused and never asked.
+
+Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
+whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
+failed or gone; the backend gains nothing at that level.
+
+Level 46 adds two backend SDK reads by reference, neither gated: ``read_prefix_nofollow``,
+the gateway's no-follow read cut at a byte count, which refuses a hardlinked file and
+judges a link by its real target as the whole-file read does; and
+``vetted_executable``, the gateway's provenance check of an executable the app found,
+which only refuses and runs nothing.
 """
 
-APP_SDK_LEVEL = 42
+APP_SDK_LEVEL = 46

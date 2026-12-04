@@ -186,6 +186,12 @@ def write_spool(payload: dict) -> str:
         # app so it initializes from real state (SEP-1865 tool-input/result).
         "tool_input": payload.get("tool_input"),
         "result_content": payload.get("result_content"),
+        # A ``kas`` record's route back to its server: the engine session the
+        # card arrived under and the card's own tool call id, which
+        # ``_kiro/mcp/callTool`` takes as ``appToolCallId``. Empty on a gateway
+        # record, whose route is ``pool_digest``.
+        "kas_session_id": str(payload.get("kas_session_id") or ""),
+        "app_tool_call_id": str(payload.get("app_tool_call_id") or ""),
         "created_at": payload.get("created_at") or _now_iso(),
     }
     data = json.dumps(record, separators=(",", ":")).encode("utf-8")
