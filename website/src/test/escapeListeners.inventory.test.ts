@@ -20,7 +20,7 @@ import { join } from 'node:path'
 const SRC = join(__dirname, '..')
 
 const GLOBAL_KEY_LISTENER = /\b(?:document|window)\.addEventListener\(\s*['"]key(?:down|up)['"]/
-const ON_STACK = /\buseEscapeLayer\b/
+const ON_STACK = /\buseEscapeLayer(?:AfterHandlers)?\b/
 
 /** Page-wide Escape listeners that stay off the stack on purpose. */
 const OFF_STACK: Record<string, string> = {
@@ -63,10 +63,8 @@ const PREDATES_STACK = [
   'apps/mochi/src/renderer/ContextMenu.tsx',
   'apps/mochi/src/renderer/PackEditor.tsx',
   'apps/mochi/src/renderer/WatchlistPanel.tsx',
-  'components/CommentThreadPopover.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/SelectionToolbar.tsx',
   'components/chat-input/composerActions.tsx',
   'components/chat-input/keyboard.ts',
   'components/chat-input/typingLockKeys.ts',

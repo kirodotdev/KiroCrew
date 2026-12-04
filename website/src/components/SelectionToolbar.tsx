@@ -8,6 +8,9 @@ import { containedSelectionRange } from '../utils/selectionContainment'
 import { selectionTouchesHostOnly } from '../utils/visibleText'
 import { codePassagePosition, plainCodeFenceAtRangeStart, shadowSelectionRange } from '../utils/pierreShadow'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { measureAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ErrorNotice from './ErrorNotice'
 import { CommentVoiceButton } from './CommentVoiceButton'
@@ -914,22 +917,15 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
-      // A hidden tab's toolbar owns no key: its composer may still be `visible`
-      // (a draft kept it open across the switch), and reacting to a global
-      // Escape from here would pop its discard prompt over the tab in front.
+      // A hidden tab's toolbar owns no key: its selection check must not run
+      // against the tab in front.
       if (suspendedRef.current) return
       // Keys typed INTO the composer are not selection gestures: a shifted
       // letter or Shift+Enter would otherwise re-run the check against the
-      // now-collapsed document selection and close the box mid-sentence. The
-      // composer owns Escape on its own root (see `ComposerBox`).
+      // now-collapsed document selection and close the box mid-sentence.
       if (toolbarRef.current && toolbarRef.current.contains(e.target as Node)) return
-      if (e.key === 'Escape') {
-        // With the composer open but focus elsewhere (a click-away that kept a
-        // draft), Escape takes the composer's own path: the discard prompt over
-        // a draft, the selection handed back — not a silent close.
-        if (composerRef.current && visibleRef.current) { void composerEscapeRef.current() } else setVisible(false)
-        return
-      }
+      // Escape is answered on keydown, through the Escape stack (see below).
+      if (e.key === 'Escape') return
       // Check selection on Shift+Arrow keys (keyboard selection)
       if (e.shiftKey) {
         triggeredByMouseRef.current = false
@@ -1286,6 +1282,33 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   }, [containerRef, fireComposerClose, onComposerDraftChange])
 
   useEffect(() => { composerEscapeRef.current = handleComposerEscape }, [handleComposerEscape])
+
+  // An Escape from outside the box closes it, through the Escape stack (issue
+  // #25202). It used to be read on document keyup, after every keydown
+  // handler had run, so a press a dialog, menu or panel had already answered
+  // closed the toolbar too. Now it is answered once, on keydown, after the
+  // key handlers on the press's way (a field's own Escape), and only when
+  // none of them claimed it. The toolbar is the surface the user opened last
+  // over the page, so it ranks with the menus: a flyout or panel under it
+  // stays open for the next press, and a menu opened over it answers first.
+  //
+  // With the composer open but focus elsewhere (a click-away that kept a
+  // draft), Escape takes the composer's own path: the discard prompt over a
+  // draft, the selection handed back, never a silent close. A hidden tab's
+  // toolbar holds no layer: its composer may still be `visible` (a draft kept
+  // it open across the switch), and its discard prompt would pop over the
+  // tab in front. Left alone: a press inside the composer (`ComposerBox` owns
+  // it), one the IME owns, and one from a dialog in front (the discard prompt
+  // included), which answers it itself.
+  useEscapeLayerAfterHandlers(visible && !suspended, e => {
+    if (e.isComposing) return 'yield'
+    if (toolbarRef.current?.contains(e.target as Node)) return composerRef.current ? 'yield' : 'pass'
+    if (escapeFromAnotherDialog(e, containerRef.current?.closest('[role="dialog"]') ?? null)) return 'yield'
+    return 'act'
+  }, () => {
+    if (composerRef.current) void composerEscapeRef.current()
+    else setVisible(false)
+  }, { priority: ESCAPE_PRIORITY.menu })
 
   // Cmd/Ctrl+C in an EMPTY input copies the document selection the box is
   // annotating. Focus stole that selection from the browser, so without this

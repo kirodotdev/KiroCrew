@@ -12,6 +12,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 import type { ArtifactComment } from '../types'
 import { pressMouse } from './mousePress'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { i18nT } from '../i18n/t'
 
 const root: ArtifactComment = {
   id: 'r', origin: 'local', scope: 'private', author: 'alex', is_agent: false,
@@ -96,6 +98,50 @@ describe('CommentThreadPopover dismissal', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
     plain.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }))
     host.remove()
+  })
+
+  it('one Escape closes the popover and leaves a flyout opened before it for the next press', () => {
+    // A flyout is a layer on the Escape stack (#25202).
+    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    const flyoutEscape = vi.fn()
+    render(<OlderFlyout onEscape={flyoutEscape} />)
+    const onClose = renderPopover()
+    fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(flyoutEscape, 'the press that closed the popover closes nothing else').not.toHaveBeenCalled()
+  })
+
+  it('lets an in-place edit box cancel its edit on Escape and stays open, ahead of a flyout under it', () => {
+    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    const flyoutEscape = vi.fn()
+    render(<OlderFlyout onEscape={flyoutEscape} />)
+    const onClose = vi.fn()
+    const onEditComment = vi.fn()
+    render(
+      <CommentThreadPopover
+        comments={[root]} rootId="r" rect={{ x: 10, y: 10, w: 10, h: 10 }}
+        onClose={onClose} onReply={vi.fn()} onResolve={vi.fn()} onMarkReview={vi.fn()}
+        onReopen={vi.fn()} onDelete={vi.fn()} onEditComment={onEditComment}
+      />,
+    )
+    const reply = screen.getByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') })
+    fireEvent.change(reply, { target: { value: 'my reply' } })
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.commentsSidebar.edit') }))
+    const edit = screen.getByRole('textbox', { name: i18nT('components.commentsSidebar.edit_comment_2') })
+    fireEvent.change(edit, { target: { value: 'an edit to drop' } })
+    fireEvent.keyDown(edit, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: i18nT('components.commentsSidebar.edit_comment_2') })).toBeNull()
+    expect(onEditComment).not.toHaveBeenCalled()
+    expect(onClose, 'the edit box answered the press').not.toHaveBeenCalled()
+    expect(flyoutEscape).not.toHaveBeenCalled()
+    // The reply typed in the popover is still there.
+    expect(reply).toHaveValue('my reply')
   })
 
   it('still closes on a plain Escape and on an outside click', () => {

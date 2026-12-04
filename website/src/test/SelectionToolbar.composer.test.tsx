@@ -17,6 +17,7 @@ import SelectionToolbar, {
   type SelectionComposer,
 } from '../components/SelectionToolbar'
 import { pressMouse } from './mousePress'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 /** The composer stacks its controls under the input below this viewport width. */
 const STACK_BELOW_PX = 480
@@ -1166,6 +1167,7 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     fireEvent.change(input, { target: { value: 'kept while hidden' } })
     rerender(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} suspended />)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     fireEvent.keyUp(document.body, { key: 'Escape' })
     await act(async () => { await new Promise(r => setTimeout(r, 30)) })
     expect(confirmDiscard).not.toHaveBeenCalled()
@@ -1182,10 +1184,67 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     // Click-away with a draft keeps the box but moves focus out of it.
     pressMouse(document.body)
     act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     fireEvent.keyUp(document.body, { key: 'Escape' })
     await waitFor(() => expect(confirmDiscard).toHaveBeenCalledTimes(1))
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
     expect(screen.getByTestId('selection-composer')).toBeInTheDocument()
+    expect(input).toHaveValue('kept')
+  })
+
+  /** One real press: keydown, then keyup, on `target`. */
+  const pressEscape = (target: EventTarget) => {
+    fireEvent.keyDown(target, { key: 'Escape' })
+    fireEvent.keyUp(target, { key: 'Escape' })
+  }
+
+  it('one Escape from outside closes the box and leaves a flyout opened before it for the next press', async () => {
+    // A flyout is a layer on the Escape stack (#25202).
+    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    const flyoutEscape = vi.fn()
+    render(<OlderFlyout onEscape={flyoutEscape} />)
+    render(<Harness actions={actions} composer={composer} />)
+    await openComposer()
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    pressEscape(document.body)
+    await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    expect(composer.onClose).toHaveBeenCalledTimes(1)
+    expect(flyoutEscape, 'the press that closed the box closes nothing else').not.toHaveBeenCalled()
+    pressEscape(document.body)
+    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the box and its draft when a field outside claims its own Escape', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    render(<input aria-label="Search" onKeyDown={e => { if (e.key === 'Escape') e.preventDefault() }} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const search = screen.getByRole('textbox', { name: 'Search' })
+    act(() => { search.focus() })
+    pressEscape(search)
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(composer.onClose).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
+  })
+
+  it('leaves an Escape pressed in a dialog in front to that dialog', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    render(<div role="dialog" aria-label="Prompt" tabIndex={-1} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const dialog = screen.getByRole('dialog', { name: 'Prompt' })
+    act(() => { dialog.focus() })
+    pressEscape(dialog)
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(confirmDiscard).not.toHaveBeenCalled()
     expect(input).toHaveValue('kept')
   })
 
