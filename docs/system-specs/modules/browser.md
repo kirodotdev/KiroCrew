@@ -761,7 +761,14 @@ meanwhile (`origin_not_requested`) writes nothing. A
 renewal re-opens the page in the tab, unless an op that can move the page (not a
 read-only one) started on that tab since it bounced (a click or navigate meanwhile keeps its page: `moved_on`). It re-opens the
 bounced page when the caller's URL gate allows it, else the same-origin page the
-tab showed; with neither the result is `nav_failed` and the agent opens it. While that page
+tab showed; with neither the result is `nav_failed` and the agent opens it. A
+bounce that answers the guard's own re-open (the re-opened page was sent back to
+sign in) is signed only past `RENEW_WINDOW_S` (30 s), and then it does not
+re-open again (`nav_failed`), so an idle tab whose site answers each re-open that
+late is not signed and re-opened every window without end (#46530). A bounce
+that no re-open caused, such as the page's script sending the tab to sign in
+later, is renewed and re-opened as before: it looks the same as a token that
+ran out, so the guard cannot tell it from one. While that page
 loads, a main-frame document the caller's gate refuses (a redirect off its sites)
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so

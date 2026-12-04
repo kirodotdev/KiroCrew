@@ -485,8 +485,11 @@ class SignInGuard:
             # So does a bounce from a sign-in host's own page: no signer signs one.
             and not self._from_sign_in_host(target_id, event)
         ):
-            # Taken now, before any await: an op that starts meanwhile is a move.
-            bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
+            # Taken now, before any await: an op that starts meanwhile is a move. A
+            # bounce while the guard re-opens the page is that re-open's answer.
+            answers_reopen = target_id in self._reopening
+            self._reopening.discard(target_id)
+            bounce = (self._ops.get(target_id, 0), target_id in self._navigating, answers_reopen)
             task = asyncio.ensure_future(
                 self._sign(target_id, session_id, event, sign_in_url, bounce)
             )
@@ -745,7 +748,7 @@ class SignInGuard:
         session_id: str,
         event: Mapping[str, Any],
         sign_in_url: str,
-        bounce: tuple[int, bool],
+        bounce: tuple[int, bool, bool],
     ) -> None:
         try:
             info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
@@ -758,7 +761,7 @@ class SignInGuard:
         page_url = str((event.get("request") or {}).get("url") if response else tab.get("url"))
         origin = origin_of(page_url)
         key = (context, host_of(origin))
-        ops_at_bounce, during = bounce
+        ops_at_bounce, during, answers_reopen = bounce
         self._pass_gate(target_id, str(tab.get("url")))  # the page the tab shows
         if not (
             self._gate_allows(target_id, page_url)
@@ -865,6 +868,12 @@ class SignInGuard:
             # by itself: the post is not sent again.
             if signed:
                 outcome["reason"] = "resubmit"
+        elif reopen and answers_reopen:
+            # The guard's own re-open was sent back to sign in; a renewal signs only
+            # past the window, so re-opening again would repeat that every window for
+            # as long as the tab stays open. The page is the agent's to open.
+            if signed:
+                outcome["reason"] = "nav_failed"
         elif reopen and self.active:
             try:
                 # The page itself when the caller's gate allows it; else the same-origin
@@ -887,6 +896,8 @@ class SignInGuard:
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
             except Exception:  # noqa: BLE001 - the cookies stand; the page is the agent's
+                # A re-open that never loaded has no answer to wait for.
+                self._reopening.discard(target_id)
                 if signed:
                     outcome["reason"] = "nav_failed"
         if landing:

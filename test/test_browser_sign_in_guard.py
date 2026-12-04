@@ -1093,6 +1093,28 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
     await guard.on_event(TAB, SID, _redirect())
     last = guard.take(TAB)[-1]
     assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
+    # A re-open that never loaded is not waiting for an answer.
+    assert TAB not in guard._reopening
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_sent_back_to_sign_in_after_the_window_is_not_reopened_again() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())  # a renewal: signed and re-opened
+    assert relay.methods("Page.navigate") == [{"url": PAGE}]
+    # The site answers that re-open by sending it to sign in, after the window.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(provider.asked) == 2 and relay.methods("Page.navigate") == [{"url": PAGE}]
+    last = guard.take(TAB)[-1]
+    assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
+    # A later bounce no re-open caused (the page's own script) is renewed and re-opened.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(relay.methods("Page.navigate")) == 2
 
 
 @pytest.mark.asyncio
