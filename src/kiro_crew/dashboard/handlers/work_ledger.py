@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _contained_channel_caller,
         _own_ledger,
         _reaches_a_channel,
+        _readmit_caller,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -111,6 +112,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_unowned_worker,
         _set_pair_field,
         _widest_retired_bindings,
+        _work_ledger_record,
         _worker_slot,
         _write,
         api_work_ledger_rebuild,
@@ -217,6 +219,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _report,
         _steer_unit,
         _waits_on_approval,
+        _work_report,
         api_work_brief,
         api_work_report,
         note_approval_answered,
@@ -244,6 +247,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard import (  # noqa: F401
         session_control,
+        session_control_replay,
         session_managers,
         trace_binding,
     )

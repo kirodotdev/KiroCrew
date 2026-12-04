@@ -16,7 +16,15 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import agent, mcp_cleanup, mcp_core, mcp_discovery, mcp_work, validation
+from kiro_crew import (
+    agent,
+    mcp_cleanup,
+    mcp_core,
+    mcp_discovery,
+    mcp_work,
+    mcp_work_once,
+    validation,
+)
 from kiro_crew import work_ledger as wl
 from kiro_crew.validation import (
     MCP_WORK_SCHEMAS,
@@ -29,6 +37,9 @@ from kiro_crew.validation import (
 
 SERVER = "kirocrew-work"
 SUBCOMMAND = "mcp-work"
+
+#: The per-write resend id every write carries (``mcp_work_once``).
+_RESEND_FIELDS = (mcp_work_once.REQUEST_ID_FIELD, mcp_work_once.ATTEMPT_FIELD)
 
 
 # ── the advertised surface ────────────────────────────────────────────────
@@ -341,7 +352,7 @@ def test_the_report_tool_forwards_only_its_own_four_fields(monkeypatch):
         "work_report",
         {"status": "done", "summary": "s", "item_id": "it_deadbeef", "verdict": "pass"},
     )
-    assert set(sent) == {"status", "summary"}
+    assert set(sent) == {"status", "summary", *_RESEND_FIELDS}
 
 
 # ── the server carries no autoApprove, and is opt-in ──────────────────────
@@ -535,6 +546,13 @@ def test_a_refused_rebuild_quotes_the_store_code(monkeypatch):
 #: did not come back in time: the write may still land.
 _LOST = {"error": "<urlopen error timed out>", "transport_error": True}
 
+
+@pytest.fixture
+def _no_resend_pause(monkeypatch):
+    """A lost reply is resent after ``PAUSE_S``; these fakes lose every one."""
+    monkeypatch.setattr(mcp_work_once, "PAUSE_S", 0.0)
+
+
 _ASK = {
     "item_id": "it_00000001",
     "what": "Merge?",
@@ -548,6 +566,7 @@ _ASK = {
     [
         ("work_report", {"status": "question", "summary": "s"}, "Your report", "work_brief"),
         ("work_ask_record", _ASK, "The ask", "work_ledger_read item_id=it_00000001"),
+        # One post: a rebuild carries no request id (a second one rebuilds the same board).
         ("work_ledger_rebuild", {}, "The rebuild", "work_ledger_read before"),
         (
             "work_ledger_record",
@@ -564,14 +583,23 @@ _ASK = {
     ],
 )
 def test_a_write_whose_reply_was_lost_says_it_may_still_be_recorded(
-    monkeypatch, tool, args, subject, check
+    monkeypatch, _no_resend_pause, tool, args, subject, check
 ):
     """The gateway finishes the write after the client stopped waiting, so "could not"
     would send the caller to resend a write that is already on the item."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
-    monkeypatch.setattr(mcp_work, "_post", lambda *a, **k: dict(_LOST))
+    posts: list[dict[str, Any]] = []
+
+    def _lost(path: str, body: dict | None = None, **k: Any) -> dict:
+        posts.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _lost)
     out = mcp_work._call_tool_inner(tool, args)
-    assert out.startswith("Error: no reply from the gateway (<urlopen error timed out>)."), out
+    tries = 1 if tool == "work_ledger_rebuild" else mcp_work_once.MAX_ATTEMPTS
+    assert len(posts) == tries
+    after = f" after {tries} tries" if tries > 1 else ""
+    assert out.startswith(f"Error: no reply from the gateway{after} (<urlopen error"), out
     assert f"{subject} may still be recorded" in out, out
     assert "Do NOT send it again yet" in out, out
     assert check in out, out
@@ -588,7 +616,7 @@ def test_a_refused_write_still_says_it_was_refused(monkeypatch):
     assert out == "Error: could not record your report: item it_1 is accepted [item_closed]"
 
 
-def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch):
+def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch, _no_resend_pause):
     """A close carrying a verdict is two writes; the first one's reply was lost."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
     posted: list[dict[str, Any]] = []
@@ -602,13 +630,16 @@ def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch):
         "work_ledger_record",
         {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
     )
-    assert [body["action"] for body in posted] == ["verdict"]
+    # The verdict's own resends, under one id; no close after a verdict whose reply
+    # never came.
+    assert [body["action"] for body in posted] == ["verdict"] * mcp_work_once.MAX_ATTEMPTS
+    assert len({body[mcp_work_once.REQUEST_ID_FIELD] for body in posted}) == 1
     assert "The verdict may still be recorded" in out, out
     assert "the item was not closed" in out, out
     assert "send the close alone" in out, out
 
 
-def test_a_lost_close_after_its_verdict_names_the_close(monkeypatch):
+def test_a_lost_close_after_its_verdict_names_the_close(monkeypatch, _no_resend_pause):
     """The verdict landed and the close's reply was lost: the retry is the close alone."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
 
@@ -643,7 +674,7 @@ def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
         {"action": "create", "title": "t", "acceptance": "a", "status": "done", "pr": "x"},
     )
     assert sent.pop("path") == mcp_work._RECORD_PATH
-    assert set(sent) == {"action", "title", "acceptance"}
+    assert set(sent) == {"action", "title", "acceptance", *_RESEND_FIELDS}
 
 
 def test_the_ask_tool_sends_the_record_routes_ask_write(monkeypatch):
@@ -666,7 +697,7 @@ def test_the_ask_tool_sends_the_record_routes_ask_write(monkeypatch):
     assert reply.startswith("Recorded ask. item=it_00000001")
     assert sent.pop("path") == mcp_work._RECORD_PATH
     assert sent.pop("action") == "ask"
-    assert set(sent) == {"item_id", "what", "why", "options", "pick", "pick_why"}
+    assert set(sent) == {"item_id", "what", "why", "options", "pick", "pick_why", *_RESEND_FIELDS}
 
 
 def test_an_item_write_reports_the_committed_item(monkeypatch):
@@ -989,7 +1020,9 @@ def test_clamp_report_answers_none_for_a_value_nothing_clamped():
 def _stub_transport(monkeypatch, captured: dict[str, Any]) -> None:
     """Replace the loopback POST and the identity probe; the store has its own suite."""
 
-    def _fake_post(path: str, payload: dict[str, Any], *, session_key: str) -> dict[str, Any]:
+    def _fake_post(
+        path: str, payload: dict[str, Any], *, session_key: str, **_: Any
+    ) -> dict[str, Any]:
         captured.update(payload)
         return {"status": payload["status"], "item_id": "it_abcd1234"}
 

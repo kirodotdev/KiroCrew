@@ -162,6 +162,31 @@ def _code_channel_caller(request: web.Request) -> bool:
     return request.get(_CODE_CHANNEL_CALLER) is True
 
 
+async def _readmit_caller(
+    request: web.Request, operation: str, body: dict[str, Any]
+) -> web.Response | None:
+    """:func:`_caller_key` again, before a kept work-ledger reply is replayed.
+
+    ``session_control_replay.once`` keeps a write's reply for a resend of the same
+    ``request_id``. The caller can change between the two posts, as it can at any
+    gate, so the resend passes the gate the first post passed, which also records the
+    audience the replay is admitted under. A conductor admitted through the
+    code-channel exemption gets no replay of a record write: the kept reply may come
+    from before that route admitted it, when it was not cut to the published fields.
+    The tool then reports the first post's outcome as unknown.
+    """
+    _key, refusal = await _caller_key(request, operation)
+    if refusal is not None:
+        return refusal
+    if operation == "work_ledger_record" and _code_channel_caller(request):
+        return _refuse_403(
+            "channel_session",
+            "A kept reply is not replayed to a code channel's conductor; read the "
+            "board to see whether the first write landed.",
+        )
+    return None
+
+
 def caller_admission_with_route(
     state: DashboardState, sk: str
 ) -> tuple[str, Any, dict[str, Any] | None, bool]:

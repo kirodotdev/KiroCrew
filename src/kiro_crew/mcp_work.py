@@ -77,7 +77,7 @@ from urllib.parse import urlencode
 # The authenticated loopback client to the gateway lives in ``mcp_core_parts``.
 # Import it from there, not from the ``mcp_core`` facade: the facade loads the
 # whole core server, about 460 more modules and 23 MB in every chat.
-from kiro_crew import work_preview, work_verify
+from kiro_crew import mcp_work_once, work_preview, work_verify
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
@@ -1162,7 +1162,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             for k, v in args.items()
             if k in ("status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion")
         }
-        resp = _post(_REPORT_PATH, payload, session_key=caller_key)
+        sent = mcp_work_once.post_once(
+            lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),
+            payload,
+            mcp_work_once.call_deadline(),
+        )
+        resp = sent.resp
         if resp.get("error"):
             return _write_refusal(
                 "could not record your report",
@@ -1170,6 +1175,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "Your report",
                 "read work_brief, and send it again only if its status and summary "
                 "are not this report's",
+                tries=sent.tries,
             )
         # A summary over the cap is clamped rather than refused, so the only place
         # the worker can learn its text was cut is this reply: the success frame
@@ -1187,7 +1193,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             )
         return (
             f"Recorded. status={resp.get('status') or '(unset)'} "
-            f"item={resp.get('item_id') or '(unknown)'}{note}"
+            f"item={resp.get('item_id') or '(unknown)'}{note}{_double_note(sent)}"
         )
 
     if name == "work_ledger_read":
@@ -1227,7 +1233,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # The record route's own ``ask`` write, sent as the caller: the store
         # stamps ``written_at`` and checks every cap and that ``pick`` is a label.
         payload = {"action": "ask", **{k: v for k, v in args.items() if k in _ASK_FIELDS}}
-        resp = _post(_RECORD_PATH, payload, session_key=caller_key)
+        sent = mcp_work_once.post_once(
+            lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+            payload,
+            mcp_work_once.call_deadline(),
+        )
+        resp = sent.resp
         if resp.get("error"):
             return _write_refusal(
                 "could not record the ask",
@@ -1235,11 +1246,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "The ask",
                 f"read {_item_read(payload.get('item_id'))}, and record it again only "
                 "if the item's ask is not this one",
+                tries=sent.tries,
             )
         item = resp.get("item") or {}
         return (
             f"Recorded ask. item={item.get('item_id') or '(unknown)'} "
-            f"state={item.get('state') or '(unset)'}"
+            f"state={item.get('state') or '(unset)'}{_double_note(sent)}"
         )
 
     if name == "work_ledger_record":
@@ -1251,32 +1263,50 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # write on its own route, sent as the caller. A refused verdict stops
             # here, so an item is never closed on an answer that did not land.
             verdict = {k: payload.pop(k) for k in ("verdict", "fails") if k in payload}
-            first = _post(
-                _RECORD_PATH,
+            # One deadline for both writes, each under its own request id, so the
+            # pair stays inside one tool call's budget.
+            deadline = mcp_work_once.call_deadline()
+            first = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
                 {"action": "verdict", "item_id": payload.get("item_id"), **verdict},
-                session_key=caller_key,
+                deadline,
             )
             read = _item_read(payload.get("item_id"))
-            if first.get("error"):
+            if first.resp.get("error"):
                 return _write_refusal(
                     "could not record the verdict, so the item was not closed",
-                    first,
+                    first.resp,
                     "The verdict",
                     f"the item was not closed. Read {read}: if it shows this verdict, "
                     "send the close alone, otherwise send the verdict and the close again",
+                    tries=first.tries,
                 )
-            resp = _post(_RECORD_PATH, payload, session_key=caller_key)
+            sent = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+                payload,
+                deadline,
+            )
+            resp = sent.resp
             if resp.get("error"):
                 # Said apart from a plain refused write: the verdict is on the
-                # item now, so the retry is the close alone.
+                # item now, so the retry is the close alone. A verdict whose resend
+                # ran as a new write still says so.
                 return _write_refusal(
                     "the verdict was recorded but the item was not closed",
                     resp,
                     "The verdict was recorded. The close",
                     f"read {read}, and send the close alone only if the item is still open",
-                )
+                    tries=sent.tries,
+                ) + _double_note(first)
+            doubled = _double_note(first, sent)
         else:
-            resp = _post(_RECORD_PATH, payload, session_key=caller_key)
+            sent = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+                payload,
+                mcp_work_once.call_deadline(),
+            )
+            resp = sent.resp
+            doubled = _double_note(sent)
         if resp.get("error"):
             return _write_refusal(
                 "could not write the work ledger",
@@ -1284,6 +1314,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 f"This {payload.get('action') or 'write'}",
                 f"read {_item_read(payload.get('item_id'))}, and send it again only if "
                 "it is not there",
+                tries=sent.tries,
             )
         item = resp.get("item") or {}
         action = resp.get("action") or payload.get("action") or ""
@@ -1314,9 +1345,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                         f"crew ({code}); the worker still has the old one. Record the "
                         "decide again to retry."
                     )
-            return line
+            return line + doubled
         conductor = resp.get("conductor") or {}
-        return f"Recorded {action}. round={conductor.get('round', '(unset)')}"
+        return f"Recorded {action}. round={conductor.get('round', '(unset)')}{doubled}"
 
     return f"Error: unknown tool '{name}'"  # pragma: no cover - guarded above
 
@@ -1337,7 +1368,9 @@ def _refusal(what: str, resp: dict[str, Any]) -> str:
     return redact(detail)
 
 
-def _write_refusal(what: str, resp: dict[str, Any], subject: str, check: str) -> str:
+def _write_refusal(
+    what: str, resp: dict[str, Any], subject: str, check: str, *, tries: int = 1
+) -> str:
     """:func:`_refusal` for a write, unless its reply was lost on the way back.
 
     ``transport_error`` means the post reached the gateway and its reply did not
@@ -1346,15 +1379,28 @@ def _write_refusal(what: str, resp: dict[str, Any], subject: str, check: str) ->
     stopped waiting, so "could not" would be false: the caller resends a write that
     is already on the item and the conductor is woken for it twice. *subject* names
     what may have landed and *check* says which read shows it, as ``learn_add`` and
-    the cron tools answer the same failure. A refused connection never sets the
-    flag, because nothing was sent.
+    the cron tools answer the same failure. *tries* is how many posts went out under
+    the write's one request id (``mcp_work_once``). A refused connection never sets
+    the flag, because nothing was sent.
     """
     if not resp.get("transport_error"):
         return _refusal(what, resp)
+    after = f" after {tries} tries" if tries > 1 else ""
     return redact(
-        f"Error: no reply from the gateway ({resp['error']}). {subject} may still be "
-        "recorded: the gateway can finish it after this call stopped waiting. Do NOT "
+        f"Error: no reply from the gateway{after} ({resp['error']}). {subject} may still "
+        "be recorded: the gateway can finish it after this call stopped waiting. Do NOT "
         f"send it again yet: {check}."
+    )
+
+
+def _double_note(*sent: mcp_work_once.Sent) -> str:
+    """The warning for a write a resend may have recorded a second time."""
+    if not any(one.resent_unprotected for one in sent):
+        return ""
+    return (
+        "\nWarning: the first reply was lost and the gateway ran the resend as a new "
+        "write (a gateway restart, an older gateway or a full replay table), so it may "
+        "be recorded twice."
     )
 
 
