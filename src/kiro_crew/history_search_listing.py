@@ -31,7 +31,8 @@ from kiro_crew.mrkdwn_title import (
     slack_title_text,
     stored_title_is_mrkdwn,
 )
-from kiro_crew.shared_crew.attribution import public_attribution_from_meta
+from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
+from kiro_crew.shared_crew.participants import other_participants_from_meta
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -144,6 +145,9 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["cron_run"] = line["cron_run"]
     _project_crew_fields(meta, line)
     meta["attribution"] = public_attribution_from_meta(line, key=key)
+    others = other_participants_from_meta(line, creator_of_public(meta["attribution"]).id)
+    if others:
+        meta["other_participants"] = others
 
 
 def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
