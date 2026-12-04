@@ -25,6 +25,24 @@ import { isChatPageSurface } from '../../../utils/channelOrigin'
 import { useGuidePredicate, useGuideSelection } from '../../../guide/guidePredicates'
 import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
 
+/** Each message's own `plan_task_id` marker ('' when it has none), kept per
+ *  message object: store rows are replaced, never edited in place, and the walk
+ *  below runs again on each streamed frame until a row matches. */
+const planTaskIdByRow = new WeakMap<ChatMessage, string>()
+
+/** The task id of the first message carrying a `<!-- plan_task_id:… -->` marker, or ''. */
+export function planTaskIdOf(messages: readonly ChatMessage[]): string {
+  for (const m of messages) {
+    let id = planTaskIdByRow.get(m)
+    if (id === undefined) {
+      id = m.content?.match(/<!-- plan_task_id:(\S+) -->/)?.[1] ?? ''
+      planTaskIdByRow.set(m, id)
+    }
+    if (id) return id
+  }
+  return ''
+}
+
 /** The chat page's session rows: every chat-surface slot, a Crew Mode root's crew
  *  members INCLUDED. The page's active-slot rules read this list, and a crew member
  *  opened from its root's Crew panel is the active chat in the main pane, so it
@@ -338,13 +356,7 @@ export function usePageFlags({
   // Pop-out state for the title-bar control (shared singleton — same channel the menus use).
   const { isPoppedOut: isSlotPoppedOut, open: openActivePopout, focus: focusActivePopout, returnSelfToMain } = useChatPopouts()
   const activePoppedOut = !!activeSlot && isSlotPoppedOut(activeSlot)
-  const planTaskId = useMemo(() => {
-    for (const m of messages) {
-      const match = m.content?.match(/<!-- plan_task_id:(\S+) -->/)
-      if (match) return match[1]
-    }
-    return ''
-  }, [messages])
+  const planTaskId = useMemo(() => planTaskIdOf(messages), [messages])
   return {
     dashCfg, splitFeatureEnabled, linkPreviewsOn, socialShareOn, jevAutoConsented, connectionsUiOn, openActivePopout, focusActivePopout, returnSelfToMain, activePoppedOut, planTaskId,
   }

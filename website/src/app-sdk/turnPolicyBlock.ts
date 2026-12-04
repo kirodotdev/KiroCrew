@@ -49,12 +49,39 @@ export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: numb
       if ((m.meta as Record<string, unknown> | undefined)?.steer) return false
       break
     }
-    if (m.role === 'inject' && parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked') {
+    if (m.role === 'inject' && isToolBlockedNotice(m)) {
       blocked = true
     }
     if ((m.meta as Record<string, unknown> | undefined)?.[HOST_DECLINE_CAUSE_META_KEY]) {
       blocked = true
     }
+  }
+  return blocked
+}
+
+/** Each row's own answers, kept per message object: store rows are replaced,
+ *  never edited in place, and the whole-transcript walks ask every row again on
+ *  each streamed frame. An assistant row is `shown`, `hidden` (invisible-only
+ *  text) or `steer-only` (hidden only when its turn drops the Steered chip). */
+type RowHidden = 'shown' | 'hidden' | 'steer-only'
+const rowHiddenByRow = new WeakMap<ChatMessage, RowHidden>()
+const toolBlockedByRow = new WeakMap<ChatMessage, boolean>()
+
+function rowHiddenOf(m: ChatMessage): RowHidden {
+  let hidden = rowHiddenByRow.get(m)
+  if (hidden === undefined) {
+    if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) hidden = 'shown'
+    else hidden = isHiddenInvisibleAssistantRow(m) ? 'hidden' : 'steer-only'
+    rowHiddenByRow.set(m, hidden)
+  }
+  return hidden
+}
+
+function isToolBlockedNotice(m: ChatMessage): boolean {
+  let blocked = toolBlockedByRow.get(m)
+  if (blocked === undefined) {
+    blocked = parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked'
+    toolBlockedByRow.set(m, blocked)
   }
   return blocked
 }
@@ -68,6 +95,6 @@ export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: numb
  * all ask this, so a hidden row never keeps actions from the row above it.
  */
 export function isHiddenReplyAt(m: ChatMessage, messages: readonly ChatMessage[], index: number): boolean {
-  if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) return false
-  return isHiddenInvisibleAssistantRow(m) || turnHadPolicyBlock(messages, index)
+  const hidden = rowHiddenOf(m)
+  return hidden === 'hidden' || (hidden === 'steer-only' && turnHadPolicyBlock(messages, index))
 }

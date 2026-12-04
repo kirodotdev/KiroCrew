@@ -53,12 +53,31 @@ export function detectPreviewUrl(messages: ChatMessage[]): PreviewUrlHit | null 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg.role !== 'assistant' || isHiddenReplyAt(msg, messages, i)) continue
-    const content = msg.content || ''
-    const marker = lastMatch(MARKER_RE, content, 1)
-    if (marker) return { url: marker, source: 'marker' }
-    const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
-    if (loopback) return { url: loopback, source: 'heuristic' }
+    const hit = previewHitOf(msg)
+    if (hit) return hit
   }
+  return null
+}
+
+/** One message's own signal, kept per message object: store rows are replaced,
+ *  never edited in place, and the walk above asks every row again on each
+ *  streamed frame. */
+const hitByRow = new WeakMap<ChatMessage, PreviewUrlHit | null>()
+
+function previewHitOf(msg: ChatMessage): PreviewUrlHit | null {
+  const cached = hitByRow.get(msg)
+  if (cached !== undefined) return cached
+  const hit = scanPreviewHit(msg.content || '')
+  hitByRow.set(msg, hit)
+  return hit
+}
+
+/** Within one message the explicit marker wins over an incidental URL. */
+function scanPreviewHit(content: string): PreviewUrlHit | null {
+  const marker = lastMatch(MARKER_RE, content, 1)
+  if (marker) return { url: marker, source: 'marker' }
+  const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
+  if (loopback) return { url: loopback, source: 'heuristic' }
   return null
 }
 

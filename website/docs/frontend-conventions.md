@@ -884,13 +884,18 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Two habits belong to the same concern:
+Three habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
   only reads members out of it, as the sidebar does for `slotStatusDetail`.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
+- **Derive per message, not per frame.** A derivation over the whole transcript
+  that reads message text (the navigation links, the turn list, the Web Preview
+  signal, the plan task id) keeps each message's own result per message object,
+  so a streamed frame reads only the message it replaced. Store rows are
+  replaced, never edited in place, so a changed message is scanned again.
 
 ## Animations
 
