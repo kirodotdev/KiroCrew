@@ -321,6 +321,66 @@ def test_a_staged_link_is_refused_without_being_read(
         pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="fakepkg")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
+@pytest.mark.parametrize("linked", ["root", "leaf"])
+def test_a_linked_staging_directory_is_refused_and_its_target_untouched(
+    tmp_path: Path, linked: str
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
+    root = tmp_path / "provisioning-staging"
+    if linked == "root":
+        root.symlink_to(elsewhere)
+    else:
+        root.mkdir()
+        (root / "usearch").symlink_to(elsewhere)
+    staging = root / "usearch"
+
+    with pytest.raises(OSError):
+        pw.reset_staging_dir(staging)
+    with pytest.raises(pw.PromoteError):
+        pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="usearch")
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["keep.txt"]
+
+
+def test_reset_gives_an_empty_staging_directory(tmp_path: Path) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    staging.mkdir(parents=True)
+    (staging / "old.whl").write_bytes(b"x")
+    pw.reset_staging_dir(staging)
+    assert staging.is_dir() and not any(staging.iterdir())
+
+
+def test_a_failed_unpack_leaves_nothing_in_the_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    good = "fakepkg-1.0-py3-none-any.whl"
+    bad = "otherpkg-1.0-py3-none-any.whl"
+    _pin(monkeypatch, good, hashlib.sha256(_make_wheel(staging / good)).hexdigest())
+    _pin(monkeypatch, bad, hashlib.sha256(_make_wheel(staging / bad, dist="otherpkg")).hexdigest())
+    real_unpack = pw._unpack_wheel_bytes
+
+    def _fail_second(data: bytes, filename: str, dest_prefix: Path) -> None:
+        if filename == bad:
+            raise OSError("disk full")
+        real_unpack(data, filename, dest_prefix)
+
+    monkeypatch.setattr(pw, "_unpack_wheel_bytes", _fail_second)
+    with pytest.raises(OSError, match="disk full"):
+        pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
+    assert not any(dest.iterdir())
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a POSIX FIFO")
 def test_a_staged_pipe_is_refused_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -25,10 +25,13 @@ rather than a silent trust gap.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import os
+import shutil
 import stat
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -230,6 +233,10 @@ def promote_staged_wheels(
     expected distribution (one name or several) is not among the downloads. The staging directory is
     child-writable, so these checks -- not its contents -- decide what is promoted.
     """
+    try:
+        _refuse_linked_staging(staging_dir)
+    except OSError as exc:
+        raise PromoteError(str(exc)) from exc
     if not staging_dir.is_dir():
         raise PromoteError(f"the staging directory {staging_dir} does not exist")
     wheels: list[Path] = []
@@ -254,26 +261,77 @@ def promote_staged_wheels(
             raise PromoteError(f"the download did not include {dist}")
 
     dest_prefix.mkdir(parents=True, exist_ok=True)
-    for data, filename in verified:
-        _unpack_wheel_bytes(data, filename, dest_prefix)
+    # Unpack into a temporary sibling first and move the finished entries in, so a
+    # failure part-way leaves no partly unpacked package in the import prefix.
+    work = dest_prefix / f".promote-{uuid.uuid4().hex[:8]}"
+    work.mkdir()
+    try:
+        for data, filename in verified:
+            _unpack_wheel_bytes(data, filename, work)
+        for entry in sorted(work.iterdir()):
+            target = dest_prefix / entry.name
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.exists() or target.is_symlink():
+                target.unlink()
+            os.replace(entry, target)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _refuse_linked_staging(staging_dir: Path) -> None:
+    """Raise ``OSError`` if the staging directory or its parent is a link.
+
+    The staging area is child-writable, so the gateway (unsandboxed) never follows a
+    link there: a link would aim its reset or its reads at another directory.
+    """
+    for path in (staging_dir.parent, staging_dir):
+        if path.is_symlink():
+            raise OSError(errno.ELOOP, f"{path} is a link; the staging area must be a directory")
 
 
 def reset_staging_dir(staging_dir: Path) -> None:
     """Empty and recreate the staging directory before a download.
 
     Clears a wheel left by an earlier run so the next promote verifies only what this
-    download produced. Best-effort on the removal: a fresh ``mkdir`` still gives pip an
-    empty destination even if a leftover could not be deleted.
+    download produced. Refuses (``OSError``) a staging directory or parent that is a
+    link. Where the platform allows, the removal and the ``mkdir`` run relative to a
+    descriptor of the parent opened without following a link, so a link swapped in
+    afterwards is not followed either. Best-effort on the removal of leftovers.
     """
-    import shutil
-
+    root = staging_dir.parent
+    root.mkdir(parents=True, exist_ok=True)
+    _refuse_linked_staging(staging_dir)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    fd_capable = (
+        bool(nofollow and directory)
+        and os.mkdir in os.supports_dir_fd
+        and getattr(shutil.rmtree, "avoids_symlink_attacks", False)
+    )
+    if not fd_capable:
+        try:
+            shutil.rmtree(staging_dir)
+        except OSError:
+            pass
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        _refuse_linked_staging(staging_dir)
+        return
+    fd = os.open(root, os.O_RDONLY | nofollow | directory)
     try:
-        shutil.rmtree(staging_dir)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
-    staging_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.rmtree(staging_dir.name, dir_fd=fd)
+        except OSError:
+            pass
+        try:
+            os.mkdir(staging_dir.name, 0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        st = os.stat(staging_dir.name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):
+            raise OSError(errno.ELOOP, f"{staging_dir} is not a directory")
+    finally:
+        os.close(fd)
 
 
 def this_platform_has_pinned_wheels(dist: str) -> bool:
