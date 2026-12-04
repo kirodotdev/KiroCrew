@@ -453,20 +453,27 @@ def search_episodic_v2(
         if created.tzinfo is None:
             created = created.replace(tzinfo=timezone.utc)
         days_old = max(0, (now - created).days)
-        same_session = bool(conversation_id and row.get("conversation_id") == conversation_id)
-        score = memory_v2.rank_score(
-            evidence,
-            importance=row["importance"],
-            same_session=same_session,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-            age_days=float(days_old),
-        )
         row.pop("embedding", None)
-        row.update(score=score, retrieval={**evidence, "age_days": days_old})
+        row["retrieval"] = {**evidence, "age_days": days_old}
         if cosine is not None:
             row["cosine_sim"] = cosine
         candidates.append(row)
+    weights = memory_v2.term_weights(
+        query_terms, (row["retrieval"]["matched_terms"] for row in candidates)
+    )
+    for row in candidates:
+        evidence = row["retrieval"]
+        evidence["weighted_coverage"] = memory_v2.weighted_coverage(
+            weights, evidence["matched_terms"]
+        )
+        row["score"] = memory_v2.rank_score(
+            evidence,
+            importance=row["importance"],
+            same_session=bool(conversation_id and row.get("conversation_id") == conversation_id),
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+            age_days=float(evidence["age_days"]),
+        )
     candidates.sort(key=lambda row: (-row["score"], row["id"]))
     _index_rows.shadow_compare(found, "episodic", candidates, "id")
     # No use is noted here: the callers narrow and cap this list, so each notes
