@@ -1494,7 +1494,16 @@ provenance, and so does a `command` that shell-splits to exactly one word, the
 cached command: codex-acp strips `bash -lc` off an approval's command but leaves a
 script that needed mixed quoting (an apostrophe in a double-quoted title, a heredoc
 body) quoted, and refusing it answered every such command `cancel` with no card,
-YOLO included (#44389). Not caught: arguments sharing no key with the cache, and a non-string
+YOLO included (#44389). The same holds the other way round for the whole shell line
+codex ran, `zsh -c "<script>"`: codex-acp's tool_call frame keeps that line when codex
+read the script as several actions (two `sed` reads joined by `;`;
+`CommandReporter.ts`), while the approval it sends afterwards is stripped of the shell
+(`CommandUtils.ts` `stripShellPrefix`). The cached line is split as shell words
+(`_dispatch._posix_wrapped_script`: exactly `sh`, `bash` or `zsh`, `-c` or `-lc`, and
+the script), and the script must equal the approval's command or its one shell word.
+Codex's shlex 1.3.0 writes a script with an apostrophe and a `$` as adjacent quoted
+chunks (`"awk '{print "'$1}'"' f"`), which `stripShellPrefix` returns still quoted, so
+both sides are read by the same split (#46883). Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
 Both transports use `_dispatch.select_tool_title`; the direct client imports
