@@ -37,10 +37,10 @@ const cardW = (vw: number) => Math.min(CARD_W, vw - GAP * 2)
 const anchorElement = (rootId: string): HTMLElement | null =>
   (document.querySelector(`[data-mc-cid="${CSS.escape(rootId)}"]`) as HTMLElement | null) ?? codeAnchorElement(rootId)
 
-/** Whether a modal outside `card` is open over the page. */
-const modalOpenOutside = (card: Element | null): boolean => Array.from(
+/** The modals open outside `card`. */
+const modalsOutside = (card: Element | null): Element[] => Array.from(
   document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"]'),
-).some(el => !card?.contains(el))
+).filter(el => !card?.contains(el))
 
 interface Props {
   comments: ArtifactComment[]
@@ -147,7 +147,14 @@ export function CommentThreadPopover({
   // popover. An Escape that closes a menu belongs to the menu. A press on the
   // toolbar's More trigger keeps the popover too, so the draft guard behind
   // Send to a session still sees the reply and can ask about it.
-  const modalOpen = () => modalOpenOutside(cardRef.current)
+  const modalOpen = () => modalsOutside(cardRef.current).length > 0
+  // For Escape, a modal that holds the card (the artifact panel's full-screen
+  // preview) is under it, not over it: the card is the top layer there and
+  // closes first, and the next press leaves full screen.
+  const modalOverCard = () => {
+    const card = cardRef.current
+    return modalsOutside(card).some(el => !(card && el.contains(card)))
+  }
   // Escape answers through the Escape stack (issue #25202), after the key
   // handlers on the press's way, as when it listened on document bubble: an
   // in-place edit box cancels its edit on Escape and claims the press, and
@@ -158,7 +165,7 @@ export function CommentThreadPopover({
   useEscapeLayerAfterHandlers(true, e => {
     if (e.isComposing) return 'yield'
     const t = e.target as Element | null
-    return t?.closest?.('[role="menu"]') || modalOpen() ? 'yield' : 'act'
+    return t?.closest?.('[role="menu"]') || modalOverCard() ? 'yield' : 'act'
   }, () => onClose(), { priority: ESCAPE_PRIORITY.menu })
   useEffect(() => {
     const onDown = (e: MouseEvent) => {

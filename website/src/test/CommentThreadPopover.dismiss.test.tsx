@@ -144,6 +144,37 @@ describe('CommentThreadPopover dismissal', () => {
     expect(reply).toHaveValue('my reply')
   })
 
+  it('closes first inside a full-screen modal that holds it, and that modal closes on the next press', () => {
+    // The artifact panel's full-screen preview: an aria-modal dialog with a
+    // dialog layer on the Escape stack (#25202), and the popover inside it.
+    function FullScreen({ onEscape, children }: { onEscape: () => void; children: React.ReactNode }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.dialog)
+      return <div role="dialog" aria-modal="true" aria-label="Full screen">{children}</div>
+    }
+    const fullScreenEscape = vi.fn()
+    const onClose = vi.fn()
+    const { rerender, unmount } = render(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div></FullScreen>)
+    const popover = (
+      <CommentThreadPopover
+        comments={[root]} rootId="r" rect={{ x: 10, y: 10, w: 10, h: 10 }}
+        onClose={onClose} onReply={vi.fn()} onResolve={vi.fn()} onMarkReview={vi.fn()}
+        onReopen={vi.fn()} onDelete={vi.fn()}
+      />
+    )
+    // Unmounted in `finally`, before afterEach removes every aria-modal node by hand.
+    try {
+      rerender(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div>{popover}</FullScreen>)
+      fireEvent.keyDown(screen.getByTestId('inside'), { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(fullScreenEscape, 'one Escape closes only the popover').not.toHaveBeenCalled()
+      rerender(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div></FullScreen>)
+      fireEvent.keyDown(screen.getByTestId('inside'), { key: 'Escape' })
+      expect(fullScreenEscape).toHaveBeenCalledTimes(1)
+    } finally {
+      unmount()
+    }
+  })
+
   it('still closes on a plain Escape and on an outside click', () => {
     const onClose = renderPopover()
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })

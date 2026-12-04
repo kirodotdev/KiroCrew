@@ -1226,8 +1226,10 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     pressMouse(document.body)
     const search = screen.getByRole('textbox', { name: 'Search' })
     act(() => { search.focus() })
+    // The layer answers the press synchronously; the discard prompt would be
+    // asked before its first await.
     pressEscape(search)
-    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    await act(async () => {})
     expect(confirmDiscard).not.toHaveBeenCalled()
     expect(composer.onClose).not.toHaveBeenCalled()
     expect(input).toHaveValue('kept')
@@ -1243,7 +1245,7 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     const dialog = screen.getByRole('dialog', { name: 'Prompt' })
     act(() => { dialog.focus() })
     pressEscape(dialog)
-    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    await act(async () => {})
     expect(confirmDiscard).not.toHaveBeenCalled()
     expect(input).toHaveValue('kept')
   })
