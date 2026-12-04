@@ -405,6 +405,28 @@ describe('the canvas', () => {
     expect(latest().shapes[0]).toMatchObject({ w: 288, h: 288 })
   })
 
+  it('Shift while drawing a shape keeps it square, and follows Shift pressed or released mid-drag', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-ellipse'))
+    press(100, 100)
+    moveTo(290, 160, { shiftKey: true })
+    expect(latest().shapes[0]).toMatchObject({ kind: 'ellipse', x: 96, y: 96, w: 192, h: 192 })
+    moveTo(290, 160)
+    expect(latest().shapes[0]).toMatchObject({ w: 192, h: 60 })
+    release(290, 160)
+  })
+
+  it('Shift on a corner handle scales a shape from the opposite corner at its own proportions', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 96, y: 96, w: 192, h: 96, text: '', color: 'sky' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(150, 150)
+    release(150, 150)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('handle-se'), at(288, 192)) })
+    moveTo(384, 216, { shiftKey: true })
+    release(384, 216)
+    expect(latest().shapes[0]).toMatchObject({ x: 96, y: 96, w: 288, h: 144 })
+  })
+
   it('a text box left empty leaves no undo step behind, so Undo never brings back an empty box', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
     fireEvent.click(screen.getByTestId('tool-text'))
