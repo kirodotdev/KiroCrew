@@ -179,6 +179,7 @@ import { useScrollMemory } from '../hooks/useScrollMemory'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 
 /** The docked panel's Escape layer ranks just above the composer's and below
  *  every other layer. Above the composer because that layer yields a press its
@@ -1252,6 +1253,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   //     close the document right behind the find bar;
   //   - while the annotation box is open: the toolbar closes it (and hands the
   //     selection back) on its own; the panel must not ALSO close or prompt;
+  //   - for a press from inside a dialog in front of the panel (a Modal
+  //     dismisses on window bubble, skipping a claimed press);
   //   - for a field inside the panel (the code editor above all, the Files
   //     rail's filter), which keeps its Escape.
   //
@@ -1280,6 +1283,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   }
   useEscapeLayer(active && !crewHidden, e => {
     if (confirmOpen || e.repeat || composerOpenRef.current) return 'yield'
+    // A press from inside a dialog in front (a Modal) is that dialog's. The
+    // panel's own full-screen overlay, or a sheet that holds the panel, is not
+    // another dialog.
+    if (escapeFromAnotherDialog(e, fullscreenRef.current ?? splitRowRef.current?.closest('[role="dialog"]') ?? null)) return 'yield'
     const path = e.composedPath()
     const target = path[0] instanceof Element ? path[0] : null
     const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))

@@ -161,6 +161,15 @@ describe('MarkdownPanel — Escape through the Escape stack (#25202)', () => {
     expect(log).toEqual(['composer layer', 'composer', 'panel'])
   })
 
+  it('leaves a press from a dialog in front to that dialog', async () => {
+    // Modal's shape: a role="dialog" outside the panel that dismisses on window
+    // bubble and skips a claimed press (the `unclaimed` listener here).
+    const log: string[] = []
+    await mount(log, <div role="dialog" aria-label="Save workflow"><input aria-label="Workflow name" /></div>)
+    fireEvent.keyDown(screen.getByLabelText('Workflow name'), { key: 'Escape' })
+    expect(log).toEqual(['unclaimed'])
+  })
+
   it('lets a field in full screen answer its own Escape first', async () => {
     const log: string[] = []
     await mount(log, null)
