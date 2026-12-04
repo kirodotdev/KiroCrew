@@ -9,6 +9,7 @@ internal caller naming that session, and still refuses every other unstamped job
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -57,30 +58,37 @@ _JOBS = {
 
 async def test_a_job_the_calling_session_created_is_admitted() -> None:
     req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
-    assert await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own"], "op") is None
+    assert (
+        await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own"], "crons.run") is None
+    )
 
 
 async def test_another_sessions_unstamped_job_is_still_refused() -> None:
     req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
-    refused = await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own", "other"], "op")
+    refused = await cron_shared._refuse_foreign_app_job(
+        req, _state(_JOBS), ["own", "other"], "crons.run"
+    )
     assert refused == "refused"
 
 
 async def test_an_app_token_gains_nothing_from_a_session_header() -> None:
     # No internal grant: an app token's header is not a session the gateway named.
     req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP)
-    refused = await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own"], "op")
+    refused = await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own"], "crons.run")
     assert refused == "refused"
 
 
 async def test_the_stamp_still_admits_without_a_session() -> None:
     req = _Request(headers={}, app=APP)
-    assert await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["stamped"], "op") is None
+    assert (
+        await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["stamped"], "crons.run")
+        is None
+    )
 
 
 async def test_a_missing_job_is_refused() -> None:
     req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
-    refused = await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["gone"], "op")
+    refused = await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["gone"], "crons.run")
     assert refused == "refused"
 
 
@@ -98,7 +106,7 @@ async def test_only_an_internal_caller_checks_fresh_session_ownership(
     state = _state({"own": cached} if cached is not None else {})
     state.crons.get_job_async = AsyncMock(return_value=fresh)
 
-    refused = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "op")
+    refused = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "crons.run")
 
     if internal_auth:
         assert refused == (None if fresh.session_key == "dashboard:app-slot" else "refused")
@@ -108,14 +116,35 @@ async def test_only_an_internal_caller_checks_fresh_session_ownership(
         state.crons.get_job_async.assert_not_called()
 
 
-async def test_an_unconfirmable_owner_is_refused_not_read_from_cache() -> None:
+async def test_an_unconfirmable_owner_gets_the_retryable_busy_answer() -> None:
     # The cache still names the caller, but the store lock is held: the gate must
-    # not fall back to that possibly stale owner.
+    # not fall back to that possibly stale owner, and says a retry can work.
     req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
     state = _state(_JOBS)
     state.crons.get_job_async = AsyncMock(side_effect=CronStoreBusy("held"))
 
-    refused = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "op")
+    answer = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "crons.run")
 
-    assert refused == "refused"
+    assert answer is not None and answer != "refused"
+    assert answer.status == 409
+    assert json.loads(answer.body)["retryable"] is True
     state.crons.get_job_async.assert_awaited_once_with("own", strict=True)
+
+
+@pytest.mark.parametrize("operation", ["crons.run", "crons.history"])
+async def test_the_session_admit_covers_the_operations_that_name_a_session(
+    operation: str,
+) -> None:
+    req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
+    assert await cron_shared._refuse_foreign_app_job(req, _state(_JOBS), ["own"], operation) is None
+
+
+@pytest.mark.parametrize(
+    "operation", ["crons.delete", "crons.update", "crons.enable", "crons.get", "crons.cancel"]
+)
+async def test_other_operations_still_need_the_app_stamp(operation: str) -> None:
+    req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
+    state = _state(_JOBS)
+    refused = await cron_shared._refuse_foreign_app_job(req, state, ["own"], operation)
+    assert refused == "refused"
+    state.crons.get_job_async.assert_not_called()

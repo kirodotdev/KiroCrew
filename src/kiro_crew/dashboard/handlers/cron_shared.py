@@ -152,6 +152,12 @@ def _audit_app_cron(app: str, operation: str, outcome: str, resources: str) -> N
         logger.debug("SEL audit for app cron %s failed", operation, exc_info=True)
 
 
+# The gate operations whose requests the cron MCP server sends with the calling
+# session named (trigger and the per-job history read). Only these admit a job by
+# its session_key; every other operation needs the app's created_by stamp.
+_OWN_SESSION_OPERATIONS = frozenset({"crons.run", "crons.history"})
+
+
 async def _refuse_foreign_app_job(
     request: web.Request, state: DashboardState, job_ids: list[str], operation: str
 ) -> web.Response | None:
@@ -170,9 +176,15 @@ async def _refuse_foreign_app_job(
     and it also owns the jobs its own session created: the cron MCP server's
     ``cron_add`` stores the calling session as the job's ``session_key`` and
     stamps no ``created_by``, and it names that same session on the trigger and
-    history requests. Such a job is admitted when its ``session_key`` is the key
-    the request names. Declaring that key is what derived the app claim in the
-    first place, so this admits nothing the key did not already reach.
+    history requests. On those two operations only (``_OWN_SESSION_OPERATIONS``)
+    such a job is admitted when its ``session_key`` is the key the request names.
+    Declaring that key is what derived the app claim in the first place, so this
+    admits nothing the key did not already reach. The key is the raw header: on
+    TCP loopback it is refused as unattested only when
+    ``dashboard.unattested_session_keys`` is ``enforce`` (default ``log``).
+
+    When the store cannot confirm the current owner (``CronStoreBusy``), the call
+    gets the retryable 409 busy answer and an ``error`` SEL row, not a denial.
 
     Both outcomes are SEL-audited under ``app:<name>``, the caller that actually
     decided the outcome. ``require_owner_dashboard_request`` is not reused for
@@ -196,7 +208,7 @@ async def _refuse_foreign_app_job(
 
     own_session = (
         request.headers.get("X-Session-Key", "").strip()
-        if request.get("internal_auth") is True
+        if request.get("internal_auth") is True and operation in _OWN_SESSION_OPERATIONS
         else ""
     )
 
@@ -206,17 +218,19 @@ async def _refuse_foreign_app_job(
             return True
         if not own_session:
             return False
-        try:
-            job = await state.crons.get_job_async(job_id, strict=True)
-        except CronStoreBusy:
-            # The store could not confirm the current owner: refuse rather than
-            # trust a cache another process's adopt may have made stale.
-            return False
+        # CronStoreBusy propagates: the store could not confirm the current owner,
+        # and a cache another process's adopt may have made stale is not trusted.
+        job = await state.crons.get_job_async(job_id, strict=True)
         return getattr(job, "session_key", None) == own_session
 
     refused = None
     for job_id in job_ids:
-        if not await _owned(job_id):
+        try:
+            owned = await _owned(job_id)
+        except CronStoreBusy:
+            _audit_app_cron(app, operation, "error", job_id)
+            return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
+        if not owned:
             refused = job_id
             break
     # One SEL row per decision, allow and deny alike.
