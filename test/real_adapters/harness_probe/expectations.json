@@ -20,28 +20,28 @@
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["codex-project", "codex-user"],
       "toolless_ambient": [],
-      "crew_tool_bytes_ceiling": 140037,
-      "note": "140037: the 140000 this harness held plus the pinned_memory tool (#46364) with memory_recall's open mode (#46856) on top; together they take it 37 bytes past 140000 (140037 bytes measured on #46364's head e112338b89f). It drops back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 140200,
+      "note": "140200: the 140000 this harness held plus the pinned_memory tool (#46364) with memory_recall's open mode (#46856) on top; together they take it 37 bytes past 140000 (140037 bytes measured on #46364's head e112338b89f), plus the 163 bytes #47044's longer pinned_memory description adds. It drops back to the target once tool specs are deferred (#30603)."
     },
     "opencode": {
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["opencode-project", "opencode-user"],
-      "crew_tool_bytes_ceiling": 163275,
-      "note": "160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296) and the 293 bytes the spawn tools' served integer bounds and range text add (#46035: 161929 bytes measured on its head) and the 184 bytes memory_recall's mode argument adds (#46586: 162689 bytes measured with a description 608 bytes longer than the one that ships) and the 80 bytes its open mode and that mode's id argument add (#46856: 162161 bytes measured on its head), plus the 1114 bytes the pinned_memory tool adds (#46364: 163195 bytes measured on its head b9a104fd2c1, before #46856), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 163438,
+      "note": "160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296) and the 293 bytes the spawn tools' served integer bounds and range text add (#46035: 161929 bytes measured on its head) and the 184 bytes memory_recall's mode argument adds (#46586: 162689 bytes measured with a description 608 bytes longer than the one that ships) and the 80 bytes its open mode and that mode's id argument add (#46856: 162161 bytes measured on its head), plus the 1114 bytes the pinned_memory tool adds (#46364: 163195 bytes measured on its head b9a104fd2c1, before #46856), plus the 163 bytes #47044's longer pinned_memory description adds, dropping back to the target once tool specs are deferred (#30603)."
     },
     "goose": {
       "literal": "Y",
       "expansion": {"p-dollar": "L", "p-envprefix": "L"},
       "ambient": [],
-      "crew_tool_bytes_ceiling": 162830,
-      "note": "162830: the 160001 bytes goose 1.50.1 carried (the 184 bytes memory_recall's mode argument adds took it one byte past 160000, #46586) plus 1632 that goose 1.61.1 adds itself. 1.61.1 writes \"strict\": false into every function tool it sends on an OpenAI chat request, 17 bytes each over Crew's 96 tools; nothing else in Crew's tool specs differs between the two releases on the same checkout (the largest request's tool lists were compared tool by tool). memory_recall's open mode and that mode's id argument add 96 more (#46856: 160097 bytes measured on goose 1.50.1, where the ceiling was 160001). The pinned_memory tool adds 1101 more (#46364: 1084 bytes measured on goose 1.50.1, plus an estimated 17 for the \"strict\" field 1.61.1 adds to one more tool). It drops back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 162993,
+      "note": "162993: the 160001 bytes goose 1.50.1 carried (the 184 bytes memory_recall's mode argument adds took it one byte past 160000, #46586) plus 1632 that goose 1.61.1 adds itself. 1.61.1 writes \"strict\": false into every function tool it sends on an OpenAI chat request, 17 bytes each over Crew's 96 tools; nothing else in Crew's tool specs differs between the two releases on the same checkout (the largest request's tool lists were compared tool by tool). memory_recall's open mode and that mode's id argument add 96 more (#46856: 160097 bytes measured on goose 1.50.1, where the ceiling was 160001). The pinned_memory tool adds 1101 more (#46364: 1084 bytes measured on goose 1.50.1, plus an estimated 17 for the \"strict\" field 1.61.1 adds to one more tool), and #47044's longer pinned_memory description adds 163. It drops back to the target once tool specs are deferred (#30603)."
     },
     "pi": {
       "literal": "-",
       "ambient": ["pi-user"],
-      "crew_tool_bytes_ceiling": 172520,
-      "note": "171313: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), plus the spawn tools' served integer bounds and range text (#46035: 171081 bytes measured on its head), plus the 184 bytes memory_recall's mode argument adds (#46586: 171841 bytes measured with a description 608 bytes longer than the one that ships), plus the 80 bytes its open mode and that mode's id argument add (#46856: 171313 bytes measured on its head), plus the 1207 bytes the pinned_memory tool adds (#46364: 172440 bytes measured on its head b9a104fd2c1, before #46856), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 172683,
+      "note": "171313: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), plus the spawn tools' served integer bounds and range text (#46035: 171081 bytes measured on its head), plus the 184 bytes memory_recall's mode argument adds (#46586: 171841 bytes measured with a description 608 bytes longer than the one that ships), plus the 80 bytes its open mode and that mode's id argument add (#46856: 171313 bytes measured on its head), plus the 1207 bytes the pinned_memory tool adds (#46364: 172440 bytes measured on its head b9a104fd2c1, before #46856), plus the 163 bytes #47044's longer pinned_memory description adds, dropping back to the target once tool specs are deferred (#30603)."
     },
     "deepseek": {
       "literal": "Y",
