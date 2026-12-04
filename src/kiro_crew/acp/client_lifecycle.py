@@ -29,7 +29,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
-``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
+``_native_skill_projection``, ``_provider_stderr_errors``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
 ``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
 """
@@ -57,6 +57,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_process_tree import ChildRecord
 from kiro_crew.acp.runtime_tree_kill import kill_ending_session_leftovers
 from kiro_crew.acp.stale_compaction import clear_stale_compaction_state
+from kiro_crew.acp.stderr_provider_errors import is_provider_error_output
 from kiro_crew.acp.transport_errors import (
     AcpDelegateLaunchFailed,
     AcpError,
@@ -353,6 +354,8 @@ async def _drain_stderr(
             self._stderr_lines.append(text)
             redacted, _ = redact_exfiltration_urls(text)
             redacted, _ = redact_credentials(redacted)
+            if is_provider_error_output(text):
+                self._provider_stderr_errors.note(now, redacted)
             logger.warning("%s stderr: %s", label, redacted)
     if suppressed:
         # Flush the residual count once the stream closes so the final burst
