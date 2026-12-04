@@ -246,7 +246,7 @@ def test_a_finished_build_exits_0_without_the_interpreters_shutdown(tmp_path, mo
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
     monkeypatch.setattr(build_child, "time", types.SimpleNamespace(perf_counter=looks.__next__))
-    monkeypatch.setattr(memory_graph_redact, "warm", lambda: None)
+    monkeypatch.setattr(memory_graph_redact, "warm", lambda *_a: None)
     monkeypatch.setattr(gl, "build_sidecar", lambda *a: built.append(a) or {"seconds": 1.5})
     monkeypatch.setattr(
         "kiro_crew.memory_graph_layout.file_build_seconds", lambda *a: filed.append(a)
@@ -262,21 +262,27 @@ def test_a_finished_build_exits_0_without_the_interpreters_shutdown(tmp_path, mo
     assert filed == [(out, 2.5)]
 
 
-def test_the_chain_loads_before_the_first_status_write(tmp_path, monkeypatch):
+def test_the_first_status_is_written_before_the_chain_loads(tmp_path, monkeypatch):
     from kiro_crew import memory_graph_layout as gl
     from kiro_crew import memory_graph_progress as gp
     from kiro_crew import memory_graph_redact
 
     out = tmp_path / "attempt.building"
     seen: list[str] = []
+    files = len(memory_graph_redact.chain_files())
 
-    def warm():
+    def warm(on_file):
+        # The tab's first poll during the load already has a share: the load's start.
+        state = gp.read_progress(gp.progress_path(out))
+        assert state == {"phase": gp.PHASE_LOAD, "rows": 0, "done": 0, "total": files}
         seen.append("warm")
-        assert not gp.progress_path(out).exists()
+        on_file(files)
 
     def build(_db, _out, progress):
-        progress.phase(gp.PHASE_GROUP, rows=3)
-        seen.append("first write")
+        # The load ended whole before the build's first phase.
+        state = gp.read_progress(gp.progress_path(out))
+        assert state["phase"] == gp.PHASE_LOAD and state["done"] == files
+        seen.append("build")
         return {"seconds": 1.0}
 
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
@@ -290,7 +296,7 @@ def test_the_chain_loads_before_the_first_status_write(tmp_path, monkeypatch):
         build_child.main(["build", "store.db", str(out), str(os.getpid())])
 
     assert _exits == [0]
-    assert seen == ["warm", "first write"]
+    assert seen == ["warm", "build"]
 
 
 class _Recorded:
@@ -312,7 +318,7 @@ def test_a_build_that_raises_exits_1_without_the_interpreters_shutdown(tmp_path,
 
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
-    monkeypatch.setattr(memory_graph_redact, "warm", lambda: None)
+    monkeypatch.setattr(memory_graph_redact, "warm", lambda *_a: None)
     monkeypatch.setattr(gl, "build_sidecar", broken)
     _exits.clear()
 
@@ -339,7 +345,7 @@ def test_the_child_removes_its_status_file_when_its_build_ends(tmp_path, monkeyp
 
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
-    monkeypatch.setattr("kiro_crew.memory_graph_redact.warm", lambda: None)
+    monkeypatch.setattr("kiro_crew.memory_graph_redact.warm", lambda *_a: None)
     monkeypatch.setattr(gl, "build_sidecar", build)
     monkeypatch.setattr("kiro_crew.memory_graph_layout.file_build_seconds", lambda *_a: None)
     _exits.clear()

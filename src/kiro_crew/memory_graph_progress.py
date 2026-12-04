@@ -30,6 +30,11 @@ from kiro_crew.memory_graph_files import PROGRESS_SUFFIX
 
 logger = logging.getLogger(__name__)
 
+#: The build child's start (:mod:`kiro_crew.memory_graph_build_child`): the
+#: redaction chain loaded (:func:`kiro_crew.memory_graph_redact.warm`), counted
+#: in the files its identity reads, then its modules and numpy imported in one
+#: step at the end. Written before any of it, so a build has a share at once.
+PHASE_LOAD = "load"
 #: ``read_store``: the store's rows, read three times (two vector passes, then
 #: each text, redacted), or once when the store has no vectors; ``done`` and
 #: ``total`` count row reads across those passes, so only their share means anything.
@@ -49,10 +54,18 @@ PHASE_SAVE = "save"
 #: ``prefill_redactions``: each memory's id and label, redacted into the file.
 PHASE_TITLES = "titles"
 #: Every phase, in the order a build runs them.
-PHASES = (PHASE_READ, PHASE_GROUP, PHASE_NAME, PHASE_LINK, PHASE_SAVE, PHASE_TITLES)
+PHASES = (
+    PHASE_LOAD,
+    PHASE_READ,
+    PHASE_GROUP,
+    PHASE_NAME,
+    PHASE_LINK,
+    PHASE_SAVE,
+    PHASE_TITLES,
+)
 #: The phases that know their share done. Grouping has no count: it is several
 #: steps of unlike cost, so no one count would move evenly.
-COUNTED = frozenset({PHASE_READ, PHASE_NAME, PHASE_LINK, PHASE_SAVE, PHASE_TITLES})
+COUNTED = frozenset({PHASE_LOAD, PHASE_READ, PHASE_NAME, PHASE_LINK, PHASE_SAVE, PHASE_TITLES})
 #: Shortest gap between two writes inside a phase.
 WRITE_EVERY_SECS = 0.25
 #: Largest status file a reader accepts; a real one is under 100 bytes.
@@ -217,13 +230,18 @@ def read_progress(path: Path) -> dict:
 #: (:func:`kiro_crew.memory_graph_redact.warm`). Stores of long texts spend more
 #: of the build naming topics, where the share holds still.
 SPANS = {
-    PHASE_READ: 0.36,
-    PHASE_GROUP: 0.11,
-    PHASE_NAME: 0.10,
-    PHASE_LINK: 0.03,
-    PHASE_SAVE: 0.03,
-    PHASE_TITLES: 0.37,
+    # About 1.2 s of the real store's 15 s build: the chain's first load.
+    PHASE_LOAD: 0.08,
+    PHASE_READ: 0.331,
+    PHASE_GROUP: 0.101,
+    PHASE_NAME: 0.092,
+    PHASE_LINK: 0.028,
+    PHASE_SAVE: 0.028,
+    PHASE_TITLES: 0.34,
 }
+#: The load's files' share of its span: reading the chain's 88 files took 8 ms
+#: of the load's 1.6 s on this box with a warm disk; the import is the rest.
+LOAD_FILES_SHARE = 0.01
 #: How a counted phase that reads its rows in passes of one size splits its
 #: span: ``read`` is two vector passes and the text pass (the middle one is
 #: quick), ``name`` the rows' terms and then the topics, ``titles`` the texts
@@ -269,7 +287,10 @@ def share(state: dict) -> float | None:
             return None
         if done == total and phase == PHASES[-1]:
             return TOP
-        if total:
+        if phase == PHASE_LOAD and done < total:
+            # The files read; the import that follows is the span's last step.
+            frac = LOAD_FILES_SHARE * done / total
+        elif total:
             frac = done / total
             shares = PASS_SHARES.get(phase)
             rows = state.get("rows")

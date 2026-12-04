@@ -2287,7 +2287,10 @@ end call (`BuildProgress.end`), which each phase makes after its last work; an u
 inside the phase stops one short of the total. A failed write is skipped, its stage
 and the status file left from the last good write are removed (so no reader shows a
 phase that is over), and the next one tries again.
-The phases are `read` (`read_store`: two vector passes and the redacted text, or one
+The phases are `load` (the build child's start, written as its first status after its
+watchers start and before the redaction chain loads: `memory_graph_redact.warm` reads the
+chain's files, `done` in files read of `chain_files()`, then imports the chain's modules and
+numpy, whole only after that import), `read` (`read_store`: two vector passes and the redacted text, or one
 pass when the store has no vectors; `done` and `total` count row reads across those
 passes, so only their share means anything; whole only after the scan of
 every text for names), `group` (`compute_layout` up to the names), `name` (`_label_clusters`:
@@ -2297,9 +2300,8 @@ named, each topic counting as its share of the nodes),
 `done` in nodes written, whole only once the file is committed) and `titles` (`prefill_redactions`:
 two passes over the nodes, their texts read by `node_labels` and then redacted, `done` in
 nodes over both, whole only once the titles are committed); `group` alone carries
-no `done`/`total`, since it is several steps of unlike cost. The child loads the
-redaction chain (`memory_graph_redact.warm`) before its first write, so that load, which
-has no count, passes while the tab has no share and not inside `titles`. The overview's
+no `done`/`total`, since it is several steps of unlike cost. The chain loads in `load`
+rather than inside `titles`, where the bar would stand still for it. The overview's
 `building` answer carries one number, `progress`, from what the file says, read on each poll
 (`StoreGraph.build_progress`, which reads only the running attempt's file, so a
 child left over from an earlier attempt is never read as the current build); the read
@@ -2314,7 +2316,8 @@ suffixes only on a work file tagged `<pid>.<16 hex>`).
 `progress` (`memory_graph_progress.share`) gives each phase a span of the build, its
 measured share of the build's time (`SPANS`); a counted phase moves through its span with
 `done`/`total` (the read's three passes and the titles' two each weighted by their own
-time, `PASS_SHARES`), and a phase with no count stays at its span's start until the next
+time, `PASS_SHARES`; the load's files take `LOAD_FILES_SHARE` of its span and its import
+the rest, in one step at its end), and a phase with no count stays at its span's start until the next
 begins, so the number only grows within one build. It is cut down to 4 places and reaches
 `TOP` (0.97) only with the titles' end call, once they are committed: the rest is the
 adoption and the poll that answers `ready`, so a `building` answer never reads as done.
@@ -2326,8 +2329,13 @@ read is still in flight. Under the line it shows the shared `Progress` bar
 indeterminate when it does not. The bar shows the largest share it was given since it
 mounted, so it never goes back (a build that fails and starts again holds the bar until
 the new one passes it) and a poll with no share keeps the fill. The fill glides to each
-new share over 1 s, linear (the gap between two polls), on this bar only; the first share
-mounts a new bar, so the fill never glides out of the sweep. The bar holds its place from the first frame
+new share over 1 s, linear (the gap between two polls), on this bar only. The build's first
+status comes before the chain's load, so a build's bar normally starts as a fill at 0. When
+a share follows a sweep (a first read in flight, a `building` answer before the child's
+first write), the sweep fades out over 180 ms (`animate-bar-leave`) and the fill, a new bar
+that never glides out of the sweep, appears only after (`animate-bar-enter`), so a sweep
+segment and a fill are never seen one after the other; under reduced motion the fill
+replaces the dashes at once. The bar holds its place from the first frame
 and rises in after 300 ms (`animate-rise-late`), so a quick answer never shows
 it. Under reduced motion it appears still after the same wait: with no share as a row
 of dashes along the track, which cannot be read as a fill, and with one as a fill that

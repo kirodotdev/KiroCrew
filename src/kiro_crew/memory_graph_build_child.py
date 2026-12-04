@@ -97,17 +97,13 @@ def main(argv: Sequence[str]) -> int:
             name="kc-graph-build-parent",
             daemon=True,
         ).start()
-        # After the watchers: numpy's import and the build itself.
-        from kiro_crew import memory_graph_layout as gl
+        # After the watchers: two small modules, then the first status write, so
+        # the tab's first building answer carries a share.
         from kiro_crew import memory_graph_redact
-        from kiro_crew.memory_graph_progress import BuildProgress, progress_path
+        from kiro_crew.memory_graph_progress import PHASE_LOAD, BuildProgress, progress_path
 
-        # The filed build time covers the chain's load below too.
+        # The filed build time covers the load below too.
         t0 = time.perf_counter()
-        # The redaction chain's load (seconds on a cold disk) has no count, so it
-        # runs before the first status write, while the tab has no share to show,
-        # and not inside the titles phase, where the bar would stand still.
-        memory_graph_redact.warm()
         out = Path(argv[2])
         # Progress goes to this attempt's own status file, named after its work
         # file. The child removes it when the build returns or raises; a
@@ -115,6 +111,15 @@ def main(argv: Sequence[str]) -> int:
         # with the work file (memory_graph_service._remove_output).
         progress = BuildProgress(progress_path(out))
         try:
+            # The load phase: the redaction chain (seconds on a cold disk),
+            # counted in the files its identity reads, then its modules' and
+            # numpy's import in one step at the end. Done here and not inside
+            # the titles phase, where the bar would stand still for it.
+            progress.phase(PHASE_LOAD, total=len(memory_graph_redact.chain_files()))
+            memory_graph_redact.warm(progress.advance)
+            from kiro_crew import memory_graph_layout as gl
+
+            progress.end()
             gl.build_sidecar(Path(argv[1]), out, progress)
             gl.file_build_seconds(out, round(time.perf_counter() - t0, 3))
         finally:

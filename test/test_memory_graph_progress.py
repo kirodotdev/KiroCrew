@@ -100,7 +100,9 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
 
     states = [json.loads(raw) for raw in progress.seen]
     phases = [s["phase"] for s in states]
-    assert list(dict.fromkeys(phases)) == list(gp.PHASES)
+    # The load phase is the build child's, before the build itself.
+    build_phases = gp.PHASES[1:]
+    assert list(dict.fromkeys(phases)) == list(build_phases)
     assert all(s["rows"] == ROWS for s in states)
     # The read counts row reads over its three passes; the others count memories
     # (every row here has a vector, so the link phase counts them all too).
@@ -113,8 +115,8 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
         # Two passes: the texts read, then redacted.
         gp.PHASE_TITLES: 2 * ROWS,
     }
-    assert set(totals) == gp.COUNTED
-    for phase in gp.PHASES:
+    assert set(totals) == gp.COUNTED - {gp.PHASE_LOAD}
+    for phase in build_phases:
         mine = [s for s in states if s["phase"] == phase]
         if phase in gp.COUNTED:
             done = [s["done"] for s in mine]
@@ -336,6 +338,11 @@ def test_the_share_of_a_whole_build_only_grows_and_stays_below_one(tmp_path, mon
     monkeypatch.setattr(gl, "REDACT_CHUNK", 25)
     progress = _Recorded(gp.progress_path(out))
 
+    # The build child's load phase first, as the child writes it.
+    progress.phase(gp.PHASE_LOAD, total=4)
+    for done in range(1, 5):
+        progress.advance(done)
+    progress.end()
     gl.build_sidecar(store, out, progress)
 
     seen = [gp.share(json.loads(raw)) for raw in progress.seen]
@@ -379,11 +386,42 @@ def test_each_pass_of_the_read_moves_the_bar_by_its_own_share():
 
     span = gp.TOP * gp.SPANS["read"]
     first, second, third = gp.PASS_SHARES["read"]
-    assert at(rows) == pytest.approx(span * first, abs=1e-4)
-    assert at(2 * rows) - at(rows) == pytest.approx(span * second, abs=1e-4)
-    assert at(3 * rows) - at(2 * rows) == pytest.approx(span * third, abs=1e-4)
+    assert at(rows) - at(0) == pytest.approx(span * first, abs=2e-4)
+    assert at(2 * rows) - at(rows) == pytest.approx(span * second, abs=2e-4)
+    assert at(3 * rows) - at(2 * rows) == pytest.approx(span * third, abs=2e-4)
     # A store with no vectors is read once: its one pass fills the read evenly.
-    assert at(rows // 2, rows) == pytest.approx(span / 2, abs=1e-4)
+    assert at(rows // 2, rows) - at(0, rows) == pytest.approx(span / 2, abs=2e-4)
+
+
+def test_the_chain_load_counts_each_file_its_identity_reads(monkeypatch):
+    from kiro_crew import memory_graph_redact as graph_redact
+
+    # As in a fresh build child: the identity not read yet in this process.
+    monkeypatch.setattr(graph_redact, "_identity", None)
+    told: list[int] = []
+    graph_redact.warm(told.append)
+    assert told == list(range(1, len(graph_redact.chain_files()) + 1))
+    first = graph_redact.chain_identity()
+    # Read once: a later look tells nothing and answers the same.
+    assert graph_redact.chain_identity(told.append) == first
+    assert len(told) == len(graph_redact.chain_files())
+
+
+def test_the_load_starts_the_bar_at_zero_and_its_import_is_one_step_at_its_end():
+    files = 88
+
+    def at(done: int) -> float:
+        value = gp.share({"phase": "load", "rows": 0, "done": done, "total": files})
+        assert value is not None
+        return value
+
+    span = gp.TOP * gp.SPANS["load"]
+    assert at(0) == 0.0
+    # The files read take their measured share of the span, evenly.
+    assert at(files // 2) == pytest.approx(span * gp.LOAD_FILES_SHARE / 2, abs=2e-4)
+    assert at(files - 1) < span * gp.LOAD_FILES_SHARE + 1e-4
+    # The end call (after the import) gives the whole span: the read's start.
+    assert at(files) == gp.share({"phase": "read", "rows": 9, "done": 0, "total": 27})
 
 
 @pytest.mark.parametrize(

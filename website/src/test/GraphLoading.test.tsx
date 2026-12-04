@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { GraphLoading } from '../pages/overview/memoryGraph/GraphLoading'
 
@@ -25,6 +25,27 @@ describe('GraphLoading', () => {
     expect(screen.getByRole('progressbar').className).not.toContain('ease-linear')
     rerender(<GraphLoading progress={0.2} />)
     expect(screen.getByRole('progressbar').className).toContain('[&>*]:ease-linear')
+  })
+
+  it('fades the sweep out before the fill shows when a share follows the sweep', () => {
+    const { rerender } = render(<GraphLoading />)
+    rerender(<GraphLoading progress={0.05} />)
+    // One bar a reader can find: the fill, held hidden until the sweep is gone.
+    const bar = screen.getByRole('progressbar')
+    expect(bar.getAttribute('aria-valuenow')).toBe('5')
+    expect(bar.className).toContain('animate-bar-enter')
+    const leaving = screen.getByTestId('graph-loading-leaving')
+    expect(leaving.getAttribute('aria-hidden')).toBe('true')
+    expect(leaving.hasAttribute('aria-valuenow')).toBe(false)
+    expect(leaving.className).toContain('animate-bar-leave')
+    fireEvent.animationEnd(leaving)
+    expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
+  })
+
+  it('shows the fill at once when the wait starts with a share', () => {
+    render(<GraphLoading progress={0} />)
+    expect(screen.getByRole('progressbar').className).not.toContain('animate-bar-enter')
+    expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
   })
 
   it('never lowers the bar when a smaller share follows a larger one', () => {

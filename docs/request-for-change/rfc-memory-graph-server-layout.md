@@ -278,7 +278,8 @@ build itself once it exits, so the next start builds nothing for that store
 such a boot: 9-11 s for a 23,015-memory store of short texts, 16-19 s at 600
 characters a memory, 37-40 s at 2,500, with a child peak of 290-390 MB. Until the first build finishes, the graph's loading bar fills with how far that
 build is (read from a status file the build attempt writes beside its work file,
-never memory text), and sweeps before the child's first write. A
+never memory text, and written first thing in the child, before the redaction chain loads),
+and sweeps only before that first write. A
 person's own graph open is never queued behind it: a store whose layout is
 missing builds at once on its first open, beside any background build, and a
 store whose background build is running waits for that build. A bot store that
