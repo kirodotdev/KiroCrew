@@ -1330,7 +1330,8 @@ in the pixels of the frame that is showing; while an action with a point is draw
 the first frame recorded at most 1 s after it is shown (its point belongs to the
 page after the target was scrolled into view). Recordings come from the routes in
 [Turn replay](#turn-replay); with none (an older gateway's 404) the stage plays
-the card's in-memory frames and step log. Recording-index and recording-list
+the card's in-memory frames and step log, which it builds only while the gateway's
+recording has no frame. Recording-index and recording-list
 request failures appear through `ErrorNotice` without disabling that fallback;
 the intentional 404 (no recording) stays quiet.
 
