@@ -824,9 +824,9 @@ Stop only.
   else the id, with no subtitle. On the collapsible touch host, where + opens the
   file picker directly, there is no row.
 - The chat side panel's Workflows tab, which is on the strip of a chat that has
-  run a workflow and which its + menu offers once the chat has a run, a Kiro
-  Workflows run in the shared state or the chat's own run listing included
-  (`useKasChatHasRuns`; [workflow-chat-cards.md](workflow-chat-cards.md)),
+  a Kiro Workflows run, in the shared state or the chat's own run listing
+  (`useKasChatHasRuns`), and which its + menu offers once the chat has any run,
+  Kiro Crew's own included ([workflow-chat-cards.md](workflow-chat-cards.md)),
   lists the chat's runs grouped by status (`KasChatRuns.tsx` and
   `KasRunSections.tsx`, `groupRunsByStatus`: Needs you, In progress, Paused,
   Waiting and Completed, each with its count and drawn only when it holds a

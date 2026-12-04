@@ -144,8 +144,8 @@ describe('side panel + menu (shadcn dropdown)', () => {
     expect(screen.getByRole('menuitem', { name: 'Workflows' })).toBeTruthy()
   })
 
-  it("puts Workflows on the strip of a chat that has run a workflow, behind the tab in front, and nowhere else", async () => {
-    // Given: the run list holds a finished run of another chat only
+  it("keeps Workflows off the strip of a chat whose runs are Kiro Crew's own, and offers it in the + menu", async () => {
+    // Given: the run list holds a finished run of another chat only, and Kiro Workflows is off
     __resetPanelTabs()
     const read = vi.spyOn(api, 'workflowRuns').mockReturnValue(new Promise(() => {}))
     onTestFinished(() => { read.mockRestore() })
@@ -153,15 +153,19 @@ describe('side panel + menu (shadcn dropdown)', () => {
     const listRun = (session_key: string) => queryClient.setQueryData(
       ['command-center', 'workflows'], { runs: [{ run_id: 'r1', status: 'finished', session_key }] })
     listRun('dashboard:slot-b')
-    renderPanel(queryClient)
+    const store = createTestStore()
+    renderPanel(queryClient, store)
     const front = panelController.activeId
-    // Then: this chat, with no run, has no Workflows tab
-    expect(screen.queryByRole('tab', { name: /Workflows/ })).toBeNull()
-    // When: a finished run of this chat is listed
+    // When: a finished Kiro Crew run of this chat is listed, and a live one starts
     act(() => { listRun('dashboard:slot-a') })
-    // Then: the strip gains Workflows without a trip to the + menu, and the tab in front stays in front
-    expect(await screen.findByRole('tab', { name: /Workflows/ })).toBeTruthy()
-    expect(panelController.tabs.filter(t => t.id === 'workflows')).toHaveLength(1)
+    act(() => { store.dispatch(sseWorkflowEvent({ run_id: 'live-1', session_key: 'dashboard:slot-a', type: 'run_started' })) })
+    openMenu()
+    // Then: the + menu offers Workflows, the strip has no Workflows tab, and the tab in front stays in front
+    expect(await screen.findByRole('menuitem', { name: 'Workflows' })).toBeTruthy()
+    act(() => { fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' }) })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByRole('tab', { name: /Workflows/ })).toBeNull()
+    expect(panelController.tabs.filter(t => t.id === 'workflows')).toHaveLength(0)
     expect(panelController.activeId).toBe(front)
   })
 

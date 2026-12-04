@@ -401,17 +401,17 @@ export default function SidePanel({
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
   const hasKasRuns = useKasChatHasRuns(slot)
-  // A run this chat is known to have had, live or finished; unlike the offer
-  // below it does not fail open, since it puts the tab on the strip.
-  const ranWorkflow = !!slot && (hasLiveWorkflowRun || hasKasRuns
-    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot))
-  const hasWorkflowRuns = !slot || !workflowRunsRead || ranWorkflow
-  // A chat that has run a workflow shows its Workflows tab without a trip to
-  // the + menu, behind whatever tab is in front. Put there when the chat is
-  // shown or its first run appears; one the person closes stays closed until
-  // the chat is shown again, as Workers does.
+  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
+    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
+  // A chat with a Kiro Workflows run, live or finished, shows its Workflows tab
+  // without a trip to the + menu, behind whatever tab is in front. Kiro Crew's
+  // own runs only make the menu offer it and add no tab, also with
+  // agent.kas_workflows off. Put there when the chat is shown or its first Kiro
+  // Workflows run appears; one the person closes stays closed until the chat
+  // is shown again, as Workers does.
+  const ranKasWorkflow = !!slot && hasKasRuns
   const workflowsWithheld = !!hiddenViews?.has('workflows')
-  useEffect(() => { if (ranWorkflow && !workflowsWithheld) addPanelView(slot, 'workflows') }, [ranWorkflow, workflowsWithheld, slot])
+  useEffect(() => { if (ranKasWorkflow && !workflowsWithheld) addPanelView(slot, 'workflows') }, [ranKasWorkflow, workflowsWithheld, slot])
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
