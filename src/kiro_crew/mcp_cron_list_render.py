@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from typing import Any, Iterable, Mapping
@@ -235,6 +236,7 @@ def _fetch_history_stats(
 
     headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
     stats: dict[str, dict[str, Any]] = {}
+    refused: list[str] = []
     started = time.time()
     for jid in job_ids:
         if time.time() - started > _JSON_HISTORY_BUDGET_SECS:
@@ -244,11 +246,18 @@ def _fetch_history_stats(
         try:
             with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
                 body = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            # The gateway answered for THIS job (a one-shot job that removed itself
+            # after running is refused once it is gone), so the rest still read.
+            refused.append(f"{jid} (HTTP {exc.code})")
+            continue
         except Exception as exc:
             # One unreachable gateway means none of the rest will answer either.
             return stats, f"the gateway did not answer the run-history read ({type(exc).__name__})"
         runs = body.get("runs")
         stats[jid] = _fold_runs(runs if isinstance(runs, list) else [])
+    if refused:
+        return stats, "the gateway refused the run-history read for " + ", ".join(refused)
     return stats, ""
 
 
