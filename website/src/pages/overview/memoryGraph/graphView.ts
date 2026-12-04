@@ -165,9 +165,9 @@ export function canvasLabel(node: { kind: string; label: string; record?: { id: 
   const flat = node.label.replace(/\s+/g, ' ').trim()
   // A leading date or time ("2026-08-13 14:05 PDT:") names nothing: it is skipped.
   const body = flat.replace(LEADING_STAMP, '') || flat
-  const clause = body.split(/(?<=[.;:!?\u3002\uff1b\uff1a\uff01\uff1f])\s*|\s[\u2014\u2013-]\s|,\s|\uff0c/u)
+  const clause = body.split(/(?<=[.;:!?\u3002\uff1b\uff1a\uff01\uff1f\u0964\u0965\u061f\u06d4])\s*|\s[\u2014\u2013-]\s|,\s|\uff0c/u)
     .map(part => part.trim()).find(part => (part.match(/\p{L}/gu)?.length ?? 0) >= 3)
-  return (clause ?? body).replace(/[.:;,]+$/u, '')
+  return (clause ?? body).replace(/[.:;,\u3002\u0964\u0965\u06d4]+$/u, '')
 }
 
 /** A memory's title: at most MEMORY_LINES lines of MEMORY_LINE_PX each (about 22

@@ -666,3 +666,20 @@ describe('detectCodePaste in a terminal draft', () => {
     expect(refused).toBe(terminalCommand(draft) !== null)
   })
 })
+
+describe('a prose line ended by a non-Latin mark', () => {
+  const code = `def load(path):
+    with open(path) as handle:
+        return json.load(handle)
+`
+  /* Three code lines and one six-word prose line: the prose share passes the cap, so
+     the paste stays plain in every script, as it does in English. */
+  it.each([
+    ['English', 'This helper reads the whole settings file into memory at once.'],
+    ['Hindi', 'यह सहायक पूरी सेटिंग्स फ़ाइल को एक साथ मेमोरी में पढ़ता है।'],
+    ['Urdu', 'یہ مددگار پوری سیٹنگز فائل کو ایک ساتھ میموری میں پڑھتا ہے۔'],
+    ['Arabic', 'هل يقرأ هذا المساعد ملف الإعدادات كله في الذاكرة مرة واحدة؟'],
+  ])('keeps a %s explanation under code as plain text', (_language, sentence) => {
+    expect(detectCodePaste(code + sentence, {}).fence).toBe(false)
+  })
+})
