@@ -82,39 +82,30 @@ def _tier_scale() -> tuple[str, ...]:
 
 
 def stricter_sandbox_mode(mode: str, floor: str) -> str:
-    """The spawn tier for the stricter of the tiers *mode* and *floor* (level 48).
+    """The stricter of the tier *mode* and the tier *floor*, as a canonical name (level 48).
 
     ``kiro_crew.sandbox._clamp_sandbox_mode_to_floor``, looked up at call time, the clamp
     every spawn path applies to a governed ``sandbox.min_level``: *mode* raised to
     *floor* when it is looser, under the strictness order governance owns, so a tier
     added there is honoured with no copy of the order here. A *mode* the order does not
     know is clamped up to *floor*, never read as looser than it, and on a build that
-    cannot run ``off`` the clamp reads ``off`` as the shipped tier; ``auto`` reads as
-    ``standard``. The answer is the loosest of :data:`SANDBOX_MODES` (the tiers the spawn
-    names take) that is at least that strict, so it can be passed straight to a spawn:
-    ``cc`` comes back as ``strict``, and ``off`` as ``standard``. When no spawn tier is
-    that strict (a tier added to the order above ``strict``), it raises
-    :class:`SandboxUnavailableError`: refuse the child. *floor* is a tier of the order or
-    ``auto``; anything else raises :class:`ValueError`, and a non-``str`` argument
-    :class:`TypeError`. It reads no config, policy or file, and starts nothing.
+    cannot run ``off`` the clamp reads ``off`` as the shipped tier. ``auto`` reads as
+    ``standard`` in *floor* and in the answer. The answer is a tier of the order, the
+    gateway's own: it can be one the spawn names here do not take (they take
+    :data:`SANDBOX_MODES`, ``standard`` and ``strict``), such as ``cc``, so a caller that
+    spawns through them runs a child at ``strict`` for any answer stricter than
+    ``standard``. *floor* is a tier of the order or ``auto``; anything else raises
+    :class:`ValueError`, and a non-``str`` argument :class:`TypeError`. It reads no
+    config, policy or file, and starts nothing.
     """
     if not isinstance(mode, str) or not isinstance(floor, str):
         raise TypeError("stricter_sandbox_mode takes two tier names (str)")
     aliases = sandbox._SANDBOX_MODE_ALIASES
-    order = _tier_scale()
     floor = aliases.get(floor, floor)
-    if floor not in order:
-        raise ValueError(f"unknown sandbox tier {floor!r}; expected one of {order}")
+    if floor not in _tier_scale():
+        raise ValueError(f"unknown sandbox tier {floor!r}; expected one of {_tier_scale()}")
     clamped = str(sandbox._clamp_sandbox_mode_to_floor(mode, floor))
-    clamped = aliases.get(clamped, clamped)
-    # The clamp answers a tier of the order (the floor, or a mode at least as strict).
-    needed = order.index(clamped) if clamped in order else order.index(floor)
-    for tier in sorted((t for t in SANDBOX_MODES if t in order), key=order.index):
-        if order.index(tier) >= needed:
-            return tier
-    raise SandboxUnavailableError(
-        f"no spawn tier is as strict as {clamped!r}; the spawn names take {SANDBOX_MODES}"
-    )
+    return aliases.get(clamped, clamped)
 
 
 #: Bytes one step of a capped drain reads from a pipe. It bounds one allocation, so a
