@@ -798,6 +798,7 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     how it keeps them; the same caller check as the goal tools applies.
     """
     from kiro_crew import member_notes
+    from kiro_crew.dashboard import agent_folders
     from kiro_crew.dashboard.handlers.guide import _audit
 
     who = await _agent_member(request, OP_GOAL_WRITE)
@@ -818,7 +819,7 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     # a picker hides it as covered by its template, so every picker re-reads it.
     # Best-effort: the write LANDED, and a reconnect re-reads the catalog.
     try:
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_briefing(request.app["state"], slug)
     except Exception:
         logger.debug("could not announce the notes write to the agent pickers", exc_info=True)
     return web.json_response({"ok": True, "chars": written})

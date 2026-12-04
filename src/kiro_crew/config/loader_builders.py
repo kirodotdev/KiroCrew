@@ -1354,6 +1354,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         beacon_enabled=bool(section.get("beacon_enabled")),
         beacon_endpoint=str(section.get("beacon_endpoint")),
         plan_alert_pcts=section.read("plan_alert_pcts", _percent_list),
+        day_spike_factor=section.read("day_spike_factor", _safe_float, 0.0),
     )
 
 

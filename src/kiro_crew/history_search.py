@@ -52,6 +52,7 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _apply_metadata,
     _cached_head,
     _catalog_title,
+    _epoch_seconds,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,

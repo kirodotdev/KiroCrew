@@ -158,7 +158,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.34 over pi 1.4.0, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.6.1, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -208,7 +208,7 @@ ACP_BACKENDS_STEERING_REQUEST = frozenset(
 # That makes membership here mean ``steer_needs_loss_recovery`` as well, like
 # codex.
 #
-# The live measurement was first taken on 1.19.0, and is captured on 1.19.1, the
+# The live measurement was first taken on 1.19.0, and is captured on 1.19.6, the
 # Real Adapter Contract lane's pin (``test/real_adapters/package.json``):
 # ``test/fixtures/acp_frames/opencode/concurrent-prompt-steer-live.jsonl``. A
 # second ``session/prompt`` sent while the turn's bash ran reached the model in
@@ -276,10 +276,10 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 #
 # opencode is a member on a LIVE capture although its ``available_commands_update``
 # lists no ``compact``: it serves ``/compact`` from its PROMPT handler, so the command
-# list cannot answer the question. On 1.19.1, the Real Adapter Contract lane's pin,
-# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7566 -> 12528 over
-# seven turns, reads ``used: 3720`` on the ``/compact`` turn, ends it ``end_turn``
-# with no status frame -- the ABSENCE this membership rests on -- and reads 10135 on
+# list cannot answer the question. On 1.19.6, the Real Adapter Contract lane's pin,
+# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7638 -> 12528 over
+# seven turns, reads ``used: 3672`` on the ``/compact`` turn, ends it ``end_turn``
+# with no status frame -- the ABSENCE this membership rests on -- and reads 10276 on
 # the next ordinary turn.
 #
 # codex is a member on a capture. codex-acp advertises ``compact`` in its
@@ -303,13 +303,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.34 over pi 1.4.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.6.1, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13484 -> 25572 -> 37611 -> 49649. A ``/compact`` prompt then answered pi's own
+# 13380 -> 25420 -> 37461 -> 49501. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13597, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13443, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -403,7 +403,7 @@ ACP_BACKENDS_COMPACT = frozenset(
 # show no compaction on its ACP surface: no ``available_commands_update``,
 # ``session/load`` answers ``"Method not found"``, and no compaction capability is
 # advertised. Whether it summarizes for itself behind that surface is claimed in
-# neither direction (the capture stops at ``used`` 5620 of ``size`` 1000000); the
+# neither direction (the capture stops at ``used`` 6160 of ``size`` 1000000); the
 # membership rests on what Crew can act on, which is no status to wait for and no
 # command to send. Because this is an ABSENCE, the frames are enough; a positive
 # claim in ``ACP_BACKENDS_COMPACT`` needs a harness DRIVEN.
@@ -428,7 +428,7 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # deepseek is the one member. Its ACP surface emits no
 # ``available_commands_update`` at all (``session/load`` is already
 # ``Method not found``) and its ``session/update`` vocabulary carries no compaction
-# status, while its ``usage_update`` reports a real meter (``used`` 5487 -> 5620 of
+# status, while its ``usage_update`` reports a real meter (``used`` 6040 -> 6160 of
 # ``size`` 1000000 in one captured turn) — a reading with nowhere to go.
 #
 # A harness in NONE of the three sets is not a member: granting this by exclusion
@@ -475,7 +475,7 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
 
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
-# ``toolCallId``. codex is the member: codex-acp 2.3.0 sends the pair with no
+# ``toolCallId``. codex is the member: codex-acp 2.12.1 sends the pair with no
 # ``_meta``, captured in ``test/fixtures/acp_frames/codex/compact-live.jsonl``.
 # Every other member is read by the marker alone, so its own ``think`` call with
 # that title is never taken for a compaction.
@@ -1002,7 +1002,7 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # turn_completion promptTurnSummaries unit=credit entry (acp_frames/kas/turn-usage-live.jsonl);
 # claude, opencode, goose and codex as token counts on the ``session/prompt`` result's ``usage``
 # (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
-# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl). codex-acp 2.3.0
+# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl). codex-acp 2.12.1
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(

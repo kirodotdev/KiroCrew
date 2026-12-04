@@ -12,6 +12,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from webhooks_api_helpers import wired_fixture  # noqa: F401
 
 from kiro_crew.platform.governance_parts.archetypes import Decision

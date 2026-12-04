@@ -250,8 +250,9 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
-    # Each agents folder's signature as the last turn end saw it (dashboard/agent_folders.py).
-    # Replaced, never mutated, so the class default is never shared state.
+    # Each agents folder's signature as last seen by a turn end or by the notes write that
+    # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
+    # default is never shared state.
     _agent_folder_signatures: "Mapping[tuple[str, str], Hashable]" = MappingProxyType({})
 
     _slots_broadcast_last: float = 0.0
@@ -1171,9 +1172,8 @@ class DashboardState:
     # 429 on excess), and the only other ceiling is asyncio.Semaphore(4) on agent
     # cold starts plus host memory, so an app
     # that arms N worker slots could put N turns on the runtime at once and
-    # exhaust it. Shape copied from
-    # apps/builtins/code_review_sage/sage_lib/review_pool.py (default +
-    # ``MAX_CONCURRENT_CEIL`` clamp): configurable, but never unbounded.
+    # exhaust it. A default and a hard ceiling (``MAX_BACKGROUND_TURNS_CEIL``):
+    # configurable, but never unbounded.
     MAX_BACKGROUND_TURNS = 4  # default in-flight unattended turns
 
     MAX_BACKGROUND_TURNS_CEIL = 16  # hard ceiling — config can raise up to here

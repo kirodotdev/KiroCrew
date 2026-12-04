@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 158,
     "native-only": 11,
-    "needs-secret": 25,
+    "needs-secret": 24,
     "excluded": 23,
-    "total": 259
+    "total": 258
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 153,
-    "P3": 59
+    "P3": 58
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 5,
       "native-only": 0,
-      "needs-secret": 5,
+      "needs-secret": 4,
       "excluded": 1
     },
     "task-runner": {
@@ -3572,33 +3572,6 @@
         "app-aws-control-drive"
       ],
       "component": "website/src/apps/aws-control/AwsControlPage.tsx"
-    },
-    {
-      "id": "app-code-review-sage-review-pr",
-      "feature": "apps",
-      "title": "Code Review Sage: add a repo and review a pull request",
-      "user_story": "As a reviewer, I want to add a GitHub repository and run a deep review of a pull request, so that I get a prioritized Focus Report before reading the diff myself.",
-      "start_url": "/code-review-sage",
-      "entry_path": "Enable Code Review Sage > Rail > Code Review Sage > Add repos > pick PR > Review",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Requires an authenticated `gh` CLI on the gateway host and a real GitHub repository with open pull requests."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub.",
-      "source": [
-        "src/kiro_crew/apps/builtins/code_review_sage/app.json",
-        "website/src/apps/code-review-sage/CodeReviewSagePage.tsx",
-        "website/src/apps/code-review-sage/Workspace.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-code-review-sage-review-pr"
-      ],
-      "component": "website/src/apps/code-review-sage/CodeReviewSagePage.tsx"
     },
     {
       "id": "app-issue-radar-connect-triage",

@@ -445,8 +445,14 @@ The company SSO form starts filled in from `GET /api/kas-login`'s `company_sign_
 `agent.kas_sso_region` pair first, then the edition's
 `DashboardContributor.company_sign_in_defaults()` (the public default supplies none).
 The pair travels together, and each value is checked the way a submitted one is, so
-a URL sign-in would refuse fills nothing. The form stays editable, and the URL this
-browser last submitted still comes first (`website/src/utils/companySignIn.ts`).
+a URL sign-in would refuse fills nothing. The form stays editable. The browser
+remembers a company sign-in's pair only once that sign-in's own poll answered
+`authorized`, and that confirmed pair (URL and region both) comes first. A
+remembered pair no sign-in confirmed (one the Remote Crew form wrote on launch)
+fills the form only when the gateway supplies no default. A remembered pair AWS
+refuses is forgotten: on `start_url_or_region_rejected` only when the refused
+region matches too, on `invalid_start_url` / `aws_rejected` whatever the region
+(`website/src/utils/companySignIn.ts`).
 
 An approved IdC token carries no profile ARN, so `_poll_oidc` resolves it with the
 control plane's `ListAvailableProfiles` (`auth/login/control_plane.py`). The Identity
@@ -862,7 +868,7 @@ engine instead ([aws-control.md](aws-control.md)).
   because that query is otherwise refetched only when a session spawns. The
   authorized sign-in also asks for a fresh credit reading
   (`POST /api/sessions/usage/refresh`) and writes it into the top bar's
-  `['kiro-usage']`, because the GET serves its cached "sign in" marker while it
+  `['kiro-usage']`, because the GET serves only the loading state while it
   refreshes and the bar's next poll is 30 s away; a 409 or refused refresh falls
   back to re-reading the GET. It re-reads the Team Crews list
   (`RELAY_VIEWER_CREWS_KEY`) at once too, which otherwise holds its signed-out

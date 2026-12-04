@@ -1,6 +1,6 @@
 """A codex-acp outside the major Crew tested it on gets one warning row; it still runs.
 
-The tested major is 2: the Real Adapter Contract lane pins codex-acp 2.3.0 in
+The tested major is 2: the Real Adapter Contract lane pins codex-acp 2.12.1 in
 ``test/real_adapters/package.json``, and every live codex capture reports it.
 """
 

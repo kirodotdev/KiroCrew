@@ -16,7 +16,7 @@
         "list": {}
       }
     },
-    "agent_version": "0.0.34",
+    "agent_version": "0.0.35",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -132,9 +132,9 @@
       {
         "kind": "tool_result",
         "tool_call_id": "call_read_2",
-        "tool_output": "Validation failed for tool \"read\":\n  - path: must have required properties path\n\nReceived arguments:\n{}",
-        "tool_output_bytes": 103,
-        "tool_output_digest": "0c9ad5317c24ef1c20c92b5fa99042ad04e4e7c3d2aa636239e82ec238d2500a",
+        "tool_output": "Validation failed for tool \"read\":\n  - path: missing\n\nReceived arguments:\n{}",
+        "tool_output_bytes": 76,
+        "tool_output_digest": "4637e8aa8aac4fbe850df28fe513f2306c95357206a27b237007bd4b37abcb5b",
         "tool_status": "failed"
       }
     ],
@@ -162,7 +162,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1600,
+      1437,
       128000
     ],
     "usage_cost": null

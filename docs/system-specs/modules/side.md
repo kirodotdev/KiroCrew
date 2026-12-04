@@ -719,7 +719,7 @@ refused (`test_side_readonly_kas.py`). deepseek joins without the derived
 spec doing any work: every deepseek session runs Crew's verified gate plugin,
 which turns each harness `allow` into `ask` and keeps only the harness's own
 denies, so every call raises `session/request_permission` (captured on dsh
-0.2.0-rc.2, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
+0.2.2-rc.5, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
 frame names the dispatched tool in `title` with `kind: other`, and on a
 `READ_ONLY` turn alone `read`, `grep` and `glob` are read under `fs_read`,
 `grep` and `glob` (`acp/_dispatch.build_permission_event`,

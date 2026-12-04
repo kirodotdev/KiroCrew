@@ -1,0 +1,8 @@
++134
+`argv_floor_git_tar_local_forms._is_known_local_line` recognises a line made wholly of
+a few fixed local file-operation forms (`cd`, a standalone assignment, `mkdir`, `touch`,
+`ls | xargs -I{} echo|cp`). The git/tar-to-self floor asks it before refusing a typed
+line whose written and lowered readings disagree on their frames, so a long value in a
+same-line variable does not get such a line refused. It is a new owner module (116
+lines), its import and call in `argv_floor_git_tar` (4 lines) and its entry in the
+`argv_floor` facade (14 lines). Every other line keeps the refusal.

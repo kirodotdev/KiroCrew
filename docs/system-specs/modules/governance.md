@@ -4213,17 +4213,11 @@ gateway session whose resolved backend is KAS (`lts_boot.require_kas_harness`,
 `lts_boot.refuse_unstartable_kas`); no session the provider factory builds
 falls back to the Kiro CLI harness. An LTS build has no automatic
 fallback to the Kiro CLI harness anywhere: the Kiro CLI harness runs only as an
-explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. Two
-runtimes outside the provider factory fall back to it in `oss` when their backend
-cannot serve them: the knowledge model pool, which never spawns KAS
-(`knowledge/llm_pool.py`), and Code Review Sage for a backend served neither by
-its shared review runtime nor by a per-task client
-(`code_review_sage/sage_lib/review_pool.py`; a backend `acp_client_spawnable`
-answers for, such as `claude`, runs each task on a client of its own). In an
-LTS build both refuse instead, before any process exists
-(`KnowledgeHarnessUnavailable`, `ReviewHarnessDenied`); Sage with no backend
-configured runs on the governed default, KAS, and refuses a KAS that boot proved
-cannot start. A background runtime whose `agent.acp_backend` cannot be read takes
+explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. One
+runtime outside the provider factory falls back to it in `oss` when its backend
+cannot serve it: the knowledge model pool, which never spawns KAS
+(`knowledge/llm_pool.py`). In an LTS build it refuses instead, before any process
+exists (`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend` cannot be read takes
 the build's floor, and refuses that KAS the same way.
 
 **Enforced by RECOMPUTING the registry, not by a per-decision read.** This is the
@@ -4378,6 +4372,29 @@ govern the sign-in) and identity-scoped calls from those servers are refused
 or one made with the field already on, does not name it, since the field cannot fix
 it there. Because it widens the host it is in the authority-only class: a lower tier
 cannot supply it, and the authority's value stands.
+
+**`mcp_registry_mode` (policy top level, policy-only).** A JSON boolean, `false`
+when absent; any other value fails the load, and a profile carrying it is rejected.
+`true` puts every host that reads the policy in MCP registry mode whatever its own
+`agent.mcp_registry_mode` says, so an admin turns the mode on for a fleet once
+instead of on each machine. It is read through `registry_mode_set_by_policy()`, and
+every reader of the mode takes `agent.mcp_registry_mode is True or
+registry_mode_set_by_policy()`: the agent spec's registry marker and withheld servers
+(`managed_mcp._read_mcp_registry_mode`, both its branches), the session readiness
+wait (`runtime_session_load._declared_governed`), the registry loopback site
+(`registry_loopback_boot.start_if_declared`) and `kirocrew doctor`. A ceiling that
+cannot be read answers `False`, so the local value decides, as before the field
+existed. The local value is never rewritten: `kirocrew config get` (keyed or whole)
+and the `GET /api/config/kirocrew` body show the mode on while the policy sets it, and
+`config get` says on stderr that the policy sets it; `config set
+agent.mcp_registry_mode false` still writes the local value and changes nothing
+while the field is on; taking the field out gives each host its own value back. The
+per-session registry notice on KAS, the KAS start warning and `kirocrew doctor`'s
+remedies name the policy instead of the local command.
+The loopback site binds only when the gateway starts, so the field takes full effect
+at the next start. It is in the authority-only class: registry mode also binds that
+loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
+host's own config can turn it on anyway.
 
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`

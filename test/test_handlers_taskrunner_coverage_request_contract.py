@@ -181,7 +181,7 @@ async def test_task_to_chat_uses_owning_record_without_runtime_session(tmp_path,
         return slot
 
     state.get_or_create_slot.side_effect = create
-    slot.append.side_effect = lambda *args: (
+    slot.append.side_effect = lambda *args, **kwargs: (
         None if slot.memory_store == "alice-store" else pytest.fail("unbound append")
     )
     with patch("kiro_crew.dashboard.chat._run_chat", AsyncMock()) as chat:

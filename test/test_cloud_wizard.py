@@ -1214,6 +1214,21 @@ class TestDeployProgressNetworkNote:
         assert out == "result"
         assert "No default VPC in us-east-2, so ..." in capsys.readouterr().out
 
+    def test_a_crew_that_installs_main_is_a_warning_line(self, monkeypatch, capsys):
+        def fake_deploy(*, on_main_fallback=None, **kw):
+            assert on_main_fallback is not None
+            on_main_fallback("No release tag ... installs the development build from main")
+            return "result"
+
+        monkeypatch.setattr(wizard.ec2, "deploy", fake_deploy)
+        monkeypatch.setattr(wizard, "_stream_progress", lambda worker, *a: worker.join())
+        wizard._deploy_with_progress(
+            tag="kc-1", tier=wizard.sizes.default_tier(), profile="dev", region="us-east-2"
+        )
+        assert "Warning: No release tag ... installs the development build from main" in (
+            capsys.readouterr().out
+        )
+
 
 class TestDeployProgressInterrupt:
     def test_ctrl_c_terminates_the_deploy_child(self, monkeypatch):

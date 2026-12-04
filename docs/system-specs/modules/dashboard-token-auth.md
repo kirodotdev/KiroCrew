@@ -649,7 +649,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
      `artifacts:write` or `artifacts:read`, and `PATCH` and `DELETE` of one
-     artifact and its `/versions` (`crew_api_artifact_changes`), on the same
+     artifact and its `/versions` (`crew_api_artifact_changes`) and `GET` and
+     `POST` of its `/comments` (`crew_api_artifact_comments`), on the same
      terms. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
