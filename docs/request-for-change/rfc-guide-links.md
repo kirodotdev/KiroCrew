@@ -1,11 +1,11 @@
 ---
 title: Guide links -- one link form that takes a person to a registered place
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-04
 last-audited: 2026-12-04
 audited-at: 63aa18de6e7
-doc-pr: null
+doc-pr: 47503
 implementation-prs: []
 tracking-issues: []
 supersedes: []
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Guide links
 
-**Status:** draft. Nothing built; this document changes no code. Every claim
+**Status:** accepted. buluoray decided its open questions on 2026-12-04
+(section 11). Nothing built; this document changes no code. Every claim
 was checked at `origin/main` `63aa18de6e7`. Citations name a file and a
 symbol.
 
@@ -73,7 +74,7 @@ From the person's side:
 
 - No link that does anything but show a place (see section 7).
 - No link to the controls of the agent's own ceiling.
-- No new desktop URL scheme in this RFC (see section 10, question 6).
+- No new desktop URL scheme in this RFC (section 11, decision 6).
 - No change to how an agent offers a guide today (`guide_start` stays as is).
 - Built-in apps: their strings are fixed in their own repositories as they
   leave core (#26967), not here.
@@ -121,8 +122,8 @@ They press the link. In every case the press is the only step.
 
 One gap today: `settings.show` is a single step (`resolveSettingsShow`), with
 no gate step. A setting hidden behind a preview switch shows the guide's
-"can't find it" state instead of "turn this on first". Question 8 proposes
-closing it.
+"can't find it" state instead of "turn this on first". Decision 8 closes it
+in Phase 2.
 
 A built-in UI string can only hit the last two rows if a test was skipped
 (section 8), because strings and the registry ship in the same build. They
@@ -213,7 +214,7 @@ the rules below are a real boundary and are not relaxed for it.
 | B2 | `ui.show` from a link takes `location_id` only: no `pick`, which binds a step to a named entity. The gateway's `ui.show` validator accepts `pick` for agents, so this is a check of `/api/guide/open` itself. | `pick` in a link is refused at both. |
 | B3 | The ceiling gets no link. For settings the rule is the gateway's, which is wider than the tab's `isSensitiveSetting`: `guidable_settings()` in `guide_catalog.py` also excludes the `connections` tab and ids with segments such as `allowed`, `who`, `owner`, `approve`, `trust`, `key` (who may reach the agent, OAuth clients). 33 settings pass the tab's rule today and fail the gateway's. The settings generator writes a `guidable` flag on each registry entry from the gateway's rule, and the tab's link check reads it, so an older gateway that answers 404 still cannot be used to open one. For places, the generator gives no plan to a trust-root control (approval prompts, the approval-mode picker, the ceiling tabs), and `isTrustRootLocationId` refuses the ceiling tabs' ids. A gate step never names a sensitive setting. Text names all of these in words only, as the guide rule already says. | The tab's flag and `guidable_settings()` agree for every entry; a link to each excluded tab and to one id per excluded segment is refused; no `GUIDE_PLANS` step location sits in a `data-guide-trust-root` region or carries a ceiling key; no gate step names a sensitive setting; the dead-link tests refuse them in authored strings. |
 | B4 | A link never points at a removal: a location in `GUIDE_CAUTION_LOCATIONS` (10 today) or one whose last step is `caution` is refused. | One caution location is refused. |
-| B5 | Nothing moves without the person's press. Rendering a message that holds a link does nothing. In the dashboard, only a click runs 5.3. A direct load of a `/go/` address starts the guide only when the browser marked the load as the person's own (`Sec-Fetch-User: ?1`, read by the gateway when it serves `/go/*`). A load started by script or a redirect (`window.open`, `location`, a 30x from another page) gets the registry route with no guide. | Rendering a message with a link sends no request and changes no route; a `/go/` load without `Sec-Fetch-User: ?1` starts no guide. |
+| B5 | Nothing moves without the person's press. Rendering a message that holds a link does nothing. In the dashboard, only a click runs 5.3. A direct load of a `/go/` address starts the guide only when the browser marked the load as the person's own (`Sec-Fetch-User: ?1`, read by the gateway when it serves `/go/*`). Page script cannot set it: `Sec-Fetch-*` are forbidden request headers, and the browser sets this one only on a navigation the person activated. A load started by script or a redirect (`window.open`, `location`, a 30x from another page) gets the registry route with no guide. | Rendering a message with a link sends no request and changes no route; a `/go/` load without `Sec-Fetch-User: ?1` starts no guide. |
 | B6 | A link creates no guide by itself. The record is made only by `/api/guide/open`, behind the same owner auth and CSRF check as every dashboard POST (`security_middleware.py`). The route accepts a `tab_id` only when it names a live dashboard socket of the same authenticated caller, so one person (a Shared Crew teammate, or a local program holding owner auth) cannot start a guide in another person's tab. A request that carries the agent session identity `_resolve_agent_caller` reads is refused. | A cross-site POST is refused; a `tab_id` of another caller's socket is refused; an agent caller is refused. |
 | B7 | The walk does what a guide does today: it points and waits. It never clicks, types or saves (`resolveUiShow`: "The guide never clicks anything"). | Existing `GuideLayer` tests cover the walk; one test runs it from a link. |
 
@@ -274,10 +275,11 @@ First batch:
 | Phase | Ships | Exit criteria |
 |---|---|---|
 | 1 | The `/go/*` route, `GoLink`, `MdAnchor` handling, `POST /api/guide/open`, B1-B7, the two dead-link tests. | A chat link `/go/setting/browser.which-browser` starts the guide in one press on desktop and phone; each B-rule test passes; an unknown id fails the dead-link test. |
-| 2 | Bell, toasts, tips and cards carry `/go/`; the optional `go` field on an edition's status and on refusals; `go_link()`; the `find_ui` tool text. | A bell note with a `/go/` url starts the guide; an edition status with `go` renders a link in Settings; a refusal's `go` reaches the agent. |
+| 2 | Bell, toasts, tips and cards carry `/go/`; the optional `go` field on an edition's status and on refusals; `go_link()`; the `find_ui` tool text; the `settings.show` gate step and its registry field (decision 8). | A bell note with a `/go/` url starts the guide; an edition status with `go` renders a link in Settings; a refusal's `go` reaches the agent; a link to a setting hidden by a preview switch first points at that switch. |
 | 3 | The first batch of section 8 and the written-path ratchet. | The ratchet runs in CI and its baseline is lower than at the start of the phase. |
 
-No preview switch (question 3).
+No preview switch (decision 3). Phase 2 also adds the `settings.show` gate
+step (decision 8).
 
 ## 10. Alternatives considered
 
@@ -293,27 +295,26 @@ No preview switch (question 3).
 - **A walk that lives only in the tab.** Section 5.3: it duplicates the
   gateway's state machine and loses reload and one-guide-per-tab.
 
-## 11. Open questions
+## 11. Decisions
 
-1. **Path form `/go/<kind>/<id>`, or a scheme?** Recommendation: the path. It
-   works on every surface today, including the bell's internal-path check and
-   a channel message as a full address.
-2. **One press with no Start step?** Recommendation: yes. The person asked for
-   the place by pressing; Start would be a second ask for the same thing.
-3. **A preview switch?** Recommendation: none. A link whose guide cannot run
-   opens the same route the text would have had, so turning it off would only
-   make text worse.
-4. **A gateway record, or a walk only in the tab?** Recommendation: the
-   gateway record of 5.3, for the reasons there.
-5. **An id unknown in this build: a toast, or open the Settings home?**
-   Recommendation: the toast. Opening some other page reads as a broken link.
-6. **`kirocrew://go/...` in the desktop app now?** Recommendation: later. It
-   is only needed for another program to open a place, and nobody has asked.
-7. **Channel messages: write the full gateway address?** Recommendation: yes
-   when the channel already knows the gateway's address, words otherwise.
-8. **Give `settings.show` a gate step** for a setting that a preview switch
-   or another setting hides (5.2)? Recommendation: yes, in Phase 2. The
+buluoray decided all eight open questions on 2026-12-04, each as this
+document recommended.
+
+1. **Link form:** the path `/go/<kind>/<id>`, not a scheme. It works on every
+   surface today, including the bell's internal-path check and a channel
+   message as a full address.
+2. **One press:** the press starts the guide; there is no Start step. The
+   person asked for the place by pressing.
+3. **No preview switch.** A link whose guide cannot run opens the same route
+   the text would have had.
+4. **The guide record lives on the gateway** (5.3), not only in the tab.
+5. **An id unknown in this build** shows a short notice, and nothing opens.
+6. **Later, not in this RFC:** `kirocrew://go/...` in the desktop app. It is
+   needed only for another program to open a place.
+7. **Channel messages** carry the full gateway address when the channel knows
+   it, and words otherwise.
+8. **`settings.show` gains a gate step**, "turn this on first", for a setting
+   that a preview switch or another setting hides (5.2), in Phase 2. The
    settings registry carries no such field today (its entries have `id`,
    `label`, `tab`, `route`, `hint`, `description`, `configKey`), so the
-   generator (`npm run gen:settings`) gains one. Without it, the most common
-   blocker on a setting link stays unhandled.
+   generator (`npm run gen:settings`) gains one.
