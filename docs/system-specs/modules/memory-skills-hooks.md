@@ -3897,9 +3897,11 @@ visible, because nothing else reads that file. `kirocrew memory retired` has no
 `--store` and runs on the default store alone: it opens `_memory_cmd`'s shared store,
 which is hardwired to the default path, so the two surfaces have deliberately different
 reach and the CLI is not the recovery path for a silo. `memory export`,
-`memory import`, `memory backups`, `memory restore` and `memory carve` take `--store`
-(see [cli.md](cli.md)), reach a silo, and resolve their own path rather than reading the
-one the shared open composes; `retired` is the verb that lacks it.
+`memory import`, `memory list`, `memory search`, `memory stats`, `memory backups`,
+`memory restore` and `memory carve` take `--store`
+(see [cli.md](cli.md)) and reach a silo: `export`, `import`, `list`, `search` and
+`stats` pass it to the shared open, the others resolve their own path; `retired` is the
+verb that lacks it.
 
 ### Gateway memory lifecycle (startup, restore, repair, backup, store failure)
 
