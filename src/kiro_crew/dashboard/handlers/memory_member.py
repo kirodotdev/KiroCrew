@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
 from typing import Any, Callable
 
@@ -258,6 +259,57 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
     record_memory_recalled("tool", hit=recall_payload_hit(payload))
 
 
+async def _answer_tool_mode(
+    state: Any, name: str, session: str, mode: str, query: str, filtered: bool
+) -> web.Response:
+    """One already-authorized recall in a ``memory_recall_tools`` mode.
+
+    The caller has passed every gate ordinary recall runs, and *name* is the store
+    resolved from its session. The rows are redacted before the reply is bounded.
+    *filtered* says the request carried a recall filter, well formed or not.
+    """
+    from kiro_crew import memory_recall_tools
+
+    if mode not in memory_recall_tools.MODES:
+        return _error(
+            "mode must be one of " + ", ".join(memory_recall_tools.MODES) + ".",
+            "invalid_memory_query",
+        )
+    if filtered:
+        return _error(
+            "kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query"
+        )
+    try:
+        tier = await vector_memory_for_store(state, name)
+        if tier is None:
+            return _store_unavailable(name)
+        if tier.algorithm_version != "v2":
+            # Ordinary recall also reads this memory's notebook, which a mode's one
+            # read does not hold: "none" here would not be a statement about all of it.
+            return _error(
+                f"mode={mode} needs a Bot's memory; this session's memory supports mode=auto.",
+                "memory_mode_not_supported",
+                409,
+            )
+        project = requesting_slot_project(state, session)
+        result = await run_in_embed_pool(
+            memory_recall_tools.run,
+            tier,
+            mode,
+            query,
+            str(project) if project else None,
+            _redact_memory_field,
+        )
+    except memory_recall_tools.ToolModeError as exc:
+        return _error(str(exc), exc.code, exc.status)
+    except (ValueError, OSError, sqlite3.Error):
+        return _store_unavailable(name)
+    # Not ASCII-escaped, like ordinary recall: an escaped body can be twice the bounded text.
+    return web.json_response(
+        {"store": name, **result}, dumps=functools.partial(json.dumps, ensure_ascii=False)
+    )
+
+
 @memory_recall_deadline
 async def api_memory_recall(request: web.Request) -> web.Response:
     """GET /api/memory/recall: explicit recall from the caller's V1 or V2 store."""
@@ -296,6 +348,21 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
+    mode = request.query.get("mode", "auto")
+    if mode != "auto":
+        if memory_route.replaces or memory_route.augments:
+            # A mode reads Crew's store only, so it answers where that store is all
+            # of the session's memory: a provider's rows are not in the read.
+            does = "replaces" if memory_route.replaces else "adds to"
+            return _error(
+                f"mode={mode} is not supported while a memory provider {does} Crew's memory; "
+                "use mode=auto.",
+                "memory_mode_not_supported",
+                409,
+            )
+        # Read off the request: a malformed filter parses to no filter at all.
+        filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        return await _answer_tool_mode(state, name, session, mode, query, filtered)
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
         project = requesting_slot_project(state, session)

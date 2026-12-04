@@ -3966,6 +3966,10 @@ answers `tools/list` from):
   It accepts a task query and the optional `kind` (`fact`, `episode`, `lesson`),
   `since`, `until` and `as_of` filters (`memory_recall_filters.py`; a malformed
   filter is dropped with a one-line warning rather than refusing the recall),
+  and an optional `mode`: `auto` (the default, everything below) or one of `words`,
+  `meaning`, `exact`, `latest` and `browse`, which the same route answers through
+  `memory_recall_tools.py` behind the same gates and return as one bounded text
+  (filters are refused beside them),
   never a store selector. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted

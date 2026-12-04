@@ -43,8 +43,10 @@ _SHIPPED_AGENTS = {name[: -len(".json")] for name in OWNED_KIRO_AGENT_FILES}
 #: in every request, made here in the open.
 JOB_TOOL_BUDGETS: dict[str, int] = {
     # 4,673: 3,182 for the sub-agent tools and ``mcp_server_wait``, 1,491 for the six
-    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up.
-    "kirocrew": 4_950,
+    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up (4,950);
+    # then +15 for the ``mode`` argument of ``memory_recall``, which names what each of
+    # its five searches takes (46 tokens measured: 4,919 -> 4,965, the row's exact size).
+    "kirocrew": 4_965,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
