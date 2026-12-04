@@ -140,11 +140,11 @@ describe('KasRunCardCompact', () => {
     expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
   })
 
-  it('a question reads "Waiting for an answer"; a paused run shows its reason', () => {
+  it('a question reads "Needs you"; a paused run shows its reason', () => {
     const { unmount } = renderWithProviders(
       <KasRunCardCompact row={kasRow({ blocking: { nodeId: 'review', label: 'Review', kind: 'question', sessionId: null, toolCallId: null } })} approvals={[]} />,
     )
-    expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Review — Waiting for an answer')
+    expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Review · Needs you')
     unmount()
     renderWithProviders(
       <KasRunCardCompact
