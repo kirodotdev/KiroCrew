@@ -149,7 +149,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', title: 'str' = '', agent: 'str' = '', workspace: 'str' = "
         "'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str' = "
-        "'persistent', ephemeral: 'bool' = False) -> 'None'",
+        "'persistent', ephemeral: 'bool' = False, reasoning_effort: 'str' = '') "
+        "-> 'None'",
     ),
     "_dirty": ("property", False, False, "(self) -> 'bool'"),
     "_has_reader": ("property", False, False, "(self) -> 'bool'"),

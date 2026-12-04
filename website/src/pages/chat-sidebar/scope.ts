@@ -44,6 +44,7 @@ import type { AgentInfo, HistoryItem, Slot } from './types'
 import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import type { UseQueryResult, useQueryClient } from '@tanstack/react-query'
 import type { useNavigate } from 'react-router-dom'
+import type { SessionFavoritesDialogMode } from './SessionFavoritesDialog'
 
 export interface ChatSidebarProps {
   slots: Slot[]
@@ -205,6 +206,8 @@ export interface SidebarScope {
   collapsedHistoryGroups: Set<string>
   setCollapsedHistoryGroups: SetState<Set<string>>
   setFolderModal: SetState<FolderModalTarget | null>
+  /** Opens (or closes, null) the favorites window over the sidebar. */
+  setFavoritesDialog: SetState<SessionFavoritesDialogMode | null>
   sortKey: SortKey
   /** The sort menu's pick: Manual with nothing saved seeds the order on screen first. */
   setSortKey: (key: SortKey) => void
@@ -580,6 +583,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createFavoriteChatMutation: ReturnType<typeof useSessionCreate>['createFavoriteChatMutation']
   createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`

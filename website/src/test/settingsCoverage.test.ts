@@ -246,6 +246,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 2 },
     reason: "LinkPatternsEditor's per-row pattern/url fields — part of a composite the extractor indexes whole (chat.text-link-patterns)",
   },
+  'ChatPanelSessionFavoritesEditor.tsx': {
+    counts: { Input: 1, SearchableSelect: 2, SimpleSelect: 2 },
+    reason: "SessionFavoritesEditor's draft form (label, agent, model, effort, memory mode) — part of a composite the extractor indexes whole (chat.favorite-sessions); nothing is written until the form's Save",
+  },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
     reason:
