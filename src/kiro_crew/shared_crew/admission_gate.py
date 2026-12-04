@@ -1758,12 +1758,9 @@ def installed_service() -> AdmissionService | None:
 
 
 def _load_limits() -> EffectiveLimits:
-    from kiro_crew.agent_sdk import session_start_concurrency
     from kiro_crew.config.sections_shared_crew import effective_limits, load_shared_crew_config
 
-    return effective_limits(
-        load_shared_crew_config(), auto_crew_concurrency=session_start_concurrency()
-    )
+    return effective_limits(load_shared_crew_config())
 
 
 def _open_default_store() -> WorkStore | None:

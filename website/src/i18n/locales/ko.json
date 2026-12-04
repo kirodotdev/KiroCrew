@@ -24460,7 +24460,7 @@
     "adv_title": "고급",
     "adv_admission": "공정 수락",
     "adv_principal": "사람당 동시 작업 수",
-    "adv_crew": "Crew 전체 동시 작업 수 (0 = 자동)",
+    "adv_crew": "Crew 전체 동시 작업 수 (0 = 제한 없음)",
     "adv_typing": "입력 잠금 유휴 시간(초)",
     "adv_direct": "tailnet 직접 링크",
     "setup_ssm": "AWS SSM",

@@ -25654,7 +25654,7 @@
     "adv_title": "Avanzado",
     "adv_admission": "Admisión equitativa",
     "adv_principal": "Tareas simultáneas por persona",
-    "adv_crew": "Tareas simultáneas de toda la Crew (0 = auto)",
+    "adv_crew": "Tareas simultáneas de toda la Crew (0 = sin límite)",
     "adv_typing": "Bloqueo de escritura inactivo (segundos)",
     "adv_direct": "Enlace directo por tailnet",
     "setup_ssm": "AWS SSM",

@@ -25057,7 +25057,7 @@
     "adv_title": "Erweitert",
     "adv_admission": "Faire Zulassung",
     "adv_principal": "Gleichzeitige Aufgaben pro Person",
-    "adv_crew": "Gleichzeitige Aufgaben der ganzen Crew (0 = automatisch)",
+    "adv_crew": "Gleichzeitige Aufgaben der ganzen Crew (0 = kein Limit)",
     "adv_typing": "Tipp-Sperre im Leerlauf (Sekunden)",
     "adv_direct": "Direkter Tailnet-Link",
     "setup_ssm": "AWS SSM",
