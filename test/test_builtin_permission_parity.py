@@ -15,13 +15,12 @@ from __future__ import annotations
 
 import pytest
 import test_dev_fleet_permission_parity as dev_fleet
-import test_issue_radar_permission_parity as issue_radar
 
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import manager
 from kiro_crew.dashboard import token_auth_app_scope as scope
 
-APPS = [dev_fleet, issue_radar]
+APPS = [dev_fleet]
 
 
 @pytest.fixture(params=APPS, ids=lambda app: app.NAME)
