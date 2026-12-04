@@ -105,11 +105,17 @@ export interface WorkItem {
   summary?: string
   worker_session_key?: string
 }
+/** Every sub-agent field the model reads, `isAwaitingSpawnApproval` included.
+ * `useCommandCenter` keeps its selected maps while none of these move, so the
+ * source type below is a `Pick` over this list: a read of any other field is a
+ * type error, not a card that stops updating. */
+export const COMMAND_CENTER_AGENT_FIELDS = ['id', 'task', 'status', 'stalled', 'lastTool', 'error', 'approval_id', 'approvalGone'] as const
+export type CommandCenterAgent = Pick<SubagentActivity, typeof COMMAND_CENTER_AGENT_FIELDS[number]>
 export interface CommandCenterSources {
   approvalMode?: string
   root: string | null
   slots: ChatSlot[]
-  subagents: Record<string, Record<string, SubagentActivity>>
+  subagents: Record<string, Record<string, CommandCenterAgent>>
   workflows: { run_id: string; name?: string; session_key?: string; status?: string; error?: string | null; last_log?: string; ended_at?: string | null }[]
   questions: PendingQuestion[]
   approvals: PendingApproval[]
