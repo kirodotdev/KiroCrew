@@ -277,6 +277,9 @@ async def api_spawn_status(request: web.Request) -> web.Response:
             unverified = getattr(info, "served_model_unverified", None)
             if isinstance(unverified, bool):
                 data["served_model_unverified"] = unverified
+        stale = getattr(info, "stale_turn_end_note", "")
+        if isinstance(stale, str) and stale:
+            data["stale_turn_end"] = stale
         # A run whose session had none of Crew's tools, on any outcome: the note the
         # completion event carries (``SubagentInfo.crew_tools_withheld_note``).
         withheld = getattr(info, "crew_tools_withheld_note", "")

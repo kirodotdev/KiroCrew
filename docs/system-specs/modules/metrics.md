@@ -2521,7 +2521,9 @@ turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
 that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
-stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised. A
+stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
+A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
+reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
 event and tool-call counts, notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through
