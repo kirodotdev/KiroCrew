@@ -274,7 +274,8 @@ nothing at that level.
 
 Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter of two
 sandbox tiers under governance's own strictness order, the clamp every spawn path
-applies to a governed floor, named as the spawn names take it. It only answers.
+applies to a governed floor, answered as the loosest tier the spawn names take that is
+at least that strict. It only answers.
 """
 
 APP_SDK_LEVEL = 48

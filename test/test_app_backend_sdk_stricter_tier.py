@@ -3,9 +3,11 @@
 Seam level 48. What is pinned: the name is the clamp every spawn path applies
 (``sandbox._clamp_sandbox_mode_to_floor``), looked up at call time so nothing is a copy;
 the strictness order is governance's, so a tier added there is ordered with no change
-here; a mode the order does not know is clamped up, never read as looser; an LTS build
-reads ``off`` as the shipped tier; ``auto`` reads as ``standard`` in the floor and the
-answer; a floor outside the order and a non-``str`` argument raise before the clamp runs.
+here; a mode the order does not know is clamped up, never read as looser; ``auto`` reads
+as ``standard``; the answer is always a tier the spawn names take, the loosest at least as
+strict (``cc`` answers ``strict``, ``off`` answers ``standard``), and a tier no spawn tier
+reaches refuses the child; a floor outside the order and a non-``str`` argument raise before
+the clamp runs.
 """
 
 from __future__ import annotations
@@ -36,16 +38,17 @@ def test_the_name_is_exported_at_seam_level_forty_eight() -> None:
         ("off", "standard", "standard"),
         ("auto", "standard", "standard"),
         ("standard", "standard", "standard"),
-        ("cc", "standard", "cc"),
+        ("cc", "standard", "strict"),
         ("strict", "standard", "strict"),
         ("standard", "strict", "strict"),
         ("cc", "strict", "strict"),
         ("strict", "off", "strict"),
-        ("off", "off", "off"),
+        ("off", "off", "standard"),
+        ("standard", "cc", "strict"),
         ("auto", "auto", "standard"),
     ],
 )
-def test_the_answer_is_the_stricter_tier_by_name(
+def test_the_answer_is_the_spawn_tier_for_the_stricter_tier(
     oss_build: None, mode: str, floor: str, answer: str
 ) -> None:
     assert sdk.stricter_sandbox_mode(mode, floor) == answer
@@ -71,10 +74,31 @@ def test_a_tier_added_to_the_order_is_ordered_with_no_change_here(
     # The registry is one dict shared by its owner and every reader, so the entry is
     # replaced in place.
     monkeypatch.setitem(
+        governance._ORDINAL_SCALES, "sandbox", ("off", "standard", "narrow", "cc", "strict")
+    )
+    assert sdk.stricter_sandbox_mode("narrow", "standard") == "strict"
+    assert sdk.stricter_sandbox_mode("standard", "narrow") == "strict"
+
+
+def test_a_tier_no_spawn_reaches_refuses_the_child(
+    oss_build: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tier added above ``strict`` has no spawn tier as strict: the child is refused."""
+    monkeypatch.setitem(
         governance._ORDINAL_SCALES, "sandbox", ("off", "standard", "cc", "strict", "sealed")
     )
-    assert sdk.stricter_sandbox_mode("strict", "sealed") == "sealed"
-    assert sdk.stricter_sandbox_mode("sealed", "standard") == "sealed"
+    with pytest.raises(sdk.SandboxUnavailableError, match="no spawn tier"):
+        sdk.stricter_sandbox_mode("strict", "sealed")
+    with pytest.raises(sdk.SandboxUnavailableError):
+        sdk.stricter_sandbox_mode("sealed", "standard")
+
+
+def test_every_answer_is_a_tier_the_spawn_names_take(oss_build: None) -> None:
+    from kiro_crew.apps.backend_sdk import spawn
+
+    for mode in ("off", "auto", "standard", "cc", "strict", "unknown"):
+        for floor in ("off", "auto", "standard", "cc", "strict"):
+            assert sdk.stricter_sandbox_mode(mode, floor) in spawn.SANDBOX_MODES, (mode, floor)
 
 
 def test_an_unknown_mode_is_clamped_up_to_the_floor(oss_build: None) -> None:
@@ -82,8 +106,10 @@ def test_an_unknown_mode_is_clamped_up_to_the_floor(oss_build: None) -> None:
     assert sdk.stricter_sandbox_mode("", "strict") == "strict"
 
 
-def test_an_lts_build_reads_off_as_the_shipped_tier(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(edition_locks, "locked_off", lambda: True)
+@pytest.mark.parametrize("lts", [False, True])
+def test_off_is_never_the_answer_on_any_build(monkeypatch: pytest.MonkeyPatch, lts: bool) -> None:
+    """No spawn runs ``off``; an LTS build's clamp already reads it as the shipped tier."""
+    monkeypatch.setattr(edition_locks, "locked_off", lambda: lts)
     assert sdk.stricter_sandbox_mode("off", "off") == "standard"
 
 
