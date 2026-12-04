@@ -211,7 +211,9 @@ def build_preview(
             }
         )
         if at not in skip:
-            send.append({"kind": item["kind"], "id": item["id"]})
+            # With the revision the person reviewed: the copy, which runs later in
+            # steps, takes this record only as it is shown here.
+            send.append({"kind": item["kind"], "id": item["id"], "revision": rec["revision"]})
     if not send:
         raise _fail("no_change", "every row is unticked; decline the card instead")
     to_label = str(context.get("to_label") or p["to"])

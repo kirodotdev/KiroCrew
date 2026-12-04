@@ -230,6 +230,7 @@ def plan_step(source_tier: Any, target_tier: Any, job: dict, limit: int) -> dict
             "cursor": {"named": at},
             "checked": at,
             "deleted": chosen["deleted"],
+            "revisions": chosen.get("revisions") or {},
         }
     cutoff = plan["cutoff"]
     if source.moved(source_tier, cutoff):
@@ -276,9 +277,12 @@ def copy_group(
             raise
         raise _SourceUnavailable(source_name) from exc
 
+    revisions = step.get("revisions") or {}
+
     def read_row(kind: str, identity: str) -> dict:
         try:
-            return read_copy_source(source_tier, kind, identity)
+            # A reviewed pick is copied only as it was reviewed.
+            return read_copy_source(source_tier, kind, identity, revisions.get((kind, identity)))
         except sqlite3.Error as exc:
             if jobs.retryable(exc):
                 raise

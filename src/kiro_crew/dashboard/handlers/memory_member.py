@@ -699,6 +699,7 @@ def _seed_items(
 
 _UNAVAILABLE_REASONS = {
     "source_forgotten": "Forgotten since it was selected.",
+    "source_changed": "Changed since it was reviewed, so it was not copied.",
     "kind_mismatch": "The selected kind does not match this memory.",
     "metadata_unreadable": "Its validity window could not be read, so it was not copied.",
     "receipt_unreadable": "The copy could not be confirmed for undo, so it was not kept.",
@@ -734,11 +735,16 @@ def _copied_metadata(tier: Any, kind: str, identity: str) -> tuple[dict[str, str
     return kept, str(meta.get("status") or "active")
 
 
-def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, Any]:
+def read_copy_source(
+    source_tier: Any, kind: str, identity: str, revision: str | None = None
+) -> dict[str, Any]:
     """One source row a copy reads, with its metadata, in one source snapshot.
 
     Returns ``{"row", "metadata"}`` for a row that can be copied, else
-    ``{"unavailable": code}``. Reads only, with no target transaction open.
+    ``{"unavailable": code}``. With *revision* (the record a person reviewed, as
+    ``memory_edit`` fingerprints it), a row that changed since is not copied
+    (``source_changed``), checked in the same snapshot the copied row is read in.
+    Reads only, with no target transaction open.
     """
     from kiro_crew import memory_edit as edit
 
@@ -755,6 +761,10 @@ def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, An
             )
             if row is None:
                 return {"unavailable": "source_forgotten"}
+            if revision is not None:
+                current = list(edit._rows(source_tier, edit._query({}), [(kind, identity)]))
+                if not current or current[0]["revision"] != revision:
+                    return {"unavailable": "source_changed"}
             metadata, status = _copied_metadata(source_tier, kind, identity)
     except sqlite3.DatabaseError as exc:
         from kiro_crew.memory_copy_job import retryable

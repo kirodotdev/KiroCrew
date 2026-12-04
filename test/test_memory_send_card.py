@@ -332,6 +332,28 @@ async def test_a_row_changed_since_the_card_was_shown_stops_send(env, card_store
 
 
 @pytest.mark.asyncio
+async def test_a_row_changed_after_send_before_its_copy_is_not_copied(env, card_store, alice_chat):
+    bob = env.tiers["member-bob"]
+    ids = _seed(bob)
+    rec = await _propose(env, card_store, _params(ids, skip=[2]))
+    client = await _client(env, card_store)
+    try:
+        ((status, body),) = await _press(client, rec)
+    finally:
+        await client.close()
+    assert status == 200, body
+    # Sent, not copied yet: the copy runs later, in steps.
+    assert bob.set_semantic("project.db", "postgres 16", 0.8, "user_explicit") is None
+    await _run_scheduler(env)
+    # Only the record still as the person reviewed it reaches alice.
+    assert (await asyncio.to_thread(_alice_keys, env)) == {ids["ci"]}
+    assert env.tiers["member-alice"].get_semantic("project.db") is None
+    ((_role, _text, meta),) = alice_chat.rows
+    counts = meta[memory_send_notice.NOTICE_KIND]
+    assert (counts["copied"], counts["failed"]) == (1, 1)
+
+
+@pytest.mark.asyncio
 async def test_only_the_host_owner_can_send(env, card_store, alice_chat, monkeypatch):
     ids = _seed(env.tiers["member-bob"])
     rec = await _propose(env, card_store, _params(ids))

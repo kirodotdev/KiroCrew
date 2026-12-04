@@ -226,12 +226,18 @@ def named(store: Any, plan: dict, entries: list) -> dict:
     A hand pick (with its kind) is copied as is. A graph box's id (kind
     ``None``) is copied when the box's query and filters, read on Start's
     clock, still take it. Returns ``{"rows": [(kind, id)], "deleted": n}``,
-    counting the rows forgotten after Start.
+    counting the rows forgotten after Start, plus ``revisions`` for hand picks
+    that carry one (``[kind, id, revision]``).
     """
     from kiro_crew import memory_edit as edit
 
     if plan.get("query") is None:
-        return {"rows": [tuple(entry) for entry in entries], "deleted": 0}
+        # A card-started pick carries the revision the person reviewed as a third field.
+        return {
+            "rows": [(entry[0], entry[1]) for entry in entries],
+            "deleted": 0,
+            "revisions": {(e[0], e[1]): e[2] for e in entries if len(e) > 2},
+        }
     query, filters, excluded = _filter(plan)
     now = datetime.fromisoformat(plan["now"])
     wanted = [pair for entry in entries for pair in _candidates(entry)]

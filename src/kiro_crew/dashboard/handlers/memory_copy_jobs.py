@@ -38,6 +38,8 @@ _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _ACTION_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 #: A store's copy epoch as a view carries it: ``''`` before the first copy.
 _EPOCH = re.compile(r"[0-9a-f]{32}|")
+#: A record's revision as ``memory_edit`` fingerprints it.
+_REVISION = re.compile(r"[0-9a-f]{64}")
 #: Request attribute set only by the change-card hook on an admitted ``memory.send``
 #: Send step (``card_id``, ``to``, ``sender``); never read from the body.
 REQ_CARD_MEMORY_SEND = "card_memory_send"
@@ -242,7 +244,18 @@ def _what(body: dict) -> tuple[tuple | None, web.Response | None]:
         items, refusal = _seed_items(body["items"], edit.MAX_EXPLICIT_ROWS)
         if refusal is not None:
             return None, refusal
-        return (items, None), None
+        # A pick may carry the revision a person reviewed (a memory.send card's
+        # Send): the copy then takes that record only as it was reviewed.
+        revisions: dict[tuple[str, str], str] = {}
+        for (kind, identity), item in zip(items, body["items"]):
+            if "revision" not in item:
+                continue
+            if not isinstance(item["revision"], str) or not _REVISION.fullmatch(item["revision"]):
+                return None, _error(
+                    "A pick's revision is not one this list showed.", "invalid_seed_items"
+                )
+            revisions[(kind, identity)] = item["revision"]
+        return (items, None, revisions), None
     try:
         checked = edit._selection(body["selection"])
     except edit.MemoryEditError as exc:
@@ -250,7 +263,7 @@ def _what(body: dict) -> tuple[tuple | None, web.Response | None]:
     if "query" not in checked:
         return None, _error("Select all matching memories with a query.", "invalid_seed_items")
     # The selection as sent: `memory_copy_source.plan` checks it again.
-    return (None, body["selection"]), None
+    return (None, body["selection"], {}), None
 
 
 async def api_memory_copy_job_start(request: web.Request) -> web.Response:
@@ -295,7 +308,7 @@ async def api_memory_copy_job_start(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert what is not None
-    items, selection = what
+    items, selection, revisions = what
     sent_source = body.get("source_store")
     if not isinstance(sent_source, str) or not sent_source.strip():
         return _error("Choose the source memory explicitly.", "invalid_seed_source")
@@ -349,7 +362,14 @@ async def api_memory_copy_job_start(request: web.Request) -> web.Response:
     def record() -> tuple[tuple, list | None]:
         now = jobs._now()
         if items is not None:
-            entries = [[kind, identity] for kind, identity in items]
+            entries = [
+                [
+                    kind,
+                    identity,
+                    *([revisions[kind, identity]] if (kind, identity) in revisions else []),
+                ]
+                for kind, identity in items
+            ]
             return jobs.named_plan(None, [], len(entries), now), entries
         return copy_source.plan(source_tier, selection, now)
 
