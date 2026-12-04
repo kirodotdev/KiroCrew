@@ -6439,8 +6439,11 @@ pin anything.
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
   (`cards/LessonSavedRow.PinnedMemoryRow`): nothing to press or focus, no hint, and
-  text that wraps, so the whole change reads on a phone. A bot's own chat draws none,
-  as it draws no notice (`crewmateBubbles.isCrewmateChatRow`); the row's text is
+  text that wraps, so the whole change reads on a phone. A bot's own chat draws a pin
+  and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
+  as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
+  of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save
+  with no key, or one merged into a stored lesson, keeps its lesson row. The row's text is
   the English line wherever no card is drawn, and a `notice` row written before the
   card still reads as a notice. A chat
   whose slot saves elsewhere (an unbound channel slot: session `dashboard:<name>`,
