@@ -236,8 +236,10 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     overwriteRemote: (slug: string) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/overwrite-remote`, {}).then(j),
     // Artifact comments (durable, local per-slug store)
+    // include_app_comments: this client labels a comment an app wrote (from_app)
+    // and never submits it to a chat; without the flag the gateway leaves them out.
     artifactComments: (slug: string) =>
-      get(`/api/artifacts/${encodeURIComponent(slug)}/comments`).then(j),
+      get(`/api/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`).then(j),
     postArtifactComment: (slug: string, body: { text: string; scope?: string; anchor?: object; is_agent?: boolean; author?: string }) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/comments`, body).then(j),
     replyArtifactComment: (slug: string, commentId: string, body: { text: string; is_agent?: boolean; author?: string }) =>

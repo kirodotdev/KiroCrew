@@ -2337,7 +2337,8 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact like any other and does not name the app. An app's change of such an
   artifact keeps its kind and is recorded with the actor `app`, never `user`; an
   app deletes one through `delete(refuse_if_published=True)`, so a published one
-  stays.
+  stays. An app reads and adds comments on such an artifact (see "Comments an app
+  wrote").
 - **An artifact an installed app created names the app, and only that app's own
   delete reaches it by that name.** A create through `POST /api/artifacts` with
   an app's own token records `created_by_app`, the app claim token auth verified
@@ -2456,6 +2457,27 @@ Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
 
+**Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
+(`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
+`created_by_grant` set to its grant and the fixed author `app`, taken from the
+credential token auth verified; no request field sets the author, `is_agent` or the
+grant. Such a comment is the app's text, never the user's: `GET
+/api/artifacts/{slug}/comments` reports it with `from_app: true`, the comments
+sidebar names it "From an app" with an app icon, Submit never forwards it
+(`pendingSubmitComments` and `formatArtifactCommentsMessage` both drop it), and
+`artifact_get_comments` prefixes it with a marker saying it is data an app wrote.
+It stays `local_only` and is never pushed to a provider. It never pushes out a
+comment without its grant: past `MAX_COMMENTS_PER_ARTIFACT`, `add_comment` drops the
+oldest of that grant's own (a root only with replies that are all its own too,
+`artifact_store.comments.oldest_own_unit`), and when none can go it raises
+`CommentsFullError` and writes nothing; the route answers 403
+`comment_limit_reached`. `GET /api/artifacts/{slug}/comments` lists such a comment
+only to a caller that asks with `?include_app_comments=1` (the dashboard's own client
+and `artifact_get_comments`, which both handle `from_app`). Without it they are left
+out, so a tab still running a script from before the stamp existed never shows one
+as a person's nor submits one. A reply in a thread whose root is an app's is left
+out with it, so it never reads as an open thread of its own.
+
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits
 its root's status (`filter_comments_for_forward` in `artifact_store/comments.py`).
@@ -2464,8 +2486,8 @@ forwards only unresolved threads, through the client mirror
 `lib/commentFilter.ts`, which also drives the agent-facing open-comment count.
 The comments sidebar still lists every thread, with resolved ones behind its
 show-resolved toggle, by design. The Submit batch itself is
-`pendingSubmitComments` in the same module (unresolved, human-authored, and not
-in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
+`pendingSubmitComments` in the same module (unresolved, written by the user — not
+by an agent and not by an app — and not in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
 sidebar marks each row of that batch "To send", from the same function, so the
 bar's count can be matched to the rows. Both surfaces that share the sidebar (the
 chat side panel and the standalone artifact page) mark rows, and a host with no

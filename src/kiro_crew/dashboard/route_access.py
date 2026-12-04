@@ -271,6 +271,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/artifacts/{artifact_id}/versions"): RouteAccess(
         "crew_api.artifacts.versions.list", PREVIEW
     ),
+    # The same two checks (crew_api_artifact_comments). Contract test:
+    # test_crew_api_artifact_comments.py.
+    ("GET", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.artifacts.comments.list", PREVIEW
+    ),
+    ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.artifacts.comments.create", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

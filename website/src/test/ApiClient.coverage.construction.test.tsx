@@ -383,6 +383,11 @@ describe('path encoding', () => {
     expect(call(5).method).toBe('PATCH')
   })
 
+  it('asks for the comments an app wrote, which this client labels and never submits', async () => {
+    await api.artifactComments('s')
+    expect(call().url).toBe('/api/artifacts/s/comments?include_app_comments=1')
+  })
+
   it('percent-encodes provider-native remote ids, which may contain slashes', async () => {
     await api.remoteArtifactDetail('quip', 'folder/doc')
     expect(call().url).toBe('/api/remote-artifacts/quip/folder%2Fdoc')
