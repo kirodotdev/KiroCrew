@@ -2333,9 +2333,15 @@ the topic draws no name until the next build names it from the rows left, and
 its hover text is its count. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
-The build applies the shared credential and unsafe-URL redactor (`security.redact`)
-to each full source text, tag and dot-separated fact-key namespace before
-extracting terms or changing case. Fallback titles use that same scrubbed text,
+The build puts each full source text, tag and dot-separated fact-key namespace
+through `memory_graph_redact.scrub` before extracting terms or changing case:
+the memory redaction chain (the chain every other string the graph serves goes
+through) for a text that holds a control character, an invisible character or a
+JSON document, the three things the chain acts on after its first pass, and the
+plain filter (`security.redact`) for every other text. One cheap check
+(`terminal_safe.reads_as_written`) decides, so a build that reads every row of
+the store runs the chain's character-by-character walk only on rows it can
+change. Fallback titles use that same scrubbed text,
 and responses retain their memory-field redaction. The text is read for naming
 only and never written to the layout file. The
 canvas wraps a name over at most 2 lines of 150 px (96 px on a canvas under

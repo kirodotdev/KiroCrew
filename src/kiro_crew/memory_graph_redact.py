@@ -23,6 +23,9 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from kiro_crew.security import redact as _plain_filter
+from kiro_crew.terminal_safe import reads_as_written
+
 #: Redacted strings remembered in this process: about a store's ids, labels and
 #: link ids twice over.
 _CAP = 1 << 17
@@ -81,6 +84,26 @@ def _chain(text: str) -> str:
     from kiro_crew.dashboard.handlers import _shared
 
     return _shared._redact_memory_field(text)
+
+
+#: What a JSON document starts with, as the chain's document step judges it.
+_DOCUMENT_STARTS = ("{", "[", '"')
+
+
+def scrub(text: str) -> str:
+    """*text* as the memory redaction chain reads it, kept nowhere: for text read once,
+    such as the text a layout build names topics from.
+
+    After its first pass the chain acts on three things only: a control character, an
+    invisible character and a JSON document. A text that holds none of them, which is
+    most of a store, is read with the plain filter, that pass with its two redactors
+    composed in one rewrite. A layout build reads every row of the store, and the
+    chain walks a text outside ASCII one character at a time, so the rows the chain
+    could not change do not pay for it.
+    """
+    if reads_as_written(text) and text.lstrip()[:1] not in _DOCUMENT_STARTS:
+        return _plain_filter(text)
+    return _chain(text)
 
 
 def _remember(pairs: Iterable[tuple[bytes, str]]) -> None:

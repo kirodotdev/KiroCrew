@@ -122,16 +122,17 @@ def test_build_lays_out_every_live_row(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("source", ["experience", "fact", "lesson", "tags", "key"])
 @pytest.mark.parametrize("credential", ["aws", "github"])
+@pytest.mark.parametrize("code", ["", "\x01", "\x1b[31m"], ids=["plain", "control", "colour"])
 def test_topic_names_redact_before_transforming_content(
-    tmp_path: Path, source: str, credential: str
+    tmp_path: Path, source: str, credential: str, code: str
 ) -> None:
-    secret, content = {
-        "aws": (
-            synthetic_credentials.aws_secret(),
-            f"aws_secret_access_key = {synthetic_credentials.aws_secret()}",
-        ),
-        "github": (synthetic_credentials.github_classic(), synthetic_credentials.github_classic()),
+    secret = {
+        "aws": synthetic_credentials.aws_secret(),
+        "github": synthetic_credentials.github_classic(),
     }[credential]
+    # The credential as stored: plain, or with a terminal control code inside it.
+    stored = secret[:10] + code + secret[10:]
+    content = f"aws_secret_access_key = {stored}" if credential == "aws" else stored
     store = tmp_path / "memory.db"
     db = _make_store(store)
     try:
@@ -172,6 +173,108 @@ def test_topic_names_redact_before_transforming_content(
     for text in derived:
         assert secret.lower() not in text.lower()
         assert not any(part in text.lower() for part in fragments), text
+
+
+@pytest.mark.parametrize("source", ["experience", "tags"])
+def test_topic_names_read_a_document_inside_a_text_as_the_memory_chain_does(
+    tmp_path: Path, source: str
+) -> None:
+    # A text that is itself a JSON document goes through the chain every other graph
+    # string goes through, which reads the document's strings, not its escapes.
+    secret = synthetic_credentials.github_classic()
+    document = json.dumps({"note": secret[:10] + "\x01" + secret[10:] + " opens the build host"})
+    assert "\\u0001" in document
+    store = tmp_path / "memory.db"
+    db = _make_store(store)
+    try:
+        vec = np.eye(1, DIM, dtype=np.float32)[0]
+        _episode(db, "episode", vec, tags=[document] if source == "tags" else [])
+        db.execute("ALTER TABLE episodic_memories ADD COLUMN text TEXT DEFAULT ''")
+        if source == "experience":
+            db.execute("UPDATE episodic_memories SET text = ?", (document,))
+        db.commit()
+    finally:
+        db.close()
+
+    rows = gl.read_store(store)
+    read = rows.texts["episode"] if source == "experience" else " ".join(rows.tokens["episode"])
+    fragments = [part.lower() for part in re.findall(r"[A-Za-z]{4,}", secret)]
+    assert fragments
+    assert not any(part in read.lower() for part in fragments), read
+    assert "build host" in read
+
+
+#: A text the chain reads further than the plain filter does: a control character, an
+#: invisible character that is not default-ignorable, or a JSON document.
+def _needs_the_chain() -> dict[str, str]:
+    secret = synthetic_credentials.github_classic()
+    return {
+        "control-character": f"key {secret[:20]}\x00{secret[20:]} done",
+        "control-character-outside-ascii": f"\u5bc6\u94a5 {secret[:20]}\x00{secret[20:]} done",
+        "invisible-character": f"key {secret[:20]}\ufff9{secret[20:]} done",
+        "document": json.dumps({"note": secret[:10] + "\x01" + secret[10:] + " opens it"}),
+        "document-after-blanks": " \n" + json.dumps([secret[:10] + "\x01" + secret[10:]]),
+        "document-string": json.dumps(secret[:10] + "\x01" + secret[10:]),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_needs_the_chain()))
+def test_a_text_the_chain_reads_further_is_not_read_by_the_plain_filter_alone(name: str) -> None:
+    from kiro_crew import memory_graph_redact
+    from kiro_crew.security import redact
+
+    text = _needs_the_chain()[name]
+    secret = synthetic_credentials.github_classic()
+    # The plain filter leaves this text as written, so only the chain answers for it.
+    assert redact(text) == text
+    out = memory_graph_redact.scrub(text)
+    assert out == memory_graph_redact._chain(text) != text
+    assert secret[:10] not in out and secret[20:] not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We agreed on Thursday for the deploy review.",
+        "\u4eca\u5929\u6211\u4eec\u8ba8\u8bba\u4e86\u90e8\u7f72\u8ba1\u5212\uff0c\u5468\u56db\u518d\u8bc4\u5ba1\u3002",
+        "the deploy key is " + synthetic_credentials.github_classic() + " for the build host",
+        "two lines\nand a\ttab, then caf\u00e9",
+    ],
+    ids=["prose", "chinese-prose", "prose-with-a-credential", "line-break-tab-accent"],
+)
+def test_a_text_the_chain_could_not_change_is_read_once(monkeypatch, text: str) -> None:
+    # Most rows of a store: the plain filter's answer is the chain's, and a layout
+    # build that reads every row does not run the chain's walk over them.
+    from kiro_crew import memory_graph_redact
+    from kiro_crew.security import redact
+
+    expected = memory_graph_redact._chain(text)
+    monkeypatch.setattr(memory_graph_redact, "_chain", lambda _text: pytest.fail("the chain ran"))
+    assert memory_graph_redact.scrub(text) == redact(text) == expected
+
+
+def test_the_plain_filter_answers_as_the_chain_where_it_reads_alone() -> None:
+    # Every sample of the detectors' own corpus that holds no control character, no
+    # invisible character and no document: one answer, whichever of the two reads it.
+    from redaction_structured_cases import benign_cases, secret_cases
+
+    from kiro_crew import memory_graph_redact
+    from kiro_crew.terminal_safe import reads_as_written
+
+    texts = [text for _, text, _, _ in secret_cases()] + [text for _, text in benign_cases()]
+    alone = [
+        text
+        for text in texts
+        if reads_as_written(text) and text.lstrip()[:1] not in memory_graph_redact._DOCUMENT_STARTS
+    ]
+    assert len(alone) > 100
+    for text in alone:
+        assert memory_graph_redact.scrub(text) == memory_graph_redact._chain(text), text
+
+
+def test_a_tag_the_scrub_leaves_nothing_of_is_no_token() -> None:
+    assert gl.row_tokens("row", "episode", ["\x07"]) == []
+    assert gl.row_tokens("row", "episode", ["\x07", "ops"]) == ["ops"]
 
 
 def test_similar_rows_are_laid_out_together(two_topics) -> None:
@@ -774,6 +877,17 @@ def test_missing_corrupt_or_old_file_is_not_trusted(tmp_path: Path, two_topics) 
     db.execute("UPDATE meta SET value = '1' WHERE key = 'version'")
     db.commit()
     db.close()
+    assert side.needs_rebuild()
+
+
+def test_a_layout_of_version_15_is_not_served(two_topics) -> None:
+    # A version 15 file must not serve topic names: it is rebuilt.
+    side, *_ = two_topics
+    db = sqlite3.connect(side.path)
+    db.execute("UPDATE meta SET value = '15' WHERE key = 'version'")
+    db.commit()
+    db.close()
+    assert side.meta() is None
     assert side.needs_rebuild()
 
 
