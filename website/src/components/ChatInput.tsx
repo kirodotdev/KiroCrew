@@ -2,7 +2,7 @@ import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useSta
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
-import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, ClipboardList, Terminal, Clock, X } from 'lucide-react'
+import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, Clock, X } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
@@ -1964,7 +1964,10 @@ function ChatInput({
                   does not supply it). */}
               <CopyBranchButton
                 branch={projectBranch}
-                label={projectDetached ? 'commit' : 'branch name'}
+                label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
+                icon={projectDetached
+                  ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
+                  : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
                 className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"
               />
             </>

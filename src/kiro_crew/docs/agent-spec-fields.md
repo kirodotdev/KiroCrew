@@ -1406,6 +1406,14 @@ otherwise run its own code. Only the switch-off keys of the project spec's
 the user-level spec of the same name, or kept on a project-only spec whose other
 fields still apply (`acp/session_mcp.py`, `_project_mcp_trusted`).
 
+On the Kiro CLI backend, kiro-cli reads the project spec itself, so the same rule
+takes the form of a refusal: a session whose agent is a project spec that declares
+an MCP server or a hook does not start, and the chat names the file. To run that
+agent, copy its spec into your own agents folder (`~/.kiro/agents`) under a name the
+project does not use and choose that agent, or choose an agent Kiro Crew installs. A
+project spec whose `mcpServers` holds only switch-off keys, or that has no
+`mcpServers` and no `hooks`, still runs (`acp/project_agent_commands.py`).
+
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`
 server entry; before every heartbeat session Crew compares its `mcpServers`,

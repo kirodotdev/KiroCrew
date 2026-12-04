@@ -149,8 +149,10 @@ with the weak key, with its one warning naming the key file and the repair
 (restore it from backup, or remove it to start a new chain). Its `recent` still
 reads the live log, unverified, and leaves rotated segments out, since admitting
 one needs the key. `sel_key_problem()` returns that repair line, so
-`kirocrew security events` prints it as a warning above the events it lists and
-`kirocrew security verify` prints it and exits 1. Any other construction error
+`kirocrew security events` prints it as a warning above the events it lists,
+`kirocrew security verify` prints it and exits 1, and the SEL audit logging row
+of Settings → Security shows it in place of its claim that the chain is
+verifiable. Any other construction error
 that is not an `OSError` still raises from `sel()`.
 
 Private-member authorization denials keep their typed 403 responses even when

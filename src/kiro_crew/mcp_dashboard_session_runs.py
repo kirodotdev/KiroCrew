@@ -33,6 +33,7 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_ref,
 )
 from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -1386,26 +1387,34 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
                 f"Pass since={resp['next_since']} on your next read to resume from here."
             )
         return "\n".join(empty_lines)
-    read_lines = [head_line]
+    read_lines = []
     for row in msg_rows:
         text_body = str(row.get("content", ""))
         if row.get("truncated"):
             text_body += " …[truncated]"
         read_lines.append(f"[{row.get('index')}] {row.get('role')}: {text_body}")
-    read_lines.append(
-        (
-            f"Pass since={resp['next_since']} on your next read to see only what "
+
+    def cursor_line(resume: int | None) -> str:
+        if resume is None and "next_since" not in resp:
+            return (
+                "No cursor came back with this read. "
+                "Read again without `since` to get the latest messages."
+            )
+        next_since = resume if resume is not None else resp["next_since"]
+        return (
+            f"Pass since={next_since} on your next read to see only what "
             f"is new. (total={resp.get('total', 0)} is the backlog depth — when it "
             f"exceeds next_since there are older rows this window did not reach, so "
             f"read again immediately rather than waiting.)"
         )
-        if "next_since" in resp
-        else (
-            "No cursor came back with this read. "
-            "Read again without `since` to get the latest messages."
-        )
+
+    return fit_read_reply(
+        head_line,
+        read_lines,
+        [row.get("index") for row in msg_rows],
+        cursor_line,
+        since_read=args.get("since") is not None,
     )
-    return "\n".join(read_lines)
 
 
 def _run_session_summary(args: dict[str, Any], ctx: ToolContext) -> str:

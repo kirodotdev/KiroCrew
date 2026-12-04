@@ -102,6 +102,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
     "/v1/crew/artifacts/{artifact_id}": "crew_api.artifacts.resolve",
+    "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -120,6 +121,9 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/crew/artifacts"),
         ("POST", "/v1/crew/artifacts"),
         ("GET", "/v1/crew/artifacts/{artifact_id}"),
+        ("PATCH", "/v1/crew/artifacts/{artifact_id}"),
+        ("DELETE", "/v1/crew/artifacts/{artifact_id}"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/versions"),
     }
 )
 

@@ -538,7 +538,10 @@ def _now_iso() -> str:
 
 
 def _read_installed(
-    name: str, *, manifest: AppManifest | Callable[[], AppManifest | None] | None = None
+    name: str,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
+    check_consent: bool = True,
 ) -> InstalledApp | None:
     """Read installed.json for an app, or None if not installed.
 
@@ -547,6 +550,12 @@ def _read_installed(
     showed the grant, rather than a second read that could differ. It may
     also be a reader from :func:`_manifest_reader`, which the consent check
     calls only when it needs the manifest and the caller then reuses.
+
+    ``check_consent=False`` skips the consent check, and with it the manifest
+    read that check can make, so ``sessionApprovalConsentPending`` is only the
+    value decoded from the file, not the effective one (a record with no key
+    reads False). Only ``builtin_owns_installed`` and the frame-sources scan pass
+    it; they never read that flag. The owner's disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
@@ -557,7 +566,7 @@ def _read_installed(
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
         return None
-    if _session_approval_consent_unrecorded(name, data, manifest=manifest):
+    if check_consent and _session_approval_consent_unrecorded(name, data, manifest=manifest):
         meta.sessionApprovalConsentPending = True
     if meta.enabled and protected_app_state.owner_disabled(name):
         # The owner's disable stands outside the app's tree; this file can be

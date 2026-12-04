@@ -220,11 +220,7 @@ class KiroLoginTarget:
 
     def login_kwargs(self) -> dict[str, str]:
         """The keyword arguments ``cloud.login`` takes for this target."""
-        return {
-            "identity_provider": self.start_url,
-            "license_": self.license,
-            "idp_region": self.region,
-        }
+        return {"identity_provider": self.start_url, "idp_region": self.region}
 
     def describe(self) -> str:
         if self.is_identity_center:

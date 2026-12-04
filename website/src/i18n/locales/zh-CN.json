@@ -5082,6 +5082,8 @@
       "continue_thread": "让智能体继续",
       "could_not_submit_that_decision_see_the_console_f": "无法提交此决定 — 详见控制台。",
       "detached_head_at": "游离 HEAD，位于 {{branch}}",
+      "git_branch": "Git 分支",
+      "git_commit": "Git 提交",
       "drag_to_resize_double_click_to_reset": "拖动调整大小（双击重置）",
       "collapse_composer": "收起消息输入",
       "collapse_composer_desc": "把输入框缩成一行；点击即可展开",
