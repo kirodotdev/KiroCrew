@@ -248,7 +248,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
-    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f"build {repo}/docs"))
+    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f'build "{repo}/docs"'))
     assert out == "" and slot.project == repo and slot._dirty is False
     assert _git(repo, "branch", "--list", "crew/*") == ""
 
@@ -884,7 +884,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
         slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
-        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {named}"))
+        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
 
@@ -896,7 +896,7 @@ def test_a_brief_naming_another_repository_moves_the_turn_there(tmp_path, git_he
     first = cw.ensure("atlas", ws, alpha)
     scope, config = _scope_env(monkeypatch, ws)
     new_file = os.path.join(beta, "new_package", "module.py")
-    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f"Create {new_file}")
+    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f'Create "{new_file}"')
     assert got is not None and got.repo == os.path.realpath(beta)
     assert got.path == cw.path_for(ws, "atlas", beta) and got.cwd == got.path
 
@@ -1124,7 +1124,7 @@ async def test_a_workers_cwd_is_its_crewmates_worktree(home, repo, monkeypatch):
 
     turn_state.sessions.get_or_create = _claim
     await _finished(
-        chat_runner._run_chat(turn_state, worker, f"Fix the failing tests in {repo}."),
+        chat_runner._run_chat(turn_state, worker, f'Fix the failing tests in "{repo}".'),
         "worker turn",
     )
 
