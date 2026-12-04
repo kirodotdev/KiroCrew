@@ -922,6 +922,62 @@ async def _route_linked_thread(
         # canonical ``slack:<ts>`` session keys still hit linked slots. session_key
         # is kept for the SEL logging below.
         _linked_slot = _dashboard_state.get_linked_slot(reply_ts)
+    # The indexes are keyed by ``ts`` alone, and the re-resolved passes below come
+    # back here pinned to what they answered; the link names one channel. A
+    # message from another channel is dropped, not handed to plain routing, which
+    # resolves the session by the same ``ts`` -- for a closed tab too, whose
+    # session plain routing would run. A link naming another thread, or no
+    # channel, is not judged here.
+    from kiro_crew.slack.linked_channel import (
+        closed_owner_channel_mismatch,
+        linked_channel_mismatch,
+        note_channel_mismatch,
+    )
+
+    if (
+        _linked_slot is not None
+        and await linked_channel_mismatch(_dashboard_state, _linked_slot, channel, reply_ts)
+    ) or (
+        _linked_slot is None
+        and not route_pinned
+        and await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel)
+    ):
+        note_channel_mismatch(user_id, channel, reply_ts)
+        return LinkedRoute.REFUSED
+    if not route_pinned and _dashboard_state.get_linked_slot(reply_ts) is not _linked_slot:
+        # The thread was relinked while the store was read: route once more,
+        # pinned to what it resolves to now, so the check judges that slot. A
+        # pinned pass with no slot skips the closed-owner checks, so a tab that
+        # closed meanwhile is judged here, as after the window load below.
+        if _dashboard_state.get_linked_slot(reply_ts) is None:
+            if await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
+            if await closed_dashboard_owner_refused(
+                text,
+                session_key,
+                user_id,
+                channel,
+                slack,
+                reply_ts,
+                interpret_commands=interpret_commands,
+            ):
+                return LinkedRoute.REFUSED
+        return await _route_linked_thread(
+            text,
+            session_key,
+            user_id,
+            channel,
+            slack,
+            reply_ts,
+            target_slot=_dashboard_state.get_linked_slot(reply_ts),
+            route_pinned=True,
+            user_meta=user_meta,
+            turn_context=turn_context,
+            interpret_commands=interpret_commands,
+            admit=admit,
+            had_voice_input=had_voice_input,
+        )
     # A thread linked to a code channel's session (or a bound or revoked channel's
     # anchor) leads into that owner-only session wherever the thread lives, live
     # slot or closed tab alike, so a shared user (slack.shared_access) is refused
@@ -1016,7 +1072,13 @@ async def _route_linked_thread(
         await load_window_off_loop(_linked_slot)
         if not route_pinned and _dashboard_state.get_linked_slot(reply_ts) is not _linked_slot:
             # The tab may have closed during the load. The pinned pass below
-            # skips the closed-owner check, so run it here for this reply.
+            # skips the closed-owner checks, so run them here for this reply,
+            # the channel first.
+            if _dashboard_state.get_linked_slot(reply_ts) is None and (
+                await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel)
+            ):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
             if _dashboard_state.get_linked_slot(
                 reply_ts
             ) is None and await closed_dashboard_owner_refused(
@@ -1111,6 +1173,9 @@ async def _route_linked_thread(
             return LinkedRoute.UNROUTED
         _relinked = _dashboard_state.get_linked_slot(reply_ts)
         if _relinked is None:
+            if await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
             if await closed_dashboard_owner_refused(
                 text,
                 session_key,

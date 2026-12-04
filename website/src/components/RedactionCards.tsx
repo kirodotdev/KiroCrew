@@ -15,7 +15,9 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { OverlayPortal, useCloseWhenCrewHidden, useLocalCrewHidden } from './overlayRoot'
+import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { dialogAround, escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { noteInPlaceResize } from '../hooks/virtualizer/inPlaceResize'
 import { TOUCH_REPLAY_WINDOW_MS } from './InstantTip'
 import { Check, ChevronRight, Copy, Link2Off, Lock, Shield, X } from 'lucide-react'
@@ -234,16 +236,23 @@ export function RedactionProvider({ credentials, blockedLinks, slotKey, replyKey
     else setOwn(cur => new Map(cur).set(domain, hold))
   }, [replyKey])
   // The card is inline in the transcript (not portalled), so it stays mounted
-  // and comes back as it was on a Crew switch. Only the Escape key handler
-  // stands down while the local Crew is hidden, so Escape on the remote Crew
-  // cannot silently close a card the user left open.
-  const hidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (openId === null || hidden) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [openId, close, hidden])
+  // and comes back as it was on a Crew switch. Only its Escape stands down
+  // while the local Crew is hidden (the stack does that), so Escape on the
+  // remote Crew cannot silently close a card the user left open. Escape
+  // answers through the page-wide Escape stack (#25202), ranked with the
+  // flyouts: a menu or popover opened over the card closes first, and the
+  // press that closes the card does not also close a panel under it.
+  useEscapeLayer(openId !== null, e => {
+    if (e.isComposing) return 'yield'
+    // A press from inside a dialog in front (a Modal over the transcript) is
+    // that dialog's. A dialog that holds the transcript, and so the card's
+    // trigger, is not in front of the card.
+    if (escapeFromAnotherDialog(e, dialogAround(triggerRef.current))) return 'yield'
+    // An open menu or listbox answers its own Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
+    close()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   const value = useMemo(() => {
     const map = new Map(credentials.map(r => [r.ordinal, r]))
     const first = credentials.length ? Math.min(...credentials.map(r => r.ordinal)) : -1
@@ -839,6 +848,9 @@ function useMarkerPreview(cardId: string) {
   // or dialog holding the transcript stays open and the first Escape closes
   // only the preview. A preview opened by hover alone closes but lets the
   // Escape through, so it still reaches the focused composer or dialog.
+  // shortcut: this read-only tip stays on window capture, off the Escape stack
+  // (#25202), like InstantTip: it must hide on every Escape, ahead of dialogs,
+  // and consume only a press made on its own marker. Move it with InstantTip.
   useEffect(() => {
     if (!shown) return
     const follow = (e: Event) => {

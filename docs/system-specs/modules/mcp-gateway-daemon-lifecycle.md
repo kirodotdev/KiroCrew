@@ -209,7 +209,7 @@ Two rules keep it one namespace. An owner reads every name a test patches on `ga
 
 | Owner | Holds |
 |---|---|
-| `stub_bridge.py` | one connection's bridge: the socket framing, the control frames beside MCP traffic (ping, pong, keepalive, `queued`), `StubSession` (the per-stub state that outlives a connection), `run_bridge` with its ping-while-outstanding liveness check, `_emit_error_frames`, and the stub's logger |
+| `stub_bridge.py` | one connection's bridge: the socket framing, the control frames beside MCP traffic (ping, pong, keepalive, `queued`), `StubSession` (the per-stub state that outlives a connection), `run_bridge` with its ping-while-outstanding liveness check (an idle bridge arms no timer: the check sleeps until a request starts and pings it one interval later if it is still outstanding), `_emit_error_frames`, and the stub's logger |
 | `stub_register.py` | what a stub registers with: the data home and default socket path, the target's command, args and env decoded from the rewriter's flags, the target binary's identity, the caller block, and `build_register_payload` |
 | `stub_fallback.py` | the direct-exec fallback: `fallback_exec` and its Windows child spawn, the session-token and secret-reference checks it makes first, keeping the daemon's connection open across the exec, and the fallback log with its counts |
 | `stub_link.py` | the link to the daemon: the Register `handshake`, the read ceiling the stub was launched with, the `must_degrade_*` checks on what a daemon advertised, the admission pre-flight, the capacity refusal, the replayed `initialize`, and the reconnect with its budget, backoff and bounded hold of kiro-cli's requests |
