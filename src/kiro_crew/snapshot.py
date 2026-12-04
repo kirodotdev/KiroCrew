@@ -1137,10 +1137,9 @@ def _hold_back_executables(
 
 
 def _cron_scripts_restored(snap: Path, mc: Path, mode: str) -> list[str]:
-    """The ``crons/``-relative scripts this restore installs or changes.
+    """The ``crons/``-relative files this restore installs, changes, or removes.
 
-    Replace installs every file the bundle carries, so a file counts when this host has
-    none or its bytes differ; merge installs only where this host has none.
+    Replace also counts live-only files it removes; merge counts only new bundle files.
     """
     root = snap / "crons"
     if not root.is_dir() or platform_compat.is_link_or_junction(root):
@@ -1157,6 +1156,17 @@ def _cron_scripts_restored(snap: Path, mc: Path, mode: str) -> list[str]:
             not live.is_file() or live.is_symlink() or live.read_bytes() != src.read_bytes()
         ):
             changed.append(rel.as_posix())
+    live_root = mc / "crons"
+    if mode == "replace" and not platform_compat.is_link_or_junction(live_root):
+        for live in sorted(live_root.rglob("*")):
+            rel = live.relative_to(live_root)
+            if (
+                live.is_file()
+                and not live.is_symlink()
+                and not _is_host_local(("crons", *rel.parts))
+                and not (root / rel).is_file()
+            ):
+                changed.append(rel.as_posix())
     return changed
 
 

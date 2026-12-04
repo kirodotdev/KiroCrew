@@ -137,13 +137,38 @@ def test_a_live_job_whose_script_the_restore_leaves_alone_stays_enabled(tmp_path
     assert _jobs(dst) == {"digest": True, "other": True}
 
 
-def test_replace_with_an_identical_script_pauses_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("live_only_helper", [False, True])
+def test_an_identical_script_is_paused_only_when_a_live_helper_is_removed(
+    tmp_path, monkeypatch, capsys, mode, live_only_helper
+):
+    from kiro_crew.cron import CronService
+
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
-    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
+    helper = dst / "crons" / "helper" / "__init__.py"
+    if live_only_helper:
+        helper.parent.mkdir()
+        helper.write_text("X = 'live'\n", encoding="utf-8")
+    CronService(base_dir=dst).add_job(
+        "digest", "", every_secs=600, script="~/.kiro/crew/crons/digest.py:run"
+    )
+    assert _jobs(dst) == {"digest": True}
+    capsys.readouterr()
 
-    assert _restore(bundle, "replace") == 0
+    assert _restore(bundle, mode) == 0
 
-    assert _jobs(dst)["digest"] is True
+    paused = live_only_helper and mode == "replace"
+    assert _jobs(dst) == {"digest": not paused}
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    assert helper.exists() == (live_only_helper and mode == "merge")
+    out = capsys.readouterr().out
+    if paused:
+        assert "PAUSED" in out and "digest" in out, out
+    else:
+        assert "PAUSED" not in out, out
 
 
 def test_a_restore_that_fails_after_pausing_still_names_the_paused_jobs(
