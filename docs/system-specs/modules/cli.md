@@ -2715,6 +2715,10 @@ Without `--expect-pid` the command is unchanged:
    the MCP gateway daemon running and exits 1. An indeterminate lock probe
    makes no claim. launchd is not checked: `bootout` returns before the
    agent's gateway exits, so its lock may still be that gateway's.
+   When the stop stands, the unit or agent is still enabled, so the
+   success line says that an enabled service starts again at the next
+   boot or login and names `kirocrew service uninstall` as the way to
+   keep it stopped.
    Then, with or without `--port`, refuse a gateway the desktop app
    supervises (`_refuse_desktop_supervised`): the app is another manager
    and starts its gateway again after a stop. Exit 1, nothing signalled,
