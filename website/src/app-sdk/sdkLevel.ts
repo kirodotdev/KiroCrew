@@ -172,5 +172,8 @@
  *
  * Level 48 adds the backend SDK's `stricter_sandbox_mode`, the stricter of two sandbox
  * tiers; the dashboard gains nothing at that level.
+ *
+ * Level 49 adds the checkout pin and build state to `pod status --json` and the service
+ * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 48
+export const APP_SDK_LEVEL = 49

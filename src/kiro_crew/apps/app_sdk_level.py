@@ -276,6 +276,13 @@ Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter
 sandbox tiers under governance's own strictness order, the clamp every spawn path
 applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
 It only answers.
+
+Level 49 completes the JSON the pod CLI's read verbs print for an app that drives the
+CLI: ``pod status --json`` names the checkout the pod's env file pins, opened at its
+own name with no link followed and answered ``unreadable``, with no checkout and a
+denial row, when the file is there but cannot be read positively, and whether the checkout
+``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
+its service unit and home as ``pod status --json`` does.
 """
 
-APP_SDK_LEVEL = 48
+APP_SDK_LEVEL = 49
