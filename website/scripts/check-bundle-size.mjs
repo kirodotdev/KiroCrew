@@ -194,7 +194,11 @@ export const CHUNK_BUDGETS = {
   // Re-measured over main @ 3e6036b8c1 with 2% headroom, not 5%: opening a workflow step's
   // transcript from its run-tree row shifted the size cut, +6,453 B here while the four
   // parts grew 767 B together.
-  'first-load-0': 1129 * KB, // measured 1,132,670 B
+  // Re-measured over main @ 0fc8d2f281 with 2% headroom: it was 236 B over its 1129 KB
+  // ceiling, its headroom spent by first-load growth across many features since
+  // 3e6036b8c1; ChatEmbed's per-chat drafts (#46797, about 510 B here) and the chat status
+  // it reports to the app (#47261, about 350 B) added the last part.
+  'first-load-0': 1152 * KB, // measured 1,156,332 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
