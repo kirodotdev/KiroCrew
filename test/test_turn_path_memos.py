@@ -185,6 +185,45 @@ class TestTurnTimeouts:
         assert turn_dispatch.chat_turn_timeout_secs() == CHAT_TURN_TIMEOUT
 
 
+def _set_remote_dispatch(on: bool) -> None:
+    """Write the switch the way the gateway's own config writers do."""
+    from kiro_crew.config.loader_document import update_config_locked
+
+    def mutate(doc: dict) -> dict:
+        doc.setdefault("work_ledger", {})["remote_dispatch"] = on
+        return doc
+
+    update_config_locked(mutate=mutate)
+
+
+class TestRemoteDispatchSwitch:
+    """The work tool server reads it on every ``work_report``; the gateway on every
+    report, ledger write, wake push and patrol tick."""
+
+    def test_repeated_reads_do_not_rebuild_the_config(self, data_home, monkeypatch):
+        from kiro_crew import mcp_work, work_preview
+
+        _set_remote_dispatch(False)
+        report = {"status": "progress", "summary": "step 2 of 5 done"}
+        for _ in range(2):
+            mcp_work._validate_args("work_report", dict(report))
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            mcp_work._validate_args("work_report", dict(report))
+            assert work_preview.remote_dispatch() is False
+        assert rebuilds == []
+
+    def test_a_changed_switch_is_seen_on_the_next_read(self, data_home):
+        from kiro_crew import work_preview
+
+        _set_remote_dispatch(False)
+        assert work_preview.remote_dispatch() is False
+        _set_remote_dispatch(True)
+        assert work_preview.remote_dispatch() is True
+        _set_remote_dispatch(False)
+        assert work_preview.remote_dispatch() is False
+
+
 def _write_file(path: Path, data: dict) -> None:
     staged = path.with_name(path.name + ".tmp")
     staged.write_text(json.dumps(data))

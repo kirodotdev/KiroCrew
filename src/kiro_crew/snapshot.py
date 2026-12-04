@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import logging
 import os
 import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
@@ -248,6 +249,9 @@ if TYPE_CHECKING:
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
 
+# The import-time port the restore guard probes as a floor beside the port the client
+# port chain resolves at call time, and alone when that chain cannot be consulted (see
+# ``_gateway_probe_ports``).
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
 except Exception:  # pragma: no cover - optional during early/standalone import
@@ -303,8 +307,6 @@ def _audit(event_type: str, resources: str) -> None:
             )
         )
     except Exception as e:
-        import logging
-
         logging.getLogger(__name__).warning("SEL audit event '%s' failed: %s", event_type, e)
 
 
@@ -714,9 +716,9 @@ def snapshot_main(
     if archive_bound is None:
         return 1
 
-    # `--to s3://…` never worked, and the off-host destination it was replaced by is now
-    # the AWS Control app's. Kept as an explicit refusal rather than dropped, because
-    # silently accepting it would write the bundle into a local directory named `s3:`.
+    # The off-host destination is the AWS Control app's, so any `--to` is refused. Kept
+    # as an explicit refusal rather than dropped, because silently accepting
+    # `--to s3://…` would write the bundle into a local directory named `s3:`.
     if getattr(args, "to", None):
         print(
             f"❌ --to is no longer accepted (you passed {args.to!r}).\n"
@@ -981,19 +983,81 @@ def snapshot_main(
 # ── Restore ───────────────────────────────────────────────────────────────────
 
 
+#: The ``source`` :func:`_gateway_probe_port` reports when the client chain could not
+#: answer and the guard probes the import-time port instead.
+_PROBE_PORT_FALLBACK_SOURCE = "import-time default"
+
+#: The ``source`` the guard's debug line names for its second probe: the import-time
+#: port, probed as a floor whenever the chain resolved a different one (see
+#: :func:`_gateway_probe_ports`).
+_PROBE_PORT_FLOOR_SOURCE = "import-time default floor"
+
+
+def _gateway_probe_port() -> tuple[int, str]:
+    """The loopback port the client chain names for the restore guard, and the step that named it.
+
+    Resolved at call time through the chain every client command uses
+    (``kiro_crew.port_resolution``: ``KIROCREW_PORT``, ``KIROCREW_BOUND_PORT``, the
+    port written in ``dashboard.url``, on POSIX the verified run marker, then the
+    default), so a gateway on a configured port is found without the user also
+    exporting ``KIROCREW_PORT``. The chain fails soft by design (an unreadable config or marker
+    falls through to the next step), so an exception out of it is unexpected; the
+    guard protects a restore and must not crash it, and must not answer "not
+    running" without probing anything, so it then probes :data:`_DASHBOARD_PORT`, the
+    import-time port, which is what the guard probes when the chain is unavailable.
+    """
+    try:
+        from kiro_crew import port_resolution
+
+        return port_resolution.resolve_client_port_src(None)
+    except Exception as e:
+        logging.getLogger(__name__).warning(
+            "Could not resolve the gateway port (%s); the restore guard probes port %d",
+            e,
+            _DASHBOARD_PORT,
+        )
+        return _DASHBOARD_PORT, _PROBE_PORT_FALLBACK_SOURCE
+
+
+def _gateway_probe_ports() -> list[tuple[int, str]]:
+    """Every loopback port the restore guard probes, each with the step that named it.
+
+    The port the client chain resolves comes first (:func:`_gateway_probe_port`). Then,
+    when that port differs from :data:`_DASHBOARD_PORT`, the import-time port follows as
+    a floor: before the guard resolved anything it probed that port and nothing else, so
+    keeping it in the list means the guard refuses in every case it refused before.
+    Without the floor, a ``dashboard.url`` that names one port while this home's gateway
+    still listens on the default one (started with ``--port``, or the config changed and
+    the gateway never restarted) would let a restore run under a live gateway. When the
+    two ports are the same, as they are whenever the chain fell through to its default or
+    the chain itself failed, the port is probed once.
+    """
+    port, source = _gateway_probe_port()
+    ports = [(port, source)]
+    if port != _DASHBOARD_PORT:
+        ports.append((_DASHBOARD_PORT, _PROBE_PORT_FLOOR_SOURCE))
+    return ports
+
+
 def _is_gateway_running() -> bool:
-    """Check if the KiroCrew gateway is listening on its dashboard port."""
+    """Check if the Kiro Crew gateway is listening on its dashboard port.
+
+    Probes every port :func:`_gateway_probe_ports` names and answers True as soon as one
+    accepts the connection; a refused connect on each of them reads as not running.
+    """
     # Deterministic override (used by tests / scripted restores) — avoids a real
     # socket probe whose result is environment-dependent.
     override = os.environ.get("KIROCREW_ASSUME_GATEWAY_RUNNING")
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no")
-    port = _DASHBOARD_PORT
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for port, source in _gateway_probe_ports():
+        logging.getLogger(__name__).debug("restore guard probes 127.0.0.1:%d (%s)", port, source)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _hold_back_executables(
@@ -1222,7 +1286,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
     # moves; the destination integrity check further down reports on the result and is not
     # what makes a bundle safe to apply.
     if str(args.snapshot).startswith("s3://"):
-        # Fetching is the AWS Control app's job now: it owns the drive bucket, the
+        # Fetching is the AWS Control app's job: it owns the drive bucket, the
         # consent grant and the transport, and its restore deliberately lands the
         # archive in a staging folder rather than hot-swapping live state. This command
         # then restores from that local path. Refused explicitly rather than treated as

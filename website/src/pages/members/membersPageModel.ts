@@ -16,6 +16,7 @@ import { type ProfileTab } from './CrewProfilePanel'
 import { SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, type SidePanelWithholdable } from '../chat/SidePanel'
 import { CHAT_TRANSCRIPT_VIEWS, VIEW_DATA_SOURCE, type ViewKind } from '../../hooks/usePanelTabs'
 import { loadColumnWidth } from '../../lib/columnWidth'
+import { storeDisplayName } from '../overview/MemoryStoreCard'
 
 /** The open member rides the URL (`?member=<name>`) so a reload keeps it
  *  and a link lands on one. Switching members REPLACES the entry — the page
@@ -69,13 +70,24 @@ export function resolveMateLanding(rows: readonly MemberRosterRow[]): MemberRost
 
 type MemberMemoryDisplay = 'global' | 'legacy' | 'private' | 'ownership_mismatch' | 'unavailable'
 
-/** Full catalog keys for the Profile Memory tile, one per `memberMemoryDisplay` answer. */
-export const PROFILE_MEMORY_KEYS: Record<MemberMemoryDisplay, string> = {
+/** Full catalog keys for the Profile Memory tile, for the answers that do not
+ *  name a store. */
+export const PROFILE_MEMORY_KEYS: Record<Exclude<MemberMemoryDisplay, 'global' | 'legacy'>, string> = {
   private: 'pages.membersPage.profile_memory_private',
-  global: 'pages.membersPage.profile_memory_global',
-  legacy: 'pages.membersPage.profile_memory_legacy',
   ownership_mismatch: 'pages.membersPage.profile_memory_ownership_mismatch',
   unavailable: 'pages.membersPage.profile_memory_unavailable',
+}
+
+/** The Profile Memory tile's text. A bot that uses a store it does not own
+ *  (Global memory, or a hand-declared store) reads that store's name, named by
+ *  the same helper as the Memory page. */
+export function profileMemoryLabel(row: MemberRosterRow, t: TFn): string {
+  const display = memberMemoryDisplay(row)
+  if (display === 'global' || display === 'legacy') {
+    const name = row.memory_store || 'default'
+    return storeDisplayName({ name, is_default: name === 'default' })
+  }
+  return t(PROFILE_MEMORY_KEYS[display])
 }
 
 export function memberMemoryDisplay(row: MemberRosterRow): MemberMemoryDisplay {

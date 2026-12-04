@@ -649,7 +649,8 @@ class TestSubagentUsageRow:
                 entered.set()
                 # Parked until the test cancels the run; the cleanup sets it too.
                 await blocked.wait()
-            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial")
+            # Ends in a space, so the run's text stream sends it inside the loop.
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial ")
 
         async def on_event(kind, info, extra):
             if kind == "subagent_chunk":

@@ -152,6 +152,13 @@ async def api_chat_slots(request: web.Request) -> web.Response:
             schedule_tiered_check_refresh(
                 urls, state.idle_source_link_urls(), state.push_slots_update
             )
+    # Read live per request, never pushed: an open draft lapses with no event, so
+    # a broadcast frame would go stale. The rows may be shared, so each is copied.
+    from kiro_crew.dashboard.draft_hold import owner_drafting
+
+    payloads = [
+        {**p, "owner_drafting": owner_drafting(state, str(p.get("key") or ""))} for p in payloads
+    ]
     # Same offender diagnostic as the slots broadcast, on the same
     # projection: ``web.json_response`` would run this exact dump internally and
     # raise a bare TypeError naming neither slot nor field. Dump here so the
@@ -1368,6 +1375,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # session waits on something only the full chat shows.
     full_chat_waits = slot._full_chat_waits
     needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # The work the session still owns, the closed list ``session_status`` reports:
+    # a turn can end while its sub-agents run, so ``running`` alone reads idle for
+    # a session that will still report back. An in-memory read, on the loop like
+    # every field above. Imported here: this body runs on the ``chat_handlers``
+    # facade's globals.
+    from kiro_crew.dashboard.session_activity import session_activity
+
+    activity = list(session_activity(state, slot))
     display_title = slot.display_title
     # Shallow copies, so the off-loop render below reads a frozen entry while
     # the loop keeps editing the live one; the view helper does the redaction.
@@ -1531,6 +1546,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
+                "activity": activity,
             }
         )
         tail = json.dumps(

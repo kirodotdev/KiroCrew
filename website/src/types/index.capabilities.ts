@@ -39,6 +39,9 @@ export interface MemoryStoreSummary {
   owner_member?: string
   /** The owner's validated avatar override; use owner_member as its exact seed. */
   owner_avatar?: unknown
+  /** The owner's `display_name` from config, read on every listing; `''` when
+   *  the bot has none or no such bot exists. Name a store with `storeDisplayName`. */
+  owner_display_name?: string
   memory_version?: number | null
   is_default: boolean
   /** `'v1'` is the shared schema every install starts on; `'crew'` is the

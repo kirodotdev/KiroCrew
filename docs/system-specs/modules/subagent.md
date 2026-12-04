@@ -125,7 +125,17 @@ pool default changes. A recorded directory that no longer exists is forwarded
 anyway, so `spawn` refuses it, with one exception: the run's own per-run scratch
 directory (`workspace_root()/<its session key>`, recorded only by a run spawned
 without a cwd and reclaimed when that run ends) is omitted, so the follow-up
-goes where a spawn without a cwd goes (`recorded_cwd_impl`).
+goes where a spawn without a cwd goes (`recorded_cwd_impl`). While that scratch
+directory is still on disk (the gateway stopped with the run in flight, or the
+run left a file in it) it is forwarded like any other directory, and the spawn
+gate admits it although no allowed root holds the workspace: a continuation's
+`cwd` that resolves to exactly `<resolved workspace root>/<the directory name
+derived from its conversation key>` and is a directory passes
+(`session_work_dir.conversation_run_dir`), and the run starts in that resolved
+path. The directory is derived from the key, never from the path handed in, so a
+link at that name, a path that climbs out with `..`, a directory inside it, a
+neighbour sharing its prefix, another conversation's directory and a spawn that
+is not a continuation are refused by the allowlist as before.
 
 A run whose parent session is bound to a remote session environment inherits it
 before its session starts (`coder.session_launch.inherit_environment_for_subagent`):
@@ -344,6 +354,8 @@ figure and the unreadable-host fallback), dispatched per operating system (see
 `check_memory_available`:
 
 - **Linux** — `/proc/meminfo` `MemAvailable`, then clamped by cgroup headroom.
+  `check_memory_available` does both reads, and `_available_memory_gb()` returns
+  its figure, so one reading walks the cgroup tree once.
   `/proc/self/cgroup` and `/proc/self/mountinfo` locate the process's v1/v2
   memory controller, including bind mounts. The tightest readable headroom
   across its cgroup and visible ancestors binds; each limit uses usage from
@@ -2314,7 +2326,8 @@ ladder decides it in strict priority order and answers it on the wire:
    POSIX, except in two host states that still decline every name grant:
    `windows_lookup_not_modelled` when Windows cannot report where the user's
    Documents folder is, and `inherited_env_can_redefine_programs` (`AMBIGUOUS_ENV`) when a per-user PowerShell profile
-   sits at one of the paths derived from it. In those two states a headless
+   sits at one of the paths derived from it; neither applies to a session whose engine is one
+   measured to start its shell without loading a profile. In those two states a headless
    subagent (no parent `auto` policy, no interactive approver) rejects shell
    tools its allowlist would otherwise grant.
 3. **Parent policy** — `parent_policy == "auto"` → auto-approve. Resolved once
@@ -3707,7 +3720,7 @@ On timeout (inner or outer):
 
 ### Prompt-Busy Recovery
 
-`_inject_with_retry()` in `slack/gateway_runtime/runtime_charge.py` makes up to 3 attempts (1 initial + 2 retries) of `stream_and_collect` on AcpError. Between retries: cancels orphaned prompt, exponential backoff. On `PromptBusyExhaustedError` or `AcpProcessDied`: resets the parent session only when `runtime_death.caused_by_this_session(client)` says the death was the parent's own runtime; on a shared runtime the parent is left to re-acquire on its next turn, so co-tenant sessions survive a death they did not cause. Either way the failure event is queued (`notify_injection_failed`). A backend that lost the parent's session is answered once by a reset and a fresh claim inside the same attempt; `SessionManager.reset()` re-raises a cancellation its end record absorbed at the metrics crumb hand-off (`record_session_ended`) once its cleanup has run, so a deadline that fires inside the reload still ends the attempt as a timeout and the reloaded prompt never runs without a deadline (`test_a_deadline_that_lands_inside_the_reload_still_ends_the_attempt`). Note: the 1200s outer cap (`_ON_DONE_TIMEOUT`) bounds total wall-clock time, so not all retries may fire if earlier attempts consume the budget.
+`_inject_with_retry()` in `slack/gateway_runtime/runtime_charge.py` makes up to 3 attempts (1 initial + 2 retries) of `stream_and_collect` on AcpError. Between retries: cancels orphaned prompt, exponential backoff. On `PromptBusyExhaustedError` or `AcpProcessDied`: resets the parent session only when `runtime_death.caused_by_this_session(client)` says the death was the parent's own runtime; on a shared runtime the parent is left to re-acquire on its next turn, so co-tenant sessions survive a death they did not cause. Either way the failure event is queued (`notify_injection_failed`). A backend that lost the parent's session is answered once by a reset and a fresh claim inside the same attempt. That claim is rebuilt from the ended session's `allocation_identity`, as the reset successor and the compaction restart are, so a thread on its own agent keeps that agent and the model it selects. The claim does not pass the approval policy, so the reloaded session's sub-agents start on the default policy; when the reset itself starts a successor for queued follow-ups, that successor's policy is kept whichever of the two registers first (`test_the_reload_rebuilds_the_parent_as_the_agent_and_model_the_reset_ended`). `SessionManager.reset()` re-raises a cancellation its end record absorbed at the metrics crumb hand-off (`record_session_ended`) once its cleanup has run, so a deadline that fires inside the reload still ends the attempt as a timeout and the reloaded prompt never runs without a deadline (`test_a_deadline_that_lands_inside_the_reload_still_ends_the_attempt`). Note: the 1200s outer cap (`_ON_DONE_TIMEOUT`) bounds total wall-clock time, so not all retries may fire if earlier attempts consume the budget.
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
@@ -5102,6 +5115,15 @@ text is kept in `SubagentInfo.streaming_thinking`, bounded by `cap_streaming_tex
 and never joined to the result, its file or the parent's report. It goes only to sub-agent
 subscribers, and the card draws it collapsed above Output, client-side only (no
 snapshot replays it). No channel gateway receives sub-agent frames, so none sees it.
+The run's text goes through a second `StreamRedactor` per run as its thinking does
+(a plain sentence end goes out with its chunk, any other frame but a co-tenant's and
+each prompt's end release only what cannot begin a credential, and a Stop-hook
+continuation and the run's end land the rest), and each piece it sends is read alone
+too, as every chunk was, so a link or credential cut across two `subagent_chunk`
+texts reaches the card hidden as whole-text redaction hides it, within the stream's hold
+(a link longer than it can still arrive in pieces). `SubagentInfo.streaming_text`,
+which the reconnect snapshot and a stopped run's partial read, carries what that
+stream sent, so a run stopped mid-word leaves out only the text the stream still held.
 
 Native kiro-cli `subagent`/`use_subagent` crews run inside the parent's
 kiro-cli process rather than as Kiro Crew-owned sessions. Kiro Crew surfaces
@@ -5309,8 +5331,9 @@ Until a write succeeds, each chunk starts the file with everything the attempt
 has streamed so far, not with that chunk alone, so a refused first write leaves
 no hole at the head of the fragment a restart finds. That write grows with the
 answer, so it runs off the loop in a worker drained like a state write
-(`_start_result_file`), and the live partial takes the chunk before it, so a
-Stop landing in that wait still delivers the chunk. Later chunks append in the
+(`_start_result_file`), and the live partial takes what the run's text stream
+sends of the chunk before it, so a Stop landing in that wait still delivers that
+text (not the run the stream still holds). Later chunks append in the
 same kind of worker (`_append_result_chunk`), each awaited before the next, so
 they land in order and the loop never resolves the run folder or opens the
 file. An append the disk refuses sends the next chunk back to that start

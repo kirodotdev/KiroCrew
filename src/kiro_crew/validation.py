@@ -357,6 +357,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ALLOWED_LESSON_SCOPES,
         ALLOWED_SCHEDULE_KINDS,
         ARTIFACT_SLUG_RE,
+        BEDROCK_MODEL_ARN_PATTERN,
         BROADCAST_RESPONSE_MARGIN_SECS,
         BROADCAST_TARGET_ALLOWANCE_SECS,
         CHANNEL_ID_RE,
@@ -531,6 +532,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORK_REPORT_SCHEMA,
         _validate_dashboard_write_tool,
         _validate_work_artifacts,
+        _validate_work_record,
         _validate_work_report,
     )
     from kiro_crew.validation_parts.server_registries import (  # noqa: F401

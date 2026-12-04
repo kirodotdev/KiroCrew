@@ -321,6 +321,7 @@ class AcpSessionHandle:
     observe_turn = _sh_turn.observe_turn
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
+    close_abandoned_turn = _sh_turn.close_abandoned_turn
     # Turns the agent starts on its own: ``kiro_crew.acp.session_handle_agent_turns``.
     watch_agent_turns = _sh_agent_turns.watch_agent_turns
     _note_queued_frame = _sh_agent_turns._note_queued_frame

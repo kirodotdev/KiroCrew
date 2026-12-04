@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         nudge_cycle_header,
         post_reply_text,
         provider_last_turn_usage,
+        read_effective_agent,
         reset_current_trigger,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
@@ -322,7 +323,7 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
-                    # The thread agent's own spec PreToolUse hooks, asked first.
+                    # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
                 timeout=_NUDGE_TURN_TIMEOUT,
@@ -379,7 +380,8 @@ async def _fire_slack_inner_nudge(
                 # other channel constructors.
                 audit_session_key=key,
                 audit_agent=_get_agent_for_session(key) or "kirocrew",
-                hook_agent=_get_agent_for_session(key) or "",
+                # The live session's agent, as the plain wake reads it.
+                hook_agent=read_effective_agent(client) or _get_agent_for_session(key) or "",
                 is_new_session=is_new,
             )
             response = await asyncio.wait_for(

@@ -366,11 +366,12 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
     Merges with any early snapshot taken in _spawn().  MCP servers
     (the internal MCP server, node) may not exist until after _initialize_session().
 
-    A no-op where the walk cannot see a descendant
-    (``runtime_process_tree.walk_observes_descendants``): there is nothing to
-    record.
+    On Windows, where the POSIX walk cannot see a descendant
+    (``runtime_process_tree.walk_observes_descendants``), this is the guarded
+    pass :meth:`refresh_process_tree` runs, with no retry.
     """
     if not runtime_process_tree.walk_observes_descendants():
+        await self.refresh_process_tree()
         return
     _loop = asyncio.get_running_loop()
     descendants = await _loop.run_in_executor(
@@ -431,7 +432,7 @@ async def refresh_process_tree(self: AcpClient) -> None:
 
     The walk is :func:`runtime_process_tree.guarded_tree_pass` in add-only
     mode, the same pass ``AcpRuntime._snapshot_descendants`` runs in replace
-    mode. It stays add-only: the teardown checks each recorded child's
+    mode, with the same Windows walk. It stays add-only: the teardown checks each recorded child's
     identity before it signals one (``_kill_escaped_children``), so a pid
     that left is skipped there rather than dropped here.
     """
@@ -449,11 +450,19 @@ async def refresh_process_tree(self: AcpClient) -> None:
     def _leader_holds() -> bool:
         return self._process is process and platform_compat.get_process_start_id(pid) == start
 
+    # On Windows the walk is the runtime's own: ``attributed_descendants`` from
+    # the leader's spawn identity, every parent-child edge attributed by creation
+    # order, so the rows name the exact processes the dead-parent sweep may end.
+    walk: Callable[[int], list[int]] = (
+        runtime_process_tree._get_child_pids
+        if runtime_process_tree.walk_observes_descendants()
+        else functools.partial(platform_compat.attributed_descendants, root_token=start)
+    )
     result = await runtime_process_tree.guarded_tree_pass(
         pid,
         self._child_pids,
         probes=runtime_process_tree.TreeProbes(
-            walk=runtime_process_tree._get_child_pids,
+            walk=walk,
             capture=runtime_process_tree._capture_child_records,
             start_id=platform_compat.get_process_start_id,
             write=_replace_child_pids,

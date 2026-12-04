@@ -322,6 +322,47 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     expect(view.result.current.getFollow()).toBe(true)
   })
 
+  it('lands at the newest message when the scroller mounts after a switch made without one', () => {
+    // Split View: the chat's own scroller is not mounted while another
+    // session becomes the active one, then comes back when Split View closes.
+    const first = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: first.el }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: mkItems(50), sessionId: 'sess-split-a', getKey, externalScrollerRef: ref } },
+    )
+    expect(first.state.scrollTop).toBe(4600)
+    act(() => {
+      ref.current = null
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-a', getKey, externalScrollerRef: ref })
+    })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-b', getKey, externalScrollerRef: ref })
+    })
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    act(() => {
+      ref.current = el
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-b', getKey, externalScrollerRef: ref })
+    })
+    expect(state.scrollTop).toBe(4600)
+    expect(view.result.current.getFollow()).toBe(true)
+  })
+
+  it('lifts the skeleton when a session with a saved position opens empty and without a scroller', () => {
+    // The welcome screen mounts no scroller. With no rows there is nothing to
+    // wait for, so the saved position's hold still runs out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    saveScrollAnchor('sess-welcome', { key: 'm20', top: -30 })
+    const ref: RefObject<HTMLDivElement | null> = { current: null }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: [] as Item[], sessionId: 'sess-welcome', getKey, externalScrollerRef: ref } },
+    )
+    expect(view.result.current.restoreGate).toBe(true)
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(view.result.current.restoreGate).toBe(false)
+  })
+
   it('restores the saved reading position', () => {
     seedHeights('sess-pane-anchor', 50, 100)
     saveScrollAnchor('sess-pane-anchor', { key: 'm20', top: -30 })

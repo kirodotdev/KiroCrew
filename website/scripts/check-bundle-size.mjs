@@ -1,7 +1,7 @@
 // Per-chunk bundle-size regression gate.
 //
 // Usage:
-//   vite build --mode analyze && node scripts/check-bundle-size.mjs
+//   npm run analyze && node scripts/check-bundle-size.mjs
 //   node scripts/check-bundle-size.mjs [path/to/bundle-report.json]
 //
 // The global `chunkSizeWarningLimit` in vite.config.ts is one ceiling for every
@@ -133,7 +133,7 @@ export const CHUNK_BUDGETS = {
   // the two hash-named chunks are its font-subsetting payload for PNG/SVG
   // export (the large one is embedded font data) plus internals shared with
   // the subsetting worker. Canvas DISPLAY fonts are separate emitted assets
-  // (dist/vendor/excalidraw/fonts/**, ~14MB, self-hosted by vite.config's
+  // (dist/vendor/ex/fonts/**, ~14MB, self-hosted by vite.config's
   // excalidrawFontsPlugin with EXCALIDRAW_ASSET_PATH pointed at them) — they
   // are not JS chunks, so this gate never sees them; without that plugin the
   // library fetches them from a third-party CDN at text-tool time.
@@ -201,7 +201,10 @@ export const CHUNK_BUDGETS = {
   // growth spread across many features; the other parts were still under.
   // Re-measured over main @ 5bfaa5f4a9 with 2% headroom, not 5%: moving the status-row checks
   // into `lib/` shifted the size cut, +18,077 B here while the four parts grew 280 B together.
-  'first-load-1': 1164 * KB, // measured 1,134,732 B
+  // Re-measured over main @ 3cdd5c7393 plus #46216 with 2% headroom: it was 811 B over its
+  // 1164 KB ceiling, its headroom spent by first-load growth across many features since
+  // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
+  'first-load-1': 1189 * KB, // measured 1,192,747 B
   'first-load-2': 1273 * KB, // measured 1,277,803 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
@@ -242,7 +245,7 @@ export function main(argv = process.argv.slice(2)) {
   if (checkedCount === 0) {
     failGate(
       `no chunks in ${reportPath} -- the gate measured nothing, so it cannot ` +
-        'certify anything. Re-run `vite build --mode analyze` and check it ' +
+        'certify anything. Re-run `npm run analyze` and check it ' +
         'emitted a bundle.',
       4
     )

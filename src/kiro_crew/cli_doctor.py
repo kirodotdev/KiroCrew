@@ -713,6 +713,9 @@ def _doctor(
         )
         if result.skipped:
             print(f"     skipped (not found): {', '.join(result.skipped)}")
+        refused_chat_log = diagnostics.refused_chat_log_override()
+        if refused_chat_log is not None:
+            print(f"     left out: KIRO_CHAT_LOG_FILE ({refused_chat_log}) is a sensitive path")
         if result.login_residuals:
             print(f"  ⚠️  {diagnostics.diagnostics_login.residual_warning(result.login_residuals)}")
         issue_url = diagnostics.terminal_issue_url(result)

@@ -237,8 +237,8 @@ class AcpProvider(LLMProvider):
         self.member_context = member_context
         self.memory_mode = memory_mode
         # Allocation sets the session's own mode; ``None`` leaves it to the runtime,
-        # which disables KAS memory only while orchestrator memory is on. After a
-        # start it holds the mode the session actually stated.
+        # which disables KAS memory. After a start it holds the mode the session
+        # actually stated.
         self.kas_memory_mode: str | None = None
         # A failed load creates a SID under the new request, not the saved policy.
         self.kas_memory_new_mode: str | None = self.kas_memory_mode
@@ -572,22 +572,10 @@ class AcpProvider(LLMProvider):
         Crew tested it on (goose, codex, claude, pi, deepseek and kiro-cli today, and
         the kiro-cli a KAS relay runs under), else ``""``. A warning, never a refusal.
         """
-        from kiro_crew.acp.client_turn_control import (
-            TESTED_VERSION_READ_AT_SPAWN,
-            untested_version_issue,
-        )
+        from kiro_crew.acp.client_turn_control import client_untested_version_issue
 
-        # No default: a client with no backend is not kiro-cli, whose id is "".
-        backend = getattr(self._client, "backend", None)
-        if isinstance(backend, str):
-            # A handshake that names no release is not read: its spawn's disk read is.
-            version = (
-                getattr(self._client, "harness_installed_version", "")
-                if backend in TESTED_VERSION_READ_AT_SPAWN
-                else self.agent_version
-            )
-            if notice := untested_version_issue(backend, version):
-                return notice
+        if notice := client_untested_version_issue(self._client):
+            return notice
         notice = getattr(self._client, "kas_untested_version_notice", "")
         return notice if isinstance(notice, str) else ""
 
@@ -1159,6 +1147,12 @@ class AcpProvider(LLMProvider):
         # Only the shared runtime's session receives a KAS consent link, as above.
         if isinstance(self._client, AcpSessionProvider):
             self._client.set_mcp_consent_hook(hook)
+
+    def kas_mcp_app_channel(self) -> Any:
+        # Only the shared runtime's session talks to KAS, as above.
+        if isinstance(self._client, AcpSessionProvider):
+            return self._client.kas_mcp_app_channel()
+        return None
 
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         return isinstance(self._client, AcpSessionProvider) and self._client.mcp_sign_in_ended(

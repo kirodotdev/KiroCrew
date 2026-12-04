@@ -642,7 +642,7 @@ async def create_session(
         )
     from kiro_crew.acp import kas_memory
 
-    kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
+    kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
     # (kiro_crew.kas_workflows.chat). Only a runtime with a workflow sink can
     # route the runs it would start, so no sink means the setting stays off.

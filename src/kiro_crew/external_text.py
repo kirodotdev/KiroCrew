@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 
 from kiro_crew.platform.context import redact_via_context
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import redact_exfiltration_urls_then_credentials
 from kiro_crew.terminal_safe import normalize_for_scanning, strip_control_characters
 
 _URL_SECRET_PARAM_RE = re.compile(
@@ -58,8 +58,7 @@ def external_text_requires_redaction(text: str) -> bool:
 # the ``kirocrew skills`` terminal output both print text an agent or a third party
 # wrote, and the order of the passes is the security property, so both call this.
 def _redact_untrusted(text: str, url_secret_params: bool = False) -> str:
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
+    text = redact_exfiltration_urls_then_credentials(text)
     return redact_url_secret_params(text) if url_secret_params else text
 
 

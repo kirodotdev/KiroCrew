@@ -511,7 +511,7 @@ _FLOOR_READ: "ContextVar[tuple[set[str] | None, list[tuple[str, str | None]] | N
 def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     """``_self_protection_floor_hit`` on a *command* another command runs.
 
-    A floor reading a carried command (``argv_floor_git_tar``) re-enters the
+    The git/tar floor's carried-command reader (``argv_floor_git_tar_carried``) re-enters the
     dispatcher here, with the row set of the read in progress, so a row the
     operator disabled stays off for carried commands too.  The hit is kept for
     that read, which reports it under the inner row's own id and pattern.

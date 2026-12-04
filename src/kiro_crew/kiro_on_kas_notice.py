@@ -136,7 +136,14 @@ async def deliver_when_floor_lands(state: Any, floor: "asyncio.Future[Any] | Non
     if note is None:
         return False
     try:
-        state.notify(NOTE_KIND, note["title"], note["body"], url=note["url"], channel=NOTE_CHANNEL)
+        state.notify(
+            NOTE_KIND,
+            note["title"],
+            note["body"],
+            url=note["url"],
+            channel=NOTE_CHANNEL,
+            i18n={"id": "kiro_cli_on_kas"},
+        )
     except Exception:  # noqa: BLE001 - the claim is spent; the panel still shows the offer
         logger.warning("could not deliver the Kiro CLI on KAS notice", exc_info=True)
         return False

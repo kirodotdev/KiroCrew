@@ -347,6 +347,7 @@ describe('useVirtualChat: reading-position save on scroll settle', () => {
 
     // Scroll up, then switch sessions BEFORE the 200ms save timer fires.
     act(() => {
+      el.dispatchEvent(new Event('wheel'))
       state.scrollTop = 590
       el.dispatchEvent(new Event('scroll'))
     })
@@ -359,6 +360,27 @@ describe('useVirtualChat: reading-position save on scroll settle', () => {
     // The cancelled timer must not fire later against the new session.
     act(() => { vi.advanceTimersByTime(500) })
     expect(loadScrollAnchor('sess-flush')).toEqual({ key: 'm5', top: -90 })
+  })
+
+  it('flushes nothing at the switch when no user input moved the view', () => {
+    const { el, state, view } = mount(
+      'sess-flush-noinput',
+      { scrollTop: 0, scrollHeight: 5000, clientHeight: 400 },
+      mkItems(50),
+    )
+    attachRows(view, state, [4, 5, 6, 7, 8])
+
+    // The view leaves the bottom with no wheel, touch, key or scrollbar input
+    // (a missed entry pin, rows growing under it), then the session switches
+    // before the save timer fires: the debounced save would not have kept it.
+    act(() => {
+      state.scrollTop = 590
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => {
+      view.rerender({ items: mkItems(10), sessionId: 'sess-other-3', getKey, externalScrollerRef: { current: el } })
+    })
+    expect(loadScrollAnchor('sess-flush-noinput')).toBeNull()
   })
 
   it('flush at switch clears the outgoing anchor when leaving at the bottom', () => {

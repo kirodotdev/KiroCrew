@@ -74,6 +74,7 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
 import UpdateModal from './components/UpdateModal'
+import { containerImagePromptDue } from './utils/releaseVersion'
 
 import ComputerUseLiveView from './components/ComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
@@ -108,7 +109,7 @@ import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
@@ -124,9 +125,9 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 
 // Lazy on purpose: the update-found popup (its policy module, Trans runtime
 // wiring, and mutation plumbing) is dead weight for every session without an
-// update, and the app-core chunk is at its size budget. The `updateAvailable`
-// mount gate at the render site means the chunk is fetched exactly when it
-// can render.
+// update, and the app-core chunk is at its size budget. The mount gate at the
+// render site (`updateAvailable || imageUpdateRequired`) means the chunk is
+// fetched only when it can render.
 const UpdateFoundModal = lazy(() => import('./components/UpdateFoundModal'))
 // Lazy for the same budget: it decides its own visibility (KAS backend + a
 // lapsed stored sign-in), so it is always mounted and its chunk is fetched once
@@ -375,6 +376,7 @@ const MainRoutes = memo(function MainRoutes() {
     <Routes>
       <Route path="/chat/:slug?" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
+      <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
@@ -461,6 +463,8 @@ export default function App() {
     setUpdateError, reportProblemOpen, setReportProblemOpen, effectiveCollapsed, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
   } = shell
+  // A container's prompt mounts only with a pull command and an image that reaches its floor.
+  const imageUpdateRequired = useAppSelector(s => containerImagePromptDue(s.dashboard.status))
   // A relay Crew pane whose desktop app did not ask for a header: an older app,
   // whose own top bar is the only one in the window.
   const paneWithoutHeader = relayCrewPane && !relayPaneHeader
@@ -946,11 +950,10 @@ export default function App() {
 
           {/* Updating overlay */}
           {(updating || showUpdateModal) && <UpdateOverlay onCancel={() => { setUpdating(false); setShowUpdateModal(false) }} />}
-          {/* Both held while What's new, the shortcuts dialog or the update
-              overlay is open, so two trapped dialogs never stack and fight over
-              Tab; each takes its turn once the other closes, with its state intact. */}
-          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} />
-          {updateAvailable && (
+          {/* Both wait behind What's new, shortcuts and the update overlay.
+              The required container prompt also holds the desktop-ready dialog to keep one focus trap. */}
+          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal || imageUpdateRequired} />
+          {(updateAvailable || imageUpdateRequired) && (
             <Suspense fallback={null}>
               <UpdateFoundModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} />
             </Suspense>

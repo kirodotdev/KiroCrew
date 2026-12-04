@@ -65,7 +65,9 @@ export type GraphCluster = { id: number; x: number; y: number; r: number; count:
 /** `layout` names the full build a reply was read from; a rebuild changes it and moves positions. */
 /** A memory a graph search or recall lit: its place, its cluster and how well it matched. */
 export type GraphMatch = { id: string; x: number; y: number; cluster: number; score: number }
-export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string }
+export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
+  /** Moves whenever a node page could differ; an older gateway sends none. */
+  revision?: string }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
@@ -304,8 +306,9 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** What a session start admits from this store (`session_start`), with `query` as its first message. */
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
     /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
-    memoryGraphOverview: (store: string) =>
-      fetch('/api/memory/graph/overview?' + graphParams(store, {})).then(j) as Promise<GraphOverview>,
+    /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
+    memoryGraphOverview: (store: string, opts: { reconcile?: boolean } = {}) =>
+      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
     memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
       fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
     /** The list's word-search matches for `q`, each fully lit with `score: 1`. */

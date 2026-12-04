@@ -9,7 +9,7 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
  *  fence carries Run in terminal beside Copy, and a ```run-yourself fence on
  *  the assistant transcript draws as RunYourselfCard. */
 const RunnableCodeBlock = memo(function RunnableCodeBlock(
-  { code, lang, complete, sourceStartLine, runYourselfCard = false, info, unclosed = false }: {
+  { code, lang, complete, sourceStartLine, sourceEndLine, runYourselfCard = false, info, unclosed = false }: {
     code: string; lang?: string; complete: boolean
     /** Draw a ```run-yourself fence as RunYourselfCard. Only the assistant
      *  chat transcript sets it (MarkdownRenderer `runYourselfCards`); on any
@@ -24,6 +24,8 @@ const RunnableCodeBlock = memo(function RunnableCodeBlock(
      *  markdown source, the handle for line-anchored code commenting (see
      *  codeComments.ts). Only set on sourcepos surfaces (artifact pages). */
     sourceStartLine?: number
+    /** Forwarded to `CodeBlock`: the fence's last source line (`ContentBlock.endLine`). */
+    sourceEndLine?: number
   },
 ) {
   // memo() bails out of the provider-level repaint, and RunInTerminalBtn and
@@ -37,7 +39,7 @@ const RunnableCodeBlock = memo(function RunnableCodeBlock(
   if (runYourselfCard && complete && !unclosed && lang === RUN_YOURSELF_LANG) return <RunYourselfCard code={code} summary={runYourselfSummary(info)} />
 
   const headerActions = showRunBtn ? <RunInTerminalBtn code={code} lang={lang} /> : undefined
-  return <CodeBlock code={code} lang={lang} complete={complete} headerActions={headerActions} sourceStartLine={sourceStartLine} />
+  return <CodeBlock code={code} lang={lang} complete={complete} headerActions={headerActions} sourceStartLine={sourceStartLine} sourceEndLine={sourceEndLine} />
 })
 
 export default RunnableCodeBlock

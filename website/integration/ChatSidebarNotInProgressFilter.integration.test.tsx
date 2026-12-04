@@ -138,11 +138,12 @@ describe('ChatSidebar Not-in-progress filter', () => {
     // This calls clearHideFor('running'), dropping the Not-in-progress hide.
     fireEvent.click(screen.getByRole('menuitem', { name: /^In progress/ }))
 
-    // After: only the running session remains (show-only), and the
-    // "Not in progress" chip is gone (hide was cleared).
+    // After: the running session remains (show-only), with the open chat
+    // (Pipeline debug), which In progress keeps listed; the "Not in progress"
+    // chip is gone (hide was cleared).
     await waitFor(() => {
       expect(screen.getByText('Code review')).toBeInTheDocument()
-      expect(screen.queryByText('Pipeline debug')).not.toBeInTheDocument()
+      expect(screen.getByText('Pipeline debug')).toBeInTheDocument()
       expect(screen.queryByText('Oncall triage')).not.toBeInTheDocument()
     })
     expect(screen.queryByTestId('hidden-filter-chip')).not.toBeInTheDocument()

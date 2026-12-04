@@ -80,8 +80,9 @@ def _run_status(job: CronJob, claim: _RunClaim | None, status: str) -> str:
     # The reaper ended it on its deadline, the same failure as the wait_for one.
     if claim is not None and claim.reaped:
         return trace_surfaces.STATUS_FAILED
-    # A payload that never started is neither a success nor a failure of the job.
-    if job.run_never_started:
+    # A payload that never started, or a skipped run (which keeps the previous
+    # run's last_status), is neither a success nor a failure of the job.
+    if job.run_never_started or job.run_skipped:
         return trace_surfaces.STATUS_SKIPPED
     if job.last_status == "error":
         return trace_surfaces.STATUS_FAILED
@@ -286,8 +287,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             )
             # The row's cause is this run's own. A stopped run with no
             # outcome carries the previous run's last_error (close_run),
-            # so it gets the interruption note instead.
-            row_error = terminal.last_error or ""
+            # so it gets the interruption note instead; a skipped one, none.
+            row_error = "" if terminal.run_skipped else terminal.last_error or ""
             interrupted = being_cancelled and status == "cancelled"
             if interrupted:
                 row_error = interruption_note(dispatched=claim.outcome_reset)
@@ -308,7 +309,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     # A script's printed output leads, then the result it returned.
                     trace="\n\n".join(t for t in (terminal.run_output, run_result) if t),
                     error=row_error,
-                    last_error_kind="" if interrupted else terminal.last_error_kind,
+                    last_error_kind=(
+                        "" if interrupted or terminal.run_skipped else terminal.last_error_kind
+                    ),
                     idle=terminal.idle_run and status == "success",
                 )
                 if not quiet:
@@ -487,6 +490,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     logger.info("Cron: executing '%s' (%s)", job.name, job.id)
+    previous = (job.last_status, job.last_error, job.last_error_kind)
     # Reset status for this run so a prior run's "error" can't leak into an
     # "ok" decision below, and its error text can't be read as this run's.
     # Same for the fire-time denial marker.
@@ -500,6 +504,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.refusal_cannot_clear = False
     job.quiet_run = False
     job.idle_run = False
+    job.run_skipped = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a
     # half-spent retry budget into the next run.
@@ -513,7 +518,11 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
                 job._transient_attempts = 0  # type: ignore[attr-defined]
         # Command/script paths return normally and report failure by setting
         # last_status="error"; only the LLM path raises. Keep that error.
-        if job.last_status != "error":
+        if job.run_skipped:
+            # Nothing ran: the previous run's outcome stands, and no
+            # record_success() refills the failure budget.
+            job.last_status, job.last_error, job.last_error_kind = previous
+        elif job.last_status != "error":
             job.last_status = "ok"
             job.last_error = None
             # A success refills the auto-pause budget, so only consecutive

@@ -284,7 +284,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``
-#: * ``apps/routes_kiro.py`` -- ``kiro``
+#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -298,6 +298,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
     {
         "_jobs",
         "_sel",
+        "artifacts",
         "bot-grants",
         "browser-sites",
         "config",

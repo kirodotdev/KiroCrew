@@ -420,7 +420,7 @@ def test_deletes_lessons_and_missing_values_are_not_screened(
     assert screened is result
     assert screened["semantic"] == items
     assert refused == ()
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == _LOGGER] == []
 
 
 @pytest.mark.asyncio
@@ -1582,7 +1582,11 @@ def test_each_writer_logs_and_counts_a_confidence_by_its_own_rule(
         else:
             _write(path, store, c, item)
 
-    logged = [(r.name, r.levelname, r.getMessage()) for r in caplog.records]
+    logged = [
+        (r.name, r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.name in (_LOGGER, _VM_LOGGER)
+    ]
     if path == "member":
         # The member writer logs only the bound's clamp, and never the value it read.
         number = isinstance(confidence, (int, float)) and not isinstance(confidence, bool)

@@ -506,7 +506,7 @@ async def test_fleet_payload_live_verified_says_whether_the_live_row_is_confirme
     assert fleet["worktrees"][0]["is_live"] is (live_path is not None)
 
 
-# staged_cancel_available: the payload must mirror the _make_live cancel
+# staged_cancel_available: the payload must mirror the cutover's cancel
 # branch's own precondition (not can_restart), NOT _gateway_service_active
 # (which also goes true for the foreground last resort, where the pointer-only
 # cancel still works). Otherwise the dashboard offers a cancel that /make-live
@@ -516,7 +516,7 @@ async def test_staged_cancel_available_truth_table():
     # No service backend at all: nothing to drive, cancel accepted.
     with patch.object(live_mod, "_gateway_backend", return_value=None):
         assert await mod._staged_cancel_available() is True
-    # Drivable manager (unit status ok): _make_live refuses the pointer-only
+    # Drivable manager (unit status ok): the cutover refuses the pointer-only
     # cancel, so the payload must say unavailable.
     with (
         patch.object(live_mod, "_gateway_backend", return_value=object()),
