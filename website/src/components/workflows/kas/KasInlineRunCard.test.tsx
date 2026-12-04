@@ -120,7 +120,7 @@ describe('KasRunCardCompact', () => {
     expect(within(status).getByTestId('kas-agent-tag')).toHaveTextContent('reviewer')
     expect(screen.queryByTestId('kas-inline-footer')).toBeNull()
     expect(screen.getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /open chat/i })).toBeNull()
   })
 
@@ -137,7 +137,7 @@ describe('KasRunCardCompact', () => {
     // `open` is the primary, but we are in the chat: no Respond button, just Stop.
     expect(screen.queryByRole('button', { name: /respond in chat/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /^pause$/i })).toBeNull()
-    expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
   })
 
   it('a question reads "Waiting for an answer"; a paused run shows its reason', () => {
@@ -164,23 +164,23 @@ describe('KasRunCardCompact', () => {
     // Then: the card's only Stop is the run's, among the header's controls
     const stops = screen.getAllByRole('button', { name: /stop/i })
     expect(stops).toHaveLength(1)
-    expect(within(screen.getByTestId('kas-run-controls')).getByRole('button', { name: /^stop$/i })).toBe(stops[0])
+    expect(within(screen.getByTestId('kas-run-controls')).getByRole('button', { name: /^stop run$/i })).toBe(stops[0])
     expect(within(screen.getByTestId('kas-inline-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 
-  it('Stop shows its word, not only a square', () => {
+  it('Stop shows its words, Stop run, not only a square', () => {
     // Given: a running run's card in the chat
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
     // When: the person reads its controls
-    const stop = screen.getByRole('button', { name: /^stop$/i })
-    // Then: the Stop button's own text says Stop
-    expect(stop).toHaveTextContent(/^\s*Stop$/)
+    const stop = screen.getByRole('button', { name: /^stop run$/i })
+    // Then: the Stop button's own text says Stop run
+    expect(stop).toHaveTextContent(/^\s*Stop run$/)
   })
 
   it('Stop is confirmed before anything is sent', async () => {
     const control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
-    fireEvent.click(screen.getByRole('button', { name: /^stop$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^stop run$/i }))
     const dialog = await screen.findByRole('dialog')
     expect(control).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: /stop run/i }))
@@ -314,7 +314,7 @@ describe('KasInlineRunCard', () => {
     expect(screen.getByTestId('kas-inline-off-note')).toBeInTheDocument()
     expect(screen.getByTestId('kas-inline-off-settings')).toBeInTheDocument()
     // Stop stays; pause/resume and the approval card are gone.
-    expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^pause$/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /^resume$/i })).toBeNull()
     expect(screen.queryByTestId('kas-approval')).toBeNull()

@@ -81,7 +81,7 @@ describe('KasChatRuns — list', () => {
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
     expect(within(row).getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
-    expect(within(row).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByText('Other')).toBeNull()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-with-kas')
   })
@@ -109,7 +109,7 @@ describe('KasChatRuns — list', () => {
     expect(first.querySelector('[data-icon="warning"]')).not.toBeNull()
     expect(first.querySelector('[data-icon="running"]')).toBeNull()
     // A finished row offers no inline controls.
-    expect(within(screen.getAllByTestId('kas-panel-row')[1]).queryByRole('button', { name: /^stop$/i })).toBeNull()
+    expect(within(screen.getAllByTestId('kas-panel-row')[1]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
   })
 
   it('a row opens the run detail; Back returns to the list', async () => {

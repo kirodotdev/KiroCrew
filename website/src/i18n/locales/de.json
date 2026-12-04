@@ -3902,7 +3902,6 @@
         "step_skipped": "Übersprungen",
         "steps": "Schritte",
         "steps_label": "Schritte: {{n}}",
-        "stop": "Stoppen",
         "stop_run": "Lauf stoppen",
         "stop_title": "Diesen Lauf stoppen?",
         "task_runner_description": "Führe einen Workflow in einem Projekt aus. Er öffnet einen Chat im Ordner Workflows und meldet sich dort, wenn er endet.",

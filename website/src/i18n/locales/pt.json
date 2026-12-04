@@ -3946,7 +3946,6 @@
         "step_skipped": "Ignorada",
         "steps": "Etapas",
         "steps_label": "Etapas: {{n}}",
-        "stop": "Parar",
         "stop_run": "Parar execução",
         "stop_title": "Parar esta execução?",
         "task_runner_description": "Execute um fluxo de trabalho em um projeto. Ele abre um chat na pasta Workflows e informa lá quando termina.",

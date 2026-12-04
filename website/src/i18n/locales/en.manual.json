@@ -1082,7 +1082,6 @@
         "step_skipped": "Skipped",
         "steps": "Steps",
         "steps_label": "Steps: {{n}}",
-        "stop": "Stop",
         "stop_run": "Stop run",
         "stop_title": "Stop this run?",
         "task_runner_description": "Run a workflow in a project. It opens a chat in the Workflows folder and reports there when it ends.",

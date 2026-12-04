@@ -4030,7 +4030,6 @@
         "step_skipped": "Ignorée",
         "steps": "Étapes",
         "steps_label": "Étapes : {{n}}",
-        "stop": "Arrêter",
         "stop_run": "Arrêter l'exécution",
         "stop_title": "Arrêter cette exécution ?",
         "task_runner_description": "Exécute un workflow dans un projet. Il ouvre un chat dans le dossier Workflows et y rend compte à la fin.",

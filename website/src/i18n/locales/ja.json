@@ -3774,7 +3774,6 @@
         "step_skipped": "スキップ",
         "steps": "ステップ",
         "steps_label": "ステップ数: {{n}}",
-        "stop": "停止",
         "stop_run": "実行を停止",
         "stop_title": "この実行を停止しますか？",
         "task_runner_description": "プロジェクトでワークフローを実行します。Workflows フォルダーにチャットを開き、終了時にそこで報告します。",

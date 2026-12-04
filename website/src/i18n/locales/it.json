@@ -3946,7 +3946,6 @@
         "step_skipped": "Saltato",
         "steps": "Passaggi",
         "steps_label": "Passaggi: {{n}}",
-        "stop": "Interrompi",
         "stop_run": "Interrompi esecuzione",
         "stop_title": "Interrompere questa esecuzione?",
         "task_runner_description": "Esegui un workflow in un progetto. Apre una chat nella cartella Workflows e riferisce lì quando termina.",
