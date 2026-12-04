@@ -4980,7 +4980,12 @@ lists are the owner's runs. The routes:
   waits for capacity) and `recovering` (it is being retried).
   **Every `depth` number is counted off the one uncapped `count_by_state()`**,
   `depth.recovering` (`recovering + retry_wait`) included, so no two numbers in
-  one response can disagree about how many rows there are. The ROW LISTS are
+  one response can disagree about how many rows there are. One poll takes
+  `count_by_state()`, `oldest_wait_secs()` and `active_rows()` once each
+  (`_ReadOnce`) and hands that reading to both the health monitor and the body,
+  so `counts` and `depth` are one reading too. A read that raises is not kept:
+  the other half asks the store again. Pinned by
+  `test_api_tasks.py::test_summary_poll_reads_each_depth_once`. The ROW LISTS are
   pages: `waiting` comes from the uncapped `active_rows()`, but `retry_wait`
   holds no runtime and so is read by a `list_rows` bounded at `_LANE_SCAN_LIMIT`
   (5000) — and counting `depth.recovering` off THAT would make a page size a
