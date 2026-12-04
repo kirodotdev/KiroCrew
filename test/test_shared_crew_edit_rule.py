@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.dashboard.chat_persistence import _local_turn_prompt
 from kiro_crew.dashboard.kiro_relay.caller import RelayCaller, RelayCallerKind
 from kiro_crew.shared_crew import access_set, owner
 from kiro_crew.shared_crew.attribution import author_stamp, stamp_principal_author
@@ -97,3 +98,17 @@ def test_the_stamp_carries_the_provider_and_no_issuer_or_subject(people) -> None
 def test_an_unknown_caller_writes_only_as_unknown(people) -> None:
     assert owner.writes_as_ids(Principal.unknown()) == frozenset({Principal.unknown().id})
     assert people["owner_tailnet"].id in owner.writes_as_ids(people["owner_relay"])
+
+
+def test_a_restart_recovered_relay_teammate_row_keeps_the_edit_rule(people) -> None:
+    owner_editor = Editor(
+        ids=owner.writes_as_ids(people["owner_local"]), is_owner=True, relay_teammate=False
+    )
+    row_meta = {"mid": "m1", "author": author_stamp(people["teammate_relay"])}
+    marker = {"turn_in_flight_prompt": {"role": "user", "content": "hi", "meta": row_meta}}
+
+    restored = _local_turn_prompt(marker)
+
+    assert restored is not None
+    assert restored["meta"]["author"] == row_meta["author"]
+    assert may_edit(owner_editor, restored["meta"], preview_on=False) is False

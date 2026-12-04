@@ -214,9 +214,10 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
         if isinstance(author, dict):
             # Lazy import: the persistence facade's owner-import contract forbids a
             # module-level import this facade does not already carry.
+            from kiro_crew.shared_crew.attribution import author_stamp
             from kiro_crew.shared_crew.contracts import principal_or_unknown
 
-            kept_meta["author"] = principal_or_unknown(author).to_public_dict()
+            kept_meta["author"] = author_stamp(principal_or_unknown(author))
     ts = stored.get("ts")
     # No ``cls`` is read: the transcript never persists one for these roles,
     # and a JSON ``cls`` on the re-appended row would be parsed into ``meta``
