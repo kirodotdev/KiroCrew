@@ -801,7 +801,7 @@ export function useReadingPositionRestore<T>(ctx: {
   const {
     pendingRestoreRef, returnRestoreRef, restoreDeadlineRef, restoreLastCountRef, restoreTimerRef, slotPinDoneRef,
     settleRafRef, settleMeasuringRef, settleGateRef, restoreEval, setRestoreEval, sessionIdRef,
-    readerMovedSinceEntry, scheduleAnchorSave, collapsedEntryRef,
+    readerMovedSinceEntry, scheduleAnchorSave, collapsedEntryRef, entryAtRef,
   } = ctx.reading
   const { dropShiftCapture } = ctx.shift
   const { stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, writeScrollTop } = ctx.follow
@@ -1015,6 +1015,9 @@ export function useReadingPositionRestore<T>(ctx: {
     ],
   )
 
+  // The last scroller the slot-entry effect below saw, so a new one is told apart.
+  const seenScrollerRef = useRef<HTMLDivElement | null>(null)
+
   // ---- Slot entry: restore the saved reading position, else force the
   //      scroller to the true bottom ----
   // Runs after the new session's tail window has committed (windowRange reset
@@ -1049,6 +1052,25 @@ export function useReadingPositionRestore<T>(ctx: {
     }
     if (slotPinDoneRef.current && slotPinDoneRef.current !== sessionId) {
       slotPinDoneRef.current = null
+    }
+    const scroller = scrollerRef.current
+    if (scroller && scroller !== seenScrollerRef.current) {
+      // A new scroller for a session already placed (the chat's own, mounted
+      // again when Split View closes over it or a cleared chat's welcome screen
+      // gives way to rows) opens at its top. Enter the session again from the
+      // tail window: a reader who was not following gets their saved row while
+      // it is still in the list; anyone else gets the bottom.
+      if (seenScrollerRef.current && slotPinDoneRef.current === sessionId) {
+        const stored = stickRef.current ? null : loadScrollAnchor(sessionId)
+        const saved = stored && itemCount > 0 && findAnchorIndex(stored) >= 0 ? stored : null
+        slotPinDoneRef.current = null
+        pendingRestoreRef.current = saved
+        returnRestoreRef.current = false
+        entryAtRef.current = performance.now()
+        stickRef.current = saved ? false : followOutput
+        setWindowRange(initialWindow(itemCount, overscan, initialPlacement))
+      }
+      seenScrollerRef.current = scroller
     }
     if (scrollerRef.current) devWatchScroller(scrollerRef.current, itemCount)
     if (slotPinDoneRef.current === sessionId) return
