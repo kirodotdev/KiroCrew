@@ -60,7 +60,7 @@ export function KasPanelDivider({
       aria-valuenow={height == null ? undefined : Math.round(height)}
       aria-valuemin={CARD_MIN_HEIGHT}
       title={i18nT('components.resizeHandle.drag_to_resize')}
-      className="group/divider relative shrink-0 h-3 -my-1 cursor-row-resize select-none outline-none"
+      className="group/divider relative shrink-0 h-3 -my-1 cursor-row-resize select-none focus-ring rounded-full"
       style={{ touchAction: 'none' }}
       data-testid="kas-panel-divider"
       data-dragging={dragging ? 'true' : undefined}
