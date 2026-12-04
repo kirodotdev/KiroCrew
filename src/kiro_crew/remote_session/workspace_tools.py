@@ -64,6 +64,30 @@ _FILTER_OFF = (("clean", ""), ("smudge", ""), ("process", ""), ("required", "fal
 _LOCK_TIMEOUT_SECS = 300.0
 _BUSY_ERRNOS = (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK))
 SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".mypy_cache", LOCK_DIR})
+#: Config that changes what git prints, pinned on the git views this guest parses.
+#: The same set as ``scripts/git_names.SAFE_CONFIG`` (a test keeps the copies equal);
+#: this guest-side file imports nothing from the gateway.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.context=3",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "diff.renameLimit=1000",
+    "diff.suppressBlankEmpty=false",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showSignature=false",
+    "status.renames=true",
+    "status.renameLimit=1000",
+)
 #: Never handed to a command the agent runs.
 WITHHELD_ENV = frozenset(
     {
@@ -1465,11 +1489,15 @@ def _git_read(ws: Workspace, op: str, path: str, source: Optional[str] = None) -
         # lines into the history; older git ignores the unknown key.
         "-c",
         "log.showSignature=false",
+        *(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting)),
         "-C",
         ws.root,
     ]
     argv: List[str] = []
-    env = {k: v for k, v in os.environ.items() if k not in WITHHELD_ENV}
+    # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode.
+    dropped = WITHHELD_ENV | {"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
+    # GIT_CONFIG_COUNT entries (the proxy rewrites) stay: a `-c` pin outranks them.
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_OPTIONAL_LOCKS"] = "0"

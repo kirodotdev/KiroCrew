@@ -78,8 +78,10 @@ import pytest
 
 try:  # loaded as `-p scripts.ci_shard_retry`, or imported by a test
     from scripts import ci_shard_retry_record as record
+    from scripts import git_names
 except ImportError:  # run as `python scripts/ci_shard_retry.py summary`: its folder is on sys.path
     import ci_shard_retry_record as record  # type: ignore[no-redef]
+    import git_names  # type: ignore[no-redef]
 
 ENV_ON = "CI_SHARD_RETRY"
 ENV_EVENT = "CI_SHARD_RETRY_EVENT"
@@ -179,35 +181,19 @@ def changed_files(env: dict[str, str]) -> frozenset[str] | None:
     return frozenset(path for path in (repo_path(git_unquoted(line)) for line in lines[1:]) if path)
 
 
-# The escapes git's quote_c_style writes as one letter; any other quoted byte is
-# three octal digits.
-_C_LETTER_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
-
-
 def git_unquoted(line: str) -> str:
     """The name git lists as *line*: a C-quoted spelling decoded, any other as it is.
 
     Even with ``core.quotePath`` off, ``git diff --name-only`` quotes a name that
     holds a control character, a double quote or a backslash
     (``"test/test_say\\"hi\\".py"``), and the quoted spelling names no test file.
+    A quoted spelling git never writes is kept as listed: it names no test file
+    either way, and the other paths in the list still count.
     """
-    name = line.strip()
-    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+    try:
+        return git_names.unquote(line.strip())
+    except ValueError:
         return line
-    body, out, at = name[1:-1], bytearray(), 0
-    while at < len(body):
-        if body[at] != "\\":
-            out += body[at].encode("utf-8", "surrogateescape")
-            at += 1
-        elif body[at + 1 : at + 2] in _C_LETTER_ESCAPES:
-            out.append(_C_LETTER_ESCAPES[body[at + 1]])
-            at += 2
-        elif re.fullmatch(r"[0-3][0-7]{2}", body[at + 1 : at + 4]):
-            out.append(int(body[at + 1 : at + 4], 8))
-            at += 4
-        else:
-            return line
-    return out.decode("utf-8", "replace")
 
 
 def _is_test_module(name: str) -> bool:

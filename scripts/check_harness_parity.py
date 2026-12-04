@@ -230,11 +230,26 @@ class Violation:
     def render(self) -> str:
         excerpt = self.text.strip()[:160]
         return (
-            f"{self.path}:{self.line_no}: [{self.rule.rule_id} / "
+            f"{_shown(self.path)}:{self.line_no}: [{self.rule.rule_id} / "
             f"{self.rule.invariant}] {self.rule.message}\n"
             f"    {excerpt}\n"
             f"    fix: {self.rule.fix}"
         )
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
 
 
 def in_scope(path: str) -> bool:
@@ -331,17 +346,20 @@ def scan_lines(path: str, lines: list[str], only: set[int]) -> Iterable[Violatio
 
 def git(args: list[str]) -> str:
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
         encoding="utf-8",
         errors="replace",
+        env=_git_names().git_env(),
     ).stdout
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -1427,7 +1445,7 @@ def enforce_diff(base: str) -> int:
             "so the harness identity tests in them were never checked:"
         )
         for path in unreadable:
-            print(f"  {path}")
+            print(f"  {_shown(path)}")
         return 1
 
     return report(found, enforcing=True, base=base)
@@ -1459,7 +1477,7 @@ def main(argv: list[str]) -> int:
                 "the harness identity tests in them were never checked:"
             )
             for path in unreadable:
-                print(f"  {path}")
+                print(f"  {_shown(path)}")
             return 1
         found = [v for p in explicit for v in scan_file(p)]
         return report(found, enforcing=True, base=None)

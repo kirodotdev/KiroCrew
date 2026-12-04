@@ -210,16 +210,25 @@ GENERIC_BASENAMES = {
 }
 
 
-def run(args):
+def run(args, env=None):
     """Run a command; return (returncode, stdout, stderr). argv[0] is vetted by ``_tool_argv``."""
     argv, refused = _tool_argv().resolve(args)
     if refused:
         return refused
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        p = subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
+        )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
         return 127, "", "{}: {}".format(args[0], exc)
+
+
+def parse_git(args):
+    """``run`` for a git call whose output is parsed: the pinned output config of
+    ``_tool_argv.git_output``, in an environment that cannot undo it."""
+    tool = _tool_argv()
+    return run(tool.git_output(args), env=tool.git_output_env(os.environ))
 
 
 def err(msg):
@@ -294,14 +303,50 @@ def pr_created_at():
     return out.strip() if rc == 0 and out.strip() else None
 
 
+def git_unquoted(name):
+    """The name git prints as ``name``: a C-quoted spelling decoded, any other as it is.
+
+    git quotes a name holding a control character (a TAB among them, so name-status
+    columns still split on TAB), a double quote, a backslash or, with core.quotePath
+    on as it is by default, a non-ASCII byte: ``"src/caf\\303\\251.py"``.
+    """
+    raw = _tool_argv().git_unquoted_bytes(name)
+    return name if raw is None else raw.decode("utf-8", "replace")
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name):
+    """*name* for a line of output: ``scripts/git_names.shown``, copied because the
+    skill's scripts load alone (a test keeps the two equal). C-quoted as git quotes
+    it when it holds a control character or a code point that ends a line, else as
+    it is."""
+    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    letters = {code: letter for letter, code in _tool_argv().C_LETTER_ESCAPES.items()}
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in letters:
+            out.append("\\" + letters[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def changed_paths(name_status):
     """Paths touched by a ``git diff --name-status`` listing (renames give both sides)."""
     paths: list[str] = []
-    for line in name_status.splitlines():
+    for line in name_status.split("\n"):  # not splitlines: a name can hold U+2028
         cols = line.split("\t")
         if len(cols) < 2:
             continue
-        paths.extend(c for c in cols[1:] if c)
+        paths.extend(git_unquoted(c) for c in cols[1:] if c)
     return paths
 
 
@@ -378,7 +423,8 @@ def unaccounted_areas(paths, body):
             continue
         named = False
         for p in files:
-            if any(_named(tail, body) for tail in _path_tails(p)):
+            # A body may name a control-character file in the spelling git prints.
+            if _named(shown(p), body) or any(_named(tail, body) for tail in _path_tails(p)):
                 named = True
                 break
             b = os.path.basename(p)
@@ -499,9 +545,9 @@ def check_body(body, name_status, word_limit=WORD_LIMIT):
     print("=== Body check ===")
     missing = unaccounted_areas(changed_paths(name_status), body)
     for area, files in missing:
-        print("UNACCOUNTED {} - body names none of:".format(area))
+        print("UNACCOUNTED {} - body names none of:".format(shown(area)))
         for f in files:
-            print("    " + f)
+            print("    " + shown(f))
     prose = what_changed_prose(body)
     too_long = False
     if prose is None:
@@ -913,18 +959,19 @@ def main(argv):
 
     rng = remote_ref(base) + "...HEAD"
     print("=== Change vs origin/{} ===".format(base))
-    stat = run(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
+    stat = parse_git(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
     print(stat[-1] if stat else "(no changes)")
     print()
     print("=== Files (name-status) ===")
-    ns = run(["git", "diff", "--name-status", rng])[1].rstrip()
+    listing = parse_git(["git", "diff", "--name-status", rng])[1]
+    ns = listing.rstrip("\n")
     print(ns if ns else "(no changes vs base)")
     print()
     print("=== Signals (verify the PR body accounts for each) ===")
     any_flag = False
     # The listing above is printed as git prints it, an unusual name quoted for the
     # screen; the signals read the same change with every name as it is.
-    records = name_status_records(run(["git", "diff", "--name-status", "-z", rng])[1])
+    records = name_status_records(parse_git(["git", "diff", "--name-status", "-z", rng])[1])
     for message in raised_signals(records):
         print("! " + message)
         any_flag = True
@@ -949,7 +996,8 @@ def main(argv):
         print("(no notable structural signals - still describe the behavior changes)")
 
     if body is not None:
-        rc = check_body(body, ns)
+        # Only the line breaks are cut: a last name can itself end in a space.
+        rc = check_body(body, listing.rstrip("\n"))
         tpl = template_check(body, base)
         # Evaluated before the return: every check prints, then the lowest code wins.
         sibling = sibling_check(body, base)

@@ -167,6 +167,73 @@ async def test_clean_file_in_git_repo(tmp_path, git_seed):
 
 @pytest.mark.asyncio
 @requires_git
+async def test_a_name_holding_glob_characters_shows_only_its_own_diff(tmp_path, git_seed):
+    """`te[s]t.txt` names one file, not the pattern that also matches `test.txt`."""
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "te[s]t.txt"
+    f.write_text("original content")
+    (tmp_path / "test.txt").write_text("other file")
+    subprocess.run(
+        ["git", "add", "-A"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    (tmp_path / "test.txt").write_text("other file, edited")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    body = json.loads(resp.body)
+    assert body["status"] == "clean"
+    assert body["diff"] == ""
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize(
+    "mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
+)
+async def test_a_pathspec_mode_in_the_env_does_not_break_the_diff(
+    tmp_path, git_seed, monkeypatch, mode
+):
+    """git refuses `--literal-pathspecs` beside the glob or icase pathspec mode."""
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "modified.txt"
+    f.write_text("original content")
+    subprocess.run(
+        ["git", "add", "-A"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    f.write_text("edited content")
+    monkeypatch.setenv(mode, "1")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    body = json.loads(resp.body)
+    assert body["status"] == "modified"
+    assert "edited content" in body["diff"]
+
+
+@pytest.mark.asyncio
+@requires_git
 async def test_modified_file_in_git_repo(tmp_path, git_seed):
     """Modified file returns diff and original content."""
     _git_repo(tmp_path, git_seed)
@@ -242,6 +309,29 @@ async def test_untracked_file_in_git_repo(tmp_path, git_seed):
     assert body["status"] == "untracked"
     assert body["diff"] != ""
     assert body["original"] == ""
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_an_untracked_file_shows_when_the_repo_hides_untracked_files(tmp_path, git_seed):
+    """``status.showUntrackedFiles=no`` empties the untracked probe's porcelain line."""
+    _git_repo(tmp_path, git_seed)
+    (tmp_path / "init.txt").write_text("x")
+    subprocess.run(["git", "add", "init.txt"], cwd=tmp_path, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "config", "status.showUntrackedFiles", "no"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+    )
+    f = tmp_path / "untracked.txt"
+    f.write_text("new file content")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    assert resp.status == 200
+    assert json.loads(resp.body)["status"] == "untracked"
 
 
 @pytest.mark.asyncio

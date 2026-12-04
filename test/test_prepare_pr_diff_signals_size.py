@@ -148,11 +148,11 @@ def test_age_is_opt_in_and_reads_the_pull_request(
     calls: list[list[str]] = []
     real_run = ds.run
 
-    def fake_run(args):
+    def fake_run(args, env=None):
         if args[:1] == ["gh"]:
             calls.append(list(args))
             return 0, "2026-10-01T00:00:00Z\n", ""
-        return real_run(args)
+        return real_run(args, env=env)
 
     monkeypatch.setattr(ds, "run", fake_run)
     monkeypatch.chdir(repo)
@@ -172,7 +172,11 @@ def test_age_with_no_pull_request_prints_nothing(
     repo = _wide_repo(tmp_path, 3)
     real_run = ds.run
     monkeypatch.setattr(
-        ds, "run", lambda args: (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args)
+        ds,
+        "run",
+        lambda args, env=None: (
+            (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args, env=env)
+        ),
     )
     monkeypatch.chdir(repo)
     assert ds.main(["diff_signals.py", "main", "--age"]) == 0

@@ -102,6 +102,55 @@ TRACKED_RE = re.compile(r"tracked in #\d+\.?$", re.IGNORECASE)
 NOT_AFFECTED_RE = re.compile(rf"not affected[ \t]+{DASH}[ \t]+(?P<why>\S.*)$", re.IGNORECASE)
 
 
+#: Config that changes what git prints. The same set as ``scripts/git_names.SAFE_CONFIG``
+#: (a test keeps the copies equal): PR Hygiene runs the base ref's copy of this file
+#: alone, from a temporary path, so it loads nothing beside it.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.context=3",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "diff.renameLimit=1000",
+    "diff.suppressBlankEmpty=false",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showSignature=false",
+    "status.renames=true",
+    "status.renameLimit=1000",
+)
+_PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+_LETTER_OF = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name: str) -> str:
+    """*name* for one line: ``scripts/git_names.shown``, copied for the reason above."""
+    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in _LETTER_OF:
+            out.append("\\" + _LETTER_OF[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def _cut_comments(line: str) -> str:
     """``line`` without each ``<!-- ... -->`` that opens and closes inside it.
 
@@ -320,15 +369,22 @@ def enforced(created_at: str | None, enforce_from: str | None = None) -> bool:
 
 def _git(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ["git", *_PINNED, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={k: v for k, v in os.environ.items() if not k.endswith("_PATHSPECS")},
     )
 
 
 def changed_paths(merge_base: str, head: str) -> set[str]:
-    r = _git(["diff", "--name-only", "--no-renames", merge_base, head])
+    # `-z` prints each name verbatim; line output C-quotes a name holding a
+    # quote, a backslash, a control character or a non-ASCII byte.
+    r = _git(["diff", "--name-only", "-z", "--no-renames", merge_base, head])
     if r.returncode != 0:
         raise RuntimeError(f"git diff failed: {r.stderr.strip()}")
-    return {p for p in r.stdout.splitlines() if p}
+    return {p for p in r.stdout.split("\0") if p}
 
 
 def main() -> int:
@@ -348,10 +404,14 @@ def main() -> int:
         print(f"sibling_list_check: {exc}", file=sys.stderr)
         return 2
 
-    def exists(path: str) -> bool:
-        return _git(["cat-file", "-e", f"{head}:{path}"]).returncode == 0
+    # A body line cannot hold a control character, so a changed file holding one is
+    # named in the one-line spelling ``shown`` prints; it stands for the raw name.
+    raw_of = {shown(path): path for path in changed}
 
-    problems = check(title, body, changed, exists)
+    def exists(path: str) -> bool:
+        return _git(["cat-file", "-e", f"{head}:{raw_of.get(path, path)}"]).returncode == 0
+
+    problems = check(title, body, changed | set(raw_of), exists)
     if not problems:
         print("Sibling sweep section present.")
         return 0

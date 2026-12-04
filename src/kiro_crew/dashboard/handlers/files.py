@@ -272,6 +272,7 @@ from kiro_crew.dashboard.file_api.project_tree import (  # noqa: F401
     _project_tree_in_nested_repo,
     _project_tree_is_link,
     _project_tree_listing,
+    _project_tree_literal_env,
     _project_tree_nested_ignored,
     _project_tree_nested_repos,
     _project_tree_pin,
@@ -422,6 +423,7 @@ from kiro_crew.platform.context import (  # noqa: F401
 )
 from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     git_command_env,
+    git_output_args,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401

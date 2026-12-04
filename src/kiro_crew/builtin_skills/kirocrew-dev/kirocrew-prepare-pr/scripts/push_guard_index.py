@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _follow_renames,
         _git_paths,
         _indented,
+        _tool_argv,
         _top,
         _write_list,
         err,
@@ -93,18 +94,20 @@ def _in_progress():
 def _staged():
     """[(status letter, top-relative path bytes)] staged that HEAD lacks (read-only)."""
     status = _ask(
-        [
-            "git",
-            "diff-index",
-            "--cached",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--ita-invisible-in-index",
-            "--name-status",
-            "-z",
-            "HEAD",
-            "--",
-        ],
+        _tool_argv.git_output(
+            [
+                "git",
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--ita-invisible-in-index",
+                "--name-status",
+                "-z",
+                "HEAD",
+                "--",
+            ]
+        ),
         raw=True,
     )[1]
     fields = [f for f in status.split(b"\0") if f]
@@ -113,7 +116,10 @@ def _staged():
 
 def _unmerged():
     """Top-relative paths (bytes) with unresolved conflicts, from any subdirectory."""
-    out = _ask(["git", "ls-files", "-u", "-z", "--full-name", "--", ":(top)"], raw=True)[1]
+    out = _ask(
+        _tool_argv.git_output(["git", "ls-files", "-u", "-z", "--full-name", "--", ":(top)"]),
+        raw=True,
+    )[1]
     return sorted({entry.split(b"\t", 1)[1] for entry in out.split(b"\0") if b"\t" in entry})
 
 

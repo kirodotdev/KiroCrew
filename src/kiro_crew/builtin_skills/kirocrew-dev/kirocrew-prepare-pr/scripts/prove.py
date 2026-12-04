@@ -236,19 +236,7 @@ _MODE_PREFIXES = ("old mode ", "new mode ")
 # git C-quotes a name in a patch header when it holds a control character, a double
 # quote, a backslash or DEL, whatever core.quotepath says. These bytes it escapes by a
 # letter, the others in three octal digits.
-_C_ESCAPES = {
-    0x07: b"a",
-    0x08: b"b",
-    0x09: b"t",
-    0x0A: b"n",
-    0x0B: b"v",
-    0x0C: b"f",
-    0x0D: b"r",
-    0x22: b'"',
-    0x5C: b"\\",
-}
-_C_ESCAPED_BYTES = {escape: bytes([byte]) for byte, escape in _C_ESCAPES.items()}
-_C_ESCAPE_RE = re.compile(rb'\\([abtnvfr"\\]|[0-3][0-7]{2})')
+_C_ESCAPES = {byte: letter.encode() for letter, byte in _tool_argv.C_LETTER_ESCAPES.items()}
 
 
 # Variables that point git at a repository other than the one in ``cwd``. A parent git
@@ -491,14 +479,16 @@ def _quoted(name: str) -> str:
 
 
 def _unquoted(name: str) -> str:
-    """The name a patch header spells as *name*: the inverse of ``_quoted``."""
+    """The name a patch header spells as *name*: the inverse of ``_quoted``.
+
+    A quoted spelling holding an escape git does not write stops the run as an
+    environment fault, rather than revert a file whose name was guessed."""
     if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
         return name
-
-    def unescaped(escape: re.Match[bytes]) -> bytes:
-        return _C_ESCAPED_BYTES.get(escape[1]) or bytes([int(escape[1], 8)])
-
-    return _decode(_C_ESCAPE_RE.sub(unescaped, _encode(name[1:-1])))
+    raw = _tool_argv.git_unquoted_bytes(name)
+    if raw is None:
+        raise EnvironmentError("could not read the quoted file name " + name)
+    return _decode(raw)
 
 
 def _post_image_path(lines: list[str]) -> Optional[str]:

@@ -593,6 +593,49 @@ def test_the_list_of_changed_files_reads_a_name_git_quotes(tmp_path: Path) -> No
     assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == set(names)
 
 
+#: A listed line, what ``git_names.unquote`` answers for it (stripped), and the path
+#: the changed list then holds. A spelling git never writes is kept as listed.
+_LISTED_SPELLINGS = [
+    ("plain", "test/test_a.py", "test/test_a.py", "test/test_a.py"),
+    ("padded", "  test/test_a.py  ", "test/test_a.py", "test/test_a.py"),
+    ("letter-escape", '"test/tab\\there.py"', "test/tab\there.py", "test/tab\there.py"),
+    ("octal-utf8", '"test/caf\\303\\251.py"', "test/caf\u00e9.py", "test/caf\u00e9.py"),
+    ("quoted-padded", '  "test/say\\"hi\\".py"  ', 'test/say"hi".py', 'test/say"hi".py'),
+    ("bad-escape", '"test/bad\\q.py"', ValueError, '"test/bad/q.py"'),
+    ("truncated-octal", '"test/x\\30"', ValueError, '"test/x/30"'),
+    ("octal-out-of-range", '"test/x\\400.py"', ValueError, '"test/x/400.py"'),
+    ("trailing-backslash", '"test/x\\"', ValueError, '"test/x/"'),
+    ("non-utf8-octet", '"test/\\377name.py"', "test/\ufffdname.py", "test/\ufffdname.py"),
+    ("lone-quote", '"', '"', '"'),
+    ("open-quote-only", '"test/a.py', '"test/a.py', '"test/a.py'),
+]
+
+
+@pytest.mark.parametrize(
+    ("line", "decoded", "listed"),
+    [case[1:] for case in _LISTED_SPELLINGS],
+    ids=[case[0] for case in _LISTED_SPELLINGS],
+)
+def test_each_listed_spelling_is_read_by_the_one_git_unquote(
+    tmp_path: Path, line: str, decoded: Any, listed: str
+) -> None:
+    """The retry reads names through ``git_names.unquote``; a spelling that function
+    refuses stays one listed path, so the rest of the list still counts."""
+    from scripts import git_names
+
+    if decoded is ValueError:
+        with pytest.raises(ValueError):
+            git_names.unquote(line.strip())
+    else:
+        assert git_names.unquote(line.strip()) == decoded
+    changed_list = tmp_path / "changed.txt"
+    changed_list.write_text(f"{changed()}{line}\ntest/test_other.py\n", encoding="utf-8")
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(changed_list)}) == {
+        listed,
+        "test/test_other.py",
+    }
+
+
 def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
     listed = tmp_path / "changed.txt"
     known = {RETRY.ENV_CHANGED: str(listed)}
