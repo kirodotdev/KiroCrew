@@ -180,3 +180,11 @@ def test_a_link_leaving_the_data_home_is_not_adopted(tmp_path: Path) -> None:
     assert outside.is_file()
     assert not os.path.lexists(legacy)
     assert len(list((home / "cron-history" / "migrated").iterdir())) == 1
+
+
+def test_the_commands_skill_points_a_sandboxed_agent_at_the_cron_tools() -> None:
+    skill = Path(__file__).parents[1] / "src/kiro_crew/builtin_skills/kirocrew-commands/SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    section = text[text.index("## Cron Jobs") :]
+    for tool in ("cron_add", "cron_update", "cron_remove", "cron_pause", "cron_resume"):
+        assert tool in section

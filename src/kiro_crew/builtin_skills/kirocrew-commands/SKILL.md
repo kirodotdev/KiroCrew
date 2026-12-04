@@ -157,6 +157,8 @@ Browsing is not a `kirocrew` subcommand.
 
 ## Cron Jobs
 
+Inside the agent sandbox the cron store is read-only, so the `cron` commands that change a job (add, update, remove, pause, resume and the session-ownership one) refuse there. An agent changes jobs with the cron tools, which go through the gateway: `cron_add` (takes `every`, `cron_expr`, `at`, `delay`, `agent`, `approval_mode`, `channel`, `timezone`, `script`, `command`, `persistent_session`, `minimal_context`, `timeout` and `timeout_secs`), `cron_update`, `cron_remove`, `cron_pause` and `cron_resume`. The tools have no `project_path` (set it from your own terminal) and no tool for the session-ownership command (ask the user to run it). `list`, `trigger`, `history` and `preview` still work from the sandbox. The rows below are the commands for your own terminal.
+
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
@@ -176,7 +178,7 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
-| `kirocrew cron remove JOB_ID` | Remove a cron job; an agent uses `cron_remove`, as its shell is refused |
+| `kirocrew cron remove JOB_ID` | Remove a cron job |
 | `kirocrew cron pause JOB_ID` | Pause a cron job |
 | `kirocrew cron resume JOB_ID` | Resume a paused job |
 | `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, so that session manages it and receives its results |
