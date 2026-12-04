@@ -211,6 +211,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
+  /** A box counted under a placement newer than the overview's: counted once more
+   *  when the overview read it asked for lands. */
+  const retrySelect = useRef<{ gen: number; run: () => void } | null>(null)
   const clearSelection = useCallback(() => {
     cancelGesture.current?.()
     selectGen.current++
@@ -885,8 +888,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const syncActivity = useCallback(() => {
     activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
   }, [])
-  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels })
-  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels }
+  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels, refetch })
+  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels, refetch }
   useEffect(() => { syncActivity() }, [reduced, syncActivity])
   useEffect(() => {
     document.addEventListener('visibilitychange', syncActivity)
@@ -937,47 +940,60 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // answer reads every memory again. An answer without a revision (an older
   // gateway) reads the nodes again.
   useEffect(() => {
-    const was = layoutRef.current
-    const wasRevision = revisionRef.current
-    layoutRef.current = overview?.layout
-    revisionRef.current = overview?.revision
-    if (relayoutPending.current) {
-      // The relayout already dropped the cache and the selection; draw the new build.
-      relayoutPending.current = false
+    // A box counted under a newer placement waits on this read: it is counted once
+    // more after it, unless the read cleared the selection (another build) or asked
+    // the server again (the reconcile backstop), which the box then waits on.
+    const retry = retrySelect.current?.gen === selectGen.current ? retrySelect.current : null
+    retrySelect.current = null
+    let readAgain = false
+    try { readAgain = read() } finally {
+      if (retry && retry.gen === selectGen.current) { if (readAgain) retrySelect.current = retry; else retry.run() }
+    }
+    /** Take this overview; true when it asked the server again before drawing. */
+    function read(): boolean {
+      const was = layoutRef.current
+      const wasRevision = revisionRef.current
+      layoutRef.current = overview?.layout
+      revisionRef.current = overview?.revision
+      if (relayoutPending.current) {
+        // The relayout already dropped the cache and the selection; draw the new build.
+        relayoutPending.current = false
+        readAtRef.current = performance.now()
+        if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+        return false
+      }
+      const fresh = performance.now() - readAtRef.current < REREAD_AFTER_MS
+      if (!fresh && wasRevision !== undefined && overview?.revision !== undefined && was === overview?.layout) {
+        // The backstop: reconcile first, then read under the answer that brings.
+        revisionRef.current = undefined
+        reconcileRef.current = true
+        void refetch()
+        return true
+      }
+      if (wasRevision !== undefined && wasRevision === overview?.revision && was === overview?.layout) {
+        // Only a tile that never arrived (a failed read) is asked for again.
+        if (cosmosRef.current) liveFns.current.fetchVisible()
+        return false
+      }
       readAtRef.current = performance.now()
-      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
-      return
-    }
-    const fresh = performance.now() - readAtRef.current < REREAD_AFTER_MS
-    if (!fresh && wasRevision !== undefined && overview?.revision !== undefined && was === overview?.layout) {
-      // The backstop: reconcile first, then read under the answer that brings.
-      revisionRef.current = undefined
-      reconcileRef.current = true
-      void refetch()
-      return
-    }
-    if (wasRevision !== undefined && wasRevision === overview?.revision && was === overview?.layout) {
-      // Only a tile that never arrived (a failed read) is asked for again.
-      if (cosmosRef.current) liveFns.current.fetchVisible()
-      return
-    }
-    readAtRef.current = performance.now()
-    if (was !== undefined && overview?.revision !== undefined && sameBuild(was, overview?.layout)) {
-      // The same build (a row placed, a weight or a record changed, a Refresh or
-      // the periodic re-read): every cached tile stays drawn and is read again,
-      // each replaced as its read lands, so a store written to faster than a full
-      // read never empties the picture.
-      if (was !== overview?.layout) clearSelection()
-      cacheRef.current.markStale()
-      if (cosmosRef.current) liveFns.current.fetchVisible()
-      return
-    }
-    if (was !== undefined) {
-      fetchGen.current++
-      if (was !== overview?.layout) clearSelection()
-      holdPicture()
-      cacheRef.current.clear()
-      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+      if (was !== undefined && overview?.revision !== undefined && sameBuild(was, overview?.layout)) {
+        // The same build (a row placed, a weight or a record changed, a Refresh or
+        // the periodic re-read): every cached tile stays drawn and is read again,
+        // each replaced as its read lands, so a store written to faster than a full
+        // read never empties the picture. A box waiting on this read is counted again.
+        if (was !== overview?.layout && !retry) clearSelection()
+        cacheRef.current.markStale()
+        if (cosmosRef.current) liveFns.current.fetchVisible()
+        return false
+      }
+      if (was !== undefined) {
+        fetchGen.current++
+        if (was !== overview?.layout) clearSelection()
+        holdPicture()
+        cacheRef.current.clear()
+        if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+      }
+      return false
     }
   }, [clearSelection, holdPicture, overview, overviewRead.dataUpdatedAt, refetch])
 
@@ -1161,23 +1177,37 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onSelect: area => {
         const b = screenRectToBox(viewRef.current, sizeRef.current, area)
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
-        const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current
+        const bbox = b.join(','), drawn = drawnLayoutRef.current, askSearch = searchRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
-        const select = () => {
+        const select = (again: boolean) => {
           if (gen !== selectGen.current) return
-          if (layoutRef.current !== drawnLayout) { clearSelection(); return }
+          // A box drawn over another build's held picture means that build's memories.
+          if (!sameBuild(layoutRef.current, drawn)) { clearSelection(); return }
+          // Under one build every other memory kept its place: the box is counted
+          // under the newest placement the overview names.
+          const drawnLayout = layoutRef.current
           setSelectPending(true)
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined).then(r => {
             if (gen !== selectGen.current) return
+            // The hand-off names the exact layout (`memory_edit` checks it).
+            if (r.layout !== drawnLayout) {
+              // Counted on another build: the box means other memories now.
+              if (!sameBuild(r.layout, drawnLayout)) { clearSelection(); liveFns.current.relayout(); return }
+              // A memory placed since: read the overview again and count the same box
+              // once more when it lands, so the person does not drag twice.
+              if (!again) {
+                retrySelect.current = { gen, run: () => select(true) }
+                void liveFns.current.refetch().then(q => { if (!q.isSuccess && retrySelect.current?.gen === gen) { retrySelect.current = null; clearSelection() } })
+                return
+              }
+              clearSelection(); return
+            }
             setSelectPending(false)
-            // Counted on another build: the box means other memories now.
-            // The hand-off names the exact layout (`memory_edit` checks it); only a new build re-reads.
-            if (r.layout !== drawnLayout) { clearSelection(); if (!sameBuild(r.layout, drawnLayout)) liveFns.current.relayout(); return }
             setPicked(r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); setPicked(null); setLiveError({ error, retry: select }) })
+            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); setPicked(null); setLiveError({ error, retry: () => select(again) }) })
         }
-        select()
+        select(false)
       },
     })
     cancelGesture.current = cancel

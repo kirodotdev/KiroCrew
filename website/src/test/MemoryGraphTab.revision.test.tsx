@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -766,5 +766,66 @@ describe('small fixes of the dots-only review', () => {
     for (let i = 0; i < 10; i++) await act(async () => {})
     expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(calls)
     client.clear()
+  })
+})
+
+describe('the fixes of the first CI round', () => {
+  const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+    Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+    act(() => { target.dispatchEvent(event) })
+  }
+  const dragBox = () => {
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+  }
+  /** The status that offers the hand-off to the Memories tab, once a box is selected. */
+  const handOff = () => waitFor(() => {
+    const found = screen.getAllByRole('status').map(s => within(s).queryByRole('button')).find(Boolean)
+    expect(found).toBeTruthy()
+    return found!
+  })
+
+  it('selects a box counted after a write elsewhere, once the overview is read again', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'B1.0', count: 2 } as never)
+    const jump = renderTab()
+    await drawn()
+    dragBox()
+    fireEvent.click(await handOff())
+    expect(jump).toHaveBeenLastCalledWith([], undefined, expect.objectContaining({ layout: 'B1.0', count: 2 }))
+    // A bot writes a memory: the server places it, the page's overview is still the last one.
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'B1.1', count: 3 } as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1', revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', nodes: NODES, cursor: null } as never)
+    const reads = vi.mocked(api.memoryGraphOverview).mock.calls.length
+    dragBox()
+    // One more overview read, one more count of the same box, and it is selected.
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(3), LAZY_INIT)
+    fireEvent.click(await handOff())
+    expect(jump).toHaveBeenLastCalledWith([], undefined, expect.objectContaining({ layout: 'B1.1', count: 3 }))
+    expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(reads + 1)
+    const boxes = vi.mocked(api.memoryGraphSelect).mock.calls.map(c => c[1])
+    expect(boxes).toHaveLength(3)
+    expect(boxes[2]).toEqual(boxes[1])
+  })
+
+  it('counts a box once more at most: a second newer placement clears it', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    renderTab()
+    await drawn()
+    // The server is always one placement ahead of every overview the page reads.
+    let placed = 1
+    vi.mocked(api.memoryGraphSelect).mockImplementation((() => Promise.resolve({ status: 'ready', layout: `B1.${placed++}`, count: 3 })) as never)
+    vi.mocked(api.memoryGraphOverview).mockImplementation((() => Promise.resolve({ ...overview(), layout: `B1.${placed - 1}`, revision: `R${placed}` })) as never)
+    dragBox()
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-box')).toBeNull(), LAZY_INIT)
+    for (let i = 0; i < 10; i++) await act(async () => {})
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
   })
 })

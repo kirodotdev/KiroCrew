@@ -2988,10 +2988,15 @@ salt (`_graph_id`, `id_salt` in the sidecar's meta, never sent), so two keys tha
 stay two nodes, each opening its own memory; `record.id` stays the plain redacted id the
 Memories list shows. The record
 ref stays opaque. A node's label is redacted whole, then cut to
-80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the layout
-on which the box was drawn: after that layout changes, Retry clears the selection
-without a request, and a count is accepted only for the drawn layout. The hand-off
-carries that layout as `box_layout`. With an active word search, a box selects
+80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the build
+on which the box was drawn: after a new build, Retry clears the selection
+without a request. Under one build every other memory keeps its place, so the
+box is counted under the newest placement the overview names, and a count is
+accepted only for that layout. A count that comes back from a newer placement
+(a memory written elsewhere since) reads the overview again and counts the same
+box once more when that read lands, so the person does not drag twice; a second
+newer placement clears the box. The hand-off carries the layout it was counted
+under as `box_layout`. With an active word search, a box selects
 only the matches the graph lights inside it: the box and kind filter cut to the
 first 50,000 matches of the graph search's word matcher, in its order
 (`memory_graph_selection.lit`). Every reader of a box resolves it in one place,
@@ -3005,8 +3010,9 @@ placement counter in the sidecar's meta table. Each nonempty `place()` increment
 that counter in the same transaction as its new or moved rows; removals do not
 increment it. A full build starts at zero with its new build time; the reconcile
 before its adoption counts what it places.
-A reply from another revision makes the tab drop its cached nodes and box count
-and read the overview again. The build
+A reply from another build makes the tab drop its cached nodes and box count
+and read the overview again; a node or search reply from a newer placement of
+the same build is used as it is, since every other row kept its place. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`
 and `embeddings_child._child_creationflags()`, and files the vector fingerprint
 of every row that has one, whatever its width, so a mixed-width store is not
