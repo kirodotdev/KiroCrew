@@ -374,18 +374,39 @@ def site_package_dir_targets_for(site_dirs: tuple[str, ...]) -> list[str]:
     return list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
 
 
+def _ensure_enabled_user_site() -> None:
+    """Create the user ``site-packages`` when this interpreter reads it and it is absent.
+
+    A read-only rule needs an existing directory, and pip creates this one on demand, so
+    creating it here (owner-only, empty) is what pip's own first ``--user`` install would
+    do. A no-op for a venv interpreter. Never raises.
+    """
+    import site
+
+    try:
+        if getattr(site, "ENABLE_USER_SITE", False) is not True:
+            return
+        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
+        if isinstance(user_site, str) and user_site:
+            os.makedirs(user_site, mode=0o700, exist_ok=True)
+    except Exception:
+        pass
+
+
 @functools.lru_cache(maxsize=1)
 def _resolved_site_package_dir_targets() -> tuple[str, ...]:
     """The running gateway's ``site-packages`` directories, each sealed read-only for
     every sandboxed child, in both spellings and only where the directory exists now.
 
     Computed once per process: the gateway's ``site-packages`` do not move under a running
-    gateway. Never raises.
+    gateway. The user site, when this interpreter reads it, is created first (owner-only)
+    so the directory rule covers it from the first spawn. Never raises.
     """
     try:
         site_dirs = _gateway_site_dirs()
     except Exception:
         return ()
+    _ensure_enabled_user_site()
 
     spellings: list[str] = []
     for target in site_package_dir_targets_for(tuple(site_dirs)):
@@ -423,6 +444,12 @@ def _resolved_gateway_site_targets() -> tuple[str, ...]:
     except Exception:
         return ()
     spellings: list[str] = []
+    try:
+        # The gateway owns this root; create it so the rule covers it from the first
+        # spawn even if the start-up hook could not.
+        os.makedirs(prefix, exist_ok=True)
+    except OSError:
+        pass
     try:
         if not os.path.isdir(prefix):
             return ()

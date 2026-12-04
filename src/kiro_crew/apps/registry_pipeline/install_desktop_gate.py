@@ -176,8 +176,8 @@ _INPROCESS_BUILD_REFUSAL = (
     "packages into Kiro Crew's own interpreter, which is read-only to the sandboxed build. "
     "A requirements.txt is provisioned at runtime into the app's own deps directory in the "
     "cases described in the backend.hooks section of docs/app-kit/manifest-reference.md. "
-    "A requirements.txt in an app that declares backend.hooks always needs the build step, "
-    "because hook code runs inside Kiro Crew and imports from that interpreter."
+    "A requirements.txt in an app that declares backend.hooks is refused too, because hook "
+    "code runs inside Kiro Crew and imports from that interpreter."
 )
 
 

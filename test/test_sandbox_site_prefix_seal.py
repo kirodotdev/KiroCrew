@@ -101,17 +101,33 @@ def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
     assert str((home / "gateway-site").resolve()) in out
 
 
-def test_the_gateway_site_resolver_is_empty_when_absent(
+def test_the_gateway_site_resolver_creates_an_absent_root_and_names_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.config import paths
 
-    monkeypatch.setattr(paths, "data_home", lambda: tmp_path / "absent-home")
+    home = tmp_path / "fresh-home"
+    monkeypatch.setattr(paths, "data_home", lambda: home)
     sandbox_tiers._resolved_gateway_site_targets.cache_clear()
     try:
-        assert sandbox_tiers._resolved_gateway_site_targets() == ()
+        out = sandbox_tiers._resolved_gateway_site_targets()
     finally:
         sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+    assert (home / "gateway-site").is_dir()
+    assert str(home / "gateway-site") in out
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_enabled_user_site_is_created_so_it_can_be_sealed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    import site
+
+    user_site = tmp_path / "u" / "lib" / "site-packages"
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
+    sandbox_tiers._ensure_enabled_user_site()
+    assert user_site.is_dir() is enabled
 
 
 # --------------------------------------------------------------------------- #

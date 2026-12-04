@@ -755,6 +755,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _clamp_sandbox_mode,
         _clamp_sandbox_mode_to_floor,
         _crew_home_alias_roots,
+        _ensure_enabled_user_site,
         _existing_pth_files,
         _floor_mandates_sandbox,
         _gateway_package_dir,

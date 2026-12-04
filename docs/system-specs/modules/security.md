@@ -3165,8 +3165,10 @@ child exactly as the `site-packages` directories are (carried on
 `_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports
 from is the gateway. "Provisioning runs sandboxed" still holds: the download is the
 sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
-Editable and from-source installs import from a source tree, which the gateway process
-(never wrapped) keeps writing, so developer workflows are unaffected. No install-time pip
+Editable and from-source installs import their code from a source tree the gateway
+process (never wrapped) keeps writing; their venv's `site-packages` is read-only to
+sandboxed children like any other, so a sandboxed reinstall into that venv is refused
+and the gateway's own updater, which runs unwrapped, does it instead. No install-time pip
 step runs for a Python app on any interpreter: an app whose build would install into the
 gateway's interpreter (`pyproject.toml` / `setup.py`, or a `requirements.txt` with no
 out-of-process consumer) is refused with a reason
