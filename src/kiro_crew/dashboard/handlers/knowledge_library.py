@@ -420,8 +420,8 @@ def _item_detail(store, item_id: str) -> dict | None:
 
     ``None`` when the item is absent, which is how the handler answers 404.
 
-    Sync on purpose: the queries fan out per mentioned entity -- one lookup each,
-    plus two name lookups per relation -- so a contended connection multiplies
+    Sync on purpose: the queries fan out per mentioned entity -- one lookup and
+    one relations statement each -- so a contended connection multiplies
     its busy wait by the item's entity count. The caller dispatches this to a
     worker thread; ``store.db`` is thread-local, so the thread gets its own
     connection.
@@ -443,21 +443,25 @@ def _item_detail(store, item_id: str) -> dict | None:
     relations = []
     seen_ids = set()
     for eid in entity_ids:
+        # Both ends' names come with the relation, so a hub entity's thousands of
+        # relations cost one statement, not two name lookups each.
         for row in store.db.execute(
-            "SELECT * FROM entity_relations WHERE source_id = ? OR target_id = ?", (eid, eid)
+            "SELECT r.*, src.name AS source_name, tgt.name AS target_name "
+            "FROM entity_relations r "
+            "LEFT JOIN entities src ON src.id = r.source_id "
+            "LEFT JOIN entities tgt ON tgt.id = r.target_id "
+            "WHERE r.source_id = ? OR r.target_id = ?",
+            (eid, eid),
         ):
             r = dict(row)
             if r["id"] not in seen_ids:
                 seen_ids.add(r["id"])
-                # Resolve entity names for display
-                src = store.db.execute(
-                    "SELECT name FROM entities WHERE id = ?", (r["source_id"],)
-                ).fetchone()
-                tgt = store.db.execute(
-                    "SELECT name FROM entities WHERE id = ?", (r["target_id"],)
-                ).fetchone()
-                r["source_name"] = src["name"] if src else r["source_id"]
-                r["target_name"] = tgt["name"] if tgt else r["target_id"]
+                # entities.name is NOT NULL, so a null name means the end has no
+                # entity row; it is shown by its id.
+                if r["source_name"] is None:
+                    r["source_name"] = r["source_id"]
+                if r["target_name"] is None:
+                    r["target_name"] = r["target_id"]
                 relations.append(r)
 
     locations = [
