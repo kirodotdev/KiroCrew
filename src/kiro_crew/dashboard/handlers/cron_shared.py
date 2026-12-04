@@ -229,7 +229,14 @@ async def _refuse_foreign_app_job(
             owned = await _owned(job_id)
         except CronStoreBusy:
             _audit_app_cron(app, operation, "error", job_id)
-            return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
+            return web.json_response(
+                {
+                    "error": _CRON_BUSY_BODY["error"],
+                    "retryable": True,
+                    "code": "cron_store_busy",
+                },
+                status=409,
+            )
         if not owned:
             refused = job_id
             break
