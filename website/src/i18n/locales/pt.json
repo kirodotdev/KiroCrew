@@ -9999,6 +9999,8 @@
       "delete_connector": "Excluir conector",
       "dismiss": "Dispensar",
       "edge_white": "Branco (padrão)",
+      "shadow": "Sombra",
+      "shadow_mixed": "Sombra (algumas formas): clique para ativar em todas",
       "empty_hint": "Escolha uma nota adesiva na barra ou pressione S e clique na tela para adicionar uma.",
       "add_image": "Adicionar imagem",
       "empty_title": "Uma tela em branco",

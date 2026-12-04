@@ -9999,6 +9999,8 @@
       "delete_connector": "Supprimer le connecteur",
       "dismiss": "Ignorer",
       "edge_white": "Blanc (par défaut)",
+      "shadow": "Ombre",
+      "shadow_mixed": "Ombre (certaines formes) : clique pour l’activer sur toutes",
       "empty_hint": "Choisis une note dans le dock, ou appuie sur S, puis clique sur le canevas pour en ajouter une.",
       "add_image": "Ajouter une image",
       "empty_title": "Un canevas vierge",

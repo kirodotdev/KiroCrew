@@ -74,6 +74,11 @@ export interface Shape {
   hex?: string
   /** A custom outline colour, `#RRGGBB`. Overrides `borderColor`. */
   borderHex?: string
+  /**
+   * Whether a solid shape or sticky casts a drop shadow. New shapes are stored with
+   * `false`; unset is a shape from before the option existed, which keeps its shadow.
+   */
+  shadow?: boolean
   /** A text box only: its text colour; unset, the theme's ink. */
   ink?: Swatch
   /** A text box only: a custom text colour, `#RRGGBB`. Overrides `ink`. */

@@ -9999,6 +9999,8 @@
       "delete_connector": "Elimina connettore",
       "dismiss": "Ignora",
       "edge_white": "Bianco (predefinito)",
+      "shadow": "Ombra",
+      "shadow_mixed": "Ombra (alcune forme): clic per attivarla su tutte",
       "empty_hint": "Scegli un post-it dalla barra, oppure premi S e poi fai clic sulla tela per aggiungerne uno.",
       "add_image": "Aggiungi immagine",
       "empty_title": "Una lavagna vuota",

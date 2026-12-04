@@ -9585,6 +9585,8 @@
       "delete_connector": "删除连接线",
       "dismiss": "忽略",
       "edge_white": "白色（默认）",
+      "shadow": "阴影",
+      "shadow_mixed": "阴影（部分图形）：点击为全部开启",
       "empty_hint": "从停靠栏选取便签，或按 S 后点击画布来添加。",
       "add_image": "添加图片",
       "empty_title": "空白画布",
