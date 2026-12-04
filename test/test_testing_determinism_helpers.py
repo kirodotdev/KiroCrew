@@ -751,9 +751,9 @@ class TestAsyncWaitUntil:
         bounds = []
         real_bounded = wait._bounded
 
-        async def recording(awaitable, bound, predicate=None):
+        async def recording(awaitable, bound, settle, predicate=None):
             bounds.append(bound)
-            return await real_bounded(awaitable, bound, predicate)
+            return await real_bounded(awaitable, bound, settle, predicate)
 
         async def never():
             return False

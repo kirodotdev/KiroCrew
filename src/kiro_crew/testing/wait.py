@@ -73,6 +73,11 @@ DEFAULT_PROGRESS_WINDOW_SECS = 10.0
 #: still fails by name, at most half the timeout late.
 _EVALUATION_FLOOR_SHARE = 0.25
 
+#: Share of a helper's timeout that ending its own task may take once the wait is over:
+#: the cancelled task's cleanup gets a slice of the same lost-run budget, never a
+#: second whole bound, so the wait plus its cleanup stays inside the test's timeout.
+_SETTLE_SHARE = 0.125
+
 #: The running test's timeout in seconds, published by the runner's glue (the
 #: rootdir ``conftest.py`` sets it at each test's setup and clears it after
 #: teardown). ``None`` means no timeout is known. A downstream suite without
@@ -246,8 +251,10 @@ async def async_wait_until(
     deadline (``max(interval, timeout / 4)`` for the read at it); one still
     running fails the test by name, though its thread is not killed. Worst case:
     ``timeout + 2 * max(interval, timeout / 4)``, which the default timeout keeps
-    at three quarters of the test's timeout. A predicate that blocks ON the loop
-    cannot be bounded, so never pass one (D8).
+    at three quarters of the test's timeout; an awaitable evaluation that also
+    ignores its cancellation holds it ``timeout / 8`` more, after which it is left
+    running. A predicate that blocks ON the loop cannot be bounded, so never pass
+    one (D8).
     """
     budget = _resolve_timeout(timeout)
     _check_seconds(interval, "interval", positive=True)
@@ -257,6 +264,7 @@ async def async_wait_until(
     start = _monotonic()
     deadline = start + budget
     floor = max(interval, budget * _EVALUATION_FLOOR_SHARE)
+    settle = budget * _SETTLE_SHARE
     polls = 0
     cause: Exception | None = None
     still_running = False
@@ -264,7 +272,7 @@ async def async_wait_until(
         polls += 1
         bound = max(deadline - _monotonic(), floor)
         try:
-            value = await _evaluate(predicate, off_loop, bound)
+            value = await _evaluate(predicate, off_loop, bound, settle)
         except _StillRunning:
             still_running = True
             break
@@ -279,7 +287,7 @@ async def async_wait_until(
         await _asyncio_sleep(min(interval, deadline - now))
     if off_loop:
         try:
-            state = await _bounded(asyncio.to_thread(_read_describe, describe), floor)
+            state = await _bounded(asyncio.to_thread(_read_describe, describe), floor, settle)
         except _StillRunning:
             state = f"describe() was still running after {floor:.2f}s"
     else:
@@ -295,9 +303,11 @@ async def async_wait_until(
     raise error from cause
 
 
-async def _evaluate(predicate: Callable[[], Any], off_loop: bool, bound: float) -> Any:
+async def _evaluate(
+    predicate: Callable[[], Any], off_loop: bool, bound: float, settle: float
+) -> Any:
     if off_loop:
-        value = await _bounded(asyncio.to_thread(predicate), bound, predicate)
+        value = await _bounded(asyncio.to_thread(predicate), bound, settle, predicate)
         if inspect.isawaitable(value):
             if inspect.iscoroutine(value):
                 value.close()
@@ -308,7 +318,7 @@ async def _evaluate(predicate: Callable[[], Any], off_loop: bool, bound: float) 
         return value
     value = predicate()
     if inspect.isawaitable(value):
-        return await _bounded(value, bound, predicate)
+        return await _bounded(value, bound, settle, predicate)
     return value
 
 
@@ -317,7 +327,10 @@ class _StillRunning(Exception):
 
 
 async def _bounded(
-    awaitable: Awaitable[_T], bound: float, predicate: Callable[..., Any] | None = None
+    awaitable: Awaitable[_T],
+    bound: float,
+    settle: float,
+    predicate: Callable[..., Any] | None = None,
 ) -> _T:
     """Await ``awaitable`` for at most ``bound`` seconds, raising ``_StillRunning`` past it.
 
@@ -326,11 +339,49 @@ async def _bounded(
     the predicate's own error, never as this bound expiring.
     """
     task = asyncio.ensure_future(awaitable)
-    done, _ = await asyncio.wait({task}, timeout=bound)
-    if task in done:
+    if await _await_own_task(task, bound, settle):
         return task.result()
-    task.cancel()
     raise _StillRunning()
+
+
+async def _await_own_task(task: asyncio.Future[Any], bound: float, settle: float) -> bool:
+    """Wait up to ``bound`` for a task the helper started; say whether it finished.
+
+    On every way out -- the task finishing, the bound expiring, or the caller
+    being cancelled -- the task is cancelled if it is still running and given
+    ``settle`` more seconds to run its cleanup, because cancelling the caller
+    cancels ``asyncio.wait``, never the task it waits on. The caller's own
+    cancellation is re-raised after that. Validate the budget before starting the
+    task: a helper that raises before reaching here leaves its task running.
+    """
+    try:
+        done, _ = await asyncio.wait({task}, timeout=bound)
+    finally:
+        await _settle(task, settle)
+    return task in done
+
+
+async def _settle(task: asyncio.Future[Any], settle: float) -> None:
+    """Cancel ``task`` if it is running and wait up to ``settle`` for it to end.
+
+    A task that ignores its cancellation is left running instead of hanging the
+    caller, with a callback that reads its eventual exception, so asyncio never
+    reports it as never retrieved; so is one whose settling is itself cancelled.
+    """
+    try:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=settle)
+    finally:
+        if task.done():
+            _retrieve_exception(task)
+        else:
+            task.add_done_callback(_retrieve_exception)
+
+
+def _retrieve_exception(task: asyncio.Future[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
 
 
 def _waiters_of(primitive: object, loop: asyncio.AbstractEventLoop) -> int:
@@ -508,10 +559,8 @@ async def await_until(
             return True
         waiter = asyncio.ensure_future(signal.wait())
         start = _monotonic()
-        set_, _ = await asyncio.wait({waiter}, timeout=budget)
-        if waiter in set_:
+        if await _await_own_task(waiter, budget, budget * _SETTLE_SHARE):
             return waiter.result()
-        waiter.cancel()
         raise _signal_failure(
             what or "the event", _monotonic() - start, budget, "it is still clear"
         )
@@ -533,14 +582,20 @@ async def finished(coro: Awaitable[_T], what: str, *, timeout: float | None = No
     :func:`await_until` takes a future the test already holds; a coroutine the test
     itself calls is wrapped in a task here so a hang is a named failure instead of
     the runner's kill. The task is cancelled on every early exit -- the bound
-    expiring, or an enclosing wait cancelling this one -- as ``wait_for`` did.
+    expiring, or an enclosing wait cancelling this one -- and waited for, as
+    ``wait_for`` did. An invalid ``timeout`` raises before *coro* starts, and closes it.
     """
-    task = asyncio.ensure_future(coro)
     try:
-        return await await_until(task, what=what, timeout=timeout)
-    finally:
-        if not task.done():
-            task.cancel()
+        budget = _resolve_timeout(timeout)
+    except (TypeError, ValueError):
+        if inspect.iscoroutine(coro):
+            coro.close()
+        raise
+    task = asyncio.ensure_future(coro)
+    start = _monotonic()
+    if await _await_own_task(task, budget, budget * _SETTLE_SHARE):
+        return task.result()
+    raise _signal_failure(what or "the future", _monotonic() - start, budget, "it is still pending")
 
 
 class LoopHop:
