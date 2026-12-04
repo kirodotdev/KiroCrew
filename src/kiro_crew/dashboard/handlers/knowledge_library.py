@@ -771,17 +771,19 @@ async def get_full_graph(request: web.Request) -> web.Response:
         # Find entity IDs mentioned in items belonging to the given sources.
         # Items belong to a source via items.source_id (ownership) OR via
         # source_locations.source_id (deduplication — item survives in another
-        # source after a duplicate collapse).
+        # source after a duplicate collapse). One rowid set built through the
+        # two source indexes, with the status test outside it: an OR, or the
+        # status test inside the set, lets SQLite drive the join from
+        # idx_items_status and read every active item of the library.
         rows = await asyncio.to_thread(
             lambda: store.db.execute(
                 f"SELECT DISTINCT m.entity_id FROM mentions m "  # noqa: S608
                 f"JOIN items i ON m.item_id = i.id "
-                f"WHERE i.status = 'active' AND ("
-                f"  i.source_id IN ({placeholders})"
-                f"  OR i.id IN ("
-                f"    SELECT sl.item_id FROM source_locations sl"
-                f"    WHERE sl.source_id IN ({placeholders})"
-                f"  )"
+                f"WHERE i.status = 'active' AND i.rowid IN ("
+                f"  SELECT rowid FROM items WHERE source_id IN ({placeholders})"
+                f"  UNION SELECT it.rowid FROM source_locations sl"
+                f"  JOIN items it ON it.id = sl.item_id"
+                f"  WHERE sl.source_id IN ({placeholders})"
                 f")",
                 source_ids + source_ids,
             ).fetchall()
