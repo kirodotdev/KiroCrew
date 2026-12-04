@@ -887,6 +887,10 @@ Two distinct serializations:
   rides only on the detail view, exactly like `events` and `source`. The full
   form adds `result`, `events`, `source`, `partial_results`, `agent_results` and
   `agent_errors`.
+  The derived progress and `ended_at` are walked from the events once per
+  change: a later snapshot of a run whose event list, its length, its last event
+  and the run's status are unchanged reuses that walk, so a list poll does not
+  walk every retained run's events again.
   The `on_done` completion snapshot keeps `include_result=True`, so
   result-to-chat injection is unaffected. Partials are keyed on
   **status**, not on `result is None`: a run can finish and legitimately return
