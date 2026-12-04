@@ -16575,7 +16575,19 @@
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La recherche et l’onglet Souvenirs fonctionnent toujours.",
         "fit_view": "Tout afficher",
         "keyboard_hint": "Les flèches passent d’une mémoire à l’autre, Entrée en ouvre une.",
-        "hold_space_to_pan": "Maintiens Espace pour déplacer"
+        "hold_space_to_pan": "Maintiens Espace pour déplacer",
+        "build_title_one": "Disposition de {{formatted}} mémoire",
+        "build_title_many": "Disposition de {{formatted}} mémoires",
+        "build_title_other": "Disposition de {{formatted}} mémoires",
+        "build_phase_load": "Chargement des règles de confidentialité",
+        "build_phase_read": "Lecture des mémoires",
+        "build_phase_group": "Regroupement par thèmes",
+        "build_phase_name": "Nommage des thèmes",
+        "build_phase_link": "Liaison des mémoires proches",
+        "build_phase_save": "Enregistrement de la disposition",
+        "build_phase_titles": "Préparation des titres",
+        "build_phase_done": "Étape terminée : {{phase}}",
+        "build_count": "{{done}} sur {{total}}"
       },
       "memoryTab": {
         "actions": "Actions",

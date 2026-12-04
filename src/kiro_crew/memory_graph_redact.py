@@ -16,7 +16,6 @@ text or under other exemptions, and the file holds no unredacted text.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import threading
 from collections import OrderedDict
@@ -57,18 +56,34 @@ def exemptions() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     return chain_identity(), _token_param_exempt_prefixes(), tuple(sorted(_exempt_exact_hosts()))
 
 
-@functools.lru_cache(maxsize=1)
-def chain_identity() -> str:
-    """A digest of the source of every module the memory redaction chain runs:
-    the ``security`` package, the memory scrubber and the scanning normalizer."""
-    root = Path(__file__).resolve().parent
-    files = sorted((root / "security").rglob("*.py"))
-    files += [root / "dashboard" / "handlers" / "_shared_scrub.py", root / "terminal_safe.py"]
-    digest = hashlib.blake2b(digest_size=16)
-    for f in files:
-        digest.update(f.relative_to(root).as_posix().encode() + b"\0")
-        digest.update(f.read_bytes())
-    return digest.hexdigest()
+_ROOT = Path(__file__).resolve().parent
+#: :func:`chain_identity`'s answer, once read (the files do not change while
+#: the process runs).
+_identity: str | None = None
+
+
+def chain_files() -> list[Path]:
+    """The source of every module the memory redaction chain runs: the
+    ``security`` package, the memory scrubber and the scanning normalizer."""
+    files = sorted((_ROOT / "security").rglob("*.py"))
+    return files + [
+        _ROOT / "dashboard" / "handlers" / "_shared_scrub.py",
+        _ROOT / "terminal_safe.py",
+    ]
+
+
+def chain_identity(on_file: Callable[[int], None] = lambda _n: None) -> str:
+    """A digest of :func:`chain_files`, read once per process; *on_file* hears
+    how many files are read, after each, on that first read."""
+    global _identity
+    if _identity is None:
+        digest = hashlib.blake2b(digest_size=16)
+        for i, f in enumerate(chain_files(), 1):
+            digest.update(f.relative_to(_ROOT).as_posix().encode() + b"\0")
+            digest.update(f.read_bytes())
+            on_file(i)
+        _identity = digest.hexdigest()
+    return _identity
 
 
 def key(text: str, cut: int | None, exempt: object) -> bytes:
@@ -162,6 +177,17 @@ def redact_many(
 def redact(text: str, cut: int | None = None, store: Store | None = None) -> str:
     """One string: :func:`redact_many` of one."""
     return redact_many([(text, cut)], store)[0]
+
+
+def warm(on_file: Callable[[int], None] = lambda _n: None) -> None:
+    """Load what the first :func:`redact_many` would: the chain's code identity
+    (*on_file* hears each of :func:`chain_files` read), then the exemption sets
+    and the chain's modules. The layout build's child calls it in its load
+    phase, so this time is not spent inside the titles phase. Remembers no
+    answer."""
+    chain_identity(on_file)
+    exemptions()
+    _chain("")
 
 
 def clear() -> None:
