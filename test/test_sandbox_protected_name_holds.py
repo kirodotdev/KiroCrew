@@ -82,7 +82,7 @@ _VENV_SITE = _VENV + "/lib/python3.12/site-packages"
 
 
 @pytest.fixture(autouse=True)
-def _plain_gateway_venv(monkeypatch):
+def _plain_gateway_venv(_floor_monkeypatch):
     """Pin the gateway's start-up files, site-packages and provisioning prefix.
 
     The live values follow the interpreter that runs the tests (a tool-cache Python in
@@ -96,10 +96,10 @@ def _plain_gateway_venv(monkeypatch):
         _VENV + "/bin/python",
         _VENV_SITE + "/kirocrew.pth",
     )
-    monkeypatch.setattr(sandbox, "_resolved_startup_surface_targets", lambda: startup)
-    monkeypatch.setattr(sandbox, "_resolved_site_package_dir_targets", lambda: (_VENV_SITE,))
+    _floor_monkeypatch.setattr(sandbox, "_resolved_startup_surface_targets", lambda: startup)
+    _floor_monkeypatch.setattr(sandbox, "_resolved_site_package_dir_targets", lambda: (_VENV_SITE,))
     gateway_site = os.path.join(str(config_dir()), "gateway-site")
-    monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: (gateway_site,))
+    _floor_monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: (gateway_site,))
 
 
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
