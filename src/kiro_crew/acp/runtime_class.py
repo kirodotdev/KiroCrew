@@ -798,6 +798,9 @@ class AcpRuntime:
         # line, latched by ``_drain_stderr`` before the first session is ready
         # (whatever ``recording_allowed`` says) and cleared by a revive.
         self._kas_extract_server_path = ""
+        # Whether this start's systemd-run printed its scope refusal, latched by
+        # ``_drain_stderr`` whatever ``recording_allowed`` says, cleared by a revive.
+        self._saw_scope_refused = False
         # Latched observation of kiro-cli refusing its v3 (KAS) engine on this host.
         # Same sink, ring-turnover reason and startup-only lifetime as the delegate
         # latch: the refusal is printed before ``initialize`` and the child exits.

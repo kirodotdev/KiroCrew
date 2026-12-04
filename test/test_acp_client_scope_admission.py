@@ -418,6 +418,27 @@ async def test_ensure_ready_retries_a_death_during_admission_once_as_before(
         proc.stdin.write.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line, settles", [(_TRANSPORT_LINE, 1), ("kiro-cli: boom", 0)])
+async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, settles: int
+) -> None:
+    from kiro_crew.acp import user_manager_exit
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    client._saw_scope_refused = line == _TRANSPORT_LINE
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    settle = AsyncMock(return_value=user_manager_exit.SETTLED)
+    monkeypatch.setattr(user_manager_exit, "settle", settle)
+
+    with pytest.raises(AcpError):
+        await finished(client.ensure_ready(), "the start")
+
+    assert seen["spawns"] == 2
+    assert settle.await_count == settles
+
+
 # --------------------------------------------------------------------------- #
 # The scope's name.
 # --------------------------------------------------------------------------- #

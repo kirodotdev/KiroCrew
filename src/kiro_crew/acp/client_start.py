@@ -19,7 +19,7 @@ Instance fields written: ``_activated_model``, ``_agent_accepts_image``,
 ``_spawn_start_token``, ``_spawned``, ``_start_time``, ``_stderr_task``, ``_work_dir_ready``.
 
 Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
-``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``,
+``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``, ``_saw_scope_refused``,
 ``_scratch_dir``, ``_session_key``, ``_session_mcp_snapshot``, ``_shared_scratch``,
 ``_stderr_lines``, ``_stdin_stalled``, ``_windows_tree_cleanup_failed``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
@@ -43,7 +43,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
 from kiro_crew.acp import project_agent_commands as project_commands_mod
-from kiro_crew.acp import runtime_process_tree, scope_admission
+from kiro_crew.acp import runtime_process_tree, scope_admission, user_manager_exit
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
 from kiro_crew.acp.client_spawn_env import (
@@ -1489,9 +1489,14 @@ async def ensure_ready(self: AcpClient) -> None:
                     ) from exc
                 if attempt == 0:
                     logger.warning("ACP init failed (%s), retrying with fresh process...", exc)
+                    # Read before the reset, which clears the latch with the ring.
+                    refused = getattr(self, "_saw_scope_refused", False)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
-                    if isinstance(exc, OSError):
+                    if refused:
+                        # The user manager was exiting: retry once it is over.
+                        await user_manager_exit.settle()
+                    elif isinstance(exc, OSError):
                         await asyncio.sleep(_ACP_RESPAWN_BACKOFF_S)
                 elif isinstance(getattr(exc, SPAWN_BLOCKED_BINARY_ATTR, None), str):
                     # ``launch`` marked a Windows policy refusal (AppLocker, EDR,

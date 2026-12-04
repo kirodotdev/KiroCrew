@@ -547,6 +547,12 @@ flip is logged, the loss as a SECURITY warning naming the remedy, `loginctl enab
 $USER`, which keeps the manager and the ceiling across logouts (it needs sudo on a managed
 host such as a Cloud Desktop).
 
+An install made before `service install` turned linger on gets that step once from
+the gateway where polkit allows it (`service/linger_keep.py`), and never again. While the
+manager's exit runs, it refuses new scopes, and a start it refused is retried once,
+after the exit, through the same probe (`acp/user_manager_exit.py`). That retry starts
+unscoped only when the probe already reports no manager.
+
 ### macOS: a reaper, not a ceiling
 
 macOS has containment of a different kind and strictly weaker guarantees, so the two must

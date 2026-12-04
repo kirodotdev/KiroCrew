@@ -514,7 +514,10 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
     if admission.outcome == scope_admission.EXITED:
         rc, tail = await scope_admission.exit_evidence(runtime)
         scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, returncode=rc)
-        raise AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death = AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        # The sink's latch, not the ring: a restricted session keeps no stderr lines.
+        death.scope_start_refused = bool(getattr(runtime, "_saw_scope_refused", False))
+        raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit)
     if admission.outcome == scope_admission.TIMEOUT:
         raise AcpScopeAdmissionTimeout(scope_admission.timeout_message(unit, pid, bound))

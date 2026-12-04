@@ -12,7 +12,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_private_state_dir``,
 ``_process_tree_confirmed_dead``, ``_kas_extract_broken_message``, ``_kas_extract_server_path``,
 ``_saw_auth_failure``, ``_saw_delegate_launch_failure``, ``_saw_kas_engine_refusal``,
-``_saw_sandbox_init_failure``, ``_scratch_dir``, ``_stall_turn_sessions``, ``_stderr_lines``,
+``_saw_sandbox_init_failure``, ``_saw_scope_refused``, ``_scratch_dir``, ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``, ``chat_joinable``.
 
 Instance fields read: ``_acp_backend``, ``_answer_tasks``, ``_broken_kas_server_path``,
@@ -28,7 +28,7 @@ import time
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import runtime_death
-from kiro_crew.acp import kas_extract_repair, runtime_start
+from kiro_crew.acp import kas_extract_repair, runtime_start, user_manager_exit
 from kiro_crew.acp.session_handle import (
     AcpRequestTimeout,
     AcpRuntimeDead,
@@ -195,10 +195,11 @@ def _engine_start_failure(exc: AcpRuntimeError) -> bool:
     The engine died before ``initialize`` completed (``AcpRuntimeDead``), or left
     ``initialize`` unanswered while nothing throttled it (``AcpRequestTimeout``
     that is not ``AcpRuntimeOverloaded``). Every other ``AcpRuntimeError`` a
-    start raises is a refusal the default route would meet too.
+    start raises is a refusal the default route would meet too, and so is a death
+    whose scope the user manager refused (``scope_start_refused``): no engine ran.
     """
     if isinstance(exc, AcpRuntimeDead):
-        return True
+        return not exc.scope_start_refused
     return isinstance(exc, AcpRequestTimeout) and not isinstance(exc, AcpRuntimeOverloaded)
 
 
@@ -372,7 +373,7 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
     from kiro_crew.agent import DerivedSpecStale
 
     try:
-        await self._spawn_admitted()
+        await user_manager_exit.spawn_riding_out_manager_exit(self)
     except DerivedSpecStale as first:
         if not await self._revive_after_failed_start():
             logger.warning(
@@ -389,7 +390,7 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
             first,
         )
         try:
-            await self._spawn_admitted()
+            await user_manager_exit.spawn_riding_out_manager_exit(self)
         except DerivedSpecStale as second:
             raise AcpRuntimeError(str(second)) from second
 
@@ -457,5 +458,6 @@ async def _revive_after_failed_start(self: AcpRuntime) -> bool:
     self._saw_delegate_launch_failure = False
     self._kas_extract_server_path = ""
     self._saw_kas_engine_refusal = False
+    self._saw_scope_refused = False
     runtime_death.retract(self)
     return True

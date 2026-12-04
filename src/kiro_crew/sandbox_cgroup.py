@@ -412,6 +412,20 @@ def _cgroup_scope_epoch() -> int:
     return _CGROUP_SCOPE_EPOCH
 
 
+def expire_cgroup_scope_probe() -> None:
+    """Make the next :func:`_probe_cgroup_scope` read the host again.
+
+    For a caller that knows the user manager just exited
+    (``acp.user_manager_exit.settle``): its socket files can outlive it for a moment,
+    and no stat tells them from live ones, so the cached answer would last until the
+    TTL. The answer is kept, so the next probe still compares against it and logs
+    the flip.
+    """
+    global _CGROUP_SCOPE_PROBE_AT
+    with _CGROUP_SCOPE_PROBE_LOCK:
+        _CGROUP_SCOPE_PROBE_AT = float("-inf")
+
+
 def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
     """Report a mid-run flip of scope availability, once per flip.
 

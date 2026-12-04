@@ -382,6 +382,32 @@ def test_cached_probe_is_rechecked_after_its_ttl(fake_manager, monkeypatch):
     assert sb._probe_cgroup_scope()[0] is False
 
 
+def test_an_expired_probe_is_rechecked_at_once_and_logs_the_flip(fake_manager, monkeypatch, caplog):
+    """A caller that saw the manager exit expires the cached answer before the TTL.
+
+    The dead manager's socket file looks the same to every stat, so only the expiry
+    makes the next spawn see that no manager listens. The flip is still logged,
+    because the cached answer it is compared with is kept.
+    """
+    from kiro_crew import sandbox_cgroup
+    from kiro_crew.testing.clock import ManualClock
+
+    ManualClock(monotonic_start=1000.0).install(monkeypatch, sandbox_cgroup)
+    assert sb._probe_cgroup_scope() == (True, "ok")
+    fake_manager.leave_stale_socket()
+    assert sb._probe_cgroup_scope() == (True, "ok")  # within the TTL: cached
+
+    sb.expire_cgroup_scope_probe()
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        assert sb._probe_cgroup_scope()[0] is False
+    assert any(
+        "became unavailable" in r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.sandbox"
+    )
+
+
 def test_cpu_delegation_is_reread_with_the_session(fake_manager):
     """``_cpu_controller_delegated`` was cached for life too; it must follow the probe."""
     assert sb._cpu_controller_delegated() is True

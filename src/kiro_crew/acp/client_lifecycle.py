@@ -25,7 +25,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_session_mcp_cache``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
 ``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
-``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
+``_saw_scope_refused``, ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
 ``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
@@ -68,6 +68,7 @@ from kiro_crew.acp.transport_errors import (
     sandbox_init_failure,
 )
 from kiro_crew.acp.transport_framing import settle_drain
+from kiro_crew.acp.user_manager_exit import REFUSED_SCOPE_LINE
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
@@ -349,6 +350,10 @@ async def _drain_stderr(
                 suppressed = 0
                 last_summary = now
             continue
+        # systemd-run's own scope refusal, latched whatever ``memory_mode`` says
+        # so a restricted session still gets the retry (``acp.user_manager_exit``).
+        if REFUSED_SCOPE_LINE in text:
+            self._saw_scope_refused = True
         if self.memory_mode == "persistent":
             self._stderr_lines.append(text)
             redacted, _ = redact_exfiltration_urls(text)
@@ -797,6 +802,7 @@ def _reset_state(self: AcpClient) -> None:
     # The replacement process cannot send an abandoned compaction's terminal.
     clear_stale_compaction_state(self)
     self._stderr_lines.clear()
+    self._saw_scope_refused = False
     # A fresh process opens a fresh registration window: cleared WITH the
     # ring, so the latch and the evidence it gates always describe the same
     # child.

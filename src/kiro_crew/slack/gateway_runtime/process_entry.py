@@ -643,6 +643,15 @@ async def run_gateway(
 
         async def _apply_slice_limits() -> None:
             try:
+                # First: an install that predates the install-time linger step gets
+                # it once (service.linger_keep), which starts the manager the slice
+                # limits are applied to.
+                from kiro_crew.service import linger_keep
+
+                await asyncio.to_thread(linger_keep.catch_up_once)
+            except Exception:
+                logging.getLogger(__name__).warning("linger check failed", exc_info=True)
+            try:
                 await asyncio.to_thread(ensure_agents_slice_limits)
             except Exception:
                 logging.getLogger(__name__).warning(

@@ -12,7 +12,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
 ``_delegate_launch_failure_message``, ``_kas_extract_server_path``, ``_pending_requests``,
 ``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
-``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
+``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``, ``_saw_scope_refused``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
@@ -43,6 +43,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.acp.user_manager_exit import REFUSED_SCOPE_LINE
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import outstanding_leases
 from kiro_crew.session_pid import (
@@ -1017,6 +1018,16 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                         # runtime (a session, the background one-liners, a companion)
                         # and the next start leaves KAS instead of repeating it.
                         await kas_engine_refusal.record_refused_kas_start()
+                # systemd-run's own scope refusal, latched in the same window and
+                # whatever ``recording_allowed`` says, so a restricted session that
+                # keeps no stderr ring still gets the retry
+                # (``acp.user_manager_exit``). Only the boolean is kept.
+                if (
+                    not self._first_session_ready
+                    and not getattr(self, "_saw_scope_refused", False)
+                    and REFUSED_SCOPE_LINE in text
+                ):
+                    self._saw_scope_refused = True
                 if self.recording_allowed and logger.isEnabledFor(logging.DEBUG):
                     # Child stderr can echo a credential (a failed login prints
                     # the header it sent); redact before the cut so a token

@@ -34,7 +34,13 @@ class AcpRuntimeDead(AcpRuntimeError):
     ``AcpSessionProvider._translate_dead`` onto the ``AcpProcessDied`` the caller
     recovers from. False for every other death, including a lock-phase stall that
     wrote nothing.
+
+    ``scope_start_refused`` is True when the child exited during scope admission
+    because the user manager refused its scope (``acp.user_manager_exit``), so the
+    agent never ran and one more start is safe. Set only by ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False) -> None:
         super().__init__(*args)
