@@ -263,9 +263,13 @@ def map_process_cwd_paths(update: object, roots: tuple[str, ...], session_cwd: s
             item["path"] = unanchored(value)
 
 
-def app_agent_launch_name(app_name: str, agent: str) -> str:
-    """The reserved name *app_name*'s agent *agent* launches under on kiro-cli."""
-    agent_tag = hashlib.sha256(f"{app_name}/{agent}".encode("utf-8")).hexdigest()
+def app_agent_launch_name(app_name: str, agent: str, *, unattended: bool = False) -> str:
+    """The reserved name *app_name*'s agent *agent* launches under on kiro-cli.
+
+    An unattended task's copy has a name of its own (:func:`publish_app_agent_launch`).
+    """
+    source = f"{app_name}/{agent}/unattended" if unattended else f"{app_name}/{agent}"
+    agent_tag = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return f"{_app_prefix(app_name)}{agent_tag[:_AGENT_TAG_HEX]}"
 
 
@@ -373,18 +377,48 @@ def _skill_view(
     return view, search
 
 
-def publish_app_agent_launch(app_name: str, agent: str) -> str:
+def _declared_tools_only(view: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    """*view* without the MCP tools and servers the skill view added to *source*.
+
+    An unattended task's agent runs only what the app declared: a tool the gateway adds
+    (``@kirocrew-core/skill_search`` and its server) is one more call nobody chose, so
+    its copy leaves it out, and the agent gets no skill search.
+    """
+    declared = source.get("tools")
+    declared_tools = set(declared) if isinstance(declared, list) else set()
+    servers = source.get("mcpServers")
+    declared_servers = set(servers) if isinstance(servers, dict) else set()
+    out = dict(view)
+    tools = view.get("tools")
+    if isinstance(tools, list):
+        out["tools"] = [
+            tool
+            for tool in tools
+            if not (isinstance(tool, str) and tool.startswith("@") and tool not in declared_tools)
+            or tool.startswith("@builtin")
+        ]
+    view_servers = view.get("mcpServers")
+    if isinstance(view_servers, dict):
+        out["mcpServers"] = {
+            name: entry for name, entry in view_servers.items() if name in declared_servers
+        }
+    return out
+
+
+def publish_app_agent_launch(app_name: str, agent: str, *, unattended: bool = False) -> str:
     """Copy *app_name*'s registered spec for *agent* to its launch name; return the name.
 
     Raises :class:`AppAgentLaunchError` on every failure and never returns a name
     whose file is not on disk. Writes only when the content changed. Blocking file
-    I/O: call it off the event loop.
+    I/O: call it off the event loop. An *unattended* task's copy, under a name of its
+    own, carries only the MCP tools and servers the app declared
+    (:func:`_declared_tools_only`).
     """
     from kiro_crew.agent import _atomic_json_write
     from kiro_crew.agent_sdk import agents_dir_competing_claim
     from kiro_crew.apps import bridges
 
-    name = app_agent_launch_name(app_name, agent)
+    name = app_agent_launch_name(app_name, agent, unattended=unattended)
     agents_dir = bridges._kiro_agents_dir()
     target = agents_dir / f"{name}.json"
     with _LAUNCH_FILE_LOCK:
@@ -392,6 +426,8 @@ def publish_app_agent_launch(app_name: str, agent: str) -> str:
         launch, search = _skill_view(
             app_name, agent, source, registered_spec_path(app_name, agent, agents_dir)
         )
+        if unattended:
+            launch, search = _declared_tools_only(launch, source), False
         launch["name"] = name
         launch["description"] = (
             f"{OWNER_MARKER} of {app_name}/{agent}; written before each turn, do not edit."
@@ -468,7 +504,11 @@ def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = (
 
     agents_dir = bridges._kiro_agents_dir()
     prefix = _app_prefix(app_name)
-    kept = {f"{app_agent_launch_name(app_name, agent)}.json" for agent in keep_agents}
+    kept = {
+        f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
+        for agent in keep_agents
+        for unattended in (False, True)
+    }
     removed = 0
     with _LAUNCH_FILE_LOCK:
         try:
@@ -540,7 +580,9 @@ async def app_agent_turn_backend(sessions: Any, session_key: str, cfg: Any = Non
     )
 
 
-def app_agent_launch_plan(app_name: str, agent: str, backend: str | None) -> tuple[str | None, str]:
+def app_agent_launch_plan(
+    app_name: str, agent: str, backend: str | None, *, unattended: bool = False
+) -> tuple[str | None, str]:
     """``(refusal, launch copy)`` for a turn on *app_name*'s own *agent*, before its claim.
 
     For any caller that opens a session on the agent by its name: the palette path
@@ -552,7 +594,8 @@ def app_agent_launch_plan(app_name: str, agent: str, backend: str | None) -> tup
     (:func:`publish_app_agent_launch`) and kiro-cli starts in :func:`launch_process_cwd`;
     on any other the copy is ``""``, and the claimed session is judged by
     :func:`claimed_launch_refusal` either way. The refusal is ``None`` when the turn may
-    run. Blocking file I/O: call it off the event loop.
+    run. An *unattended* task's copy is its own (:func:`publish_app_agent_launch`).
+    Blocking file I/O: call it off the event loop.
     """
     from kiro_crew.apps.manager import app_agent_launch_refusal, app_command_agent_refusal
 
@@ -561,7 +604,7 @@ def app_agent_launch_plan(app_name: str, agent: str, backend: str | None) -> tup
         return refused, ""
     if app_agent_runs_as_copy(backend):
         try:
-            return None, publish_app_agent_launch(app_name, agent)
+            return None, publish_app_agent_launch(app_name, agent, unattended=unattended)
         except AppAgentLaunchError as exc:
             return app_agent_launch_refusal(app_name, exc.detail), ""
     return None, ""

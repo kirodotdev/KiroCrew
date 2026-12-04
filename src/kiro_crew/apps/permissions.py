@@ -494,6 +494,11 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Bots:      adds bots of its own to your crew, gives them work and removes")
         lines.append("             them again; never changes or removes a bot you made or")
         lines.append("             another app's")
+    if perms.unattended:
+        lines.append("  Unattended: runs its own agents with nobody watching; a tool call runs")
+        lines.append("             only when the task allows that tool, every file it touches")
+        lines.append("             is in the app's own folder and your policy allows it; any")
+        lines.append("             other call is refused, never asked")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

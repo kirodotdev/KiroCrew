@@ -164,6 +164,11 @@ export function MembersStaged() {
   return <div className="text-[13px]" data-testid="members-staged">{i18nT('pages.appDetailPage.grants_reconsent_members')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.unattended`. */
+export function UnattendedStaged() {
+  return <div className="text-[13px]" data-testid="unattended-staged">{i18nT('pages.appDetailPage.grants_reconsent_unattended')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.

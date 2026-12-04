@@ -558,6 +558,7 @@ _DISCLOSED_PERMISSIONS = (
     "mcpInventory",
     "sandboxedChildren",
     "members",
+    "unattended",
 )
 
 
