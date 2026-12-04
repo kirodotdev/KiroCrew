@@ -875,7 +875,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SESSIONS_HISTORY_DAYS,
         _SHARD_COUNTED_HARNESSES,
         _SHARD_COUNTED_PROVIDERS,
+        _THREAD_PREFIX,
         _TOKEN_USAGE_DIR,
+        BOT_CHANNEL,
         MAX_WINDOW_DAYS,
         NAVIGABLE_CATEGORY,
         SPEND_WINDOW_DAYS,
@@ -889,6 +891,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_session_slot,
         resolve_window,
         session_category,
+        usage_channel_of,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes

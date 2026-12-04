@@ -203,7 +203,11 @@ of the requested dimension: `by=channel` (the default), `agent`, `model`, or
 `cohort`, the ISO week in which the row's session was first seen inside the
 window, keyed by its Monday and assigned in a second pass once every session is
 known. The channel is derived from the row's session key with
-`telemetry_channel_of`, never read from the row's own `surface` field, for the
+`usage_store.usage_channel_of` (the `telemetry_channel_of` label, except that a
+Bot's own chat, a reply thread on it and every turn run on a Bot service agent,
+the worker chats a Bot opens included, form one `bot` layer, shown as **Bots**;
+a sub-agent fragment keeps `subagent` whoever started it),
+never read from the row's own `surface` field, for the
 reason `cost_breakdown` documents: historical rows can carry a wrong but
 non-empty surface and the row schema has no writer marker, so the key is the
 authority and this chart buckets spend by the same closed channel vocabulary as

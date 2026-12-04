@@ -19089,6 +19089,7 @@
         "unattributed": "Non attribuito",
         "unattributed_hint": "Non attribuito: turni che non hanno registrato questo dettaglio.",
         "channel_unrecognized": "Sessioni non riconosciute",
+        "channel_bot": "Bot",
         "cohort_week": "Settimana del {{date}}",
         "cohort_started_by": "Iniziate entro il {{date}}",
         "cohort_caption": "Gli strati raggruppano la spesa per la settimana in cui ogni sessione è stata vista per la prima volta in questa finestra; una sessione iniziata prima conta dal suo primo turno qui, quindi lo strato più vecchio, “Iniziate entro il” una data, contiene anche sessioni più vecchie.",

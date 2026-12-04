@@ -19089,6 +19089,7 @@
         "unattributed": "Sin atribuir",
         "unattributed_hint": "Sin atribuir: turnos que no registraron este dato.",
         "channel_unrecognized": "Sesiones no reconocidas",
+        "channel_bot": "Bots",
         "cohort_week": "Semana del {{date}}",
         "cohort_started_by": "Iniciadas hasta el {{date}}",
         "cohort_caption": "Las capas agrupan el gasto por la semana en que cada sesión se vio por primera vez en esta ventana; una sesión que empezó antes cuenta desde su primer turno aquí, así que la capa más antigua, “Iniciadas hasta el” una fecha, también contiene sesiones más antiguas.",
