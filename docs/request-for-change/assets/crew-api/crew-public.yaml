@@ -2142,7 +2142,7 @@ paths:
       description: 'An app credential lists only the artifacts its own grant created. The machine owner lists
         every artifact whose kind is an ArtifactKind. The list is ordered by creation time, then by id; desc,
         the default, is newest first. after must name an id of this caller''s own list, else 400
-        invalid_request (amendment, proposed).'
+        invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_artifacts
@@ -2206,7 +2206,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/create_update.py:77
       x-crew-coverage: done
-      description: 'The content is stored as sent. Amendments, proposed: (1) An app credential may create text
+      description: 'The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text
         and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is
         stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own
         page, and runs a widget block inside markdown in such a frame. The machine owner may create every
@@ -2302,7 +2302,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:759
       x-crew-coverage: done
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the
         owner or an agent created, and an id no artifact has are the same 404 not_found. An artifact stays in the
         user''s Kiro Crew when its grant is revoked or runs out, and no other grant reads it. (2) A version that
         is not a whole number from 1 is 400 invalid_request; a version the artifact does not keep is 404
@@ -2381,7 +2381,7 @@ paths:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/UpdateArtifactRequest
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
         agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content,
         description and tags only, at least one of them; any other field, kind included, is 400 invalid_request.
         The limits are the create''s: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a
@@ -2486,7 +2486,7 @@ paths:
       x-crew-coverage: done
       description: 'Only an artifact this grant created can be deleted, together with its versions and comments; the user''s
         own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel. Amendments,
-        proposed: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
+        accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
         and an id no artifact has are the same 404 not_found, answered before the published check below. (2) A
         published artifact is 409 artifact_published and is not deleted, for every caller: its publication record
         is the only handle that can withdraw the published copy, and the owner withdraws it first. (3) The
@@ -2560,7 +2560,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
       x-crew-coverage: done
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
         agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the versions the
         store keeps, its 50 newest, oldest first. created_at and source come from the version''s own entry in the
         artifact''s history; a version whose entry the history no longer keeps reads created_at 0 and no source,
@@ -2635,7 +2635,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:830
       x-crew-coverage: done
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
         agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the artifact''s comments
         oldest first, paged with after and limit; after names a comment id of this list, else 400 invalid_request.
         An app credential reads its own comments and the ones the user and agents wrote on its artifact and kept
@@ -2714,7 +2714,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:831
       x-crew-coverage: done
-      description: 'Cannot resolve: only a person resolves comments. Amendments, proposed: (1) For an app credential, an
+      description: 'Cannot resolve: only a person resolves comments. Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an
         artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404
         not_found, answered before the body is read. (2) The body takes text and parent_id only; any other field
         (author, status, anchor, scope among them) is 400 invalid_request, and so is text that is empty or longer than
