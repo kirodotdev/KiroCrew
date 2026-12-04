@@ -1497,6 +1497,12 @@ class TestLocalReviewRound1:
             "detail": "blocked_content",
         }
         assert pm.load(_KEY).pins == ()
+        # The refusal is still audited, as the store's own screen does it.
+        events = store.db.execute(
+            "SELECT count(*) FROM memory_events WHERE memory_type = 'episodic' AND event_type = ?",
+            ("injection_blocked",),
+        ).fetchone()[0]
+        assert events == 1
 
     def test_the_route_reads_the_config_off_the_event_loop(self, world, monkeypatch):
         import threading
