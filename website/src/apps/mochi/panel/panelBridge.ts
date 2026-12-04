@@ -633,7 +633,10 @@ function connect(): void {
     // Slots is global (not slot-scoped); everything else is filtered so the
     // pet never renders another slot's turn.
     if (msg.type === 'slots') {
-      const slots = Array.isArray(data.slots) ? data.slots : []
+      // The gateway sends the list itself as `data` ({"type": "slots", "data":
+      // [...]}); read a `{slots}` envelope too, as crew-companion's sessionWatch does.
+      const list: unknown = msg.data
+      const slots = Array.isArray(list) ? list : Array.isArray(data.slots) ? data.slots : []
       // RE-ARM the bind if our slot is gone. Deleting the slot elsewhere (the
       // dashboard's Chat tab closes it) left this page latched, so the next send
       // posted to /api/chat with no slot -- the gateway then auto-created one
