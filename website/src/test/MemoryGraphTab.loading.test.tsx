@@ -15,6 +15,7 @@ vi.mock('../api/client', () => ({
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+import { BUILD_PHASES } from '../pages/overview/memoryGraph/graphBuildSteps'
 
 const READY = {
   status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count: 1, label: 'topic' }],
@@ -63,7 +64,10 @@ describe('MemoryGraphTab loading bar', () => {
     vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
     renderTab({ status: 'building', progress: 0.5, phase: 'link', rows: 30, done: 4, total: 30 })
     const list = screen.getByTestId('memory-graph-build')
-    expect(within(list).getAllByRole('listitem')).toHaveLength(7)
+    const items = within(list).getAllByRole('listitem')
+    expect(BUILD_PHASES.length).toBeGreaterThan(0)
+    expect(items).toHaveLength(BUILD_PHASES.length)
+    expect(items.map(item => item.dataset.phase)).toEqual(BUILD_PHASES)
     expect(list.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('link')
     expect(screen.getAllByRole('progressbar')).toHaveLength(1)
   })

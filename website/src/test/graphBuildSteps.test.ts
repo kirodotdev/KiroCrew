@@ -12,7 +12,8 @@ describe('graphBuildSteps', () => {
   it('lists every stage in order: earlier ones done, the current one marked, later ones to come', () => {
     const steps = graphBuildSteps(building({ phase: 'link', done: 4, total: 30 }))!
     expect(steps.stages.map(s => s.id)).toEqual([...BUILD_PHASES])
-    expect(steps.stages.map(s => s.state)).toEqual(['done', 'done', 'done', 'done', 'current', 'todo', 'todo'])
+    const link = BUILD_PHASES.indexOf('link')
+    expect(steps.stages.map(s => s.state)).toEqual(BUILD_PHASES.map((_, i) => i < link ? 'done' : i === link ? 'current' : 'todo'))
     // Only the current stage carries a count.
     expect(steps.stages.filter(s => s.count).map(s => s.id)).toEqual(['link'])
     expect(steps.current).toBe(i18nT(`${K}build_phase_link`))
