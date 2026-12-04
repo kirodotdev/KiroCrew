@@ -757,6 +757,10 @@ class BuiltinMemoryProvider(BlockingProvider):
         text = item.text.strip()
         if not vm._EPISODIC_TEXT_MIN <= len(text) <= vm._EPISODIC_TEXT_MAX:
             return WriteResult("refused", reason="episode_length")
+        # The store's injection screen answers REFUSED too; checked here with the same
+        # predicate so it is reported as a refusal, never as a duplicate.
+        if vm._contains_injection(text):
+            return WriteResult("refused", reason="blocked_content")
         # Merge-only, as an import is: a full store refuses the episode instead of
         # retiring one of Crew's own.
         outcome = vectors.write_episodic_outcome(
