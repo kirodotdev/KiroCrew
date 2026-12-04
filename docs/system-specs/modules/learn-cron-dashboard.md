@@ -375,7 +375,10 @@ or a later update never re-runs those chats, and a mark that cannot be written
 resumes none of the stop's chats. Both records go to one
 `start_resume_all(only=...)` run, with its bound, order and refusals. A stop and
 start on the same build resumes nothing, so a stop that ends runaway turns keeps
-them ended unless an update ran in between.
+them ended unless an update ran in between. The same call records the sub-agent
+runs it cuts, with the same kind and build, and the next start resumes them by the
+same rules (see [subagent](subagent.md), "A run a restart cut off continues on its
+own").
 
 When that step resumes none of the stop's chats (the same build, a record past
 the bound or already seen, a mark that cannot be written), it logs them instead
