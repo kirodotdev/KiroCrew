@@ -1042,6 +1042,59 @@ class TestRememberChecksFirst:
         args = {"op": "remember_and_pin", "kind": "directive", "content": "Reply in Chinese"}
         assert learn.pinned_memory("pinned_memory", args).startswith("Saved as a lesson")
 
+    @pytest.mark.parametrize("extra, path", [(0, "/api/lessons"), (1, None)])
+    def test_a_directive_longer_than_a_lesson_is_pinned_as_a_fact(self, monkeypatch, extra, path):
+        from kiro_crew import mcp_core
+        from kiro_crew.mcp_tools import learn
+
+        posts: list[tuple[str, dict]] = []
+
+        def _post(p, body, *, session_key=None, **_kw):
+            posts.append((p, body))
+            if p == "/api/lessons":
+                return {"ok": True, "outcome": "inserted", "key": "lesson.abc"}
+            if body["op"] == "remember_and_pin" and body["kind"] == "directive":
+                return {"ok": True, "outcome": "ready"}
+            return {"ok": True, "outcome": "pinned", "kind": body["kind"], "id": "f.1"}
+
+        monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda refusal: (_KEY, ""))
+        monkeypatch.setattr(mcp_core, "_vet_memory_writes_governance", lambda *a: None)
+        monkeypatch.setattr(mcp_core, "_post", _post)
+        content = "y" * (learn._lesson_rule_max() + extra)
+        args = {"op": "remember_and_pin", "kind": "directive", "content": content}
+        out = learn.pinned_memory("pinned_memory", args)
+        if path:
+            assert "/api/lessons" in [p for p, _ in posts]
+        else:
+            assert posts == [
+                (
+                    "/api/pinned-memory",
+                    {"op": "remember_and_pin", "kind": "fact", "content": content},
+                )
+            ]
+            assert out.startswith("Saved as a fact") and out.endswith("Pinned fact f.1.")
+
+    def test_the_tool_states_the_lesson_length_it_checks(self):
+        from kiro_crew.mcp_tools import learn
+        from kiro_crew.mcp_tools.catalog.learn import schemas
+
+        (tool,) = [t for t in schemas() if t["name"] == "pinned_memory"]
+        text = tool["inputSchema"]["properties"]["content"]["description"]
+        assert f"({learn._lesson_rule_max()} characters)" in text
+
+    def test_a_directive_too_long_for_a_lesson_is_saved_whole(self, world, monkeypatch):
+        from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
+
+        store = world.store("")
+        monkeypatch.setattr(BuiltinMemoryProvider, "_vectors", lambda self, scope: store)
+        content = "Always confirm the target branch before a push. " * 23
+        assert len(content) > 1000
+        body = {"op": "remember_and_pin", "kind": "fact", "content": content}
+        out = _route_call(world, monkeypatch, body)
+        assert out["ok"] is True and out["outcome"] == "pinned"
+        (pin,) = pm.load(_KEY).pins
+        assert content.strip() in pm.read_record(store, "fact", pin.id).text
+
     def test_a_chat_with_no_transcript_writes_nothing(self, world, monkeypatch):
         store = world.store("")
         del world.log.meta[_KEY]
