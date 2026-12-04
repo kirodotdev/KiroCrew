@@ -73,6 +73,7 @@ from .argv_floor_git_grammar import (
     _git_verb_at,
     _is_transport_url_key,
 )
+from .argv_floor_git_tar_local_forms import _is_known_local_line
 from .argv_floor_git_tar_parallel import (  # noqa: F401
     _GIT_TAR_WORD_CAP,
     _PARALLEL_REPLACE_LONG,
@@ -1289,7 +1290,10 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         unpaired += [(i, k[0]) for i, k in enumerate(frame_keys) if i and k not in spellings]
         unpaired += [(1, k[0]) for k in spellings if k not in lowered_keys]
         if any(not i or not _frame_cannot_run_git_tar(s) for i, s in unpaired) and _signal():
-            return True
+            # A typed line made wholly of the fixed local file-operation forms runs
+            # neither git nor tar, so its two readings disagreeing refuses nothing.
+            if not _is_known_local_line(raw):
+                return True
         spellings[frame_keys[0]] = [cased_walk[0][0] if top_paired else None]
         if sum(len(spellings.get(k, [None])) for k in frame_keys) > replay_left:
             return True
