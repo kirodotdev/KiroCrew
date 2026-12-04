@@ -756,6 +756,7 @@ class AcpClient:
         # serialized here; if that ever changes, the readuntil race could recur.
         self._turn_lock: asyncio.Lock = asyncio.Lock()
         self._stale_eligible: bool = False  # set by _dispatch_events after text chunks
+        self._stale_idle_secs: float | None = None
         # Set when a tool_call is yielded, cleared when the tool resolves
         # (tool_call_update result) or the turn starts/completes.  NOT cleared
         # on arbitrary inbound frames — that would disarm the watchdog after a
