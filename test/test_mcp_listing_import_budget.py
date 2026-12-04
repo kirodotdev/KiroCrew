@@ -250,14 +250,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
 #: facade and had no room left, so it rose by the same one file (384 to 385). The other
 #: servers had room.
+#: Raised by 1 more for ``mcp-core`` (531 to 532), ``mcp-cron``, ``mcp-guide``, ``mcp-mate``
+#: and ``mcp-dashboard`` (385 to 386): ``dashboard.session_favorites`` lives in its own
+#: config owner, ``kiro_crew.config.sections_dashboard_favorites``, which the sections facade
+#: imports with the rest of its owners; every module it imports was loaded already, so that
+#: one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 531,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
+    "mcp-core": 532,
+    "mcp-cron": 388,
+    "mcp-guide": 382,
+    "mcp-mate": 386,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 385,
+    "mcp-dashboard": 386,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

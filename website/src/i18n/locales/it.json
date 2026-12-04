@@ -5749,7 +5749,8 @@
       "copy": "Copia",
       "export_and_import": "Esporta e importa",
       "show_source_chips": "Mostra i chip PR e issue in questa sessione",
-      "show_source_chips_failed": "Impossibile attivare i chip PR e issue di questa sessione"
+      "show_source_chips_failed": "Impossibile attivare i chip PR e issue di questa sessione",
+      "save_as_favorite": "Salva come preferito"
     },
     "newFolderMoveDialog": {
       "cancel": "Annulla",
@@ -12636,7 +12637,10 @@
       "clear_search_scope": "Cerca in tutte le cartelle invece che in {{folder}}",
       "search_in_folder_placeholder": "Cerca in {{folder}}…",
       "no_sessions_in_folder_match": "Nessuna sessione in {{folder}} corrisponde",
-      "search_scan_cut_short_folder": "Ricerca nelle {{searched}} sessioni più recenti su {{total}} in {{folder}}; le sessioni più vecchie lì non sono state cercate."
+      "search_scan_cut_short_folder": "Ricerca nelle {{searched}} sessioni più recenti su {{total}} in {{folder}}; le sessioni più vecchie lì non sono state cercate.",
+      "new_chat_with_favorite": "Nuova chat con preferito",
+      "manage_favorites": "Gestisci preferiti…",
+      "add_favorite": "Aggiungi un preferito…"
     },
     "connectionsPage": {
       "action_failed": "Azione non riuscita: {{error}}",
@@ -17436,7 +17440,31 @@
         "default_session_folder_none": "Nessuna (senza cartella)",
         "default_session_folder_deleted": "Cartella eliminata",
         "default_session_folder_save_failed": "Impossibile salvare la cartella predefinita. Riprova.",
-        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui."
+        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui.",
+        "session_favorites": "Sessioni preferite",
+        "session_favorites_hint": "Modi salvati per avviare una chat, elencati in Nuova chat con preferito nel menu di creazione delle Sessioni. Ognuno parte con il proprio agente o Bot, modello, impegno di ragionamento e modalità memoria.",
+        "session_favorites_empty": "Ancora nessun preferito. Aggiungine uno qui o usa Salva come preferito nel menu di una sessione.",
+        "session_favorites_add": "Aggiungi preferito",
+        "session_favorites_full": "Al massimo {{max}} preferiti. Rimuovine uno per aggiungerne un altro.",
+        "session_favorites_agent": "Agente o Bot",
+        "session_favorites_default_agent": "Agente predefinito",
+        "session_favorites_default_model": "Modello predefinito",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Modello di agente",
+        "session_favorites_model": "Modello",
+        "session_favorites_effort": "Impegno di ragionamento",
+        "session_favorites_memory_mode": "Modalità memoria",
+        "session_favorites_label": "Nome nel menu",
+        "session_favorites_label_ph": "Facoltativo",
+        "session_favorites_sets_nothing": "Scegli un agente, un modello, un impegno o una modalità memoria: senza nessuno, avvierebbe la stessa chat di Nuovo.",
+        "session_favorites_save": "Salva preferito",
+        "session_favorites_cancel": "Annulla",
+        "session_favorites_save_failed": "Impossibile salvare i preferiti.",
+        "session_favorites_move_up": "Sposta il preferito in alto",
+        "session_favorites_move_down": "Sposta il preferito in basso",
+        "session_favorites_edit": "Modifica preferito",
+        "session_favorites_remove": "Rimuovi preferito",
+        "session_favorites_more": "Altre azioni per {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "Altro",
@@ -21773,7 +21801,8 @@
       "send_to_instances": "inviare alle istanze",
       "star_artifacts": "contrassegnare o rimuovere il contrassegno dagli artefatti",
       "submit_comments": "inviare i commenti",
-      "switch_sessions": "cambiare sessione"
+      "switch_sessions": "cambiare sessione",
+      "change_session_favorites": "modificare le sessioni preferite"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "Nell'app desktop le finestre pop-out non funzionano dentro una crew remota. Continua a lavorare in questa crew qui.",

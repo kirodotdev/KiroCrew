@@ -353,6 +353,22 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     model, model_warning, model_refusal = _read_model_field(body)
     if model_refusal is not None:
         return model_refusal
+    # Same constructor-only rule as *model*, checked before anything is
+    # allocated, against the levels the effort dropdown's route accepts.
+    reasoning_effort = body.get("reasoning_effort", "")
+    if reasoning_effort != "":
+        from kiro_crew.dashboard.chat_persistence import get_reasoning_effort_values
+
+        valid_efforts = get_reasoning_effort_values()
+        if not isinstance(reasoning_effort, str) or reasoning_effort not in valid_efforts:
+            return web.json_response(
+                {
+                    "error": "reasoning_effort must be one of: "
+                    + ", ".join(sorted(valid_efforts - {""})),
+                    "code": "effort_rejected",
+                },
+                status=400,
+            )
     # Folder membership at BIRTH. Assigning it afterwards (client PATCH) is
     # visibly too late: get_or_create_slot broadcasts the new slot before this
     # handler returns, so the dashboard renders it at the top level for a frame
@@ -592,11 +608,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             else None
         )
         try:
-            # Project scope only for a carried project: otherwise a create carries
-            # no slot yet, and the catalog offers a slot-less chat global rows
+            # Project scope only for a project the chat is born in (a recreate's, a
+            # picked one, the previous chat's): a slot-less chat gets global rows
             # only. The staleness check below covers the rescan's extra await.
+            born_in = carried_project or birth_project or carry.project
             bindings = await _resolved_birth_bindings(
-                cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
+                cfg, agent, project_dir=born_in, agent_kind=agent_kind
             )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
             if request_app and (bot_reason := app_agent_refusal(cfg, bindings, named=named)):
@@ -812,6 +829,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 agent=agent,
                 workspace=workspace,
                 model=model,
+                reasoning_effort=reasoning_effort,
                 mode=_mode,
                 memory_mode=memory_mode,
                 ephemeral=body.get("ephemeral"),

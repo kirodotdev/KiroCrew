@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
         MODEL_PICKER_HIDDEN_MODEL_ID_RE,
         MODEL_PICKER_HIDDEN_MODELS_MAX,
         PREFERRED_LANGUAGES,
+        SESSION_FAVORITES_MAX,
         SESSION_FOLDER_ROOT_MAX_CHARS,
         VALID_MEMORY_MODES,
         _body_err_code,
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
         logger,
         read_bounded_json,
         ring_for_refused_save,
+        session_favorite_from_raw,
         validate_session_folder_root,
     )
 
@@ -98,6 +101,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "fork_inherits_pin",
             "link_previews",
             "link_patterns",
+            "session_favorites",
             "mcp_app_panel",
             "auto_open_git_panel",
             "side_panel_always_open",
@@ -368,6 +372,36 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["link_patterns"] = cleaned
+        if "session_favorites" in body:
+            val = body["session_favorites"]
+            # Refused, not dropped: this path serves the settings editor, and a
+            # favorite dropped with a 200 would read as saved. The loader's
+            # validator, so a save that succeeds is one the next load keeps.
+            failed = "" if isinstance(val, list) and len(val) <= SESSION_FAVORITES_MAX else "list"
+            favorites: list[dict[str, str]] = []
+            if not failed:
+                for position, entry in enumerate(val):
+                    favorite, field_name = session_favorite_from_raw(entry)
+                    if favorite is None:
+                        failed = f"{position}.{field_name}"
+                        break
+                    favorites.append(asdict(favorite))
+            if failed:
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": (
+                            f"session_favorites must be a list of at most {SESSION_FAVORITES_MAX}"
+                            f" favorites; invalid: {failed}"
+                        ),
+                        "code": "invalid_session_favorites",
+                        "field": failed,
+                    },
+                    status=400,
+                )
+            updates["session_favorites"] = favorites
         if "verbosity" in body:
             # An older client may still send the retired ``ultra``; store
             # what it now means instead of rejecting the write. Spelled out
@@ -946,5 +980,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "link_patterns": [
                 {"pattern": rule.pattern, "url": rule.url} for rule in cfg.dashboard.link_patterns
             ],
+            # Read-write: a favorite only pre-fills a create the create route
+            # still checks, so the settings editor may manage it.
+            "session_favorites": [asdict(favorite) for favorite in cfg.dashboard.session_favorites],
         }
     )

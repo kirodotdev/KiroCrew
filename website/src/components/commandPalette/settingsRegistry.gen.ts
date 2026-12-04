@@ -1578,6 +1578,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.fallback_model"
   },
   {
+    "id": "chat.favorite-sessions",
+    "label": "Favorite sessions",
+    "labelKey": "pages.settings.chatPanel.session_favorites",
+    "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "favorite-sessions"
+    }
+  },
+  {
     "id": "chat.feature-tips",
     "label": "Feature Tips",
     "labelKey": "pages.settings.chatPanel.feature_tips",

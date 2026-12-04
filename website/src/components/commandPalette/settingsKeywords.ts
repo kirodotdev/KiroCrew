@@ -178,6 +178,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.double-click-to-edit-your-messages': ['edit a sent message', 'edit my message', 'double click edit'],
   'chat.exact-threshold': ['exact compact percent', 'precise compaction threshold', 'compact at exact percent'],
   'chat.fallback-model': ['backup model', 'model when default fails', 'model unavailable', 'retry with another model'],
+  'chat.favorite-sessions': ['favorite agent and model', 'saved new chat presets', 'quick start a chat with an agent', 'new chat with favorite', 'start a temporary chat on a model'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],

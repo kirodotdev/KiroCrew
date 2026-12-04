@@ -11,6 +11,7 @@ notice.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -457,6 +458,36 @@ async def test_a_refused_carry_and_a_failed_session_folder_keep_the_carry_notice
     assert status == 200, data
     assert data["project"] == owner_cfg._test_default_dir
     assert data["session_folder_notice"] == NOTICE
+
+
+@pytest.mark.asyncio
+async def test_a_named_template_resolves_in_the_carried_directory(
+    tmp_path, owner_cfg, proj_a, monkeypatch
+):
+    # A template only the previous chat's project declares (a favorite saved from
+    # that chat sends it with `agent_kind`): resolved there, not refused as unknown.
+    real = chat_handlers._resolved_birth_bindings
+    asked: list[Any] = []
+
+    async def _resolve(cfg, agent, *, project_dir=None, agent_kind=""):
+        if agent != "proj-tpl":
+            return await real(cfg, agent, project_dir=project_dir, agent_kind=agent_kind)
+        asked.append(project_dir)
+        found = await real(cfg, "kirocrew", project_dir=project_dir, agent_kind="template")
+        in_project = bool(project_dir) and _real(project_dir) == _real(proj_a)
+        return dataclasses.replace(found, requested_resolved=in_project)
+
+    monkeypatch.setattr(chat_handlers, "_resolved_birth_bindings", _resolve)
+    state = _make_state(tmp_path)
+    _source(state, proj_a)
+
+    status, data = await _create(
+        state, {"previous_slot": "person-chat", "agent": "proj-tpl", "agent_kind": "template"}
+    )
+
+    assert status == 200, data
+    assert data["project"] == _real(proj_a)
+    assert [_real(p) for p in asked] == [_real(proj_a)]
 
 
 @pytest.mark.asyncio

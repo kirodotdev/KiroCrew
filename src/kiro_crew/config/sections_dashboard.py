@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import overload
 
 from kiro_crew.config.fields import _meta
+from kiro_crew.config.sections_dashboard_favorites import SESSION_FAVORITES_MAX, SessionFavorite
 from kiro_crew.config.sections_limits import (
     CHAT_ENTRY_CACHE_BYTES_DEFAULT,
     CHAT_ENTRY_CACHE_ENTRIES_DEFAULT,
@@ -1695,5 +1696,15 @@ class DashboardConfig:
             "text, percent-encoded. Rendering-only: stored messages never change. Text "
             "inside code blocks, existing links, and raw HTML is not rewritten; "
             "an inline code span whose whole text matches becomes a link chip.",
+        ),
+    )
+    session_favorites: list[SessionFavorite] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Favorite Sessions",
+            "Saved ways to start a chat, listed under New chat with favorite in the "
+            "Sessions create menu: an agent template or Bot, a model, a reasoning "
+            "effort and a memory mode. At most %d; the order is the menu order."
+            % SESSION_FAVORITES_MAX,
         ),
     )

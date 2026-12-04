@@ -290,6 +290,19 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     LinkPatternRule,
     normalize_verbosity,
 )
+from kiro_crew.config.sections_dashboard_favorites import (  # noqa: F401
+    _AGENT_NAME_RE,
+    _CONTROL_RE,
+    _OVERFLOW_WARNED,
+    SESSION_FAVORITE_AGENT_KINDS,
+    SESSION_FAVORITE_EFFORTS,
+    SESSION_FAVORITE_LABEL_MAX_LEN,
+    SESSION_FAVORITE_MEMORY_MODES,
+    SESSION_FAVORITES_MAX,
+    SessionFavorite,
+    _coerce_session_favorites,
+    session_favorite_from_raw,
+)
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
     _BROWSER_LOCAL_HOSTS,
@@ -613,6 +626,7 @@ _OWNERS = (
     "kiro_crew.config.sections_limits",
     "kiro_crew.config.sections_tailnet",
     "kiro_crew.config.sections_shared_crew",
+    "kiro_crew.config.sections_dashboard_favorites",
     "kiro_crew.config.sections_dashboard",
     "kiro_crew.config.sections_dashboard_hosts",
     "kiro_crew.config.sections_slack",

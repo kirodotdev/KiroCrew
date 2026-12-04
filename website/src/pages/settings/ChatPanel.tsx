@@ -4,7 +4,7 @@ import { Trans } from 'react-i18next'
 import { SettingsCard, SettingsGroupHeader, SettingsSection, SettingsToggle, SettingsSelect, SettingsInput, SettingsButtonGroup, SettingsMultiSelect, SettingsStepper } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Btn } from '../../components/ui'
-import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
+import { MessageSquare, PenLine, Layers, Star, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
@@ -15,6 +15,7 @@ import { api } from '../../api/client'
 import { fmtNumber } from '../../i18n/format'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { FieldHint, LinkPatternsEditor, type LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
+import { SessionFavoritesEditor } from './ChatPanelSessionFavoritesEditor'
 import {
   RESTORE_OPTIONS, restoreLabels, COMPACT_OPTIONS, compactLabels, ROLE_OPTIONS, roleLabels,
   TECH_OPTIONS, techLabels, SOFT_STOP_MIN, SOFT_STOP_MAX, SOFT_STOP_DEFAULT, TURN_LIMIT_MIN,
@@ -399,6 +400,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     { key: 'transcript', label: i18nT('pages.settings.chatPanel.transcript'), icon: <MessageSquare size={16} /> },
     { key: 'composer', label: i18nT('pages.settings.chatPanel.composer'), icon: <PenLine size={16} /> },
     { key: 'sessions', label: i18nT('pages.settings.chatPanel.sessions'), icon: <Layers size={16} /> },
+    { key: 'favorite-sessions', label: i18nT('pages.settings.chatPanel.session_favorites'), icon: <Star size={16} /> },
     { key: 'sidepanel', label: i18nT('pages.settings.chatPanel.side_panel'), icon: <PanelRight size={16} /> },
     { key: 'models', label: i18nT('pages.settings.chatPanel.model'), icon: <Bot size={16} /> },
     { key: 'aboutyou', label: i18nT('pages.settings.chatPanel.about_you'), icon: <UserRound size={16} /> },
@@ -1178,6 +1180,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         </SettingsCard>
         </SettingsSection>
         </>
+          )
+
+        // Its own page, so the favorites the create menu lists are one rail row
+        // away instead of a control among the Sessions page's many.
+        case 'favorite-sessions':
+          return (
+        <SettingsCard>
+          <SessionFavoritesEditor label={i18nT('pages.settings.chatPanel.session_favorites')} hint={i18nT('pages.settings.chatPanel.session_favorites_hint')} favorites={dashCfg.session_favorites ?? []} onSave={next => dashMut.mutateAsync({ session_favorites: next })} disabled={dashDisabled} />
+        </SettingsCard>
           )
 
         case 'sidepanel':

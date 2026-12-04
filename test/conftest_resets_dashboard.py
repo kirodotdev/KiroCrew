@@ -13,6 +13,19 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _fresh_session_favorites_overflow_warning():
+    """Start every test with the over-cap ``dashboard.session_favorites`` line not given.
+
+    The coercer says once per count how many favorites past the cap it ignores
+    (``_OVERFLOW_WARNED``), so one test's over-long list would otherwise silence that
+    WARNING for a later test.
+    """
+    owner = sys.modules.get("kiro_crew.config.sections_dashboard_favorites")
+    if owner is not None:
+        owner._OVERFLOW_WARNED.clear()
+
+
+@per_test_guard
 def _no_full_chat_lapse_timers():
     """No lapse timer left: ``full_chat_waits._place`` keeps the earlier of two timers,
     so one an earlier test left on a state would decide this test's timer."""

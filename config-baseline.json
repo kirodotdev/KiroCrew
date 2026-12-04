@@ -11554,7 +11554,8 @@
         "bitbucket_server_hosts": [],
         "gerrit_hosts": [],
         "jira_auth": [],
-        "link_patterns": []
+        "link_patterns": [],
+        "session_favorites": []
       }
     },
     {
@@ -14162,6 +14163,133 @@
       "help": "Link target for each match: an absolute http(s) URL in which '{match}' inserts the matched text, percent-encoded (e.g. 'https://tracker.example.com/browse/{match}'). The renderer additionally requires the placeholder outside the host and refuses userinfo.",
       "hasChildren": false,
       "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Favorite Sessions",
+      "help": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu: an agent template or Bot, a model, a reasoning effort and a memory mode. At most 20; the order is the menu order.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "dashboard.session_favorites.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "dashboard.session_favorites.*.label",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Label",
+      "help": "Name shown in the create menu. Empty = the menu shows the agent, model, effort and mode instead.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent",
+      "help": "Agent template or Bot the chat starts with. Empty = the default agent.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent_kind",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent kind",
+      "help": "'template' for an agent template, 'member' for a Bot. Empty = the agent name is resolved as a plain New chat would resolve it.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "member",
+        "template"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.model",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model",
+      "help": "Model the chat starts on, as the model picker names it. Empty = the usual default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.reasoning_effort",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Reasoning effort",
+      "help": "Reasoning effort the chat starts on. Empty = the model's own default.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.memory_mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory mode",
+      "help": "'incognito' reads memory but does not write it, 'temporary' neither reads nor writes. Empty = the Default Memory Mode, as for a plain New chat.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "incognito",
+        "temporary"
+      ],
       "defaultValue": ""
     },
     {

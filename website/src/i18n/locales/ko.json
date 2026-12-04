@@ -5533,7 +5533,8 @@
       "copy": "복사",
       "export_and_import": "내보내기 및 가져오기",
       "show_source_chips": "이 세션에서 PR 및 Issue 칩 표시",
-      "show_source_chips_failed": "이 세션의 PR 및 Issue 칩을 켤 수 없습니다"
+      "show_source_chips_failed": "이 세션의 PR 및 Issue 칩을 켤 수 없습니다",
+      "save_as_favorite": "즐겨찾기로 저장"
     },
     "newFolderMoveDialog": {
       "cancel": "취소",
@@ -12004,7 +12005,10 @@
       "clear_search_scope": "{{folder}}만이 아니라 모든 폴더에서 검색",
       "search_in_folder_placeholder": "{{folder}}에서 검색…",
       "no_sessions_in_folder_match": "{{folder}}에 일치하는 세션 없음",
-      "search_scan_cut_short_folder": "{{folder}}의 세션 {{total}}개 중 최근 {{searched}}개를 검색했습니다. 그보다 오래된 세션은 검색하지 않았습니다."
+      "search_scan_cut_short_folder": "{{folder}}의 세션 {{total}}개 중 최근 {{searched}}개를 검색했습니다. 그보다 오래된 세션은 검색하지 않았습니다.",
+      "new_chat_with_favorite": "즐겨찾기로 새 채팅",
+      "manage_favorites": "즐겨찾기 관리…",
+      "add_favorite": "즐겨찾기 추가…"
     },
     "connectionsPage": {
       "action_failed": "작업에 실패했습니다: {{error}}",
@@ -16544,7 +16548,31 @@
         "default_session_folder_none": "없음(폴더 없음)",
         "default_session_folder_deleted": "삭제된 폴더",
         "default_session_folder_save_failed": "기본 폴더를 저장하지 못했습니다. 다시 시도하세요.",
-        "default_session_folder_load_failed": "사이드바 폴더를 불러오지 못해 여기에 표시되지 않습니다."
+        "default_session_folder_load_failed": "사이드바 폴더를 불러오지 못해 여기에 표시되지 않습니다.",
+        "session_favorites": "즐겨찾는 세션",
+        "session_favorites_hint": "채팅을 시작하는 저장된 방법으로, 세션 만들기 메뉴의 '즐겨찾기로 새 채팅'에 표시됩니다. 각각 자체 에이전트 또는 Bot, 모델, 추론 강도, 메모리 모드로 시작합니다.",
+        "session_favorites_empty": "아직 즐겨찾기가 없습니다. 여기에서 추가하거나 세션 메뉴의 '즐겨찾기로 저장'을 사용하세요.",
+        "session_favorites_add": "즐겨찾기 추가",
+        "session_favorites_full": "즐겨찾기는 최대 {{max}}개입니다. 다른 항목을 추가하려면 하나를 제거하세요.",
+        "session_favorites_agent": "에이전트 또는 Bot",
+        "session_favorites_default_agent": "기본 에이전트",
+        "session_favorites_default_model": "기본 모델",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "에이전트 템플릿",
+        "session_favorites_model": "모델",
+        "session_favorites_effort": "추론 강도",
+        "session_favorites_memory_mode": "메모리 모드",
+        "session_favorites_label": "메뉴에 표시할 이름",
+        "session_favorites_label_ph": "선택 사항",
+        "session_favorites_sets_nothing": "에이전트, 모델, 추론 강도 또는 메모리 모드를 선택하세요. 아무것도 없으면 '새로 만들기'와 같은 채팅이 시작됩니다.",
+        "session_favorites_save": "즐겨찾기 저장",
+        "session_favorites_cancel": "취소",
+        "session_favorites_save_failed": "즐겨찾기를 저장하지 못했습니다.",
+        "session_favorites_move_up": "즐겨찾기 위로 이동",
+        "session_favorites_move_down": "즐겨찾기 아래로 이동",
+        "session_favorites_edit": "즐겨찾기 편집",
+        "session_favorites_remove": "즐겨찾기 제거",
+        "session_favorites_more": "{{favorite}}에 대한 추가 작업"
       },
       "computerUsePanel": {
         "more_title": "더 보기",
@@ -20767,7 +20795,8 @@
       "send_to_instances": "인스턴스로 전송",
       "star_artifacts": "아티팩트 즐겨찾기 표시 또는 해제",
       "submit_comments": "댓글 제출",
-      "switch_sessions": "세션을 전환"
+      "switch_sessions": "세션을 전환",
+      "change_session_favorites": "즐겨찾는 세션을 변경"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "데스크톱 앱에서는 원격 크루 안에서 팝아웃 창을 쓸 수 없습니다. 이 크루에서 여기서 계속 작업하세요.",

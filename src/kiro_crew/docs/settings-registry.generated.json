@@ -1042,6 +1042,14 @@
       "guidable": true
     },
     {
+      "id": "chat.favorite-sessions",
+      "label": "Favorite sessions",
+      "tab": "chat",
+      "route": "/settings/chat/favorite-sessions?highlight=chat.favorite-sessions",
+      "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+      "guidable": true
+    },
+    {
       "id": "chat.feature-tips",
       "label": "Feature Tips",
       "tab": "chat",

@@ -443,11 +443,13 @@ def test_sessions_in_english_and_chinese() -> None:
     # A menu's items follow the menu.
     order = [e["id"] for e in en_entries]
     menu = order.index("sessions.create-menu")
-    assert order[menu + 1 : menu + 4] == [
+    items = [i for i in order if i.startswith("sessions.create-menu.")]
+    assert {
         "sessions.create-menu.incognito",
         "sessions.create-menu.new-folder",
         "sessions.create-menu.temporary",
-    ]
+    } <= set(items)
+    assert order[menu + 1 : menu + 1 + len(items)] == items
 
 
 def test_a_live_data_label_is_a_description_never_a_label() -> None:
