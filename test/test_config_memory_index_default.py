@@ -341,3 +341,17 @@ def test_adopting_the_row_by_name_reports_it_adopted(home, capsys):
     assert SD.adopted_superseded() == {KEY: "off"}
     out = capsys.readouterr()
     assert KEY in out.out and "Not holding" not in out.err
+
+
+def test_adopt_by_name_acts_on_an_off_restored_after_an_earlier_adoption(home):
+    """The ledger remembers the first adoption; a stored off again is still drift."""
+    _write(home, _older_config())
+    KiroCrewConfig.load()  # adopts once
+    stored = _on_disk(home)
+    stored["meta"]["lastTouchedVersion"] = "0.15.0"
+    stored["memory"]["index"]["mode"] = "off"
+    _write(home, stored)
+
+    _cli(home, "config", "defaults", "--adopt", KEY)
+
+    assert "mode" not in _on_disk(home)["memory"]["index"]

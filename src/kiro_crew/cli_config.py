@@ -867,11 +867,14 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         unknown = [k for k in wanted if k not in known]
         # ``--adopt`` is not held, so its own boot load may already have adopted a
         # named auto-adopt row: that key is done, not unknown.
+        # A key that still holds the old value is drift and is adopted below, even
+        # when the ledger remembers an earlier adoption.
         adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
-        for key in [k for k in unknown if k in adopted_now]:
+        done = [k for k in unknown if k in adopted_now]
+        for key in done:
             print(f"✅ {adoption_summary(key, adopted_now[key])}")
-        unknown = [k for k in unknown if k not in adopted_now]
-        wanted = [k for k in wanted if k not in adopted_now]
+        unknown = [k for k in unknown if k not in done]
+        wanted = [k for k in wanted if k not in done]
         if not wanted and not unknown:
             return
         if unknown:
