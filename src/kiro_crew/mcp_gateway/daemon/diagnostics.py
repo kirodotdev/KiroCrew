@@ -19,6 +19,7 @@ from kiro_crew.jsonl_util import rotate_jsonl_at
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import BackendPool
+from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 
 if TYPE_CHECKING:
@@ -62,6 +63,15 @@ def _emit_lazy_load_metrics(elapsed_ms: float, *, warm: bool) -> None:
     except Exception:  # telemetry must never break the gateway hot path
         logger.debug("lazy_load metric emit failed", exc_info=True)
     _emit_backend_acquire_metric(elapsed_ms, warm=warm)
+
+
+def _emit_reconnect_metric(*, pool: bool) -> None:
+    """Count one stub reconnect to this daemon (``kirocrew.mcp.reconnects``), best-effort.
+
+    Counted here rather than in the stub, which would build a whole recorder
+    for one counter; the stub sends a ``reconnected`` frame instead.
+    """
+    emit_counter(MCP_RECONNECTS, {"pool": pool})
 
 
 # --- Zombie diagnostic ------------------------------------------------------

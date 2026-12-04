@@ -1167,9 +1167,15 @@ async def _reconnect(
                 return None
             session.note_init_result(json.loads(forward))
         session.reconnects += 1
-        from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
-
-        emit_counter(MCP_RECONNECTS, {"pool": bool(pool_label)})
+        if "reconnect_count" in _caps:
+            # The daemon counts ``kirocrew.mcp.reconnects`` from this frame: a
+            # counter here would build the whole metrics recorder in the stub.
+            # Best-effort, as the counter was; the bridge finds a dead link.
+            with contextlib.suppress(asyncio.TimeoutError, OSError, ConnectionError):
+                await asyncio.wait_for(
+                    _write_frame(writer, {"type": "reconnected"}),
+                    timeout=_ERROR_EMIT_TIMEOUT_SECS,
+                )
         logger.info(
             "stub reconnected to a restarted gateway (%s, reconnect #%d) pool=%s",
             detail,

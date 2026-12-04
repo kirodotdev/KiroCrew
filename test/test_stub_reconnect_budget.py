@@ -247,6 +247,56 @@ async def test_reconnect_keeps_retrying_past_the_old_budget_and_reattaches(
     assert attempt_times[-1] >= 300.0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advertised", [True, False])
+async def test_only_a_delivered_reconnect_is_reported_and_the_stub_records_no_metric(
+    monkeypatch, advertised
+) -> None:
+    """The daemon counts the reconnect from one ``reconnected`` frame.
+
+    The first attempt loses its connection mid-replay and is retried; only the
+    attempt whose replayed handshake was delivered reports, and only to a
+    daemon that advertises ``reconnect_count`` (an older one would forward the
+    frame to the server). A recorder built in the stub would load the SDK,
+    every gauge set and a reader thread into a process kept small on purpose.
+    """
+    from kiro_crew.metrics import provider
+
+    _install_clock(monkeypatch)
+    caps = ["poolable_ack"] + (["reconnect_count"] if advertised else [])
+    writers: list[_CaptureWriter] = []
+
+    async def _hs(_socket_path: str, _payload: dict):
+        writer = _CaptureWriter()
+        writers.append(writer)
+        answers = (
+            []
+            if len(writers) == 1
+            else [{"jsonrpc": "2.0", "id": 7, "result": dict(_SERVER_RESULT)}]
+        )
+        return (
+            _reader_with(*answers),
+            writer,
+            "stub-uuid",
+            {"type": "registered", "capabilities": caps},
+        )
+
+    monkeypatch.setattr(stub_mod, "handshake", _hs)
+    built: list[bool] = []
+    monkeypatch.setattr(provider, "get_recorder", lambda: built.append(True))
+    session = _session_with_captured_init()
+
+    assert await _run_reconnect(session) is not None
+
+    def _reports(writer: _CaptureWriter) -> int:
+        return sum(json.loads(line) == {"type": "reconnected"} for line in writer.written)
+
+    assert len(writers) == 2, "premise: the first replay failed and was retried"
+    assert [_reports(w) for w in writers] == [0, 1 if advertised else 0]
+    assert session.reconnects == 1
+    assert built == [], "the stub built a metrics recorder for its reconnect"
+
+
 # --- (c) but the budget is still finite --------------------------------------
 
 

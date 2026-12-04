@@ -1042,3 +1042,50 @@ def test_forget_agent_binding_drops_only_that_session(monkeypatch) -> None:
     assert "a" not in claim_mod._BOUND_AGENTS
     assert "b" in claim_mod._BOUND_AGENTS
     claim_mod.forget_agent_binding("")  # no-op, no raise
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [False, True])
+async def test_the_daemon_counts_a_reconnect_from_its_frame_and_never_forwards_it(
+    daemon, monkeypatch, reported
+) -> None:
+    """``kirocrew.mcp.reconnects`` is the daemon's: the stub only reports one.
+
+    A replayed ``initialize`` alone is no count, since its answer may still
+    never reach the stub; the ``reconnected`` frame the stub sends once it
+    delivered that answer is, and it is answered here, not forwarded.
+    """
+    assert "reconnect_count" in gw.REGISTERED_CAPABILITIES
+    pairs = _write_sidecar(OWN_AGENT)
+    assert (await daemon.control(_binding([OWN_AGENT])))["type"] == "agent-bound"
+    _stubs_are_not_the_owner(monkeypatch)
+    counted: list[bool] = []
+    monkeypatch.setattr(
+        connection_mod, "_emit_reconnect_metric", lambda *, pool: counted.append(pool)
+    )
+    daemon.backend.forward_from_stub = AsyncMock()
+
+    reader, writer = await daemon.register_and_ensure(_register(OWN_AGENT, pairs))
+    for _ in range(2):
+        writer.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
+    if reported:
+        writer.write(b'{"type":"reconnected"}\n')
+    writer.write(b'{"type":"ping"}\n')
+    await writer.drain()
+    frame = json.loads(await finished(reader.readline(), "the next daemon frame"))
+    assert frame == {"type": "pong"}, frame
+    await _settle(writer)
+
+    assert daemon.backend.forward_from_stub.await_count == 2
+    # A private backend (the Register asked for no pooling) is ``pool=False``.
+    assert counted == ([False] if reported else [])
+
+
+def test_the_reconnect_counter_is_emitted_under_its_declared_name(monkeypatch) -> None:
+    from kiro_crew.mcp_gateway.daemon import diagnostics
+    from kiro_crew.metrics import events, provider
+
+    recorder = MagicMock()
+    monkeypatch.setattr(provider, "get_recorder", lambda: recorder)
+    diagnostics._emit_reconnect_metric(pool=True)
+    recorder.counter.assert_called_once_with(events.MCP_RECONNECTS, attrs={"pool": True})

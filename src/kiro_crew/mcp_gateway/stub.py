@@ -91,11 +91,14 @@ from kiro_crew.mcp_gateway.stub_register import (
 #   Register payload and connects on every start -- so importing them here
 #   rather than inside a function changes when, not whether, and the eager
 #   spelling is the readable one.
-# * ``mcp_gateway.pool``, ``metrics.events`` and ``jsonl_util`` are NOT on that
-#   path, and ``pool`` in particular costs the whole config package (its body
-#   resolves the read-buffer ceiling, which reads config). They are imported by
-#   the function that needs them: a reconnect counter, a fallback record, a
-#   degrade check. ``test_mcp_gateway_stub_import_budget.py`` holds that line.
+# * ``mcp_gateway.pool`` and ``jsonl_util`` are NOT on that path, and ``pool``
+#   in particular costs the whole config package (its body resolves the
+#   read-buffer ceiling, which reads config). They are imported by the function
+#   that needs them: a fallback record, a degrade check.
+#   ``test_mcp_gateway_stub_import_budget.py`` holds that line.
+# * The stub records no metric at all: one would build the whole recorder (the
+#   SDK, every gauge set, a reader thread) in this process. A reconnect is
+#   counted by the daemon, from a ``reconnected`` frame the stub sends it.
 #
 # The ceiling the stub DOES need comes from the stdlib-only ``read_limits``
 # leaf, and the pool label it logs comes from ``hashing.format_pool_label``, so neither
