@@ -110,7 +110,9 @@ export function writeChatLaunch(launch: ChatLaunchOptions): void {
  * `/chat?sid=<slotKey>` is the dashboard's session deep link — the System page's
  * session rows, Telemetry's conversation links and the app SDK all build it — and
  * `?slot=` is the legacy spelling ChatPage still reads. A `/chat/<slug>` prefix is
- * decorative (ChatPage writes it from the session title), so it is accepted too.
+ * accepted too: ChatPage writes it from the session title, and only a mount on a
+ * sid-less address reads it (`pages/chat/chatPathSegment.ts`); this and in-app
+ * navigation ignore it.
  *
  * Used to tell a session deep link apart from an ordinary route, because the two
  * cannot be honoured the same way: `navigate()` alone only selects a session while

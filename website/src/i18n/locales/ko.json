@@ -12767,6 +12767,7 @@
       "mcp_sign_in_message": "{{name}}에 로그인",
       "send_failed_connection": "보내지 못했습니다 — 연결 상태를 확인한 뒤 다시 시도하세요.",
       "session_not_found": "세션 ‘{{name}}’을(를) 찾을 수 없습니다",
+      "address_started_by_other": "‘{{title}}’은(는) 다른 사람이 시작한 세션이라 이 주소로 열지 않았습니다.",
       "no_session_named": "{{name}}(이)라는 세션이 없습니다. 링크를 확인하거나 새 채팅을 시작하세요.",
       "short_name_also_names": "{{name}}(이)라는 여러 세션 중 가장 오래된 세션 ‘{{title}}’({{date}} 시작)을(를) 열었습니다. 나머지 세션은 아래에 있습니다.",
       "short_name_started": "{{date}} 시작",

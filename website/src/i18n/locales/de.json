@@ -13071,6 +13071,7 @@
       "mcp_sign_in_message": "Bei {{name}} anmelden",
       "send_failed_connection": "Senden fehlgeschlagen — prüfe deine Verbindung und versuche es erneut.",
       "session_not_found": "Sitzung „{{name}}“ nicht gefunden",
+      "address_started_by_other": "„{{title}}“ wurde von einer anderen Person gestartet, daher hat diese Adresse sie nicht geöffnet.",
       "no_session_named": "Keine Sitzung heißt {{name}}. Prüfe den Link oder starte einen neuen Chat.",
       "short_name_also_names": "„{{title}}“ (begonnen am {{date}}) wurde geöffnet, die älteste von mehreren Sitzungen namens {{name}}. Die anderen sind unten aufgeführt.",
       "short_name_started": "begonnen am {{date}}",

@@ -13375,6 +13375,7 @@
       "mcp_sign_in_message": "Se connecter à {{name}}",
       "send_failed_connection": "Envoi impossible — vérifiez votre connexion et réessayez.",
       "session_not_found": "Session « {{name}} » introuvable",
+      "address_started_by_other": "« {{title}} » a été lancée par une autre personne, cette adresse ne l’a donc pas ouverte.",
       "no_session_named": "Aucune session ne s’appelle {{name}}. Vérifie le lien ou démarre une nouvelle discussion.",
       "short_name_also_names": "La session « {{title}} » (commencée le {{date}}), la plus ancienne de plusieurs sessions nommées {{name}}, a été ouverte. Les autres sont listées ci-dessous.",
       "short_name_started": "commencée le {{date}}",

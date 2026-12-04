@@ -13375,6 +13375,7 @@
       "mcp_sign_in_message": "Accedi a {{name}}",
       "send_failed_connection": "Invio non riuscito: controlla la connessione e riprova.",
       "session_not_found": "Sessione \"{{name}}\" non trovata",
+      "address_started_by_other": "\"{{title}}\" è stata avviata da un’altra persona, quindi questo indirizzo non l’ha aperta.",
       "no_session_named": "Nessuna sessione si chiama {{name}}. Controlla il link o avvia una nuova chat.",
       "short_name_also_names": "È stata aperta «{{title}}» (iniziata il {{date}}), la più vecchia di diverse sessioni chiamate {{name}}. Le altre sono elencate qui sotto.",
       "short_name_started": "iniziata il {{date}}",

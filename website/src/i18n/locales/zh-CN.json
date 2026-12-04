@@ -12767,6 +12767,7 @@
       "mcp_sign_in_message": "登录 {{name}}",
       "send_failed_connection": "发送失败——请检查网络连接后重试。",
       "session_not_found": "未找到会话“{{name}}”",
+      "address_started_by_other": "“{{title}}”由其他人发起，因此此地址没有打开它。",
       "no_session_named": "没有名为 {{name}} 的会话。请检查链接，或开始新的聊天。",
       "short_name_also_names": "已打开“{{title}}”（创建于 {{date}}），即名为 {{name}} 的多个会话中最早的一个。其他会话列在下方。",
       "short_name_started": "创建于 {{date}}",
