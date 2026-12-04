@@ -292,7 +292,7 @@ describe('a canvas artifact', () => {
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(masked), { content_redacted: true })} isCurrent />))
     expect(screen.getByTestId('canvas-dock')).toBeTruthy()
     expect(screen.queryByTestId('canvas-readonly-note')).toBeNull()
-    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('A hidden credential shows as [REDACTED: credential]. Type around it and it is kept, delete it and its value is gone. Copying it to another note isn\'t saved.')
+    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('Edit around [REDACTED: credential] and its value is kept. Delete it and the value is gone. Copying it to another note isn\'t saved.')
     addSticky()
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(updateArtifact).toHaveBeenCalledTimes(1)

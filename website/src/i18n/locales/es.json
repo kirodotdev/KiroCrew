@@ -8388,7 +8388,7 @@
       "masked_restored_message": "Tu último cambio recupera una nota cuya credencial oculta ya se había borrado, así que no se guardó. Rehaz el borrado (Ctrl+Mayús+Z o ⇧⌘Z) para seguir editando o vuelve a cargar el lienzo.",
       "masked_edited_message": "Una nota con varias credenciales ocultas solo se puede editar antes de la primera o después de la última, así que tu último cambio no se guardó. Deshazlo (Ctrl+Z o ⌘Z) para seguir editando o vuelve a cargar el lienzo.",
       "masked_refused_message": "Tu último cambio afecta a una credencial oculta de una forma que no se puede guardar, así que no se guardó. Deshazlo (Ctrl+Z o ⌘Z) para seguir editando o vuelve a cargar el lienzo.",
-      "masked_saved_note": "Una credencial oculta aparece como [REDACTED: credential]. Si escribes alrededor se conserva, y si la borras su valor desaparece. Copiarla a otra nota no se guarda. En una nota con varias credenciales ocultas, edita solo antes de la primera o después de la última.",
+      "masked_saved_note": "Edita alrededor de [REDACTED: credential] y su valor se conserva. Si lo borras, el valor desaparece. Copiarlo a otra nota no se guarda.",
       "masked_stale_message": "Otro dispositivo o pestaña cambió este lienzo, y contiene una credencial oculta, así que tu versión no se puede guardar encima. Copia primero tus notas editadas y luego vuelve a cargar el lienzo para seguir.",
       "custom_colour": "Color personalizado",
       "default_colour": "Color predeterminado",

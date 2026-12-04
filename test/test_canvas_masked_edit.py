@@ -749,6 +749,28 @@ class TestPastedThenEditedNote:
         save = _edit(_redact_text(stored), a=f"key {TAG} (edited)")
         assert _texts(restore_masked_values(stored, save))["a"] == f"key {ONE} (edited)"
 
+    def test_a_pasted_note_edited_by_one_word_never_takes_the_pasted_over_notes_value(self) -> None:
+        # Alice's shown text pasted over Bob's note, then one word changed to match Bob's.
+        stored = _doc(_node("a", f"Alice key {ONE}"), _node("b", f"Bob credential {TWO}"))
+        save = _edit(_redact_text(stored), b=f"Alice credential {TAG}")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(stored, save)
+        assert err.value.code == "masked_merge_copied"
+
+    @pytest.mark.parametrize("b", [f"prod {TAG}", f"staging {TAG}", f"staging k {TAG}"])
+    def test_cutting_the_words_next_to_a_placeholder_is_refused(self, b: str) -> None:
+        # shortcut: such an edit cannot be told from a paste, so it is refused.
+        with pytest.raises(MaskedMergeError):
+            restore_masked_values(self.PAIR, _edit(_redact_text(self.PAIR), b=b))
+
+    def test_a_paste_over_a_bare_note_is_accepted_known_limit(self) -> None:
+        # A bare note has no words of its own to keep, so Alice's text pasted over it
+        # restores the bare note's own value under Alice's words. Reported to the
+        # maintainer, who decides; pinned here so a change is deliberate.
+        stored = _doc(_node("a", ONE), _node("b", f"Alice key {TWO}"))
+        save = _edit(_redact_text(stored), a=f"Alice key {TAG}")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"Alice key {ONE}"
+
     def test_the_words_around_a_placeholder_replaced_on_one_side_are_refused(self) -> None:
         save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG}")
         with pytest.raises(MaskedMergeError):
@@ -759,8 +781,6 @@ class TestPastedThenEditedNote:
         [
             (f"prod key {TAG} more", f"staging key {TAG}"),
             (f"prod key {TAG}", f"new staging key {TAG}"),
-            (f"prod {TAG}", f"staging key {TAG}"),
-            (f"prod key {TAG}", f"staging {TAG}"),
             (f"prod key {TAG}", f"new staging key {TAG} more"),
         ],
     )

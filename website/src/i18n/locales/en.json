@@ -3659,7 +3659,7 @@
       "masked_restored_message": "Your last change brings back a note whose hidden credential was already deleted, so it wasn't saved. Redo the deletion (Ctrl+Shift+Z or ⇧⌘Z) to keep editing, or reload the canvas.",
       "masked_edited_message": "A note with several hidden credentials can only be edited before the first one or after the last one, so your last change wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
       "masked_refused_message": "Your last change touches a hidden credential in a way that can't be saved, so it wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
-      "masked_saved_note": "A hidden credential shows as [REDACTED: credential]. Type around it and it is kept, delete it and its value is gone. Copying it to another note isn't saved. In a note with several hidden credentials, edit only before the first one or after the last one.",
+      "masked_saved_note": "Edit around [REDACTED: credential] and its value is kept. Delete it and the value is gone. Copying it to another note isn't saved.",
       "masked_stale_message": "Another device or tab changed this canvas, and it holds a hidden credential, so your version can't be saved over it. Copy your edited notes first, then reload the canvas to keep working.",
       "custom_colour": "Custom colour",
       "default_colour": "Default colour",

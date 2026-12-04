@@ -2275,18 +2275,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   page still holds takes its stored value and each credential the page holds
   stays as typed, and must equal the value already stored in its slot: a typed
   credential that was reordered, or typed after the last save, is refused rather
-  than allowed to take another value's place (the page reloads). A text whose
-  masked form reads at least as much like another hidden text's masked form as
-  like its own (a paste or swap between two hidden shapes, edited afterwards or
-  not; closeness is the Dice score of character pairs, a tie refused) is refused
-  too: the placeholders carry no identity. A score cannot prove a placeholder is
-  the text's own (`prod key <A>` pasted over `staging key <B>`, then ` (staging)`
-  typed after it, still scores closest to its own), so a text is also refused,
-  with `masked_merge_copied`, when the words before and after its placeholders
-  only add to or cut from another hidden text's by at least as many characters
-  as they share with its own, unless the edit keeps all of its own words
-  (typing around the placeholder), in which case only a strictly better fit
-  elsewhere refuses it (`TestPastedThenEditedNote`). Known limit: a page that
+  than allowed to take another value's place (the page reloads). In a canvas
+  that hides more than one note, an edited text is also refused, with
+  `masked_merge_copied`, unless the words before its first placeholder and after
+  its last still contain the note's own, in order: typing around the placeholder
+  adds to them, while a paste of another note's words, edited or not, drops some
+  (`TestPastedThenEditedNote`, including `Alice key <A>` pasted over
+  `Bob credential <B>` and then changed by one word). Known limits: an edit that
+  cuts or rewords the words next to the placeholder is refused in such a canvas; a
+  note with no words of its own (a bare placeholder) has nothing to compare, so a
+  paste over it keeps its own value under the pasted words. Known limit: a page that
   holds a credential it typed gets 200 when the typed text equals the value
   stored in that slot and 400 otherwise, so a save can confirm a whole-value
   guess for that slot. Refusing both would also refuse the page keeping its own
