@@ -13448,7 +13448,9 @@
       "show_linked_items_other": "显示 {{count}} 个关联项",
       "hide_linked_items": "隐藏关联项",
       "show_linked_items_failed_other": "显示 {{count}} 个关联项，有检查失败",
-      "delete_history_session_jobs_other": "定时任务 {{jobs}} 会把结果发到这个聊天。删除聊天后，这些任务会移到“日程”页面，没有聊天也会继续运行。"
+      "delete_history_session_jobs_other": "定时任务 {{jobs}} 会把结果发到这个聊天。删除聊天后，这些任务会移到“日程”页面，没有聊天也会继续运行。",
+      "recently_closed": "最近关闭",
+      "no_recently_closed": "没有最近关闭的会话"
     },
     "connectionsPage": {
       "action_failed": "操作失败：{{error}}",

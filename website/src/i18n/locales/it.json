@@ -14172,7 +14172,9 @@
       "show_linked_items_failed_other": "Mostra {{count}} elementi collegati, un controllo non è riuscito",
       "delete_history_session_jobs_one": "Il job pianificato {{jobs}} invia i suoi risultati in questa chat. Eliminando la chat, il job passa alla pagina Pianificazione, dove continua a girare senza chat.",
       "delete_history_session_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat.",
-      "delete_history_session_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat."
+      "delete_history_session_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat.",
+      "recently_closed": "Chiuse di recente",
+      "no_recently_closed": "Nessuna sessione chiusa di recente"
     },
     "connectionsPage": {
       "action_failed": "Azione non riuscita: {{error}}",

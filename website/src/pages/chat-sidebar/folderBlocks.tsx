@@ -16,6 +16,7 @@ import { computeFirstPinnedDescendant, folderOffersHide } from '../../utils/fold
 import { highlightText } from '../../utils/highlightText'
 import { Input } from '../../components/ui'
 import FolderMoveSubmenu from '../../components/FolderMoveSubmenu'
+import FolderRecentlyClosedSubmenu from '../../components/FolderRecentlyClosedSubmenu'
 import { ChannelBrandIcon, hasChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds, countWithSubfolders, folderNameText } from '../../utils/folderTree'
@@ -340,6 +341,8 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
          *  and the choice. */}
         <Separator />
         {privateChatRows}
+        {/* Sessions closed from this folder, read when the submenu opens. */}
+        <FolderRecentlyClosedSubmenu variant={variant} folderId={folder.id} testId={tid('recently-closed')} />
         <Separator />
         {/* Re-parent: move this folder under another folder or back to the
          *  top level. Self + descendants are excluded (cycle guard). */}

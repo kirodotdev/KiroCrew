@@ -14172,7 +14172,9 @@
       "show_linked_items_failed_other": "Mostrar {{count}} elementos vinculados, una comprobación falló",
       "delete_history_session_jobs_one": "La tarea programada {{jobs}} envía sus resultados a este chat. Al eliminar el chat, la tarea pasa a la página Programación, donde sigue ejecutándose sin chat.",
       "delete_history_session_jobs_many": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat.",
-      "delete_history_session_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat."
+      "delete_history_session_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat.",
+      "recently_closed": "Cerradas recientemente",
+      "no_recently_closed": "No hay sesiones cerradas recientemente"
     },
     "connectionsPage": {
       "action_failed": "La acción falló: {{error}}",

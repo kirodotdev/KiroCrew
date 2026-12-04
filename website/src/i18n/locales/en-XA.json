@@ -13423,7 +13423,9 @@
       "show_linked_items_other": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱş ················]",
       "hide_linked_items": "[Ĥìðè ĺìñķèð ìţèɱş ···············]",
       "show_linked_items_failed_one": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱ, à çĥèçķ ƒàìĺèð ·················]",
-      "show_linked_items_failed_other": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱş, à çĥèçķ ƒàìĺèð ·················]"
+      "show_linked_items_failed_other": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱş, à çĥèçķ ƒàìĺèð ·················]",
+      "recently_closed": "[Ŕèçèñţĺý çĺøşèð ··············]",
+      "no_recently_closed": "[Ñø ŕèçèñţĺý çĺøşèð şèşşìøñş ···················]"
     },
     "contextBreakdown": {
       "axis_turn_n": "[Ţùŕñ {{n}} ········]",
