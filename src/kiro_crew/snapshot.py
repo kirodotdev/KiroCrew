@@ -172,6 +172,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _tree_roots_replace_clears,
     _want,
     adopt_archive_crons_name,
+    archive_member_path,
     component_trees,
     is_named_workspace_tree,
     is_product_tree_database,
@@ -958,7 +959,8 @@ def snapshot_main(
     # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
     # so a new reason counts as incomplete by default.
     omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
-    omitted_paths = [str(s["path"]) for s in omitted]
+    # Older bundles name the cron store as an archive does, not as the data home does.
+    omitted_paths = [archive_member_path(str(s["path"])) for s in omitted]
     held: list[Path] = []
     for old in snaps[args.keep :]:
         if omitted and not _bundle_lacks_all(old, omitted_paths):

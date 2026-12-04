@@ -1295,3 +1295,38 @@ class TestADirectoryWhoseListingAloneIsRefused:
         omitted = [s for s in manifest["skipped"] if s["path"].endswith(DIR_VICTIM)]
         assert omitted and omitted[0]["reason"] == "unreadable_entry", manifest["skipped"]
         assert "Not pruning" in capsys.readouterr().out
+
+
+class TestRetentionReadsTheCronStoreByItsArchiveName:
+    """An omitted cron store is named by its data-home path, but bundles hold it as ``crons.json``."""
+
+    def _seed_bundle_with_jobs(self, out, tmp_path):
+        out.mkdir(exist_ok=True)
+        existing = out / "kirocrew-snapshot-20260101T000000Z.tar.gz"
+        root = "kirocrew-snapshot-20260101T000000Z"
+        payload = tmp_path / "payload"
+        payload.mkdir(exist_ok=True)
+        (payload / "MANIFEST.json").write_text(json.dumps({"skipped": []}), encoding="utf-8")
+        (payload / "crons.json").write_text(json.dumps({"jobs": [{"id": "j1"}]}), encoding="utf-8")
+        with tarfile.open(existing, "w:gz") as tf:
+            tf.add(str(payload / "MANIFEST.json"), arcname=f"{root}/MANIFEST.json")
+            tf.add(str(payload / "crons.json"), arcname=f"{root}/crons.json")
+        return existing
+
+    def test_an_omitted_cron_store_keeps_the_older_bundle_that_holds_it(
+        self, home, monkeypatch, tmp_path, capsys
+    ):
+        out = tmp_path / "out"
+        existing = self._seed_bundle_with_jobs(out, tmp_path)
+        real = snap._build_snapshot
+
+        def _fn(*args, skipped_out=None, **kwargs):
+            result = real(*args, skipped_out=skipped_out, **kwargs)
+            if skipped_out is not None:
+                skipped_out.append({"reason": "identity_changed", "path": _CRONS_FILE})
+            return result
+
+        monkeypatch.setattr(snap, "_build_snapshot", _fn)
+        assert snap.snapshot_main([str(out), "--keep", "1", *unpinnable_argv()]) == 0
+        assert existing.is_file(), "an older bundle holding the jobs was pruned"
+        assert "Not pruning" in capsys.readouterr().out

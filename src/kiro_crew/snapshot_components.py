@@ -34,6 +34,18 @@ from kiro_crew.memory_stores import (
 CRONS_ARCHIVE_FILE = "crons.json"
 
 
+def archive_member_path(rel: str) -> str:
+    """The data-home-relative *rel* as an archive holds it.
+
+    Only the cron store differs: the data home keeps it at :data:`CRONS_HOME_FILE`
+    (or the directory above it) and every bundle names it :data:`CRONS_ARCHIVE_FILE`.
+    """
+    posix = PurePosixPath(rel)
+    if posix in (PurePosixPath(CRONS_HOME_FILE), PurePosixPath(CRONS_HOME_FILE).parent):
+        return CRONS_ARCHIVE_FILE
+    return rel
+
+
 def name_crons_for_archive(stage: Path) -> None:
     """The inverse of :func:`adopt_archive_crons_name`, for a tree about to be archived."""
     staged = stage / CRONS_HOME_FILE
