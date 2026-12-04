@@ -8845,10 +8845,12 @@ level 52 adds the backend SDK's `provider_executable_candidates` and
 level 53 adds `legacy` on `ctx.chat_slots.read_log`, a former built-in's pre-seam ledger
 entries read back under the types its pin row names (`legacyLogEntryTypes`, §41 "Crew log");
 level 54 adds `ctx.sealed_record`, the app's one record in the sealed `host-exec-grants/`
-folder, with the backend SDK's `read_sealed_record` and `SealedRecordUnreadable` (§40).
+folder, with the backend SDK's `read_sealed_record` and `SealedRecordUnreadable` (§40);
+level 55 adds the backend SDK's pull-and-build reads: `locked_console_scripts`, `installed_package_origin`,
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52 and 54, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11870,6 +11872,7 @@ that wants one helper does not pay for the security stack.
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
 | MCP server (level 28) | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | `mcp_shared.run_mcp_stdio_loop` with `tools_owner=call_tool`; each call through `mcp_shared.call_tool_with_logging` (caller `app:<name>`), its arguments through `validation.coerce_mcp_tool_args_json_schema` and `validation.validate_mcp_tool_arguments` |
 | Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
+| Pull and build (level 55) | `locked_console_scripts(target_py)`, `installed_package_origin(target_py)`, `venv_not_mapped_to(origin, repo)`, `dep_sync_module_path()`, `edition_configured()` | the `dep_sync` names of the same spelling, bound when `backend_sdk.venv_sync` is imported and called through the module; `dep_sync.__file__`; `frontend.edition_configured` |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -12107,6 +12110,30 @@ runs Dev Fleet's pod trust baseline and adoption steps against the seam and agai
 direct file they used, with the same results. No permission gates it and install shows
 nothing: the record is the app's own, and only in-process code, which already runs in the
 gateway, holds the writer. It has no delete, so a record outlives an uninstall.
+The pull-and-build reads (level 55) are what an app that pulls a Kiro Crew checkout and
+rebuilds it asks before it writes that checkout's venv, the questions the gateway's own
+update paths ask of the same module, `dep_sync`. `locked_console_scripts` is the
+non-destructive `r+b` probe of each `kirocrew*.exe` beside the interpreter, `[]` off
+Windows. `installed_package_origin` runs the target interpreter once through
+`dep_sync._probe_interpreter` (`-I -X utf8`, a fixed `find_spec` probe, the interpreter's
+own directory as its working directory), in the caller's process, so a spawned backend's
+probe runs inside that backend's sandbox; it is the probe the module itself runs, and the
+SDK adds no spawn of its own. `venv_not_mapped_to` refuses an `origin` outside the checkout
+and an `origin` of `None`, as the module's own sync refuses them. `dep_sync_module_path` is
+the module's `__file__`: the app copies the file before its merge, so the copy is the
+revision this process parsed, and runs the copy by path in its own sandboxed spawn
+(`run_sandboxed_async`), which the module's stdlib-only import rule
+(`test_dep_sync.test_module_imports_stdlib_only`) makes possible with no package context.
+Core runs nothing for it: the install stays the app's own child under the app's own
+sandbox, exactly as the wheel copy runs it. `edition_configured` is the frontend's own
+answer, which the backend spawn makes the same in a spawned backend by passing
+`KIROCREW_EDITION_DIR` (and never the edition opt-in). `venv_sync` imports `dep_sync` when it
+is first touched, so an app that reads any of the names before its merge has the module
+parsed before the working tree moves, the ordering `dep_sync`'s docstring asks of every
+caller. None of the five writes, installs, builds or stages anything, none takes a
+parameter the owner does not take, and none writes a Security Event Log row, as the
+owner does not for these answers; `test/test_app_backend_sdk_venv_sync.py` pins the
+delegation, the equal answers and the single probe.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -12690,7 +12717,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `AppSlackUnavailable` and `AppSlackUnrecorded`, the classes the context member `ctx.slack`
 raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` and
 `apply_session_bus_address`. Level 54 adds `read_sealed_record` and `SealedRecordUnreadable`,
-plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). A host from level 7
+plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `locked_console_scripts`, `installed_package_origin`,
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use

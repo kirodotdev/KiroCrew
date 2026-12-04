@@ -323,6 +323,12 @@ atomically and no-follow, under a size cap and with a Security Event Log row on 
 write, and a read fails closed on any state it cannot read; and the backend SDK's
 ``read_sealed_record`` and ``SealedRecordUnreadable``, the read alone, for a spawned
 backend's own app.
+
+Level 55 adds five backend SDK reads by reference for an app that pulls and rebuilds a
+checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` and
+``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
+``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
+spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
 """
 
-APP_SDK_LEVEL = 54
+APP_SDK_LEVEL = 55
