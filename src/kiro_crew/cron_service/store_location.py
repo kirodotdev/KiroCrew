@@ -55,8 +55,12 @@ def migrate_legacy_store(store_dir: Path) -> None:
             target.parent.mkdir(exist_ok=True)
             has_legacy = os.path.lexists(legacy)
             marked = marker.exists()
-            if has_legacy and not marked and not os.path.lexists(target):
-                replace_with_retry(legacy, target)
+            if (
+                has_legacy
+                and not marked
+                and not os.path.lexists(target)
+                and _adopt_legacy(legacy, target, store_dir)
+            ):
                 logger.info("Moved the cron store to %s", target)
             elif has_legacy:
                 stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -72,6 +76,31 @@ def migrate_legacy_store(store_dir: Path) -> None:
                 atomic_write(marker, "1\n")
     except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
         logger.debug("Could not move the cron store to its new location", exc_info=True)
+
+
+def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
+    """Make *legacy* the store at *target*; False when it must not be adopted.
+
+    A regular file is renamed. A link, or anything else that is not a regular file, is
+    never moved as a link, because a relative target would then resolve from the new
+    directory and point at nothing. Its contents are written as a regular file and the
+    link is retired. A link that leaves the data home is refused.
+    """
+    if not legacy.is_symlink() and legacy.is_file():
+        replace_with_retry(legacy, target)
+        return True
+    try:
+        resolved = legacy.resolve(strict=True)
+        if not resolved.is_relative_to(store_dir.resolve()) or not resolved.is_file():
+            logger.warning("Not adopting %s: it does not lead to a file in the data home", legacy)
+            return False
+        text = resolved.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        logger.warning("Not adopting %s: it could not be read as a store", legacy, exc_info=True)
+        return False
+    atomic_write(target, text, fsync=True)
+    legacy.unlink()
+    return True
 
 
 def store_path(store_dir: Path) -> Path:

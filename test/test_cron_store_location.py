@@ -8,7 +8,10 @@ home, an old-location file, both locations, and a file the agent could plant lat
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.store import _CRONS_FILE, STORE_DIR, quarantine_dir
@@ -138,3 +141,42 @@ def test_a_service_started_on_the_old_layout_serves_and_saves_in_the_new_one(
 def test_a_quarantine_copy_still_lands_in_cron_history(tmp_path: Path) -> None:
     store = tmp_path / _CRONS_FILE
     assert quarantine_dir(store) == tmp_path / "cron-history" / "quarantine"
+
+
+def _symlinked_legacy(base: Path, name: str, where: Path, link_to: str) -> Path:
+    """An old-location store that is a link to a real store written at *where*."""
+    legacy = _legacy_store(base, name)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_bytes(legacy.read_bytes())
+    legacy.unlink()
+    legacy.symlink_to(link_to)
+    return legacy
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink fixture")
+def test_a_relative_link_at_the_old_location_keeps_its_jobs_after_the_move(tmp_path: Path) -> None:
+    legacy = _symlinked_legacy(
+        tmp_path, "kept", tmp_path / "elsewhere" / "jobs.json", "elsewhere/jobs.json"
+    )
+
+    migrate_legacy_store(tmp_path)
+
+    moved = tmp_path / _CRONS_FILE
+    assert moved.is_file() and not moved.is_symlink()
+    assert _job_names(tmp_path) == ["kept"]
+    assert not os.path.lexists(legacy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink fixture")
+def test_a_link_leaving_the_data_home_is_not_adopted(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside" / "jobs.json"
+    legacy = _symlinked_legacy(home, "foreign", outside, str(outside))
+
+    migrate_legacy_store(home)
+
+    assert not (home / _CRONS_FILE).exists()
+    assert outside.is_file()
+    assert not os.path.lexists(legacy)
+    assert len(list((home / "cron-history" / "migrated").iterdir())) == 1
