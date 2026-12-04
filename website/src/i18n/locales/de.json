@@ -16986,6 +16986,7 @@
         "unattributed": "Nicht zugeordnet",
         "unattributed_hint": "Nicht zugeordnet: Turns, die dieses Detail nicht aufgezeichnet haben.",
         "channel_unrecognized": "Nicht erkannte Sitzungen",
+        "channel_bot": "Bots",
         "cohort_week": "Woche vom {{date}}",
         "cohort_started_by": "Begonnen bis {{date}}",
         "cohort_caption": "Die Schichten gruppieren die Ausgaben nach der Woche, in der jede Sitzung in diesem Zeitfenster zuerst gesehen wurde; eine früher begonnene Sitzung zählt ab ihrem ersten Turn hier, daher enthält die älteste Schicht, „Begonnen bis“ ein Datum, auch ältere Sitzungen.",

@@ -16536,6 +16536,7 @@
         "unattributed": "未归类",
         "unattributed_hint": "未归类：未记录此信息的轮次。",
         "channel_unrecognized": "无法识别的会话",
+        "channel_bot": "Bot",
         "cohort_week": "{{date}}当周",
         "cohort_started_by": "{{date}}或之前开始",
         "cohort_caption": "各层按每个会话在此时间窗内首次出现的那一周归类支出；更早开始的会话从它在此处首轮算起，因此“…或之前开始”这一最早层也包含更早会话。",

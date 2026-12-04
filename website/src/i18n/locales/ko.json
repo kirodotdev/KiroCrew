@@ -16536,6 +16536,7 @@
         "unattributed": "미분류",
         "unattributed_hint": "미분류: 이 항목을 기록하지 않은 턴입니다.",
         "channel_unrecognized": "인식되지 않은 세션",
+        "channel_bot": "Bot",
         "cohort_week": "{{date}} 주",
         "cohort_started_by": "{{date}}까지 시작",
         "cohort_caption": "각 층은 이 기간에 세션이 처음 나타난 주별로 묶은 지출이며, 그보다 먼저 시작된 세션은 여기서의 첫 턴부터 계산되므로 ‘…까지 시작’으로 표시된 가장 오래된 층에는 더 오래된 세션도 포함됩니다.",

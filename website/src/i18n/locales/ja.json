@@ -16536,6 +16536,7 @@
         "unattributed": "未分類",
         "unattributed_hint": "未分類: この項目が記録されていないターンです。",
         "channel_unrecognized": "認識できないセッション",
+        "channel_bot": "Bot",
         "cohort_week": "{{date}}の週",
         "cohort_started_by": "{{date}}までに開始",
         "cohort_caption": "各レイヤーはこの期間内でセッションが最初に現れた週ごとの支出で、それより前に始まったセッションはここでの最初のターンから数えるため、「…までに開始」と表示される最も古いレイヤーには古いセッションも含まれます。",

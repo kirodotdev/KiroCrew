@@ -8925,6 +8925,7 @@
         "unattributed": "Unattributed",
         "unattributed_hint": "Unattributed: turns that didn't record this detail.",
         "channel_unrecognized": "Unrecognized sessions",
+        "channel_bot": "Bots",
         "cohort_week": "Week of {{date}}",
         "cohort_started_by": "Started by {{date}}",
         "cohort_caption": "Layers group spend by the week each session was first seen in this window; a session that began earlier counts from its first turn here, so the oldest layer, “Started by” a date, also holds older sessions.",
