@@ -78,11 +78,14 @@ async def test_a_fork_carries_only_the_newest_pins_its_header_can_keep(
     )
     log = state.conversation_log
     assert pinned_memory.save(parent_key, _PINS, many, log)
-    metadata, _ = log.get_metadata_status(parent_key)
+    # A child's header carries fork fields its parent's lacks, so the room is sized
+    # from a real child: one fork with room for all six, then one with room for two.
+    sized = await _fork(state)
+    assert pinned_memory.load(slot_history_key(sized), log).pins == many.pins
+    metadata, _ = log.get_metadata_status(slot_history_key(sized))
+    metadata = {k: v for k, v in metadata.items() if k != pinned_memory.FIELD}
     two = replace(many, pins=many.pins[-2:])
-    room = pinned_memory._line_bytes(
-        {**metadata, "_probe": "x" * 200}, {pinned_memory.FIELD: two.to_json()}
-    )
+    room = pinned_memory._line_bytes(metadata, {pinned_memory.FIELD: two.to_json()}) + 20
     monkeypatch.setattr(pinned_memory, "HEADER_MAX_BYTES", room)
 
     child = await _fork(state)
