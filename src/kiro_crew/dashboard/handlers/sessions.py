@@ -1855,7 +1855,9 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
             # the kiro-cli path): the user may have just signed in, so ask now.
-            # The marker stays on screen until the refresh replaces it.
+            # Served as loading, as a foreign reading is: beside a fresh sign-in
+            # the marker reads as that sign-in having lapsed.
+            served = {}
             refresh_now = True
     elif not_servable == "vault_unowned":
         # The vault path published this reading, but the vault does not own
