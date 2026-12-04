@@ -7260,7 +7260,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
         "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto.",
         "kiro_cli_on_kas_title": "Kiro CLI ahora funciona con Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración."
+        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración.",
+        "bots_follow_settings_harness_title": "Los Bots ahora usan {{harness}}",
+        "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

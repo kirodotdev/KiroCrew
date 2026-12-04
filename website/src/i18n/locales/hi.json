@@ -7080,7 +7080,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} ने KAS से टेलीमेट्री बंद करने को कहा",
         "kas_telemetry_unconfirmed_body": "तुम्हारी kiro-cli टेलीमेट्री बंद है, इसलिए {{productName}} ने KAS इंजन से कहा कि वह भी अपनी टेलीमेट्री बंद करे। KAS इसकी पुष्टि नहीं करता, इसलिए {{productName}} यह नहीं जाँच सकता कि यह लागू हुआ या नहीं।",
         "kiro_cli_on_kas_title": "Kiro CLI अब Kiro Agent पर चलता है",
-        "kiro_cli_on_kas_body": "Kiro CLI अब Kiro Agent पर चलता है, इसलिए नए सत्र पहले से Kiro Agent इस्तेमाल करते हैं। Kiro Agent को अपनी सेटिंग के रूप में सहेजने के लिए एजेंट हार्नेस खोलो।"
+        "kiro_cli_on_kas_body": "Kiro CLI अब Kiro Agent पर चलता है, इसलिए नए सत्र पहले से Kiro Agent इस्तेमाल करते हैं। Kiro Agent को अपनी सेटिंग के रूप में सहेजने के लिए एजेंट हार्नेस खोलो।",
+        "bots_follow_settings_harness_title": "Bots अब {{harness}} इस्तेमाल करते हैं",
+        "bots_follow_settings_harness_body": "Bots अब सेटिंग्स → एजेंट हार्नेस में चुना गया एजेंट ({{harness}}) इस्तेमाल करते हैं, Kiro Agent नहीं, जब तक किसी bot का अपना एजेंट सेट न हो। किसी bot का अगला संदेश नई बातचीत शुरू करता है। किसी bot को Kiro Agent पर रखने के लिए, Bot पेज पर उसकी प्रोफ़ाइल → सेटिंग्स में एजेंट हार्नेस सेट करो।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",

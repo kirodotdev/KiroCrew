@@ -7080,7 +7080,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} KAS-কে টেলিমেট্রি বন্ধ করতে বলেছে",
         "kas_telemetry_unconfirmed_body": "তোমার kiro-cli টেলিমেট্রি বন্ধ আছে, তাই {{productName}} KAS ইঞ্জিনকেও তার টেলিমেট্রি বন্ধ করতে বলেছে। KAS এটি নিশ্চিত করে না, তাই {{productName}} যাচাই করতে পারে না যে এটি কার্যকর হয়েছে কি না।",
         "kiro_cli_on_kas_title": "Kiro CLI এখন Kiro Agent-এ চলে",
-        "kiro_cli_on_kas_body": "Kiro CLI এখন Kiro Agent-এ চলে, তাই নতুন সেশনগুলো এখনই Kiro Agent ব্যবহার করে। Kiro Agent তোমার সেটিং হিসেবে সংরক্ষণ করতে এজেন্ট হারনেস খোলো।"
+        "kiro_cli_on_kas_body": "Kiro CLI এখন Kiro Agent-এ চলে, তাই নতুন সেশনগুলো এখনই Kiro Agent ব্যবহার করে। Kiro Agent তোমার সেটিং হিসেবে সংরক্ষণ করতে এজেন্ট হারনেস খোলো।",
+        "bots_follow_settings_harness_title": "Bots এখন {{harness}} ব্যবহার করে",
+        "bots_follow_settings_harness_body": "Bots এখন সেটিংস → এজেন্ট হারনেস-এ বেছে নেওয়া এজেন্ট ({{harness}}) ব্যবহার করে, Kiro Agent নয়, যদি না কোনো bot-এর নিজের এজেন্ট সেট করা থাকে। কোনো bot-এর পরের মেসেজ থেকে নতুন কথোপকথন শুরু হয়। কোনো bot-কে Kiro Agent-এ রাখতে, Bot পেজে তার প্রোফাইল → সেটিংস-এ এজেন্ট হারনেস সেট করো।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",

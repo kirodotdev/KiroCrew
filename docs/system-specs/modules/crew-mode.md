@@ -6695,7 +6695,8 @@ gate's backend, so a model that harness cannot serve gives that harness's defaul
 A person whose unpinned Bots left KAS only because they follow the Settings harness
 (source `settings`, harness not KAS) gets one bell note, once per install, at the
 first Bot cold start (`crewmate_harness_notice.deliver_moved`, awaited from
-`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS.
+`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS,
+in the dashboard's language (`bots_follow_settings_harness`).
 It is claimed with an `O_EXCL` marker (`announced-bots-follow-settings-harness`)
 under the data home before it goes out, as `kiro_on_kas_notice` does. The cold
 start also rings the per-Bot KAS note above when the fresh read says the Bot's own

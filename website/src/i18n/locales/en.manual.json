@@ -3115,7 +3115,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} asked KAS to turn telemetry off",
         "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect.",
         "kiro_cli_on_kas_title": "Kiro CLI now runs on Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI now runs on Kiro Agent, so new sessions already use it. Open Agent Harness to save Kiro Agent as your setting."
+        "kiro_cli_on_kas_body": "Kiro CLI now runs on Kiro Agent, so new sessions already use it. Open Agent Harness to save Kiro Agent as your setting.",
+        "bots_follow_settings_harness_title": "Bots now use {{harness}}",
+        "bots_follow_settings_harness_body": "Bots now use the agent picked in Settings → Agent Harness ({{harness}}), not Kiro Agent, unless a bot has its own agent set. A bot's next message starts a new conversation. To keep a bot on Kiro Agent, set Agent harness in its Profile → Settings on the Bots page."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
