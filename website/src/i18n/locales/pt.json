@@ -18196,7 +18196,7 @@
         "scope_switch_on": "{{label}}: ligado (clique para desligar e depois Aplicar)",
         "scope_switch_off": "{{label}}: desligado (clique para ligar e depois Aplicar)",
         "builtin": "Integrado ao {{productName}}",
-        "builtin_help": "O {{productName}} executa os próprios recursos (memória, agendamento, sessões, guia) neste servidor, por isso ele não pode ser desligado nem desinstalado aqui.",
+        "builtin_help": "O {{productName}} adiciona este servidor aos seus agentes, por isso ele não pode ser desligado nem desinstalado aqui.",
         "scope_builtin": "{{label}}: ligado (integrado ao {{productName}}; não pode ser desligado)",
         "app_owned": "Do app {{app}}",
         "app_owned_help": "O app {{app}} fornece este servidor, por isso ele não pode ser desinstalado aqui: o {{productName}} o adicionaria de volta a partir do app. Desligue-o aqui, ou desative ou desinstale o app em Apps.",
