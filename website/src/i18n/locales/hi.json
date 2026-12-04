@@ -16638,7 +16638,18 @@
         "canvas_unavailable": "यह ब्राउज़र ग्राफ़ नहीं बना सकता। खोज और स्मृतियाँ टैब अब भी काम करते हैं।",
         "fit_view": "पूरा दिखाओ",
         "keyboard_hint": "तीर कुंजियों से मेमोरी के बीच जाओ, Enter से एक खोलो।",
-        "hold_space_to_pan": "खिसकाने के लिए Space दबाए रखो।"
+        "hold_space_to_pan": "खिसकाने के लिए Space दबाए रखो।",
+        "build_title_one": "{{formatted}} मेमोरी का लेआउट बन रहा है",
+        "build_title_other": "{{formatted}} मेमोरी का लेआउट बन रहा है",
+        "build_phase_load": "गोपनीय जानकारी का फ़िल्टर लोड करना",
+        "build_phase_read": "मेमोरी पढ़ना",
+        "build_phase_group": "विषयों में समूह बनाना",
+        "build_phase_name": "विषयों के नाम रखना",
+        "build_phase_link": "संबंधित मेमोरी जोड़ना",
+        "build_phase_save": "लेआउट सहेजना",
+        "build_phase_titles": "शीर्षक तैयार करना",
+        "build_phase_done": "{{phase}}, पूरा हुआ",
+        "build_count": "{{total}} में से {{done}}"
       },
       "memoryTab": {
         "actions": "कार्रवाइयाँ",

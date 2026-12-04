@@ -17548,7 +17548,20 @@
         "canvas_unavailable": "Этот браузер не может нарисовать граф. Поиск и вкладка «Воспоминания» по-прежнему работают.",
         "fit_view": "Показать всё",
         "keyboard_hint": "Стрелки переключают между записями памяти, Enter открывает выбранную.",
-        "hold_space_to_pan": "Удерживай Пробел, чтобы двигать"
+        "hold_space_to_pan": "Удерживай Пробел, чтобы двигать",
+        "build_title_one": "Раскладка {{formatted}} записи памяти",
+        "build_title_few": "Раскладка {{formatted}} записей памяти",
+        "build_title_many": "Раскладка {{formatted}} записей памяти",
+        "build_title_other": "Раскладка {{formatted}} записи памяти",
+        "build_phase_load": "Загрузка фильтра секретов",
+        "build_phase_read": "Чтение записей памяти",
+        "build_phase_group": "Группировка по темам",
+        "build_phase_name": "Названия тем",
+        "build_phase_link": "Связи между записями",
+        "build_phase_save": "Сохранение раскладки",
+        "build_phase_titles": "Подготовка заголовков",
+        "build_phase_done": "{{phase}}: готово",
+        "build_count": "{{done}} из {{total}}"
       },
       "memoryTab": {
         "actions": "Действия",

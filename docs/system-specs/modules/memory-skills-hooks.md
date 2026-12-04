@@ -2302,7 +2302,8 @@ two passes over the nodes, their texts read by `node_labels` and then redacted, 
 nodes over both, whole only once the titles are committed); `group` alone carries
 no `done`/`total`, since it is several steps of unlike cost. The chain loads in `load`
 rather than inside `titles`, where the bar would stand still for it. The overview's
-`building` answer carries one number, `progress`, from what the file says, read on each poll
+`building` answer carries one number, `progress`, and beside it what the file says (`phase`,
+`rows`, and a counted phase's `done`/`total`), read on each poll
 (`StoreGraph.build_progress`, which reads only the running attempt's file, so a
 child left over from an earlier attempt is never read as the current build); the read
 retries the Windows sharing window (`read_bytes_with_retry`), and a missing, cut-off or
@@ -2339,7 +2340,21 @@ replaces the dashes at once. The bar holds its place from the first frame
 and rises in after 300 ms (`animate-rise-late`), so a quick answer never shows
 it. Under reduced motion it appears still after the same wait: with no share as a row
 of dashes along the track, which cannot be read as a fill, and with one as a fill that
-moves to each new share without a transition. Each node carries
+moves to each new share without a transition.
+When the answer also says which phase runs (`phase`, `rows`, `done`/`total`, beside
+`progress`), the status line becomes the build's title with the memory count (the
+loading line while `rows` is still 0, during `load`) and, under the bar, the build's
+stages are listed in order (`memoryGraph/graphBuildSteps.ts`, which turns the answer
+into the steps `GraphLoading` draws): finished ones checked and named done in words for a
+screen reader, the current one marked with its count, later ones muted; no stage has a bar
+of its own. A count is shown only where it is true as written and only grows inside its
+stage: `done of total` where the stage makes one pass over memories (`link`, `save`), the
+stage's own percent, cut down, where it counts row reads over several passes (`read`,
+`name`, `titles`), and none for `group` and `load` (the load counts the redaction chain's
+files, not memories). The `role="status"` element mounts empty and gets its text a frame
+later, and holds only the title and the current stage's name, so a screen reader hears it
+on the first mount and at each stage change, never at each new count; the list carries no
+live region, and the bar keeps `aria-valuenow`. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
 decay recall ranks by, computed for the start of the current UTC day by
 `memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
@@ -4861,7 +4876,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), once it wrote a usable status file |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
 | GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
 | GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count |

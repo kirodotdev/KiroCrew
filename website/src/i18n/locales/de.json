@@ -16638,7 +16638,18 @@
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. Die Suche und der Tab „Erinnerungen“ funktionieren weiter.",
         "fit_view": "Ganz anzeigen",
         "keyboard_hint": "Mit den Pfeiltasten wechselst du zwischen Erinnerungen, mit Enter öffnest du eine.",
-        "hold_space_to_pan": "Leertaste halten zum Verschieben"
+        "hold_space_to_pan": "Leertaste halten zum Verschieben",
+        "build_title_one": "Layout für {{formatted}} Erinnerung wird erstellt",
+        "build_title_other": "Layout für {{formatted}} Erinnerungen wird erstellt",
+        "build_phase_load": "Geheimnisfilter laden",
+        "build_phase_read": "Erinnerungen lesen",
+        "build_phase_group": "Nach Themen gruppieren",
+        "build_phase_name": "Themen benennen",
+        "build_phase_link": "Verwandte Erinnerungen verknüpfen",
+        "build_phase_save": "Layout speichern",
+        "build_phase_titles": "Titel vorbereiten",
+        "build_phase_done": "{{phase}}, erledigt",
+        "build_count": "{{done}} von {{total}}"
       },
       "memoryTab": {
         "actions": "Aktionen",

@@ -17093,7 +17093,19 @@
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La ricerca e la scheda Ricordi funzionano ancora.",
         "fit_view": "Adatta alla vista",
         "keyboard_hint": "Le frecce ti spostano tra le memorie, Invio ne apre una.",
-        "hold_space_to_pan": "Tieni premuto Spazio per spostare"
+        "hold_space_to_pan": "Tieni premuto Spazio per spostare",
+        "build_title_one": "Disposizione di {{formatted}} memoria",
+        "build_title_many": "Disposizione di {{formatted}} memorie",
+        "build_title_other": "Disposizione di {{formatted}} memorie",
+        "build_phase_load": "Caricamento del filtro dei segreti",
+        "build_phase_read": "Lettura delle memorie",
+        "build_phase_group": "Raggruppamento per temi",
+        "build_phase_name": "Assegnazione dei nomi ai temi",
+        "build_phase_link": "Collegamento delle memorie correlate",
+        "build_phase_save": "Salvataggio del layout",
+        "build_phase_titles": "Preparazione dei titoli",
+        "build_phase_done": "Fase completata: {{phase}}",
+        "build_count": "{{done}} di {{total}}"
       },
       "memoryTab": {
         "actions": "Azioni",

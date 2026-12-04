@@ -16638,7 +16638,18 @@
         "canvas_unavailable": "এই ব্রাউজার গ্রাফটি আঁকতে পারে না। খোঁজা আর স্মৃতি ট্যাব এখনও কাজ করে।",
         "fit_view": "পুরোটা দেখাও",
         "keyboard_hint": "তীর কী দিয়ে মেমোরিগুলোর মধ্যে যাও, Enter দিয়ে একটি খোলো।",
-        "hold_space_to_pan": "সরাতে Space চেপে রাখো।"
+        "hold_space_to_pan": "সরাতে Space চেপে রাখো।",
+        "build_title_one": "{{formatted}}টি মেমোরি সাজানো হচ্ছে",
+        "build_title_other": "{{formatted}}টি মেমোরি সাজানো হচ্ছে",
+        "build_phase_load": "গোপন তথ্যের ফিল্টার লোড করা",
+        "build_phase_read": "মেমোরি পড়া",
+        "build_phase_group": "বিষয় অনুযায়ী ভাগ করা",
+        "build_phase_name": "বিষয়ের নাম দেওয়া",
+        "build_phase_link": "সম্পর্কিত মেমোরি যুক্ত করা",
+        "build_phase_save": "লেআউট সংরক্ষণ",
+        "build_phase_titles": "শিরোনাম তৈরি",
+        "build_phase_done": "{{phase}}, সম্পন্ন",
+        "build_count": "{{total}}টির মধ্যে {{done}}টি"
       },
       "memoryTab": {
         "actions": "অ্যাকশন",

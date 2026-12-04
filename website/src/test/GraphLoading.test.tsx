@@ -1,16 +1,61 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { GraphLoading } from '../pages/overview/memoryGraph/GraphLoading'
+import { GraphLoading, type GraphLoadSteps } from '../pages/overview/memoryGraph/GraphLoading'
+
+/** Three stages with the current one at *at*; plain ids stand in for names. */
+function steps(at: 'read' | 'group', count?: string): GraphLoadSteps {
+  const ids = ['read', 'group', 'save']
+  const i = ids.indexOf(at)
+  return {
+    title: 'Title',
+    current: at,
+    stages: ids.map((id, j) => ({ id, label: id, state: j < i ? 'done' : j === i ? 'current' : 'todo', count: j === i ? count : undefined })),
+  }
+}
 
 describe('GraphLoading', () => {
-  it('shows an indeterminate bar named by the status line', () => {
+  it('shows an indeterminate bar named by the status line', async () => {
     render(<GraphLoading />)
     const bar = screen.getByRole('progressbar')
     // Indeterminate: the server reports no count, so the bar claims no value.
     expect(bar.hasAttribute('aria-valuenow')).toBe(false)
     const label = document.getElementById(bar.getAttribute('aria-labelledby') ?? '')
     expect(label).toBe(screen.getByRole('status'))
+    await waitFor(() => expect(label!.textContent).not.toBe(''))
     expect(screen.getByRole('progressbar', { name: label!.textContent! })).toBe(bar)
+  })
+
+  it('mounts its status element empty and fills it a frame later, so a screen reader hears it', async () => {
+    render(<GraphLoading progress={0.1} steps={steps('read', '12%')} />)
+    const status = screen.getByRole('status')
+    expect(status.textContent).toBe('')
+    await waitFor(() => expect(status.textContent).toContain('Title'))
+    expect(status.textContent).toContain('read')
+  })
+
+  it('announces a stage change and not a new count', async () => {
+    const { rerender } = render(<GraphLoading progress={0.1} steps={steps('read', '12%')} />)
+    const status = screen.getByRole('status')
+    await waitFor(() => expect(status.textContent).not.toBe(''))
+    const first = status.textContent
+    rerender(<GraphLoading progress={0.2} steps={steps('read', '40%')} />)
+    expect(status.textContent).toBe(first)
+    expect(screen.getByTestId('memory-graph-build-count').textContent).toBe('40%')
+    rerender(<GraphLoading progress={0.4} steps={steps('group')} />)
+    expect(status.textContent).not.toBe(first)
+    // The bar keeps its value for assistive technology.
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40')
+  })
+
+  it('lists the stages under the one bar: done ones checked in words, the current one marked', () => {
+    render(<GraphLoading progress={0.5} steps={steps('group')} />)
+    const list = screen.getByTestId('memory-graph-build')
+    expect(list.querySelector('[role="status"], [aria-live]')).toBeNull()
+    const items = within(list).getAllByRole('listitem')
+    expect(items.map(li => li.dataset.state)).toEqual(['done', 'current', 'todo'])
+    expect(items[0].querySelector('.sr-only')?.textContent).not.toBeFalsy()
+    expect(items[1].getAttribute('aria-current')).toBe('step')
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
   })
 
   it('fills the bar to the share it is given', () => {

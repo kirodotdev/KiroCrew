@@ -33,6 +33,11 @@ env = _member_env
 pytestmark = pytest.mark.xdist_group("member_memory_api")
 
 
+def _building(state: dict) -> dict:
+    """The building answer for a usable status *state*."""
+    return {"status": "building", "progress": gp.share(state), **state}
+
+
 @pytest.mark.asyncio
 async def test_the_building_overview_carries_what_the_build_status_says(env, monkeypatch):
     _tied(monkeypatch, True)
@@ -55,13 +60,15 @@ async def test_the_building_overview_carries_what_the_build_status_says(env, mon
     progress.advance(12)
 
     body = await _get(env, api.api_memory_graph_overview, name)
-    # One number for the whole build, never the phase or its counts.
-    titles = gp.share({"phase": "titles", "rows": 30, "done": 12, "total": 30})
-    assert titles is not None and 0 < titles < 1
-    assert body == {"status": "building", "progress": titles}
+    # The whole build's share, and beside it what the status file says: numbers
+    # and the phase id only.
+    titles = {"phase": "titles", "rows": 30, "done": 12, "total": 30}
+    share = gp.share(titles)
+    assert share is not None and 0 < share < 1
+    assert body == {"status": "building", "progress": share, **titles}
     progress.phase(gp.PHASE_GROUP)
     body = await _get(env, api.api_memory_graph_overview, name)
-    assert body == {"status": "building", "progress": gp.share({"phase": "group", "rows": 30})}
+    assert body == _building({"phase": "group", "rows": 30})
 
     # A poll that finds no usable file answers none; the page keeps its largest.
     status.write_bytes(b'{"phase": "titles", "rows": 3')
@@ -170,4 +177,4 @@ async def test_a_leftover_attempts_progress_is_never_read_as_the_current_builds(
     assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
     gp.BuildProgress(gp.progress_path(outs[1])).phase(gp.PHASE_GROUP, rows=30)
     body = await _get(env, api.api_memory_graph_overview, name)
-    assert body == {"status": "building", "progress": gp.share({"phase": "group", "rows": 30})}
+    assert body == _building({"phase": "group", "rows": 30})

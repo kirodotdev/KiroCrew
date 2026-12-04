@@ -71,7 +71,12 @@ export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphClus
   /** While `building`: how far the layout build is, from 0 to below 1
    *  (memory_graph_progress.share). Absent before its first status write, on
    *  Windows, and from an older gateway. */
-  progress?: number }
+  progress?: number
+  /** Beside `progress`, what the build's status file says: its phase, the
+   *  store's row count, and `done`/`total` in a counted phase. */
+  phase?: GraphBuildPhase; rows?: number; done?: number; total?: number }
+/** A phase of a layout build (memory_graph_progress.PHASES). */
+export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'save' | 'titles'
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */

@@ -59,6 +59,15 @@ describe('MemoryGraphTab loading bar', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('30')
   })
 
+  it('lists the build stages the building answer reports, under the one bar', () => {
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    renderTab({ status: 'building', progress: 0.5, phase: 'link', rows: 30, done: 4, total: 30 })
+    const list = screen.getByTestId('memory-graph-build')
+    expect(within(list).getAllByRole('listitem')).toHaveLength(7)
+    expect(list.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('link')
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
+  })
+
   it('sweeps while the building answer carries no share', () => {
     vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
     renderTab({ status: 'building' })
