@@ -216,3 +216,13 @@ def test_a_writer_is_refused_while_the_old_location_store_could_not_be_moved(
     assert legacy.read_bytes() == before
     assert not (tmp_path / _CRONS_FILE).exists()
     assert store_path(tmp_path) == legacy
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_the_store_directory_is_born_owner_only(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        writable_store_path(tmp_path)
+    finally:
+        os.umask(previous)
+    assert (tmp_path / STORE_DIR).stat().st_mode & 0o077 == 0

@@ -52,7 +52,7 @@ def migrate_legacy_store(store_dir: Path) -> None:
         if not has_legacy and marker.exists():
             return
         with cron_store_lock(store_dir):
-            target.parent.mkdir(exist_ok=True)
+            target.parent.mkdir(mode=0o700, exist_ok=True)
             has_legacy = os.path.lexists(legacy)
             marked = marker.exists()
             if (
