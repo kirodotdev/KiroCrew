@@ -1320,7 +1320,11 @@ its page and annotation survive. The stage has a Full screen toggle
 (Fullscreen API, hidden where it is unsupported), Take over and Hand back as on
 the card, and the replay timeline (`BrowserLiveTimeline.tsx`): a scrubber with one
 marker per action, play/pause, previous/next step, 1x/2x/4x, Live while the turn
-runs, and the step list. Replay from the done card starts at 0:00; clicking a
+runs, and the step list. The head moves on every player tick while it plays;
+the markers are built again only when the recording, the track's width, the
+step under the head or the language changes, and the step list only when the
+recording, that step or the language does.
+Replay from the done card starts at 0:00; clicking a
 marker or a step pauses there; scrubbing a running turn leaves Live and Live
 returns. Markers that would cover each other (centres under 20 px apart) share one
 marker with a count, placed at the group's first action and seeking to exactly
