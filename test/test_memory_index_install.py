@@ -177,6 +177,7 @@ def test_pip_installs_the_extras_pin_from_wheels_in_the_sandbox(monkeypatch) -> 
     assert seen["mode"] == "standard"
     assert seen["env"] == {"PATH": "/usr/bin"}
     assert "usearch==2.26.6" in seen["argv"]
+    assert "numkong==7.8.6" in seen["argv"]
     assert "--only-binary=:all:" in seen["argv"]
 
 

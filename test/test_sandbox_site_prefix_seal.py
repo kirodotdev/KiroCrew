@@ -340,11 +340,43 @@ def test_the_expected_distribution_must_be_among_the_downloads(
         pw.promote_staged_wheels(staging, dest, expected_dist="somethingelse")
 
 
+def test_every_expected_distribution_must_be_among_the_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    dest = tmp_path / "gateway-site"
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+
+    with pytest.raises(pw.PromoteError, match="did not include fakedep"):
+        pw.promote_staged_wheels(staging, dest, expected_dist=("fakepkg", "fakedep"))
+    assert not dest.exists()
+
+
 def test_the_pinned_table_covers_usearch_and_faiss() -> None:
     from kiro_crew import provisioning_wheels as pw
 
     assert pw.this_platform_has_pinned_wheels("usearch")
     assert pw.this_platform_has_pinned_wheels("faiss-cpu")
+    assert pw.USEARCH_DISTS == ("usearch", "numkong")
+    # numkong is pinned for every Python, OS family and architecture usearch is.
+
+    def targets(dist: str) -> set[tuple[str, str, str]]:
+        out = set()
+        for name in pw.PINNED_WHEEL_SHA256:
+            if not name.startswith(dist + "-"):
+                continue
+            _, _, python, _, platform = name[: -len(".whl")].split("-", 4)
+            family = next(f for f in ("macosx", "musllinux", "manylinux", "win") if f in platform)
+            arch = next(a for a in ("arm64", "aarch64", "x86_64", "amd64") if a in platform)
+            out.add((python, family, arch))
+        return out
+
+    assert targets("usearch") and targets("usearch") == targets("numkong")
     # Every value is a 64-hex-char sha256.
     for name, digest in pw.PINNED_WHEEL_SHA256.items():
         assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), name

@@ -3143,7 +3143,9 @@ that holds the venv is refused for holding them.
 The `memory-index` (usearch) and FAISS accelerators are optional wheels the gateway
 imports in its own process, provisioned on demand in a download, verify and promote split
 that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
-child runs `pip download --only-binary=:all: --no-deps` into `<data home>/provisioning-staging`
+child runs `pip download --only-binary=:all: --no-deps` of the pinned wheels (usearch with
+its native dependency numkong, or faiss-cpu; their pure-Python dependencies are core
+install requirements) into `<data home>/provisioning-staging`
 (`sandbox_site_prefix.provisioning_staging_dir`), a plain writable directory that is NEVER
 on the gateway's `sys.path`, so the network fetch stays confined and nothing in it is ever
 imported; no install runs in the sandbox. The gateway then verifies each staged wheel's

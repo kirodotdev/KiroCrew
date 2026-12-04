@@ -87,7 +87,8 @@ async def _pip_install() -> str:
     if not pip_ok:
         return pip_err
     from kiro_crew.provisioning_wheels import (
-        USEARCH_REQUIREMENT,
+        USEARCH_DISTS,
+        USEARCH_DOWNLOAD,
         PromoteError,
         pip_download_args,
         promote_staged_wheels,
@@ -102,7 +103,7 @@ async def _pip_install() -> str:
         return f"could not prepare the download area: {exc}"
     try:
         argv, cleanup = await wrap_argv_async(
-            isolated_python_argv("-m", "pip", *pip_download_args(staging, USEARCH_REQUIREMENT)),
+            isolated_python_argv("-m", "pip", *pip_download_args(staging, *USEARCH_DOWNLOAD)),
             mode="standard",
             _prepare=wrap_argv,
         )
@@ -138,12 +139,12 @@ async def _pip_install() -> str:
                 os.unlink(cleanup)
             except OSError:
                 pass
-    # Gateway-side (unsandboxed): verify the staged wheel against the pinned hash
+    # Gateway-side (unsandboxed): verify the staged wheels against the pinned hash
     # table and unpack it into the gateway-owned prefix. The sandboxed child only
     # downloaded; the gateway is the legitimate writer of the directory it imports from.
     try:
         await asyncio.to_thread(
-            promote_staged_wheels, staging, gateway_site_prefix(), expected_dist="usearch"
+            promote_staged_wheels, staging, gateway_site_prefix(), expected_dist=USEARCH_DISTS
         )
     except PromoteError as exc:
         logger.warning("memory index: usearch not promoted: %s", exc)

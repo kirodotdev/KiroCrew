@@ -32,15 +32,18 @@ from pathlib import Path
 
 #: The exact pinned versions downloaded and verified. usearch matches the lower
 #: bound of the ``memory-index`` extra (``usearch>=2.26.6,<3`` in ``extras.py``);
-#: faiss-cpu is pinned here because the Enable path installed it unpinned before.
+#: faiss-cpu is pinned here. numkong is usearch's native runtime dependency
+#: (``numkong>=7.8.6``), downloaded and verified beside it; usearch's and faiss-cpu's
+#: pure-Python dependencies (tqdm, packaging) are core install requirements instead.
 USEARCH_VERSION = "2.26.6"
+NUMKONG_VERSION = "7.8.6"
 FAISS_VERSION = "1.16.0"
 
 #: ``wheel filename`` -> ``sha256``, for every platform Kiro Crew supports
 #: (``python_requires >= 3.12``): macOS arm64 and x86_64, Linux x86_64 and aarch64
 #: (glibc manylinux and musl), and Windows amd64 and arm64. faiss-cpu ships one
 #: ``abi3`` wheel per non-Windows platform (covers every Python); usearch and the
-#: faiss Windows wheels are per-Python, so cp312 and cp313 are listed. Source: the
+#: faiss Windows wheels and numkong are per-Python, so cp312 and cp313 are listed. Source: the
 #: PyPI JSON API (see the module docstring).
 PINNED_WHEEL_SHA256: dict[str, str] = {
     # usearch 2.26.6
@@ -60,6 +63,23 @@ PINNED_WHEEL_SHA256: dict[str, str] = {
     "usearch-2.26.6-cp313-cp313-musllinux_1_2_aarch64.whl": "2a8e014907da36137f0915a14dd9388afb77ede196a043b99ddfcbbedec837db",
     "usearch-2.26.6-cp313-cp313-win_amd64.whl": "6c1558c8f45a69ad5d41a6caa1dae0ead1894a16d830e1e96780b95654a03adc",
     "usearch-2.26.6-cp313-cp313-win_arm64.whl": "e99ba08ca8c6ac283693f0c0879dfb58ec47aeb5e57f2efcfe1dd6a09669e4f4",
+    # numkong 7.8.6 (usearch's native dependency)
+    "numkong-7.8.6-cp312-cp312-macosx_10_13_x86_64.whl": "083b4522f36a5333cae0087cbd41700f13b70e86dfe72d460813be538b4e6f40",
+    "numkong-7.8.6-cp312-cp312-macosx_11_0_arm64.whl": "0d1cd5332a6fe84e5878e6ed8852b0fbfdc9011abf75a632ae00e41c49bdca09",
+    "numkong-7.8.6-cp312-cp312-manylinux_2_28_aarch64.whl": "b767cd85d4fc571655f83df6d3d3f2a0f7912d59c9b3ecf9c424684ef05cccf2",
+    "numkong-7.8.6-cp312-cp312-manylinux_2_28_x86_64.whl": "d56e78e07a9cc80c469617899cca53b2e106d2d4fd0ba73246849cb29caacd8e",
+    "numkong-7.8.6-cp312-cp312-musllinux_1_2_aarch64.whl": "986d6d855ba069fc73c48993f950f025794f72ac5d27f16370427f3d363ce0cd",
+    "numkong-7.8.6-cp312-cp312-musllinux_1_2_x86_64.whl": "7c69e853589ae74162a67bf5b3a00a4be92332127b968f6c38617fa82f1801f1",
+    "numkong-7.8.6-cp312-cp312-win_amd64.whl": "93e2ee76e8b251e523b2039e9fb00fe17c59ebefc232330d097e567dd0523448",
+    "numkong-7.8.6-cp312-cp312-win_arm64.whl": "e076972399d3f7f4b5618caee0c2ef38c12ad6aece45c78c0a6adcc0d18a9c86",
+    "numkong-7.8.6-cp313-cp313-macosx_10_13_x86_64.whl": "aaa26e079b69754dba1732990d32d6b1f504c439e08f8f3113d1a63eef0bfa88",
+    "numkong-7.8.6-cp313-cp313-macosx_11_0_arm64.whl": "fb746b12970d8891f43f777d6e47c2f7b35c55769340b6e8d6b2631d2633d9e7",
+    "numkong-7.8.6-cp313-cp313-manylinux_2_28_aarch64.whl": "7b24e43e2346d7db020a75c5661f30f695d25531e73c3af1b64873742ff85139",
+    "numkong-7.8.6-cp313-cp313-manylinux_2_28_x86_64.whl": "9e4dbbf8b2d23ba7947956e5526f4114f9beee4d374787c0685fe3733154cb8f",
+    "numkong-7.8.6-cp313-cp313-musllinux_1_2_aarch64.whl": "175f7f56722cfbba270c56759e9c867f7aa9bccb7eb8dce1a1f718615383acdf",
+    "numkong-7.8.6-cp313-cp313-musllinux_1_2_x86_64.whl": "5d59d83a63b844d6c5b6d88f2f533b93f57718714264f51b9a23672bb8baefab",
+    "numkong-7.8.6-cp313-cp313-win_amd64.whl": "e5c1b877f05145b809f65513bcde1f1c03b586a3fe29eac645774064bdfb33ed",
+    "numkong-7.8.6-cp313-cp313-win_arm64.whl": "11ca6a75a8bc9ee9c5ca39df852a82973faf59e8132d949b00e84206221c4f07",
     # faiss-cpu 1.16.0 (abi3 on macOS and Linux; per-Python on Windows)
     "faiss_cpu-1.16.0-cp310-abi3-macosx_15_0_arm64.whl": "fe430200c5b91eff67ebb9fe3958963d3ae7dfb341e3af7c1102ecf6ade4378e",
     "faiss_cpu-1.16.0-cp310-abi3-macosx_15_0_x86_64.whl": "67f5072c8cdaaa9950affd12b43e21bde5715bc788ec36831d135c4ecae2d035",
@@ -75,19 +95,24 @@ PINNED_WHEEL_SHA256: dict[str, str] = {
 
 #: The exact requirement each sandboxed download asks pip for.
 USEARCH_REQUIREMENT = f"usearch=={USEARCH_VERSION}"
+NUMKONG_REQUIREMENT = f"numkong=={NUMKONG_VERSION}"
 FAISS_REQUIREMENT = f"faiss-cpu=={FAISS_VERSION}"
+
+#: What the memory-index download fetches, and the distributions its promote requires.
+USEARCH_DOWNLOAD: tuple[str, ...] = (USEARCH_REQUIREMENT, NUMKONG_REQUIREMENT)
+USEARCH_DISTS: tuple[str, ...] = ("usearch", "numkong")
 
 
 class PromoteError(Exception):
     """A staged wheel could not be verified or unpacked, so nothing was promoted."""
 
 
-def pip_download_args(staging_dir: Path, requirement: str) -> list[str]:
-    """The pip arguments that download one pinned wheel into the staging directory.
+def pip_download_args(staging_dir: Path, *requirements: str) -> list[str]:
+    """The pip arguments that download the pinned wheels into the staging directory.
 
     ``--only-binary=:all:`` installs no source distribution (so the download runs no
-    build), ``--no-deps`` fetches only the requested distribution (its runtime
-    dependencies -- numpy for both -- are already in the gateway), and ``--dest``
+    build), ``--no-deps`` fetches only the requested distributions (every other runtime
+    dependency -- numpy, tqdm, packaging -- is a core install requirement), and ``--dest``
     writes the wheel into the child-writable staging directory. No install happens:
     the gateway unpacks the verified wheel itself in :func:`promote_staged_wheels`.
     """
@@ -97,7 +122,7 @@ def pip_download_args(staging_dir: Path, requirement: str) -> list[str]:
         "--no-deps",
         "--dest",
         str(staging_dir),
-        requirement,
+        *requirements,
     ]
 
 
@@ -149,13 +174,15 @@ def _unpack_wheel_bytes(data: bytes, filename: str, dest_prefix: Path) -> None:
         zf.extractall(dest_prefix)
 
 
-def promote_staged_wheels(staging_dir: Path, dest_prefix: Path, *, expected_dist: str) -> None:
+def promote_staged_wheels(
+    staging_dir: Path, dest_prefix: Path, *, expected_dist: str | tuple[str, ...]
+) -> None:
     """Verify every staged wheel against the pinned table and unpack it into the prefix.
 
     Runs in the gateway process (the legitimate writer of *dest_prefix*). Refuses, and
     promotes nothing, if the staging directory holds anything other than wheel files,
-    if any wheel is not in the pinned table, if any sha256 does not match, or if the
-    expected distribution is not among the downloads. The staging directory is
+    if any wheel is not in the pinned table, if any sha256 does not match, or if an
+    expected distribution (one name or several) is not among the downloads. The staging directory is
     child-writable, so these checks -- not its contents -- decide what is promoted.
     """
     if not staging_dir.is_dir():
@@ -170,15 +197,14 @@ def promote_staged_wheels(staging_dir: Path, dest_prefix: Path, *, expected_dist
     if not wheels:
         raise PromoteError("no wheel was downloaded")
 
-    want = _dist_key(expected_dist)
+    expected = (expected_dist,) if isinstance(expected_dist, str) else expected_dist
     verified: list[tuple[bytes, str]] = []
-    saw_expected = False
     for wheel in wheels:
         verified.append((_verified_wheel_bytes(wheel), wheel.name))
-        if _wheel_dist_name(wheel.name) == want:
-            saw_expected = True
-    if not saw_expected:
-        raise PromoteError(f"the download did not include {expected_dist}")
+    staged = {_wheel_dist_name(name) for _, name in verified}
+    for dist in expected:
+        if _dist_key(dist) not in staged:
+            raise PromoteError(f"the download did not include {dist}")
 
     dest_prefix.mkdir(parents=True, exist_ok=True)
     for data, filename in verified:

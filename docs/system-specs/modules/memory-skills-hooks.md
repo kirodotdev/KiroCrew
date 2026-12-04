@@ -5714,9 +5714,12 @@ The gateway provisions the extra itself the first time the index is turned on
 when any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs
 in the background, never in a config apply or a recall, as the same download, verify
 and promote split Enable uses for `faiss-cpu`: a sandboxed, wheels-only,
-minimal-environment `pip download` of the pinned version into a staging area (bounded
-at 300 seconds), then the gateway verifies the wheel's sha256 against the committed
-table and unpacks it into its own prefix (`provisioning_wheels`). The download is the
+minimal-environment `pip download` of the pinned versions of usearch and its native
+dependency numkong into a staging area (bounded at 300 seconds), then the gateway
+verifies each wheel's sha256 against the committed table and unpacks them into its own
+prefix (`provisioning_wheels`). Their pure-Python dependencies (tqdm for usearch,
+packaging for `faiss-cpu`) are core install requirements, so the download passes
+`--no-deps`. The download is the
 sandboxed step; with no sandbox backend it is skipped, not run unsandboxed. Never into
 the desktop app's bundled interpreter. One attempt per switch-on; a failure rings the
 bell on `system.memory` with the reason and the way back (turn Memory Index Mode off
