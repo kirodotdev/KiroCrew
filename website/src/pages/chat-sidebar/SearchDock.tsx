@@ -244,19 +244,21 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
              *  Hidden entirely when only the tree is available, which is the
              *  pre-existing "no folders, nothing to flatten" case. */}
             {availableLanes.length > 1 && (
-            <button
-              type="button"
-              className={`relative w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors border-none ${lane !== 'tree' ? 'text-accent bg-accent-subtle' : 'text-muted hover:text-text hover:bg-bg-hover bg-transparent'}`}
+            <IconButton
+              /* This row's 24px box and lane tint, with no press scale, like the funnel beside it. */
+              className={`relative w-6 h-6 p-0 flex items-center justify-center transition-colors active:scale-100 ${lane !== 'tree' ? 'text-accent bg-accent-subtle hover:text-accent hover:bg-accent-subtle' : ''}`}
               onClick={cycleLane}
-              /* Both strings describe the ACTION and are derived from `nextLane`, not
+              /* The name describes the ACTION and is derived from `nextLane`, not
                * from the lane in view: this is the feature's only entry point, so a
                * label naming the current lane tells every user -- and every screen
                * reader -- that the press goes somewhere it does not.
                *
                * With a board configured the toggle flattens INSIDE each column rather
                * than producing the single flat lane, so the copy must not promise
-               * "all chats without folders" (one combined list). */
-              title={laneSwitchLabel}
+               * "all chats without folders" (one combined list).
+               *
+               * No `title`: `IconButton` shows this name as its hint, on hover and
+               * on keyboard focus, where a native tooltip never shows. */
               aria-label={laneSwitchLabel}
               /* NOT `aria-pressed`. This cycles three positions, and a boolean would
                * announce the same "pressed" for conductor and for flat -- two different
@@ -272,8 +274,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                 * dissolve is what says "the same button changed" instead.
                 *
                 * The icon takes no pointer events, so the node under the cursor is the
-                * button that carries the `title`, never the animated span: the native
-                * tooltip then reads the same plain element the funnel beside it does. */}
+                * button that carries the hint's handlers, never the animated span. */}
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={conductorView ? 'conductor' : 'list'}
@@ -287,7 +288,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   {conductorView ? <ListTree size={14} /> : <List size={14} />}
                 </motion.span>
               </AnimatePresence>
-            </button>
+            </IconButton>
             )}
             <DropdownMenu open={filterSortOpen !== false} onOpenChange={setFilterSortOpen}>
               <DropdownMenuTrigger asChild>
