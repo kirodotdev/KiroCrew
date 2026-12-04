@@ -58,6 +58,13 @@ afterEach(() => {
   localStorage.removeItem(KAS_DOCK_MODE_KEY)
 })
 
+/** Presses the open mark confirm's own button and waits for the confirm to close. */
+async function confirmMark(name: RegExp): Promise<void> {
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+}
+
 describe('1. loop exhausted', () => {
   it('Grant more passes sends the typed count to the loop node', async () => {
     renderWithProviders(<KasLoopExhaustedControls row={kasLoopExhaustedRow()} />)
@@ -90,13 +97,15 @@ describe('1. loop exhausted', () => {
 })
 
 describe('2. mark done / failed, and no Stop on a step', () => {
-  it('Mark done / Mark failed follow node.actions and send complete', async () => {
+  it('Mark done / Mark failed follow node.actions and send complete once confirmed', async () => {
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
     renderWithProviders(<KasStepDecisionButtons row={row} node={review} />)
     fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
+    await confirmMark(/mark failed/i)
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'failed' }))
     fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    await confirmMark(/mark done/i)
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
   })
 
@@ -105,8 +114,9 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     stepAction.mockRejectedValue(new Error('This step is not paused.'))
     const row = kasAwaitingRow()
     renderWithProviders(<KasStepDecisionButtons row={row} node={findNode(row.nodes, 'review')!} />)
-    // When: the person marks it done
+    // When: the person marks it done and confirms
     fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    await confirmMark(/mark done/i)
     // Then: the refusal is a visible notice with its message
     expect(await screen.findByTestId('kas-parity-error')).toHaveTextContent('This step is not paused.')
   })
@@ -388,9 +398,11 @@ describe('10. waiting for your reply', () => {
     )
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: 'not ready to send' } })
-    // When: the person marks the step done, then failed
+    // When: the person marks the step done, then failed, confirming each
     fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    await confirmMark(/mark done/i)
     fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
+    await confirmMark(/mark failed/i)
     // Then: both marks reach the step and the draft stays in the box, unsent
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'failed' }))

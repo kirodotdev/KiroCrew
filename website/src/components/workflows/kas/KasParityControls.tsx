@@ -5,7 +5,8 @@
  *     up, waiting for a reply, waiting on plan approval);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - per step: Mark done / Mark failed on a paused step, Retry on a failed one.
+ *   - per step: Mark done / Mark failed on a paused step, each confirmed
+ *     first, Retry on a failed one.
  *
  * Stop is the run's alone, once per run in its card or view header
  * (`KasRunControls.tsx`): a running step's row offers none. Retry (every
@@ -22,6 +23,7 @@ import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
 import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
+import { useKasStepMarkConfirm, type KasStepMark } from './KasStepMarkConfirm'
 import { useKasParityActions } from './useKasWorkflows'
 
 function errorText(error: unknown): string | null {
@@ -110,17 +112,19 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
   )
 }
 
-/** Mark a paused step done or failed, so the run moves on. Beside the reply box,
- *  inside its form, so each button is `type="button"`: a submit would also send
- *  the reply draft. */
+/** Mark a paused step done or failed, once the person confirms what that does
+ *  (`KasStepMarkConfirm.tsx`). Beside the reply box, inside its form, so each
+ *  button is `type="button"`: a submit would also send the reply draft. */
 export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: KasRunNode }) {
   const { step } = useKasParityActions()
+  const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
   const canDone = nodeCan(node, 'complete')
   const canFail = nodeCan(node, 'fail')
   if (!canDone && !canFail) return null
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
-  const mark = (status: 'completed' | 'failed') =>
-    step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  const mark = async (status: KasStepMark) => {
+    if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  }
   // A step waiting for a reply: say that marking it sends none, so neither
   // button reads as answering or as picking an option.
   const awaitsReply = stepAwaitsReply(row, node)
@@ -133,15 +137,16 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
           </span>
         ) : null}
         {canDone ? (
-          <Btn type="button" onClick={() => mark('completed')} disabled={busy} data-testid="kas-mark-done">
+          <Btn type="button" onClick={() => void mark('completed')} disabled={busy} data-testid="kas-mark-done">
             <Check className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_done')}
           </Btn>
         ) : null}
         {canFail ? (
-          <Btn type="button" danger onClick={() => mark('failed')} disabled={busy} data-testid="kas-mark-failed">
+          <Btn type="button" danger onClick={() => void mark('failed')} disabled={busy} data-testid="kas-mark-failed">
             <X className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_failed')}
           </Btn>
         ) : null}
+        {confirmDialog}
       </div>
       {/* No hand-off: these sit under the step's reply composer, whose draft is not sent. */}
       <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
