@@ -372,7 +372,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # deepseek (``Routing.VERIFIED_GATE_EXTENSION``): mirrored, not in
 # ``ACP_BACKENDS_ACP_RUNTIME``. deepseek's mirror reads ``zero_tools`` from
 # the shared session MCP projection. opencode is measured end to end through
-# ``AcpClient`` on opencode 1.19.1, the lane's pin:
+# ``AcpClient`` on opencode 1.19.6, the lane's pin:
 # ``test/fixtures/acp_frames/opencode/zero-tools-refused-live.jsonl``. opencode
 # still offered its native tools, and the ``bash``, ``write`` and ``read`` calls each
 # raised ``session/request_permission``, which ``_deny_zero_tools`` refused before

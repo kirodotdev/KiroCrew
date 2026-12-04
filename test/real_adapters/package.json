@@ -9,7 +9,7 @@
     "@deepseek-ai/dsh": "0.2.2-rc.5",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@strands-agents/cli": "0.6.0",
-    "opencode-ai": "1.19.1",
+    "opencode-ai": "1.19.6",
     "pi-acp": "0.0.35"
   },
   "overrides": {

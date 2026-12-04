@@ -208,7 +208,7 @@ ACP_BACKENDS_STEERING_REQUEST = frozenset(
 # That makes membership here mean ``steer_needs_loss_recovery`` as well, like
 # codex.
 #
-# The live measurement was first taken on 1.19.0, and is captured on 1.19.1, the
+# The live measurement was first taken on 1.19.0, and is captured on 1.19.6, the
 # Real Adapter Contract lane's pin (``test/real_adapters/package.json``):
 # ``test/fixtures/acp_frames/opencode/concurrent-prompt-steer-live.jsonl``. A
 # second ``session/prompt`` sent while the turn's bash ran reached the model in
@@ -276,10 +276,10 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 #
 # opencode is a member on a LIVE capture although its ``available_commands_update``
 # lists no ``compact``: it serves ``/compact`` from its PROMPT handler, so the command
-# list cannot answer the question. On 1.19.1, the Real Adapter Contract lane's pin,
-# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7566 -> 12528 over
-# seven turns, reads ``used: 3720`` on the ``/compact`` turn, ends it ``end_turn``
-# with no status frame -- the ABSENCE this membership rests on -- and reads 10135 on
+# list cannot answer the question. On 1.19.6, the Real Adapter Contract lane's pin,
+# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7638 -> 12528 over
+# seven turns, reads ``used: 3672`` on the ``/compact`` turn, ends it ``end_turn``
+# with no status frame -- the ABSENCE this membership rests on -- and reads 10276 on
 # the next ordinary turn.
 #
 # codex is a member on a capture. codex-acp advertises ``compact`` in its
