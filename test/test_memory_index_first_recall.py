@@ -140,6 +140,24 @@ def test_the_probe_runs_once_per_install(store, monkeypatch):  # noqa: F811
     assert asked == ["local", "local"], "an install makes the next recall look again"
 
 
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_an_install_that_lands_during_the_probe_is_retried(store, monkeypatch):  # noqa: F811
+    index = _index(store, monkeypatch)
+    asked: list[str] = []
+
+    def probe(name: str) -> str:
+        asked.append(name)
+        if len(asked) == 1:
+            # The install finishes while this probe still sees the package missing.
+            store_index.note_backend_installed()
+        return "usearch is not installed"
+
+    monkeypatch.setattr(store_index, "missing_dependency", probe)
+    index._usable()
+    index._usable()
+    assert asked == ["local", "local"], "the install counts as newer than the failure"
+
+
 def test_a_strip_never_drops_a_trigger_it_did_not_create():
     """``_`` in the trigger prefix is a LIKE wildcard; the match must be exact."""
     import sqlite3

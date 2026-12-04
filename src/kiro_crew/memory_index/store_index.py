@@ -277,12 +277,15 @@ class StoreIndex:
         per store, as a failed open is, and retried after an install
         (:func:`note_backend_installed`).
         """
+        # Read before the probe: an install that finishes during it must still
+        # read as newer than this failure, so the next recall retries the open.
+        installs = _backend_installs
         missing = missing_dependency(self.settings.backend)
         if not missing:
             return False
         self._failed = missing
         self._open_failed = True
-        self._open_failed_at = _backend_installs
+        self._open_failed_at = installs
         logger.info("memory index: %s; recall scans this store", missing)
         return True
 
@@ -347,6 +350,8 @@ class StoreIndex:
             return None
         if not self._own_index_dir():
             return None
+        # Read before the open, for the reason _dependency_missing gives.
+        installs = _backend_installs
         try:
             backend = create_index_backend(self.settings.backend)
             backend.open(
@@ -359,7 +364,7 @@ class StoreIndex:
         except Exception as exc:
             self._failed = f"{type(exc).__name__}: {exc}"
             self._open_failed = True
-            self._open_failed_at = _backend_installs
+            self._open_failed_at = installs
             logger.warning(
                 "memory index: backend %r did not open",
                 self.settings.backend,
