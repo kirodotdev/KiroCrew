@@ -2592,7 +2592,13 @@ read-your-writes should add it deliberately, with its own tests.
   is deliberately NOT added to the deny-floor targets: that plane matches raw
   text and operator regexes, where `mcp__<server>` is a different string from
   the canonical identity a rule is written against rather than a broader form of
-  it. A server-only identity never satisfies auto-approval. **Several spellings
+  it. A server-only identity never satisfies auto-approval. **Stated name.** A
+  harness that sends no identity and titles an MCP call `<server>: <tool>`
+  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  `tool_call` frame. For a call with no server the gate asks about
+  that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
+  title, so an `mcp` ceiling binds a server Crew did not place; one more title
+  can only refuse. **Several spellings
   of one tool.** A KAS built-in reaches the gate under its raw engine id
   (`str_replace`) while the operator's rule is written under the kiro-cli name
   it governs (`fs_write`); the two are one tool, not two targets, and asking
