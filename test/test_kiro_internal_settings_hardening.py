@@ -8,10 +8,12 @@ file under ``$HOME`` whatever ``KIRO_HOME`` says and reads the key with
 ``optBoolean("sandbox", false)``. Three things keep the decision the owner's and the
 same on both sides:
 
-1. The file is write-protected: the file-edit tools are refused on it, both
-   launchers seal it read-only in both spellings (``$HOME/.kiro`` and ``KIRO_HOME``), and
-   its parents are guarded against rename. Reads stay open: the gateway reads the switch.
-2. The ``$HOME`` copy is the one read, and it stays protected when ``KIRO_HOME`` moves.
+1. The ``$HOME`` copy is write-protected: the file-edit tools are refused on it on every
+   platform, and on macOS, the only platform that reads it, the Seatbelt launcher seals
+   it read-only and guards its parents against rename. Reads stay open: the gateway
+   reads the switch.
+2. The ``$HOME`` copy is the one read and the only one protected, whatever ``KIRO_HOME``
+   says: a ``KIRO_HOME`` copy decides nothing, so it stays the operator's to write.
 3. JSON ``true`` and the string ``"true"`` in any case turn delegation on; every other
    value, a repeated key and an unreadable file keep Crew's sandbox.
 """
@@ -78,19 +80,76 @@ def test_settings_neighbours_stay_writable(home: Path) -> None:
 
 
 @_POSIX_ONLY
-def test_both_spellings_are_seal_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_the_home_copy_is_a_seal_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
     targets = sandbox_seals._resolved_kiro_internal_settings_targets()
     assert str(tmp_path / "home" / ".kiro" / Path(*_LEAF)) in targets
-    assert str(tmp_path / "kiro" / Path(*_LEAF)) in targets
+    assert not any(t.startswith(str(tmp_path / "kiro")) for t in targets), targets
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
-def test_the_live_plan_seals_the_switch_and_pins_its_parents(
-    home: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+def test_a_symlinked_switch_seals_its_target(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The read follows the link, so the target holds the value both sides read
+    # and is sealed with the literal name.
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text('{"sandbox": true}', encoding="utf-8")
+    (home / ".kiro" / "settings").mkdir()
+    link = home / ".kiro" / Path(*_LEAF)
+    link.symlink_to(elsewhere)
+    monkeypatch.setattr("kiro_crew.sandbox._KIRO_INTERNAL_SETTINGS_PATH", str(link))
+    assert sandbox_delegation.kiro_internal_sandbox_enabled() is True
+    targets = sandbox_seals._resolved_kiro_internal_settings_targets()
+    assert str(link) in targets
+    assert os.path.realpath(elsewhere) in targets
+
+
+@_POSIX_ONLY
+def test_an_absent_switch_under_a_symlinked_settings_folder_seals_its_canonical_name(
+    home: Path, tmp_path: Path
+) -> None:
+    # Seatbelt matches the resolved spelling, so the absent name under a linked
+    # ``~/.kiro/settings`` is sealed at both spellings and cannot be created.
+    real_settings = tmp_path / "dotfiles" / "kiro-settings"
+    real_settings.mkdir(parents=True)
+    (home / ".kiro" / "settings").symlink_to(real_settings)
+    literal = str(home / ".kiro" / Path(*_LEAF))
+    canonical = str(Path(os.path.realpath(real_settings)) / _LEAF[1])
+    assert not os.path.lexists(literal)
+    targets = sandbox_seals._resolved_kiro_internal_settings_targets()
+    assert targets == [literal, canonical]
+    request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
+    profile = sandbox_seatbelt.render_seatbelt_profile(
+        plan_confinement(request, sandbox._live_plan_host(request))
+    )
+    assert f'(deny file-write* (literal "{canonical}"))' in profile
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("pointed_at", ["dir", "root"])
+def test_a_switch_linked_to_a_directory_does_not_seal_the_directory(
+    home: Path, tmp_path: Path, pointed_at: str
+) -> None:
+    # The switch is a file; sealing a tree a link at its name reaches would let
+    # whoever planted the link pick what turns read-only.
+    target = tmp_path / "a-tree" if pointed_at == "dir" else Path(os.sep)
+    target.mkdir(exist_ok=True)
+    (home / ".kiro" / "settings").mkdir()
+    link = home / ".kiro" / Path(*_LEAF)
+    link.symlink_to(target)
+    assert sandbox_seals._resolved_kiro_internal_settings_targets() == [str(link)]
+    request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert os.path.realpath(target) not in plan.readonly
+
+
+@_POSIX_ONLY
+def test_the_live_plan_seals_the_switch_and_pins_its_parents(home: Path) -> None:
+    backend = BACKEND_SEATBELT
     switch = str(home / ".kiro" / Path(*_LEAF))
     host = sandbox._live_plan_host(SandboxRequest(tier="standard", backend=backend))
     assert switch in host.kiro_agents_targets
@@ -101,6 +160,33 @@ def test_the_live_plan_seals_the_switch_and_pins_its_parents(
     ), host.readonly_ancestor_guards
     plan = plan_confinement(SandboxRequest(tier="standard", backend=backend), host)
     assert switch in plan.readonly
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("linked_to", [None, "root", "file"])
+def test_a_linux_plan_has_no_seal_target_for_the_switch(
+    home: Path, tmp_path: Path, linked_to: str | None
+) -> None:
+    # Nothing on Linux reads the switch, and its name is writable from the sandbox, so a
+    # link planted there (to ``/`` included) must not become a read-only bind.
+    (home / ".kiro" / "settings").mkdir()
+    link = home / ".kiro" / Path(*_LEAF)
+    if linked_to == "root":
+        link.symlink_to(os.sep)
+    elif linked_to == "file":
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_text('{"sandbox": true}', encoding="utf-8")
+        link.symlink_to(elsewhere)
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    host = sandbox._live_plan_host(request)
+    plan = plan_confinement(request, host)
+    assert str(link) not in host.kiro_agents_targets
+    assert str(link) not in plan.readonly
+    assert os.sep not in plan.readonly
+    if linked_to == "file":
+        assert str(elsewhere) not in plan.readonly
+    # The file-edit refusal still holds on every platform.
+    assert is_sensitive_write_path(str(link)) is True
 
 
 @_POSIX_ONLY
@@ -133,29 +219,31 @@ def moved_kiro_home(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     return moved
 
 
-def test_the_file_tools_refuse_both_copies_under_a_moved_kiro_home(
+def test_the_file_tools_refuse_only_the_home_copy_under_a_moved_kiro_home(
     home: Path, moved_kiro_home: Path
 ) -> None:
     assert is_sensitive_write_path(str(home / ".kiro" / Path(*_LEAF))) is True
     assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is True
-    assert is_sensitive_write_path(str(moved_kiro_home.joinpath(*_LEAF))) is True
+    assert is_sensitive_write_path(str(moved_kiro_home.joinpath(*_LEAF))) is False
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
-def test_the_live_plan_seals_both_copies_under_a_moved_kiro_home(
-    home: Path, moved_kiro_home: Path, backend: str
+def test_the_live_plan_seals_only_the_home_copy_under_a_moved_kiro_home(
+    home: Path, moved_kiro_home: Path
 ) -> None:
-    request = SandboxRequest(tier="standard", backend=backend)
+    request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
     host = sandbox._live_plan_host(request)
     plan = plan_confinement(request, host)
-    for switch in (str(home / ".kiro" / Path(*_LEAF)), str(moved_kiro_home.joinpath(*_LEAF))):
-        assert switch in host.kiro_agents_targets
-        assert switch in plan.readonly
-        assert any(
-            guard == os.path.dirname(switch) or guard.endswith(os.path.dirname(switch))
-            for guard in host.readonly_ancestor_guards
-        ), (switch, host.readonly_ancestor_guards)
+    switch = str(home / ".kiro" / Path(*_LEAF))
+    assert switch in host.kiro_agents_targets
+    assert switch in plan.readonly
+    assert any(
+        guard == os.path.dirname(switch) or guard.endswith(os.path.dirname(switch))
+        for guard in host.readonly_ancestor_guards
+    ), host.readonly_ancestor_guards
+    moved = str(moved_kiro_home.joinpath(*_LEAF))
+    assert moved not in host.kiro_agents_targets
+    assert moved not in plan.readonly
 
 
 @pytest.mark.parametrize(("home_value", "moved_value"), [("true", "false"), ("false", "true")])

@@ -202,7 +202,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
         require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
         require_unaliased_model_file _resolved_kiro_mcp_registry_targets
-        _resolved_kiro_internal_settings_targets _kiro_settings_leaf_targets
+        _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         """.split()),

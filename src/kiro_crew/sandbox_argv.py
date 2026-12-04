@@ -514,8 +514,9 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
-        # kiro-cli's internal-sandbox switch, a protected settings file.
-        *_resolved_kiro_internal_settings_targets(),
+        # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
+        # Linux nothing reads it, and the name is writable from the sandbox.
+        *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))

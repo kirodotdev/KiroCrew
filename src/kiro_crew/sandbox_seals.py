@@ -132,39 +132,20 @@ def _resolved_kiro_mcp_registry_targets() -> list[str]:
     (``sandbox_delegation``) does not refuse a workspace that merely contains this file.
     Never raises.
     """
-    return _kiro_settings_leaf_targets("mcp.json")
-
-
-def _resolved_kiro_internal_settings_targets() -> list[str]:
-    """kiro-cli's internal-sandbox switch (``settings/amazon-internal.json``), sealed read-only.
-
-    Its ``sandbox`` key decides whether a macOS kiro-cli spawn leaves Crew's Seatbelt
-    profile for kiro-cli's own sandbox (``sandbox_delegation``), so it is sealed
-    read-only. Same spellings and parent guards as the MCP registry
-    beside it, but never created when absent: kiro-cli reads this file, and a file Crew
-    planted would change what it reads. Seatbelt denies writing the absent name anyway;
-    the namespace launcher seals it once it exists (Linux never delegates on it).
-    Never raises.
-    """
-    return _kiro_settings_leaf_targets("amazon-internal.json")
-
-
-def _kiro_settings_leaf_targets(leaf: str) -> list[str]:
-    """Every spelling of ``settings/<leaf>`` under ``$HOME/.kiro`` and kiro-cli's home."""
     from kiro_crew.config.paths import kiro_home
 
     spellings: list[str] = []
     try:
-        spellings.append(os.path.normpath(str(Path.home() / ".kiro" / "settings" / leaf)))
+        spellings.append(os.path.normpath(str(Path.home() / ".kiro" / "settings" / "mcp.json")))
     except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
         pass
     try:
         home = kiro_home()
-        spellings.append(os.path.normpath(str(home / "settings" / leaf)))
+        spellings.append(os.path.normpath(str(home / "settings" / "mcp.json")))
         override = os.environ.get("KIRO_HOME")
         if override and Path(override).expanduser().resolve() == home:
             spellings.append(
-                os.path.normpath(os.path.join(os.path.expanduser(override), "settings", leaf))
+                os.path.normpath(os.path.join(os.path.expanduser(override), "settings", "mcp.json"))
             )
     except Exception:
         pass
@@ -174,6 +155,37 @@ def _kiro_settings_leaf_targets(leaf: str) -> list[str]:
         except Exception:
             pass
     return list(dict.fromkeys(spellings))
+
+
+def _resolved_kiro_internal_settings_targets() -> list[str]:
+    """kiro-cli's internal-sandbox switch (``settings/amazon-internal.json``), sealed read-only.
+
+    Its ``sandbox`` key decides whether a macOS kiro-cli spawn leaves Crew's Seatbelt
+    profile for kiro-cli's own sandbox (``sandbox_delegation``), so on macOS it is sealed
+    read-only with its parents guarded against rename. Only the ``$HOME`` copy, the one
+    kiro-cli's launcher reads whatever ``KIRO_HOME`` says; a ``KIRO_HOME`` copy decides
+    nothing and is not sealed. ``sandbox_delegation`` reads the switch through
+    ``hooks.safe_read_file``, which follows a symlink, so the resolved spelling is sealed
+    too: the file a link at the name reaches, and the canonical name under a symlinked
+    ``~/.kiro`` or ``~/.kiro/settings``, which is the spelling Seatbelt matches. It is
+    sealed when it is absent or a regular file, never when it is a directory or another
+    kind: the switch is a file, and sealing a tree a link reaches would let whoever made
+    the link pick what turns read-only. Never created when absent: kiro-cli reads this
+    file, and a file Crew planted would change what it reads; Seatbelt denies creating it
+    at either spelling.
+    The live plan asks for these targets on macOS only (``sandbox_argv``): nothing on
+    Linux reads the switch. Never raises.
+    """
+    spellings: list[str] = []
+    try:
+        literal = os.path.normpath(str(Path.home() / ".kiro" / "settings" / "amazon-internal.json"))
+        spellings.append(literal)
+        resolved = os.path.realpath(literal)
+        if resolved != literal and (not os.path.lexists(resolved) or os.path.isfile(resolved)):
+            spellings.append(resolved)
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        pass
+    return spellings
 
 
 #: What an absent kiro-cli MCP registry is created with: the same "no servers" every

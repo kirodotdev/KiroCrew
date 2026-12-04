@@ -1067,12 +1067,10 @@ class TestAdaptiveHomeTargetsExpiry:
                     expected.add(os.path.join(roots.kiro_home, *gate._leaf_segments(mate_leaf)[1:]))
             # The registry leaf shares that class: one root, one guard shape. Derived
             # from the same constant the build reads, so it tracks a moved leaf.
-            # The internal-sandbox switch beside it is the same class.
-            for settings_leaf in (gate._KIRO_SETTINGS_MCP_JSON, gate._KIRO_SETTINGS_INTERNAL_JSON):
-                if roots.kiro_home and settings_leaf in tier:
-                    expected.add(
-                        os.path.join(roots.kiro_home, *gate._leaf_segments(settings_leaf)[1:])
-                    )
+            if roots.kiro_home and gate._KIRO_SETTINGS_MCP_JSON in tier:
+                expected.add(
+                    os.path.join(roots.kiro_home, *gate._leaf_segments("settings/mcp.json"))
+                )
             for leaf, root_envs, under_root in gate._OVERRIDE_ANCHORED_LEAVES:
                 if leaf not in tier:
                     continue

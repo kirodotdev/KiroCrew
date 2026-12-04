@@ -569,7 +569,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         SandboxCeilingUnsealable,
         _delete_file_command,
         _is_link_or_junction,
-        _kiro_settings_leaf_targets,
         _materialize_kiro_mcp_registry,
         _materialize_mate_ledger,
         _materialize_sealable_ceilings,

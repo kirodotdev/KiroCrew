@@ -1414,7 +1414,9 @@ _WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_MCP_JSON]
 # owner changes it, from a terminal. WRITE-protection only: the gateway reads it through
 # ``hooks.safe_read_file``, which refuses a read-sensitive path. kiro-cli's in-chat
 # settings writes to it are refused inside Crew's sandbox, as its writes to the registry
-# above are. The OS half is ``sandbox_seals._resolved_kiro_internal_settings_targets``.
+# above are. ``$HOME`` only, so it stays off ``_KIRO_CLI_WRITE_TIER_LEAVES``: kiro-cli's
+# launcher reads this copy whatever ``KIRO_HOME`` says. The OS half is
+# ``sandbox_seals._resolved_kiro_internal_settings_targets``.
 _KIRO_SETTINGS_INTERNAL_JSON = ".kiro/settings/amazon-internal.json"
 
 
@@ -1471,7 +1473,6 @@ _KIRO_PERMISSION_RULE_LEAVES: tuple[str, ...] = (
 _KIRO_CLI_WRITE_TIER_LEAVES: tuple[str, ...] = (
     _KIRO_AGENTS_DIR,
     _KIRO_SETTINGS_MCP_JSON,
-    _KIRO_SETTINGS_INTERNAL_JSON,
     *_KIRO_PERMISSION_RULE_LEAVES,
     _KIRO_MATE_AGENTS_DIR,
     *_KIRO_MATE_STATE_LEAVES,
