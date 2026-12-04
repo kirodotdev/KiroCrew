@@ -1512,6 +1512,20 @@ async def test_a_call_that_completes_unasked_ends_the_session(
 
 
 @pytest.mark.asyncio
+async def test_the_stop_message_gives_no_other_harness_s_advice(unasked) -> None:
+    """The remedy after an unasked call names nothing Antigravity does not have."""
+    build, _audited = unasked
+    client = build()
+    with pytest.raises(AcpToolGateUnroutable) as raised:
+        await _feed(client, _call("call-1", "edit", title="Running edit_file"), _end("call-1"))
+    assert str(raised.value) == (
+        "Google Antigravity ran a tool without asking Kiro Crew's gate, so Kiro Crew can "
+        "no longer trust it to ask before running tools; the harness was stopped. "
+        "Start a new chat."
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "title", ["Running view_file", "Running list_dir", "Run grep_search?", "Running find_by_name"]
 )
