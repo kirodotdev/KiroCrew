@@ -5384,6 +5384,8 @@
       "continue_thread": "Pedir ao agente para continuar",
       "could_not_submit_that_decision_see_the_console_f": "Não foi possível enviar essa decisão — veja os detalhes no console.",
       "detached_head_at": "HEAD desanexado em {{branch}}",
+      "git_branch": "branch do Git",
+      "git_commit": "commit do Git",
       "drag_to_resize_double_click_to_reset": "Arraste para redimensionar (clique duplo para redefinir)",
       "collapse_composer": "Recolher a entrada de mensagem",
       "collapse_composer_desc": "Reduz a caixa a uma linha; clique para reabrir",

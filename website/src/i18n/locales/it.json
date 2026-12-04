@@ -5384,6 +5384,8 @@
       "continue_thread": "Chiedi all'agente di continuare",
       "could_not_submit_that_decision_see_the_console_f": "Impossibile inviare quella decisione — vedi la console per i dettagli.",
       "detached_head_at": "HEAD scollegato su {{branch}}",
+      "git_branch": "branch Git",
+      "git_commit": "commit Git",
       "drag_to_resize_double_click_to_reset": "Trascina per ridimensionare (doppio clic per reimpostare)",
       "collapse_composer": "Comprimi il campo del messaggio",
       "collapse_composer_desc": "Riduce la casella a una riga; fai clic per riaprirla",
