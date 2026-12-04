@@ -11,7 +11,6 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import date
 from functools import partial
 
@@ -91,31 +90,24 @@ def _attach_file_paths(store, items: list[dict], scope_source: str | None = None
     }
     if not folder_sids and not artifact_sids:
         return
-    # Build item_id -> group-label reverse map.
+    # Bound here rather than at module level, so the handlers facade, which
+    # serves every module-level name of this module, gains no name.
+    from kiro_crew.knowledge.retrieval import _state_rows_naming
+
+    # Build item_id -> group-label reverse map from the state rows naming this
+    # page's items only, so a page costs its own rows, not the source's size.
+    page_ids = [i["id"] for i in items]
     item_to_file: dict[str, str] = {}
     # Folder/vault sources: group label is the file path.
-    for sid in folder_sids:
-        for row in store.db.execute(
-            "SELECT file_path, item_ids FROM folder_file_state WHERE source_id = ?", (sid,)
-        ):
-            try:
-                ids = json.loads(row["item_ids"]) if row["item_ids"] else []
-            except (json.JSONDecodeError, TypeError):
-                continue
-            for item_id in ids:
-                item_to_file[item_id] = row["file_path"]
+    for row, item_id in _state_rows_naming(
+        store.db, "folder_file_state", ("file_path",), "file_path", list(folder_sids), page_ids
+    ):
+        item_to_file[item_id] = row["file_path"]
     # Aggregate artifact source: group label is the artifact name (fallback slug).
-    for sid in artifact_sids:
-        for row in store.db.execute(
-            "SELECT slug, name, item_ids FROM artifact_item_state WHERE source_id = ?", (sid,)
-        ):
-            try:
-                ids = json.loads(row["item_ids"]) if row["item_ids"] else []
-            except (json.JSONDecodeError, TypeError):
-                continue
-            label = row["name"] or row["slug"]
-            for item_id in ids:
-                item_to_file[item_id] = label
+    for row, item_id in _state_rows_naming(
+        store.db, "artifact_item_state", ("slug", "name"), "slug", list(artifact_sids), page_ids
+    ):
+        item_to_file[item_id] = row["name"] or row["slug"]
     # Attach to items
     for item in items:
         fp = item_to_file.get(item["id"])

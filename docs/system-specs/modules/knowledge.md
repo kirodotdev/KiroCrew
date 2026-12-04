@@ -1214,7 +1214,11 @@ Scopes the page to a single source. Composes with the existing `type`, `status`,
   after a duplicate collapse. A source holding only located items therefore
   lists them under its badge instead of an empty group. A scoped page labels
   each row from that source's own state (`_attach_file_paths(scope_source=)`),
-  so a located item shows the holder's file name, never the owner's.
+  so a located item shows the holder's file name, never the owner's. The
+  labels come from the state rows naming the page's items only, through the
+  `_state_rows_naming` lookup citation enrichment uses (§4), so with JSON1 a
+  page decodes its own rows rather than every file row of the source (without
+  JSON1 the full read stays, as in §4).
 - Applied in both branches of `list_items`: as a SQL predicate
   (`_HELD_BY_SOURCE`) in the list branch, and via `_matches_source` with the
   source's located ids after ranking in the hybrid-search branch.
