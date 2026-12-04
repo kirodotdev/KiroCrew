@@ -55,6 +55,7 @@ import { useComposerChips } from './chat/page/composerChips'
 import { useTurnRecovery } from './chat/page/turnRecovery'
 import { useComposerAboveBand } from './chat/page/composerDock'
 import { useStableRowKeys, useTranscriptRows } from './chat/page/transcriptRows'
+import { DrawnTranscriptReport } from '../app-sdk/chatPanelTranscriptContext'
 import { useBusyTurnControls } from './chat/page/busyTurnControls'
 import { useSignedLinkAnchor, useForkSession, useOpenFollowupSession, useOpenSideChatForPane } from './useChatPageSlotSwitches'
 import ChatPageFrame from './chat/page/ChatPageFrame'
@@ -1339,6 +1340,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
+            {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}
+            <DrawnTranscriptReport messages={renderedTranscript.messages} loaded={renderedTranscript.loaded && !virt.restoreGate} />
             <ConductorModeEffect />
             <ComposerDockView
               embedded={embedded} forkUnavailable={forkUnavailable} mode={mode} activeSlot={activeSlot} connected={connected} dispatch={dispatch} navigate={navigate} provider={provider}

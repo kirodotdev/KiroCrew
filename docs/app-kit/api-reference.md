@@ -886,12 +886,38 @@ const ownOptions = sdk.APP_SDK_LEVEL >= 42
 {ownOptions && <MyOptionBar slotKey="coder-abc123" />}
 ```
 
+Set `onStatus` to learn what the panel's chat shows, for an app that keeps its own cover up
+until the chat has caught up with a session it read itself. It is called once the panel is on
+screen and again whenever that changes, with a `ChatPanelStatus`:
+
+| `state` | Meaning |
+|---|---|
+| `opening` | The panel's session is not on screen yet |
+| `shown` | The chat drew the session; `mids` are the server row ids (`meta.mid`) of its transcript, oldest first |
+| `failed` | The session failed to open; `error` is the message the panel shows |
+| `gone` | The session no longer exists |
+
+`shown` is reported after the chat page has committed and while no session switch is in
+flight, so the ids describe what is on screen. Compare them with your own read's newest
+`meta.mid` rather than matching the drawn text, which differs from the source for markdown,
+tables and diff cards. A host before `APP_SDK_LEVEL` 45 never calls it.
+
+```tsx
+const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
+<sdk.ChatPanel
+  slotKey="coder-abc123"
+  conversationOnly
+  onStatus={s => setCaughtUp(s.state !== 'opening' && (s.state !== 'shown' || s.mids.includes(newestMid)))}
+/>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
 | `conversationOnly` | `boolean` | no | Hide ChatPage's sessions rail and disable ChatPage URL synchronization |
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
+| `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
 
 ## Pull Request Panel
 

@@ -160,5 +160,8 @@
  * Level 44 adds the backend pool's unattended tasks, granted by `permissions.unattended`,
  * which the trust prompt shows and the app's page holds when an update adds it; a page
  * gains nothing at that level.
+ *
+ * Level 45 adds `ChatPanel`'s `onStatus` prop, which tells the app whether the panel's
+ * chat is opening, shown (with the `meta.mid` of each row it drew), failed or gone.
  */
-export const APP_SDK_LEVEL = 44
+export const APP_SDK_LEVEL = 45

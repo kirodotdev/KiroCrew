@@ -89,6 +89,26 @@ detects a host that honors `hide` by `APP_SDK_LEVEL` 42. `ChatPanel.hide.test.ts
 checks the chips and the suggestion both ways on the real chat page, and
 `ChatPane.followUpOptions.test.tsx` checks a Split View cell.
 
+`ChatPanel` status: `onStatus` is called once the panel is on screen and again when
+what it shows changes, with `opening`, `shown` and the `meta.mid` of each transcript
+row oldest first, `failed` and the message the panel shows, or `gone`. `shown` needs
+the chat on screen (`useOwnSlotChat`'s `showChat`) and no `switchSlot` in flight
+(`slotSwitchRequestId`). The ids come from the snapshot the chat page's rows were
+drawn from (`renderedTranscript`, which can trail the store's list by a deferred
+render): `ChatPage` hands it to the panel through `ChatPanelTranscriptContext` from an
+effect of `DrawnTranscriptReport`, which it mounts beside the single-chat transcript
+and nowhere else, so only committed rows are reported, and a Split View grid or an
+empty state, which draw none of them, report none (`null`, read as `opening`). Nor
+does a transcript a reading-position restore still hides behind its skeleton
+(`virt.restoreGate`, the same value `ChatTranscriptView` hides it on). The context is null unless the prop is
+set, and the panel keeps the ids as one joined string, so a streamed chunk that adds
+no row re-renders nothing. An app
+compares the ids with its own read's newest `meta.mid` instead of matching drawn text,
+and detects a host that reports by `APP_SDK_LEVEL` 45. `ChatPanel.status.test.tsx`
+checks each state and that a store row not yet drawn is not reported;
+`ChatPanel.hide.test.tsx` checks that the real chat page reports what it drew and
+reports nothing once Split View replaces its transcript.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -8739,7 +8759,8 @@ level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`);
 level 43 adds the pool's tool allowlist, step and credit caps and the credits and steps on
 `PooledTurn` (§32a);
 level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approved without
-a prompt only inside their allowlist and work dir and never asked (§32a, §36).
+a prompt only inside their allowlist and work dir and never asked (§32a, §36);
+level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one

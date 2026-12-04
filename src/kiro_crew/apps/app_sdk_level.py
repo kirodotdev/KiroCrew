@@ -258,6 +258,10 @@ it): a pooled task run ``unattended=True`` has a call approved without a prompt 
 its tool is on the allowlist, every path it touches is inside the task's work dir and
 ``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
 refused and never asked.
+
+Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
+whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
+failed or gone; the backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 44
+APP_SDK_LEVEL = 45
