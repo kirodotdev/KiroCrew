@@ -1356,22 +1356,22 @@ export default function GuideLayer() {
         </>
       )
     } else if (g.status === 'target_missing' && view.ownedHere) {
-      // The way forward names where it goes: the page the control is on, its
-      // query included (a Customize tab). On that page already, going there
-      // again finds nothing new: only Cancel, unless the reports themselves
-      // ran out (then the button re-arms them).
+      // The way forward names where it goes: the page its click opens (the
+      // action's own enter plan, the one `returnToStep` follows), its query
+      // included (a Customize tab). When that is the page already open (the
+      // step's own page, or a page guide, whose plan never leaves the page),
+      // the click finds nothing new: only Cancel, unless the reports
+      // themselves ran out (then the button re-arms them).
       const here = { pathname, search }
-      const stepRoute = view.step?.complete.kind === 'ack' && view.step.complete.at
-        ? view.step.complete.at
-        : view.action ? view.action.enter.to(here) : null
-      const onStepPage = !!stepRoute && alreadyAt(stepRoute, here)
-      const missingPage = stepRoute && !onStepPage ? guidePageLabel(stepRoute, t) : null
+      const wayBack = view.action ? view.action.enter.to(here) : null
+      const goesNowhere = !!wayBack && (wayBack === `${pathname}${search}` || alreadyAt(wayBack, here))
+      const missingPage = wayBack && !goesNowhere ? guidePageLabel(wayBack, t) : null
       body = (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <MissingStep view={view} />
           {error}
-          <StepReturnButtons back={hasWayBack(view) && (!onStepPage || ctx.stalled)} page={missingPage} />
+          <StepReturnButtons back={hasWayBack(view) && (!goesNowhere || ctx.stalled)} page={missingPage} />
         </>
       )
     } else if (g.status === 'offered') {
