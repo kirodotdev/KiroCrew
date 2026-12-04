@@ -1795,6 +1795,9 @@ composes the edition's policy slots through `compose_policy_context_unbooted`
 and applies them to that wrap only; it installs no context
 (`docs/system-specs/modules/platform-context.md`). The wrap applies the
 edition's governed tier; an edition that will not compose refuses the share.
+gatewayd's log names a refusal built from another error by that error's class
+only (`admission_protocol._target_unknown_log_reason`): a companion package can
+have written its message, which stays in the `rejected` reply and its audit row.
 On Windows it runs unsandboxed
 (`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
 rules below are what the store records, and what a pass without `auto` (the
@@ -3978,7 +3981,9 @@ answers `tools/list` from):
   field of the default document, where the reply budget counts it. `words` lists the
   rows holding the most of the query's words when no row holds them all, and names
   the words no row holds; a word that redacting the query changed is not quoted, and
-  the reply says one was left out. The gateway resolves the caller's bound V1 or private V2 memory
+  the reply says one was left out. Rows that mention an identifier the query names (other than
+  a bare four-digit number) come first in either list, newest first. A cut list says
+  whether the rows left out are older or newer where its order makes that true. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,
@@ -3991,6 +3996,13 @@ answers `tools/list` from):
   the tool is called when earlier facts or experiences are needed. Owner-selected copying is a dashboard action, not an MCP
   capability. The full contract is in
   [memory](../system-specs/modules/memory-skills-hooks.md#member-memory-experience-and-lifecycle).
+  `mode: "open"` with an `id` (a `[memory:<id>]` from an earlier answer) takes no
+  query: it asks the same route (`/api/memory/recall?mode=open&id=`) for that one
+  memory and, for a Bot's own (V2) memory only, its stored quote together with the
+  transcript turns it was recorded from; the MCP side renders them inside a reference-data
+  frame, cuts that text to 16,000 characters
+  (`memory_recall_open_render.py`) and ends the reply with the time line. The source checks are in
+  [memory: Opening a memory's source turns](../system-specs/modules/memory-skills-hooks.md#opening-a-memorys-source-turns).
 - **Monitor read:** `monitor_inspect` (strict authenticated session
   identity only; no ancestor fallback; reports a structured monitor or a legacy
   timer loop's presence reading, whichever the session holds)
@@ -5210,12 +5222,18 @@ Every `POST /api/chat` from the owner's tab carries `X-UI-Lang` (the SPA's
 `activeLocale()`, beside `X-Guide-Tab`), and the gateway keeps it per slot, in
 memory, for the sender TTL, only when `context.normalize_ui_language_tag`
 admits it as a shipped catalog (`ObservationHub.note_ui_lang`; a send without
-the header keeps the last value). Before searching, `find_ui` asks
+the header keeps the last value). The tag comes from
 `GET /api/guide/agent/language` (strict-internal, the same caller checks;
 `{ui_lang, source}`, `source` `tab`, else `setting` from the configured
 `dashboard.language`, else `unknown` with `ui_lang: ""`;
-`handlers/guide.caller_ui_locale`) with a 1 s budget, and passes the tag as
-`label_lang` to `ui_index.find_ui` / `browse_ui`: the question is then read in
+`handlers/guide.caller_ui_locale`, with a 1 s budget), which a browse asks
+before it lists; a search reads it from the answer of its one live observation
+instead, and asks the route only when no observation was made. The tag is
+passed as `label_lang` to `ui_index.browse_ui`, and a search is made again with
+it, except when the tag reads the question and writes the labels in the locales
+the first search used (`ui_index.relabel`): that answer is kept with only its
+locale fields changed, since a second search would score and record the same
+locations. Either way the question is then read in
 its own locale, the dashboard's and English, and every label and path is in the
 dashboard's locale with `locale_source: "dashboard"` and a `prose_note` saying
 to quote labels unchanged and translate only the condition prose. A refusal,

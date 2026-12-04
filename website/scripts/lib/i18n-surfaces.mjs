@@ -109,7 +109,6 @@ export const SURFACES = [
   { id: 'issue-radar', url: '/issue-radar', settle: 400 },
   { id: 'dev-fleet', url: '/dev-fleet' },
   { id: 'channels', url: '/channels' },
-  { id: 'file-explorer', url: '/file-explorer' },
   { id: 'workflows', url: '/workflows' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`

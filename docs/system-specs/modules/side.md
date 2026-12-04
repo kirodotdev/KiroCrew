@@ -849,7 +849,7 @@ with what works: "Read-only" when lookups run, "No lookups" when they do not.
 agent spec either, and its pre-approval store is `permission.yaml` in its
 config directory: in the `approve` mode Crew seeds, goose runs a tool listed
 under `user.always_allow` without a permission request, so the gate never sees
-it (measured on goose 1.50.1: with `shell` listed, a `touch` ran unasked).
+it (measured on goose 1.61.1: with `shell` listed, a `touch` ran unasked).
 `_run_side_turn` (and `_run_thread_turn`) request the base agent's session with
 `side_read_only`, and the goose launch (`acp/harness/goose.GooseLaunch`) then:
 

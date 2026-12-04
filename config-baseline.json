@@ -564,7 +564,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: company SSO start URL",
-      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL this browser last submitted still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
+      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL of this browser's last successful company sign-in still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -5329,7 +5329,7 @@
       "sensitive": true,
       "tags": [],
       "label": "OTLP Endpoints",
-      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no network egress (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric; point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
+      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no network egress (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric except a held one (no destination gets those); point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -11590,7 +11590,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Active Work Crew-Wide",
-      "help": "Root executions the whole Crew runs at once. 0 uses the session start gate's automatic width for this host. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "help": "Tasks the whole Crew runs at once. 0 means no Crew-wide limit. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0

@@ -7,8 +7,10 @@ held the gateway loop inside ``submit`` for 20 s until its watchdog exited it.
 The pools the loop submits to are covered here: the default executor that
 ``configure_default_executor`` installs (``asyncio.to_thread``), ``spawn_executor()``,
 which builds every child the gateway loop starts, every pool
-``kiro_crew.executors`` builds (``run_in_executor``) and the task store's writer
-(``TaskStore.run``), which ``open_default_store`` starts off the loop.
+``kiro_crew.executors`` builds (``run_in_executor``), the task store's writer
+(``TaskStore.run``), which ``open_default_store`` starts off the loop, and the
+notification log's and member event log's single writers, which a loop-side
+notification delivery and member row submit to.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -29,11 +31,12 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import enqueue_only_pool, executors
+from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew import taskq
+from kiro_crew.dashboard.state_parts import notification_log
 from kiro_crew.taskq.store import TaskStore
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 #: A lost-run bound only: the tests release what they hold themselves, and a hold
 #: still in place at this bound means the code under test waited for it.
@@ -103,6 +106,42 @@ async def test_run_in_executor_on_each_pool_runs_while_another_thread_holds_the_
     finally:
         if getter == "memory_preparation_executor":  # a new pool per call, owned here
             pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_notification_writes_run_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``NotificationCoordinator.deliver`` queues each write with ``run_in_executor``."""
+    monkeypatch.setattr(notification_log, "_notification_io_pool", None)
+    loop = asyncio.get_running_loop()
+    with _held_pool_lock() as held:
+        # The first write builds the pool on the loop thread, the second submits to it.
+        for call in ("first", "second"):
+            worker = await finished(
+                loop.run_in_executor(
+                    notification_log._notification_io_executor(), threading.current_thread
+                ),
+                f"the {call} notification write",
+            )
+            assert worker.name.startswith("notif-io")
+    assert not held.timed_out, "the loop waited for another thread's worker start"
+
+
+@pytest.mark.asyncio
+async def test_member_event_log_appends_run_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop-side member row queues its append through ``eventlog_hooks.submit``."""
+    monkeypatch.setattr(eventlog_hooks, "_io_pool", None)
+    workers: list[str] = []
+    with _held_pool_lock() as held:
+        # The first append builds the pool on the loop thread, the second submits to it.
+        for _call in ("first", "second"):
+            assert eventlog_hooks.submit(lambda: workers.append(threading.current_thread().name))
+        await async_wait_until(lambda: len(workers) == 2, describe=lambda: f"ran: {workers}")
+    assert not held.timed_out, "the loop waited for another thread's worker start"
+    assert all(name.startswith("eventlog-io") for name in workers)
 
 
 @pytest.mark.asyncio

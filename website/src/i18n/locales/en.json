@@ -64,8 +64,12 @@
     "chatSession": {
       "create_returned_no_session": "The session was created, but the server didn't send it back. Try again."
     },
+    "refusal": {
+      "ask_agent": "Ask the agent to explain this",
+      "ask_agent_prompt": "Explain this message an app showed me: what the app can't do, and what its developer would change to turn it on. Only explain it; don't change anything.\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "This app can't show pull requests: its permissions don't declare {{path}}."
+      "not_declared": "This app can't show pull requests. Only its developer can turn this on. Developer: add {{path}} to the app's permissions."
     },
     "fileTree": {
       "not_declared": "This app can't show the project's files: its permissions don't declare {{path}}.",
@@ -73,11 +77,11 @@
       "status_failed": "Couldn't check which files changed, so changed files aren't marked."
     },
     "projectPicker": {
-      "not_declared": "This app can't show the project picker: its permissions don't declare {{path}}."
+      "not_declared": "This app can't show the project picker. Only its developer can turn this on. Developer: add {{path}} to the app's permissions."
     },
     "sessionChanges": {
-      "not_declared": "This app can't show this chat's changes. This app's developer hasn't allowed it: the app's permissions don't declare {{path}}. Ask the app's developer to add it.",
-      "diff_not_declared": "This app can't show this file's changes. This app's developer hasn't allowed it: the app's permissions don't declare {{path}}. Ask the app's developer to add it.",
+      "not_declared": "This app can't show this chat's changes. Only its developer can turn this on. Developer: add {{path}} to the app's permissions.",
+      "diff_not_declared": "This app can't show this file's changes. Only its developer can turn this on. Developer: add {{path}} to the app's permissions.",
       "pick_a_file": "Pick a file to see its changes.",
       "diff_unavailable": "This chat didn't record the whole file before and after this change, so there's no diff to show."
     },
@@ -103,7 +107,7 @@
       "loading": "Loading issues…",
       "loading_more": "Loading…",
       "more_people": "+{{n}}",
-      "not_declared": "This app can't show issues: its permissions don't declare {{path}}.",
+      "not_declared": "This app can't show issues. Only its developer can turn this on. Developer: add {{path}} to the app's permissions.",
       "open_in": "Open in {{provider}}",
       "opened_by": "Opened by {{name}}",
       "priority": "Priority: {{priority}}",
@@ -390,73 +394,6 @@
         "page_label": "Dev Fleet",
         "use_case_1": "Operate Kiro Crew feature worktrees and isolated preview pods while keeping the live gateway untouched.",
         "configuration_1": "Point the app at a Kiro Crew checkout; PR actions need authenticated gh, while pods need systemd --user on Linux, launchd on macOS or Task Scheduler on Windows and must be provisioned first."
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "Backend not reachable:",
-        "cannot_open_folder": "Cannot open this folder",
-        "folder_unavailable": "This folder is unavailable.",
-        "go_to_parent_folder": "Go to parent folder",
-        "chat_about_this": "Chat about this",
-        "copy_path": "Copy path",
-        "open": "Open",
-        "open_as_workspace_root": "Open as workspace root",
-        "resize_panel": "Resize panel",
-        "reveal_parent": "Reveal parent"
-      },
-      "fileViewer": {
-        "binary_file": "Binary file",
-        "copy_path": "Copy path",
-        "download": "Download",
-        "reload": "Reload",
-        "select_a_file_to_view": "Select a file to view",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "Sensitive file — avoid sharing your screen while viewing credentials",
-        "tip_ctrl_cmd_f_to_search": "Tip: Ctrl/Cmd+F to search",
-        "truncated": "· truncated"
-      },
-      "manifest": {
-        "description": "Browse and read files on the machine running Kiro Crew without leaving the dashboard. Keep several files open in tabs, walk the directory tree with each file's git status shown beside it, search a whole folder for a string, and read markdown rendered rather than raw. It is read-only by design: it opens and searches files but never edits, moves, or deletes them, and it can only reach your home directory, the system temp directory, and on Linux and macOS the /home, /opt, and /workplace trees.",
-        "display_name": "Files",
-        "highlight_1": "Read-only: opens and searches files, and never writes, moves, or deletes them",
-        "highlight_2": "Multiple files open at once in tabs, with syntax highlighting",
-        "highlight_3": "Markdown files render as formatted text instead of raw source",
-        "highlight_4": "Directory tree shows each file's git status inline",
-        "highlight_5": "Search across a directory with line-level matches and surrounding preview",
-        "highlight_6": "Reachable paths are your home directory, the system temp directory, and on Linux and macOS /home /opt, and /workplace — symlinks out are refused",
-        "page_label": "Files",
-        "use_case_1": "Read, search, preview, download, or discuss files on the gateway host without granting the page write access.",
-        "configuration_1": "Enable the app and open an allowed directory from the path bar; no account is required, and git or ripgrep only add optional status and search enhancements."
-      },
-      "pathBar": {
-        "click_to_edit_path": "Click to edit path",
-        "folder_path": "Folder path",
-        "path_to_folder": "/path/to/folder",
-        "refresh_folder": "Refresh folder"
-      },
-      "searchPanel": {
-        "close_esc": "Close (Esc)",
-        "close_search": "Close search",
-        "comma_separated_glob_patterns": "Comma-separated glob patterns",
-        "glob_e_g_md": "glob (e.g. *.md)",
-        "glob_filter_comma_separated_patterns": "Glob filter (comma-separated patterns)",
-        "no_matches": "No matches"
-      },
-      "tabStrip": {
-        "close_file_tab": "Close file tab",
-        "close_workspace_tab": "Close workspace tab",
-        "new_workspace_tab": "New workspace tab",
-        "new_workspace_tab_ctrl_cmd_t": "New workspace tab (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "Rename workspace tab"
-      },
-      "treeNode": {
-        "loading": "loading...",
-        "git_added": "added",
-        "git_deleted": "deleted",
-        "git_modified": "modified",
-        "git_status_code": "git status {{code}}",
-        "git_renamed": "renamed",
-        "git_untracked": "untracked"
       }
     },
     "issueRadar": {
@@ -2798,6 +2735,7 @@
       "pop_out_to_window": "Pop out to window",
       "close_terminal": "Close terminal",
       "hide_terminal_panel": "Hide terminal panel",
+      "hide": "Hide",
       "new_terminal": "New terminal",
       "resize_terminal_panel": "Resize terminal panel",
       "move_panel_to_right": "Move panel to right",
@@ -2805,7 +2743,6 @@
       "more_actions": "More actions",
       "fullscreen": "Fullscreen",
       "exit_fullscreen": "Exit fullscreen",
-      "fullscreen_shortcut": "Fullscreen ({{shortcut}})",
       "exit_fullscreen_shortcut": "Exit fullscreen ({{shortcut}})",
       "copy_all_output": "Copy all output",
       "find": "Find"
@@ -4933,7 +4870,9 @@
       "default_colour": "Default colour",
       "delete": "Delete",
       "delete_connector": "Delete connector",
+      "dismiss": "Dismiss",
       "empty_hint": "Pick a sticky from the dock, or press S, then click the canvas to add one.",
+      "add_image": "Add image",
       "add_text": "Add text",
       "align": "Alignment",
       "align_center": "Align centre",
@@ -4962,6 +4901,13 @@
       "fit": "Fit to canvas",
       "hex_colour": "Hex colour",
       "hue": "Hue",
+      "image_alt": "Image description",
+      "image_alt_placeholder": "Describe this image",
+      "image_load_failed": "Couldn't load this image",
+      "image_missing": "Can't find this image",
+      "image_note_size": "That image is too large to add.",
+      "image_note_type": "Only PNG, JPEG, WebP and GIF images can be added.",
+      "image_upload_failed": "Couldn't add that image",
       "label": "Canvas",
       "label_readonly": "Canvas, read only",
       "line_colour": "Line colour",
@@ -11210,7 +11156,7 @@
     "adv_title": "Advanced",
     "adv_admission": "Fair admission",
     "adv_principal": "Concurrent tasks per person",
-    "adv_crew": "Concurrent tasks, whole Crew (0 = auto)",
+    "adv_crew": "Concurrent tasks, whole Crew (0 = no limit)",
     "adv_typing": "Typing lock idle (seconds)",
     "adv_direct": "Direct tailnet link",
     "setup_ssm": "AWS SSM",

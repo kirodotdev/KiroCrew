@@ -58,7 +58,7 @@ def schemas() -> list[dict[str, Any]]:
                 "that moment, including facts whose validity window has since closed). "
                 "Time filters apply to facts and episodes, not lessons. "
                 "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
-                "latest=newest; browse=key prefix."
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
             ),
             "inputSchema": {
                 "type": "object",
@@ -66,14 +66,14 @@ def schemas() -> list[dict[str, Any]]:
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
                     "mode": {
                         "type": "string",
-                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse"],
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse", "open"],
                     },
+                    "id": {"type": "string", "minLength": 1, "maxLength": 512},
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},
                     "as_of": {"type": "string", "maxLength": 64},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
         },

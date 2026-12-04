@@ -500,6 +500,12 @@ class OrphanStallMonitor(ManagerComponent):
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
+        # The runs the last planned restart (or a stop before an update) cut, taken
+        # once whether or not any is still an orphan. Imported here: an ``_impl``
+        # runs on the subagent module's globals.
+        from kiro_crew import subagent_restart_resume
+
+        resume_ids = await subagent_restart_resume.take_for_boot()
         try:
 
             orphans = list_orphans()
@@ -591,6 +597,12 @@ class OrphanStallMonitor(ManagerComponent):
                     write_tombstone(agent_id, **fields)
 
             for agent_id, state, has_result, tombstone in reconciled:
+                # A recorded run whose conversation survived continues instead of
+                # being announced lost; its parent chat gets one line saying so.
+                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
+                    self._manager, agent_id, state, tombstone
+                ):
+                    continue
                 # Notify user about the orphaned agent. Injection happens
                 # per-orphan (it rides the parent slot's batched pending-
                 # failures queue); DM fallback is deferred to the digest.
@@ -965,6 +977,8 @@ class OrphanStallMonitor(ManagerComponent):
         msg: str,
         meta: dict | None = None,
         delivery: "SubagentDelivery | None" = None,
+        *,
+        visible: bool = True,
     ) -> bool | str:
         """Try to inject a message into the parent dashboard session.
 
@@ -973,7 +987,8 @@ class OrphanStallMonitor(ManagerComponent):
         and queues it into ``slot._pending_subagent_failures`` so the LLM
         learns about the orphan on its next turn. Returns True if delivered,
         and ``ORPHAN_NOTICE_OWED`` when the callback also took *delivery*, the
-        tombstone the queued notice owes.
+        tombstone the queued notice owes. ``visible=False`` queues it for the
+        LLM only, with no transcript row.
 
         ``meta`` carries the structured completion facts for the dashboard card
         so the orphan row renders without re-parsing its prose header.
@@ -981,7 +996,11 @@ class OrphanStallMonitor(ManagerComponent):
         if self._manager._on_orphan_notify is None:
             return False
         try:
-            if delivery is None:
+            if not visible:
+                verdict = await self._manager._on_orphan_notify(
+                    parent_session, msg, meta, visible=False
+                )
+            elif delivery is None:
                 verdict = await self._manager._on_orphan_notify(parent_session, msg, meta)
             else:
                 verdict = await self._manager._on_orphan_notify(

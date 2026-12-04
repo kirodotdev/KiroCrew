@@ -5,7 +5,8 @@ refuses, reading the holder as another process. That reading is sound only if no
 thread of THIS process can hold the flock without its record being visible, so
 every acquire takes the flock while it holds ``_CHAIN_HOLDS_MUTEX``, the mutex
 every registry reader takes. These tests pin that on both acquire paths by
-reading the mutex at the moment the sidecar's lock is tried.
+reading the mutex at the moment the sidecar's lock is tried, and pin the release
+side: the record goes with the flock even when the unlock raises.
 """
 
 from __future__ import annotations
@@ -59,3 +60,31 @@ async def test_a_loop_side_critical_audit_takes_the_flock_under_the_registry_mut
 
     assert seen == [True], "the loop-side audit took the flock outside the registry mutex"
     assert "on-loop" in log._path.read_text(encoding="utf-8")
+
+
+def test_a_release_that_raises_still_drops_the_record(tmp_path):
+    # A record left on a closed descriptor number is joined by the next writer,
+    # which, as the last one out, closes that number again whoever holds it by then.
+    log = SecurityEventLog(base_dir=tmp_path, sync=True)
+    key = str(log._chain_lock_path())
+
+    def _raising_release(_fd: int) -> None:
+        raise ImportError("release failed")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(platform_compat, "release_lock", _raising_release)
+        with pytest.raises(ImportError):
+            with log._chain_lock():
+                pass
+
+    with kiro_crew_sel._CHAIN_HOLDS_MUTEX:
+        assert key not in kiro_crew_sel._CHAIN_HOLDS, "the released hold kept its record"
+    read_end, write_end = os.pipe()
+    try:
+        log.log(_make_event(event_id="after-failed-release"))
+        os.fstat(read_end)
+        os.fstat(write_end)
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert "after-failed-release" in log._path.read_text(encoding="utf-8")

@@ -132,6 +132,7 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _refuse_lazy_spawn,
     _Rejection,
     _reply_rejected,
+    _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_abort_applied,

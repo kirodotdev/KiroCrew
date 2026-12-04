@@ -1735,7 +1735,7 @@ start refused, logged at ERROR at start) rather than running unlimited.
 |---|---|---|
 | `admission_enabled` | false | fair admission; off is the single-operator default |
 | `principal_concurrency` | 4 | root executions one person runs at once (1 to 256) |
-| `crew_concurrency` | 0 | root executions Crew-wide; 0 is the session start gate's automatic width (0 to 1024) |
+| `crew_concurrency` | 0 | root executions Crew-wide; 0 is no Crew-wide limit (`NO_CREW_LIMIT`, 1024), so each person's own limit binds first (0 to 1024) |
 | `containment_enabled` | true | per-person slices, applied only while admission is on |
 | `hard_limits` | false | refuse work when the slices cannot be enforced |
 | `tailnet_direct` | false | also listen on this machine's Tailscale addresses; only a literal `true` turns it on |

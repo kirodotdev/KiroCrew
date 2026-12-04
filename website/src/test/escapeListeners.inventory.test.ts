@@ -64,7 +64,6 @@ const PREDATES_STACK = [
   'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'apps/dev-fleet/DevFleetPageMenus.tsx',
-  'apps/file-explorer/FileExplorerPage.tsx',
   'apps/issue-radar/components/PrList.tsx',
   'apps/mochi/src/renderer/ContextMenu.tsx',
   'apps/mochi/src/renderer/PackEditor.tsx',
@@ -82,7 +81,6 @@ const PREDATES_STACK = [
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {

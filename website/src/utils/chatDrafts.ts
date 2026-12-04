@@ -217,5 +217,6 @@ export function takeDraftApplied(slot: string, text: string): string[] {
 
 export const loadDrafts = store.load
 export const saveDrafts = store.save
+export const draftStamp = store.stamp
 export const draftsSaveFailed = store.lastSaveFailed
 export const __resetForTests = (): void => { appliedIds.clear(); store.__resetForTests() }

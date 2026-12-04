@@ -237,6 +237,10 @@ def _chain_hold_release(key: str) -> None:
     held but the registry is empty, and a loop-side single shot in that
     window would read its own process as a foreign writer and refuse a
     critical audit. Both syscalls are fast and local.
+
+    The record goes even when the unlock or the close raises. Left behind, it
+    names a closed descriptor number, and the next writer to join it would, as
+    the last one out, close that number again whoever holds it by then.
     """
     with _CHAIN_HOLDS_MUTEX:
         hold = _CHAIN_HOLDS[key]
@@ -246,8 +250,10 @@ def _chain_hold_release(key: str) -> None:
         try:
             hold.unlock()
         finally:
-            os.close(hold.fd)
-        del _CHAIN_HOLDS[key]
+            try:
+                os.close(hold.fd)
+            finally:
+                del _CHAIN_HOLDS[key]
 
 
 @contextlib.contextmanager

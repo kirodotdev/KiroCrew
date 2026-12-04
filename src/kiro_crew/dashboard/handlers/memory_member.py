@@ -259,6 +259,11 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
     record_memory_recalled("tool", hit=recall_payload_hit(payload))
 
 
+def _filters_refused() -> web.Response:
+    """The refusal of a recall filter on any mode but ``auto``."""
+    return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
 async def _answer_tool_mode(
     state: Any, name: str, session: str, mode: str, query: str, filtered: bool
 ) -> web.Response:
@@ -276,9 +281,7 @@ async def _answer_tool_mode(
             "invalid_memory_query",
         )
     if filtered:
-        return _error(
-            "kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query"
-        )
+        return _filters_refused()
     try:
         tier = await vector_memory_for_store(state, name)
         if tier is None:
@@ -339,8 +342,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             return _error("The member's recorded memory is unavailable.", "store_unavailable", 503)
     if refusal is not None:
         return refusal
+    mode = request.query.get("mode", "auto")
     query = request.query.get("q", "").strip()
-    if not query or len(query) > MAX_RECALL_QUERY:
+    if mode != "open" and (not query or len(query) > MAX_RECALL_QUERY):
         return _error("A query of 1–2000 characters is required.", "invalid_memory_query")
     filters, filter_warning = parse_recall_filters(request.query)
     from kiro_crew.memory_provider import chokepoints as _memory_provider
@@ -348,7 +352,6 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
-    mode = request.query.get("mode", "auto")
     if mode != "auto":
         if memory_route.replaces or memory_route.augments:
             # A mode reads Crew's store only, so it answers where that store is all
@@ -362,6 +365,12 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             )
         # Read off the request: a malformed filter parses to no filter at all.
         filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        if mode == "open":
+            if filtered:
+                return _filters_refused()
+            from .memory_recall_open_route import open_response
+
+            return await open_response(request, state, name, vector_memory_for_store)
         return await _answer_tool_mode(state, name, session, mode, query, filtered)
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.

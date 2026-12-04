@@ -563,19 +563,22 @@ def resolve_prompt(
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
     if _is_unsafe_prompt_path(path):
         raise KasAgentTranslationError(
-            f"agent {agent_id!r} prompt path {path} is not an allowed location; refusing to inline it"
+            f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
+            "refusing to inline it"
         )
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise KasPromptFileUnreadable(
-            f"agent {agent_id!r} prompt file {path} is unreadable: {exc}. Point the "
+            f"agent {agent_id!r} prompt file {str(path)!r} is unreadable: {exc}. Point the "
             f"spec's prompt at a readable file, delete the {agent_id!r} spec in "
             f"{agents_dir}, or choose another agent",
             path,
         ) from exc
     if not text.strip():
-        raise KasPromptFileUnreadable(f"agent {agent_id!r} prompt file {path} is empty", path)
+        raise KasPromptFileUnreadable(
+            f"agent {agent_id!r} prompt file {str(path)!r} is empty", path
+        )
     return text
 
 

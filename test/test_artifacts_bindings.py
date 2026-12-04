@@ -84,6 +84,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_write_text": ("function", "d92fc3a7222c", "artifacts_disk"),
     "add_comment": ("function", "d35b3c65b14f", "artifacts_comments"),
     "allowed_source_roots": ("function", "4c8ae5b2fe43", "artifacts_source_link"),
+    "add_canvas_asset": ("function", "5b9ea469863a", "artifacts_canvas_assets"),
     "artifact_index_key": ("staticmethod", "06db94384f74", "artifacts_scans"),
     "check_create": ("function", "3d9bb8721033", "artifacts_writes"),
     "clear_publication": ("function", "0feb3239807e", "artifacts"),
@@ -105,6 +106,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "migrate_kinds": ("function", "87bd98a2dfb3", "artifacts_scans"),
     "prune_auto_widgets": ("function", "29a2f4ccf889", "artifacts_scans"),
     "read_image_bytes": ("function", "bcb9ebe64b40", "artifacts"),
+    "read_canvas_asset": ("function", "6a18ae99c66d", "artifacts_canvas_assets"),
     "record_comment_event": ("function", "893a73d5e3c6", "artifacts_comments"),
     "record_impression": ("function", "476a8f52640a", "artifacts"),
     "relocate": ("function", "2326ce4c23cc", "artifacts_source_link"),
@@ -561,7 +563,9 @@ def test_a_name_added_to_the_table_after_the_install_is_forwarded_for_reads_only
         art_mod.dumps = sentinel
         try:
             assert vars(art_mod)["dumps"] is sentinel
-            assert [vars(owner).get("dumps") for owner in _owners()] == [sentinel] * 5
+            assert [vars(owner).get("dumps") for owner in _owners()] == [sentinel] * len(
+                art_mod._OWNERS
+            )
             assert json.dumps is not sentinel
         finally:
             del art_mod.dumps

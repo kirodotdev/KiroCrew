@@ -816,14 +816,19 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     reported. Only when no observation could be asked (no observable id, or
     the call failed) is the language asked for on its own.
     """
-    from kiro_crew.ui_index import find_ui
+    from kiro_crew.ui_index import find_ui, relabel
 
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
     tag = obs.get("ui_lang")
     shown = (tag or None) if isinstance(tag, str) else _dashboard_ui_lang()
-    d = find_ui(query, lang, surface, label_lang=shown) if shown else probe
+    d = probe
+    if shown:
+        # Searched again only when the dashboard's language reads the question
+        # or writes the labels in another locale than the first search did.
+        same = relabel(probe, lang, shown)
+        d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
     return _with_live(d, obs=obs)
 
 

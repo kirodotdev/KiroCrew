@@ -17,7 +17,7 @@ import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew import history_listing_memo, mcp_core
-from kiro_crew.history import ConversationLog
+from kiro_crew.history import ConversationLog, transcript_stem
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -465,6 +465,76 @@ class TestSearchChatHistoryHandler:
         )
         assert "private" in out.lower()  # EB-7b
         assert "hunter2" not in out
+
+
+class TestRepeatToolCallReads:
+    """A repeat ``tool_call_id`` read reads only the transcripts of the session it reads."""
+
+    SESSIONS = 60
+    TARGET = "dashboard_chat-007"
+
+    @pytest.fixture
+    def sessions(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        base = tmp_path / "sessions"
+        base.mkdir(parents=True)
+        cl = ConversationLog(base_dir=base)
+        for i in range(self.SESSIONS):
+            key = f"dashboard_chat-{i:03d}"
+            cl.append(key, "user", f"question {i}")
+            if key == self.TARGET:
+                cl.append(
+                    key,
+                    "tool",
+                    "ran the build",
+                    extra_meta={"tool_call_id": "call-first", "output": "BUILD OK"},
+                )
+            cl.update_metadata(key, {"tab_id": f"tab-{i:03d}"})
+        return base
+
+    @pytest.fixture
+    def metadata_reads(self, monkeypatch) -> list[str]:
+        """The transcript stems whose metadata line is read, in call order."""
+        reads: list[str] = []
+        read_metadata = ConversationLog._read_metadata_status
+
+        def _spy(log: ConversationLog, key: str) -> tuple[dict, bool]:
+            reads.append(transcript_stem(key))
+            return read_metadata(log, key)
+
+        monkeypatch.setattr(ConversationLog, "_read_metadata_status", _spy)
+        return reads
+
+    def _read(self, call_id: str) -> str:
+        return mcp_core._call_tool_inner(
+            "get_chat_session",
+            {"session_key": self.TARGET, "tool_call_id": call_id, "all_workspaces": True},
+        )
+
+    def test_a_repeat_read_reads_no_other_transcript(self, sessions, metadata_reads):
+        first = self._read("call-first")
+        assert len(set(metadata_reads) - {self.TARGET}) == self.SESSIONS - 1
+        metadata_reads.clear()
+        second = self._read("call-first")
+        third = self._read("call-first")
+        assert "BUILD OK" in first
+        assert first == second == third
+        assert set(metadata_reads) <= {self.TARGET}, sorted(set(metadata_reads))
+
+    def test_a_chain_member_another_writer_adds_is_read_on_the_next_call(self, sessions):
+        assert "BUILD OK" in self._read("call-first")
+        # Another process continues the tab in a new transcript, as a rotation does.
+        meta = {"_type": "metadata", "tab_id": "tab-007", "created_at": "2030-01-01T00:00:00Z"}
+        row = {
+            "role": "tool",
+            "content": "ran the tests",
+            "meta": {"tool_call_id": "call-later", "output": "TESTS OK"},
+        }
+        (sessions / f"{self.TARGET}-2.jsonl").write_text(
+            json.dumps(meta) + "\n" + json.dumps(row) + "\n", encoding="utf-8"
+        )
+        assert "TESTS OK" in self._read("call-later")
+        assert "BUILD OK" in self._read("call-first")
 
 
 class TestDateFilter:

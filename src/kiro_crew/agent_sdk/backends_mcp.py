@@ -91,7 +91,7 @@ from kiro_crew.agent_sdk.backends import (
 # refuses that name's tools.
 # goose is the fourth member and it joins on a ROUND TRIP rather than on an accepted
 # element, which is the distinction pi's exclusion exists to draw. Measured on
-# goose 1.50.1: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
+# goose 1.61.1: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
 # placed on ``session/new``, and goose asks the named stdio child ``initialize``,
 # ``notifications/initialized``, ``tools/list`` and ``tools/call``, with the tool's
 # own result arriving back on ``tool_call_update``. Its ``initialize`` advertises

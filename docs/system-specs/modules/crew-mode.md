@@ -4011,7 +4011,9 @@ only strings they lengthen (credential-shaped URLs), readings above all, eat int
 that margin. Every
 goal string leaves the record through the dashboard's exfiltration-URL and
 credential scrubbers (`member_goals.scrub_text`): the Goals tab and `goal_read`
-view (`public_view`) and the saved report's title and Markdown. The goal
+view (`public_view`) and the saved report's title and Markdown. Both routes build
+that view off the serving loop, as the app and Crew API reads of it do, because it
+scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
@@ -6703,7 +6705,8 @@ gate's backend, so a model that harness cannot serve gives that harness's defaul
 A person whose unpinned Bots left KAS only because they follow the Settings harness
 (source `settings`, harness not KAS) gets one bell note, once per install, at the
 first Bot cold start (`crewmate_harness_notice.deliver_moved`, awaited from
-`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS.
+`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS,
+in the dashboard's language (`bots_follow_settings_harness`).
 It is claimed with an `O_EXCL` marker (`announced-bots-follow-settings-harness`)
 under the data home before it goes out, as `kiro_on_kas_notice` does. The cold
 start also rings the per-Bot KAS note above when the fresh read says the Bot's own

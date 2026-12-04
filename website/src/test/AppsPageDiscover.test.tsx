@@ -32,8 +32,8 @@ vi.mock('../api/client', () => ({
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark' }) }))
 
 // The Library tiles' overflow menu is a Radix DropdownMenu, which happy-dom
-// cannot drive — swap in the repo's stateful mock (FileExplorerPageCoverage
-// pattern): Trigger click toggles, items render inline as role="menuitem".
+// cannot drive — swap in the repo's stateful mock: Trigger click toggles,
+// items render inline as role="menuitem".
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 vi.mock('../components/AppIcon', () => ({

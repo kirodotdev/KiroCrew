@@ -415,26 +415,14 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
   // BUILTIN APP COLLECTION SHAPES. `handleBootRoute`'s fallback answers an
   // unknown path with `[]` (or `{}` for a config-ish name), and for most app
   // endpoints that is fine — the panel renders its empty state, which is exactly
-  // the copy we want scanned. This one crashes on it instead, and a crash is not a
-  // finding: React's error boundary swaps the panel for its own English message,
+  // the copy we want scanned. A panel that crashes on it instead is the trouble: a
+  // crash is not a finding: React's error boundary swaps the panel for its own English message,
   // the scan counts that message, and the surface's number stops describing the
   // product. `check-i18n-render.mjs` turns any page error into exit 2 for that
   // reason, so a new app surface that dies here needs its shape declared, not the
   // surface dropped.
   //
-  // file-explorer: `FileExplorerPage` guards with `if (treeData?.entries)` and
-  // then calls `.forEach`. Against the `[]` fallback that guard PASSES —
-  // `[].entries` is `Array.prototype.entries`, a truthy function — and the
-  // `.forEach` on it throws. The guard is only sound against an object.
-  if (path.startsWith('/apps/file-explorer/api/')) {
-    if (path.startsWith('/apps/file-explorer/api/health')) {
-      return done({ allowedRoots: ['/0003'] })
-    }
-    if (path.startsWith('/apps/file-explorer/api/search')) return done({ results: [] })
-    if (path.startsWith('/apps/file-explorer/api/git-status')) return done(null)
-    return done({ entries: [] })
-  }
-  // Two more panels read nested collections off a config payload with no optional
+  // Two panels read nested collections off a config payload with no optional
   // chaining, so the `{}` an objectish path falls back to is not enough:
   // `KiroCrewCfgTab` does `Object.entries(cfg.agents)` and `VoicePanel`'s provider
   // row does `Object.keys` on its own config. Same class as the app above.

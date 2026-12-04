@@ -343,8 +343,12 @@
     "chatSession": {
       "create_returned_no_session": "세션이 만들어졌지만 서버가 돌려주지 않았습니다. 다시 시도하세요."
     },
+    "refusal": {
+      "ask_agent": "에이전트에게 설명 요청하기",
+      "ask_agent_prompt": "앱이 보여 준 이 메시지를 설명해 주세요. 앱이 할 수 없는 것과, 이를 켜려면 개발자가 무엇을 바꿔야 하는지 알려 주세요. 설명만 하고 아무것도 변경하지 마세요.\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "이 앱은 풀 리퀘스트를 표시할 수 없습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다."
+      "not_declared": "이 앱은 풀 리퀘스트를 표시할 수 없습니다. 이 기능은 앱 개발자만 켤 수 있습니다. 개발자: 앱 권한에 {{path}}을(를) 추가하세요."
     },
     "fileTree": {
       "not_declared": "이 앱은 프로젝트 파일을 표시할 수 없습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다.",
@@ -352,11 +356,11 @@
       "status_failed": "변경된 파일을 확인할 수 없어 변경된 파일에 변경 표시가 나타나지 않습니다."
     },
     "projectPicker": {
-      "not_declared": "이 앱은 프로젝트 선택기를 표시할 수 없습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다."
+      "not_declared": "이 앱은 프로젝트 선택기를 표시할 수 없습니다. 이 기능은 앱 개발자만 켤 수 있습니다. 개발자: 앱 권한에 {{path}}을(를) 추가하세요."
     },
     "sessionChanges": {
-      "not_declared": "이 앱은 이 채팅의 변경 사항을 표시할 수 없습니다. 이 앱의 개발자가 허용하지 않았습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다. 앱 개발자에게 추가해 달라고 요청하세요.",
-      "diff_not_declared": "이 앱은 이 파일의 변경 사항을 표시할 수 없습니다. 이 앱의 개발자가 허용하지 않았습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다. 앱 개발자에게 추가해 달라고 요청하세요.",
+      "not_declared": "이 앱은 이 채팅의 변경 사항을 표시할 수 없습니다. 이 기능은 앱 개발자만 켤 수 있습니다. 개발자: 앱 권한에 {{path}}을(를) 추가하세요.",
+      "diff_not_declared": "이 앱은 이 파일의 변경 사항을 표시할 수 없습니다. 이 기능은 앱 개발자만 켤 수 있습니다. 개발자: 앱 권한에 {{path}}을(를) 추가하세요.",
       "pick_a_file": "파일을 선택하면 변경 사항이 표시됩니다.",
       "diff_unavailable": "이 채팅은 이 변경 전후의 전체 파일을 기록하지 않아 표시할 diff가 없습니다."
     },
@@ -380,7 +384,7 @@
       "loading": "이슈를 불러오는 중…",
       "loading_more": "불러오는 중…",
       "more_people": "+{{n}}",
-      "not_declared": "이 앱은 이슈를 표시할 수 없습니다. 권한에 {{path}}이(가) 선언되어 있지 않습니다.",
+      "not_declared": "이 앱은 이슈를 표시할 수 없습니다. 이 기능은 앱 개발자만 켤 수 있습니다. 개발자: 앱 권한에 {{path}}을(를) 추가하세요.",
       "open_in": "{{provider}}에서 열기",
       "opened_by": "작성자: {{name}}",
       "priority": "우선순위: {{priority}}",
@@ -1027,84 +1031,6 @@
         "highlight_6": "Kiro Crew 자체를 개발하는 사람을 위해 만들었습니다 — 일상적인 사용에는 필요하지 않습니다",
         "highlight_7": "포드는 Linux(systemd --user), macOS(launchd), Windows(작업 스케줄러)에서 실행됩니다 — 다만 macOS 포드에는 메모리/CPU 상한이 적용되지 않습니다. Make Live는 모든 플랫폼에서 포인터를 준비하고, 자동 재시작에는 systemd --user 유닛이나 macOS LaunchAgent가 필요하며, 플릿 화면, PR 상태, 동기화, 리베이스, 정리는 모든 플랫폼에서 동작합니다",
         "page_label": "Dev Fleet"
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "백엔드에 연결할 수 없습니다:",
-        "cannot_open_folder": "이 폴더를 열 수 없습니다",
-        "folder_unavailable": "이 폴더를 사용할 수 없습니다.",
-        "go_to_parent_folder": "상위 폴더로 이동",
-        "chat_about_this": "이 항목에 대해 대화하기",
-        "copy_path": "경로 복사",
-        "open": "열기",
-        "open_as_workspace_root": "워크스페이스 루트로 열기",
-        "resize_panel": "패널 크기 조절",
-        "reveal_parent": "상위 폴더 표시",
-        "link_open_failed": "‘{{path}}’을(를) 열 수 없습니다.",
-        "link_target_missing": "해당 경로에는 파일이나 폴더가 없습니다.",
-        "link_target_relative": "‘{{path}}’을(를) 열 수 없습니다. 링크에는 전체 경로가 필요합니다.",
-        "link_target_unsupported": "해당 경로는 파일도 폴더도 아닙니다."
-      },
-      "fileViewer": {
-        "binary_file": "바이너리 파일",
-        "copy_path": "경로 복사",
-        "copy_path_2": "경로 복사: {{path}}",
-        "download": "다운로드",
-        "more_options": "옵션 더 보기",
-        "reload": "다시 불러오기",
-        "select_a_file_to_view": "볼 파일을 선택하세요",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "민감한 파일 — 자격 증명을 보는 동안에는 화면 공유를 피하세요",
-        "tip_ctrl_cmd_f_to_search": "팁: Ctrl/Cmd+F로 검색",
-        "truncated": "· 잘림"
-      },
-      "manifest": {
-        "use_case_1": "페이지에 쓰기 권한을 주지 않고 게이트웨이 호스트의 파일을 읽고, 검색하고, 미리 보고, 다운로드하거나 대화로 논의합니다.",
-        "configuration_1": "앱을 활성화하고 경로 표시줄에서 허용된 디렉터리를 여세요. 계정은 필요하지 않으며 git 또는 ripgrep은 선택적인 상태 표시와 검색 기능만 추가합니다.",
-        "description": "대시보드를 벗어나지 않고 Kiro Crew가 실행 중인 머신의 파일을 살펴보고 읽습니다. 여러 파일을 탭으로 열어 두고, 각 파일의 git 상태가 옆에 표시되는 디렉터리 트리를 따라 이동하고, 폴더 전체에서 문자열을 검색하고, Markdown을 원본이 아닌 렌더링된 형태로 읽을 수 있습니다. 설계상 읽기 전용입니다. 파일을 열고 검색하지만 편집·이동·삭제는 절대 하지 않으며, 접근 범위는 홈 디렉터리, 시스템 임시 디렉터리, 그리고 Linux와 macOS에서는 /home, /opt, /workplace 트리로 한정됩니다.",
-        "display_name": "파일",
-        "highlight_1": "읽기 전용: 파일을 열고 검색하며, 쓰기·이동·삭제는 하지 않습니다",
-        "highlight_2": "여러 파일을 탭으로 동시에 열고 구문 강조를 표시",
-        "highlight_3": "Markdown 파일을 원본 소스가 아닌 서식이 적용된 텍스트로 표시",
-        "highlight_4": "디렉터리 트리에 각 파일의 git 상태를 함께 표시",
-        "highlight_5": "줄 단위 일치와 주변 미리 보기를 포함해 디렉터리 전체를 검색",
-        "highlight_6": "접근 가능한 경로는 홈 디렉터리, 시스템 임시 디렉터리, 그리고 Linux와 macOS에서는 /home과 /opt, /workplace로 제한 — 바깥으로 향하는 심볼릭 링크는 거부",
-        "page_label": "파일"
-      },
-      "pathBar": {
-        "click_to_edit_path": "클릭해서 경로 편집",
-        "folder_path": "폴더 경로",
-        "path_to_folder": "/path/to/folder",
-        "refresh_folder": "폴더 새로 고침"
-      },
-      "searchPanel": {
-        "capped": "(상한 도달)",
-        "close_esc": "닫기 (Esc)",
-        "close_search": "검색 닫기",
-        "comma_separated_glob_patterns": "쉼표로 구분한 글로브 패턴",
-        "glob_e_g_md": "글로브 (예: *.md)",
-        "glob_filter_comma_separated_patterns": "글로브 필터 (쉼표로 구분한 패턴)",
-        "no_matches": "일치 항목 없음",
-        "search_failed": "검색 실패",
-        "search_in": "{{name}}에서 검색",
-        "search_in_2": "{{name}}에서 검색…",
-        "searching": "검색 중…"
-      },
-      "tabStrip": {
-        "close_file_tab": "파일 탭 닫기",
-        "close_workspace_tab": "워크스페이스 탭 닫기",
-        "new_workspace_tab": "새 워크스페이스 탭",
-        "new_workspace_tab_ctrl_cmd_t": "새 워크스페이스 탭 (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "워크스페이스 탭 이름 변경"
-      },
-      "treeNode": {
-        "loading": "불러오는 중…",
-        "git_added": "추가됨",
-        "git_deleted": "삭제됨",
-        "git_modified": "수정됨",
-        "git_status_code": "git 상태 {{code}}",
-        "git_renamed": "이름 변경됨",
-        "git_untracked": "추적 안 됨"
       }
     },
     "issueRadar": {
@@ -4556,6 +4482,7 @@
       "close_terminal": "터미널 닫기",
       "focus_popout": "팝아웃 포커스",
       "hide_terminal_panel": "터미널 패널 숨기기",
+      "hide": "숨기기",
       "new_terminal": "새 터미널",
       "pop_out_to_window": "별도 창으로 분리",
       "resize_terminal_panel": "터미널 패널 크기 조절",
@@ -4568,7 +4495,6 @@
       "closing_terminal": "터미널을 닫는 중…",
       "fullscreen": "전체 화면",
       "exit_fullscreen": "전체 화면 종료",
-      "fullscreen_shortcut": "전체 화면 ({{shortcut}})",
       "exit_fullscreen_shortcut": "전체 화면 종료 ({{shortcut}})",
       "copy_all_output": "전체 출력 복사",
       "find": "찾기"
@@ -6453,7 +6379,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}}이(가) KAS에 텔레메트리를 끄도록 요청했습니다",
         "kas_telemetry_unconfirmed_body": "kiro-cli 텔레메트리가 꺼져 있어 {{productName}}이(가) KAS 엔진에도 자체 텔레메트리를 끄도록 요청했습니다. KAS는 처리 여부를 알려 주지 않으므로 {{productName}}에서 적용되었는지 확인할 수 없습니다.",
         "kiro_cli_on_kas_title": "이제 Kiro CLI가 Kiro Agent에서 실행됩니다",
-        "kiro_cli_on_kas_body": "이제 Kiro CLI가 Kiro Agent에서 실행되므로 새 세션은 이미 Kiro Agent를 사용합니다. 에이전트 하네스를 열어 Kiro Agent를 설정으로 저장하세요."
+        "kiro_cli_on_kas_body": "이제 Kiro CLI가 Kiro Agent에서 실행되므로 새 세션은 이미 Kiro Agent를 사용합니다. 에이전트 하네스를 열어 Kiro Agent를 설정으로 저장하세요.",
+        "bots_follow_settings_harness_title": "이제 Bot이 {{harness}}을(를) 사용합니다",
+        "bots_follow_settings_harness_body": "이제 Bot은 자체 에이전트가 설정되지 않은 한 Kiro Agent가 아니라 설정 → 에이전트 하네스에서 고른 에이전트({{harness}})를 사용합니다. Bot의 다음 메시지부터 새 대화가 시작됩니다. Bot을 Kiro Agent에서 계속 실행하려면 Bot 페이지에서 해당 Bot의 프로필 → 설정에 있는 에이전트 하네스를 설정하세요."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
@@ -9655,8 +9583,10 @@
       "default_colour": "기본 색상",
       "delete": "삭제",
       "delete_connector": "연결선 삭제",
+      "dismiss": "닫기",
       "edge_white": "흰색(기본값)",
       "empty_hint": "도크에서 스티커 메모를 선택하거나 S를 누른 다음 캔버스를 클릭해 추가하세요.",
+      "add_image": "이미지 추가",
       "empty_title": "빈 캔버스",
       "eyedropper": "스포이트",
       "eyedropper_label": "화면에서 색상 선택",
@@ -9667,6 +9597,13 @@
       "fit": "캔버스에 맞추기",
       "hex_colour": "16진수 색상",
       "hue": "색조",
+      "image_alt": "이미지 설명",
+      "image_alt_placeholder": "이 이미지를 설명하세요",
+      "image_load_failed": "이 이미지를 불러오지 못했습니다",
+      "image_missing": "이 이미지를 찾을 수 없습니다",
+      "image_note_size": "이 이미지는 너무 커서 추가할 수 없습니다.",
+      "image_note_type": "PNG, JPEG, WebP, GIF 이미지만 추가할 수 있습니다.",
+      "image_upload_failed": "이미지를 추가하지 못했습니다",
       "label": "캔버스",
       "label_readonly": "캔버스, 읽기 전용",
       "line_colour": "선 색상",
@@ -23033,7 +22970,7 @@
     "adv_title": "고급",
     "adv_admission": "공정 수락",
     "adv_principal": "사람당 동시 작업 수",
-    "adv_crew": "Crew 전체 동시 작업 수 (0 = 자동)",
+    "adv_crew": "Crew 전체 동시 작업 수 (0 = 제한 없음)",
     "adv_typing": "입력 잠금 유휴 시간(초)",
     "adv_direct": "tailnet 직접 링크",
     "setup_ssm": "AWS SSM",

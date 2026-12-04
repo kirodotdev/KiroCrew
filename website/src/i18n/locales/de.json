@@ -360,8 +360,12 @@
     "chatSession": {
       "create_returned_no_session": "Die Sitzung wurde erstellt, aber der Server hat sie nicht zurückgegeben. Versuche es erneut."
     },
+    "refusal": {
+      "ask_agent": "Den Agenten bitten, das zu erklären",
+      "ask_agent_prompt": "Erkläre mir diese Meldung einer App: was die App nicht kann und was ihr Entwickler ändern müsste, um das freizuschalten. Erkläre nur, ändere nichts.\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "Diese App kann keine Pull Requests anzeigen – ihre Berechtigungen deklarieren {{path}} nicht."
+      "not_declared": "Diese App kann keine Pull Requests anzeigen. Nur der Entwickler der App kann das freischalten. Entwickler: Füge {{path}} zu den Berechtigungen der App hinzu."
     },
     "fileTree": {
       "not_declared": "Diese App kann die Projektdateien nicht anzeigen – ihre Berechtigungen deklarieren {{path}} nicht.",
@@ -369,11 +373,11 @@
       "status_failed": "Es ließ sich nicht prüfen, welche Dateien geändert wurden, daher sind geänderte Dateien nicht markiert."
     },
     "projectPicker": {
-      "not_declared": "Diese App kann die Projektauswahl nicht anzeigen, denn ihre Berechtigungen deklarieren {{path}} nicht."
+      "not_declared": "Diese App kann die Projektauswahl nicht anzeigen. Nur der Entwickler der App kann das freischalten. Entwickler: Füge {{path}} zu den Berechtigungen der App hinzu."
     },
     "sessionChanges": {
-      "not_declared": "Diese App kann die Änderungen dieses Chats nicht anzeigen. Der Entwickler dieser App hat das nicht erlaubt: Die Berechtigungen der App deklarieren {{path}} nicht. Bitte den Entwickler der App, es hinzuzufügen.",
-      "diff_not_declared": "Diese App kann die Änderungen dieser Datei nicht anzeigen. Der Entwickler dieser App hat das nicht erlaubt: Die Berechtigungen der App deklarieren {{path}} nicht. Bitte den Entwickler der App, es hinzuzufügen.",
+      "not_declared": "Diese App kann die Änderungen dieses Chats nicht anzeigen. Nur der Entwickler der App kann das freischalten. Entwickler: Füge {{path}} zu den Berechtigungen der App hinzu.",
+      "diff_not_declared": "Diese App kann die Änderungen dieser Datei nicht anzeigen. Nur der Entwickler der App kann das freischalten. Entwickler: Füge {{path}} zu den Berechtigungen der App hinzu.",
       "pick_a_file": "Wähle eine Datei, um ihre Änderungen zu sehen.",
       "diff_unavailable": "Dieser Chat hat die ganze Datei vor und nach dieser Änderung nicht aufgezeichnet, daher gibt es keinen Diff."
     },
@@ -399,7 +403,7 @@
       "loading": "Issues werden geladen…",
       "loading_more": "Wird geladen…",
       "more_people": "+{{n}}",
-      "not_declared": "Diese App kann keine Issues anzeigen – ihre Berechtigungen deklarieren {{path}} nicht.",
+      "not_declared": "Diese App kann keine Issues anzeigen. Nur der Entwickler der App kann das freischalten. Entwickler: Füge {{path}} zu den Berechtigungen der App hinzu.",
       "open_in": "In {{provider}} öffnen",
       "opened_by": "Erstellt von {{name}}",
       "priority": "Priorität: {{priority}}",
@@ -1053,84 +1057,6 @@
         "page_label": "Dev Fleet",
         "use_case_1": "Verwalte Kiro-Crew-Feature-Worktrees und isolierte Vorschau-Pods, ohne das Live-Gateway zu verändern.",
         "configuration_1": "Verweise die App auf einen Checkout von Kiro Crew; PR-Aktionen benötigen ein authentifiziertes gh, Pods benötigen systemd --user unter Linux, launchd unter macOS oder die Aufgabenplanung unter Windows und müssen zuerst provisioniert werden."
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "Backend nicht erreichbar:",
-        "cannot_open_folder": "Ordner kann nicht geöffnet werden",
-        "folder_unavailable": "Dieser Ordner ist nicht verfügbar.",
-        "go_to_parent_folder": "Zum übergeordneten Ordner",
-        "chat_about_this": "Darüber chatten",
-        "copy_path": "Pfad kopieren",
-        "open": "Öffnen",
-        "open_as_workspace_root": "Als Workspace-Wurzel öffnen",
-        "resize_panel": "Größe des Panels ändern",
-        "reveal_parent": "Übergeordnetes Element anzeigen",
-        "link_open_failed": "{{path}} konnte nicht geöffnet werden.",
-        "link_target_missing": "Unter diesem Pfad gibt es keine Datei und keinen Ordner.",
-        "link_target_relative": "{{path}} lässt sich nicht öffnen: Links brauchen einen vollständigen Pfad.",
-        "link_target_unsupported": "Dieser Pfad ist weder eine Datei noch ein Ordner."
-      },
-      "fileViewer": {
-        "binary_file": "Binärdatei",
-        "copy_path": "Pfad kopieren",
-        "copy_path_2": "Pfad kopieren: {{path}}",
-        "download": "Herunterladen",
-        "more_options": "Weitere Optionen",
-        "reload": "Neu laden",
-        "select_a_file_to_view": "Wählen Sie eine Datei zur Anzeige",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "Sensible Datei — vermeiden Sie das Teilen Ihres Bildschirms, während Sie Anmeldedaten ansehen",
-        "tip_ctrl_cmd_f_to_search": "Tipp: Strg/Cmd+F zum Suchen",
-        "truncated": "· gekürzt"
-      },
-      "manifest": {
-        "description": "Durchsuche und lies Dateien auf dem Rechner, der Kiro Crew ausführt, ohne das Dashboard zu verlassen. Halte mehrere Dateien in Tabs offen, gehe den Verzeichnisbaum durch, in dem neben jeder Datei ihr Git-Status steht, suche in einem ganzen Ordner nach einer Zeichenfolge und lies Markdown gerendert statt im Rohtext. Der Zugriff ist bewusst nur lesend: Dateien werden geöffnet und durchsucht, aber nie bearbeitet, verschoben oder gelöscht, und erreichbar sind nur dein Home-Verzeichnis, das temporäre Systemverzeichnis und unter Linux und macOS die Bäume /home, /opt und /workplace.",
-        "display_name": "Dateien",
-        "highlight_1": "Schreibgeschützt: öffnet und durchsucht Dateien und schreibt, verschiebt oder löscht sie nie",
-        "highlight_2": "Mehrere Dateien gleichzeitig in Tabs offen, mit Syntaxhervorhebung",
-        "highlight_3": "Markdown-Dateien werden als formatierter Text statt als Rohquelle dargestellt",
-        "highlight_4": "Der Verzeichnisbaum zeigt den Git-Status jeder Datei direkt an",
-        "highlight_5": "Suche über ein Verzeichnis hinweg mit Treffern auf Zeilenebene und umgebender Vorschau",
-        "highlight_6": "Erreichbare Pfade sind auf dein Home-Verzeichnis, das temporäre Systemverzeichnis und unter Linux und macOS /home, /opt und /workplace begrenzt — Symlinks nach außen werden abgelehnt",
-        "page_label": "Dateien",
-        "use_case_1": "Lies, durchsuche, zeige, lade oder besprich Dateien auf dem Gateway-Host, ohne der Seite Schreibzugriff zu gewähren.",
-        "configuration_1": "Aktiviere die App und öffne über die Pfadleiste ein erlaubtes Verzeichnis; ein Konto ist nicht erforderlich, und Git oder ripgrep ergänzen nur optionale Status- und Suchfunktionen."
-      },
-      "pathBar": {
-        "click_to_edit_path": "Klicken, um den Pfad zu bearbeiten",
-        "folder_path": "Ordnerpfad",
-        "path_to_folder": "/pfad/zum/ordner",
-        "refresh_folder": "Ordner aktualisieren"
-      },
-      "searchPanel": {
-        "capped": "(begrenzt)",
-        "close_esc": "Schließen (Esc)",
-        "close_search": "Suche schließen",
-        "comma_separated_glob_patterns": "Kommagetrennte Glob-Muster",
-        "glob_e_g_md": "Glob (z. B. *.md)",
-        "glob_filter_comma_separated_patterns": "Glob-Filter (kommagetrennte Muster)",
-        "no_matches": "Keine Treffer",
-        "search_failed": "Suche fehlgeschlagen",
-        "search_in": "In {{name}} suchen",
-        "search_in_2": "In {{name}} suchen...",
-        "searching": "Suche läuft..."
-      },
-      "tabStrip": {
-        "close_file_tab": "Datei-Tab schließen",
-        "close_workspace_tab": "Workspace-Tab schließen",
-        "new_workspace_tab": "Neuer Workspace-Tab",
-        "new_workspace_tab_ctrl_cmd_t": "Neuer Workspace-Tab (Strg/Cmd+T)",
-        "rename_workspace_tab": "Workspace-Tab umbenennen"
-      },
-      "treeNode": {
-        "loading": "wird geladen…",
-        "git_added": "hinzugefügt",
-        "git_deleted": "gelöscht",
-        "git_modified": "geändert",
-        "git_status_code": "Git-Status {{code}}",
-        "git_renamed": "umbenannt",
-        "git_untracked": "nicht verfolgt"
       }
     },
     "issueRadar": {
@@ -4670,6 +4596,7 @@
       "close_terminal": "Terminal schließen",
       "focus_popout": "Ausgekoppeltes Fenster fokussieren",
       "hide_terminal_panel": "Terminal-Panel ausblenden",
+      "hide": "Ausblenden",
       "new_terminal": "Neues Terminal",
       "pop_out_to_window": "In ein Fenster auskoppeln",
       "resize_terminal_panel": "Größe des Terminal-Panels ändern",
@@ -4682,7 +4609,6 @@
       "closing_terminal": "Terminal wird geschlossen…",
       "fullscreen": "Vollbild",
       "exit_fullscreen": "Vollbild beenden",
-      "fullscreen_shortcut": "Vollbild ({{shortcut}})",
       "exit_fullscreen_shortcut": "Vollbild beenden ({{shortcut}})",
       "copy_all_output": "Gesamte Ausgabe kopieren",
       "find": "Suchen"
@@ -6597,7 +6523,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} hat KAS gebeten, die Telemetrie zu deaktivieren",
         "kas_telemetry_unconfirmed_body": "Deine kiro-cli-Telemetrie ist deaktiviert, daher hat {{productName}} die KAS-Engine gebeten, ihre Telemetrie ebenfalls zu deaktivieren. KAS bestätigt das nicht, daher kann {{productName}} nicht prüfen, ob es gewirkt hat.",
         "kiro_cli_on_kas_title": "Kiro CLI läuft jetzt auf Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI läuft jetzt auf Kiro Agent, daher nutzen neue Sitzungen bereits Kiro Agent. Öffne Agent-Harness, um Kiro Agent als deine Einstellung zu speichern."
+        "kiro_cli_on_kas_body": "Kiro CLI läuft jetzt auf Kiro Agent, daher nutzen neue Sitzungen bereits Kiro Agent. Öffne Agent-Harness, um Kiro Agent als deine Einstellung zu speichern.",
+        "bots_follow_settings_harness_title": "Bots nutzen jetzt {{harness}}",
+        "bots_follow_settings_harness_body": "Bots nutzen jetzt den Agenten, der unter Einstellungen → Agent-Harness gewählt ist ({{harness}}), nicht Kiro Agent, außer ein Bot hat einen eigenen Agenten. Die nächste Nachricht eines Bots beginnt ein neues Gespräch. Um einen Bot bei Kiro Agent zu lassen, setze Agent-Harness in seinem Profil → Einstellungen auf der Seite Bots."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -9862,8 +9790,10 @@
       "default_colour": "Standardfarbe",
       "delete": "Löschen",
       "delete_connector": "Verbindung löschen",
+      "dismiss": "Schließen",
       "edge_white": "Weiß (Standard)",
       "empty_hint": "Wähle eine Haftnotiz aus dem Dock oder drücke S und klicke dann auf die Leinwand, um eine hinzuzufügen.",
+      "add_image": "Bild hinzufügen",
       "empty_title": "Ein leerer Canvas",
       "eyedropper": "Pipette",
       "eyedropper_label": "Farbe vom Bildschirm aufnehmen",
@@ -9874,6 +9804,13 @@
       "fit": "An Canvas anpassen",
       "hex_colour": "Hex-Farbe",
       "hue": "Farbton",
+      "image_alt": "Bildbeschreibung",
+      "image_alt_placeholder": "Beschreibe dieses Bild",
+      "image_load_failed": "Dieses Bild konnte nicht geladen werden",
+      "image_missing": "Dieses Bild wurde nicht gefunden",
+      "image_note_size": "Dieses Bild ist zu groß zum Hinzufügen.",
+      "image_note_type": "Nur Bilder im Format PNG, JPEG, WebP und GIF können hinzugefügt werden.",
+      "image_upload_failed": "Das Bild konnte nicht hinzugefügt werden",
       "label": "Canvas",
       "label_readonly": "Canvas, schreibgeschützt",
       "line_colour": "Linienfarbe",
@@ -23584,7 +23521,7 @@
     "adv_title": "Erweitert",
     "adv_admission": "Faire Zulassung",
     "adv_principal": "Gleichzeitige Aufgaben pro Person",
-    "adv_crew": "Gleichzeitige Aufgaben der ganzen Crew (0 = automatisch)",
+    "adv_crew": "Gleichzeitige Aufgaben der ganzen Crew (0 = kein Limit)",
     "adv_typing": "Tipp-Sperre im Leerlauf (Sekunden)",
     "adv_direct": "Direkter Tailnet-Link",
     "setup_ssm": "AWS SSM",

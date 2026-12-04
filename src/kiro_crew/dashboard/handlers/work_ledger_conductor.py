@@ -24,11 +24,18 @@ from kiro_crew import conductor_patrol, session_ledger, work_ledger
 from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
-from kiro_crew.dashboard import session_control, session_managers, trace_binding
+from kiro_crew.dashboard import (
+    session_control,
+    session_control_replay,
+    session_managers,
+    trace_binding,
+)
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _code_channel_caller,
     _own_ledger,
+    _readmit_caller,
+    _refuse_non_internal,
 )
 from kiro_crew.dashboard.handlers.work_ledger_read import (
     _MAX_EVENT_TAIL,
@@ -529,7 +536,23 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     also BOOTSTRAP the ledger, which is the only way one comes into existence;
     every other action answers ``no_ledger`` until then, so a conductor cannot
     bind or decide against a ledger that was never opened.
+
+    A resend of the same ``request_id`` gets the first write's reply rather than a
+    second write (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_ledger_record")
+    if refused is not None:
+        return refused
+    return await session_control_replay.once(
+        request,
+        "work_ledger_record",
+        lambda: _work_ledger_record(request),
+        readmit=_readmit_caller,
+    )
+
+
+async def _work_ledger_record(request: web.Request) -> web.Response:
+    """:func:`api_work_ledger_record` for one post, run once per ``request_id``."""
     key, refusal = await _caller_key(request, "work_ledger_record")
     if refusal is not None:
         return refusal
@@ -539,6 +562,8 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     if bad is not None:
         return bad
     assert body is not None
+    # The tool's resend id, which ``once`` has read; the schema refuses an unknown key.
+    body = session_control_replay.without_request_fields(body)
     # ``work_dispatch`` marks its create; the field never reaches the schema, which
     # is also the ``work_ledger_record`` tool's input schema. The mark can only add
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,

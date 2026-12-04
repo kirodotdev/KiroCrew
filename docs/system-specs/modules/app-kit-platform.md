@@ -109,6 +109,29 @@ checks each state and that a store row not yet drawn is not reported;
 `ChatPanel.hide.test.tsx` checks that the real chat page reports what it drew and
 reports nothing once Split View replaces its transcript.
 
+`ChatEmbed` status: `onStatus` takes `ChatPanelStatus`, computed in
+`useEmbedStatus` and reported by `useReportStatus` (`reportStatus.ts`), the
+effect `ChatPanel` reports through. `shown` needs a page for the
+embed's own slot (`shown`, which a placeholder from another slot never fills) and
+carries the `meta.mid` of each row in `shownMessages`, the array handed to
+`ChatMessageList`, which draws it without a deferral, so an effect sees committed
+rows. A read that failed with no page is `failed` with the load error the embed
+draws. `gone` needs a 404 (`isMissingSlotError`) on that read, or on the active
+query for a held page, including a wider history read, once the query has failed
+for the stall window. Query errors keep the last page, so a session deleted while
+shown is only told apart from a passing 404 by that window. A widen's window is
+measured on the status's own failure runs (`embedStatusOutageMs`), which a
+`pending` retry keeps, so the poll's cadence and stall notice do not change
+with the prop. Both follow the
+query's last answered read (`useAnsweredReadError`): a retry still out, which the
+query reports as `pending` or as a widen's placeholder, keeps them, and a
+successful read clears them. Ids are only walked
+when the prop is set. An app detects a host that reports by
+`APP_SDK_LEVEL` 47. `ChatEmbed.status.test.tsx` checks each state, a new row, a
+deletion while shown, retries still out at request latency, a slot change, a host
+page coming back, that a throwing callback leaves the embed up, and that the
+poll keeps its cadence with and without the prop.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -283,6 +306,14 @@ folder cut from the start, so same-named results stay apart in the narrow
 menu. Both menus are opt-in and fail closed per path: a host that declares
 only `/api/slash-commands` gets the `/` menu and an `@` that stays plain text,
 with no file search sent. Tests: `ChatEmbed.pickers.test.tsx`.
+
+`ChatEmbed` keeps draft text and paste blocks per slot in the full chat's
+stores, so a remount or a `slotKey` change restores the same composer state.
+Each read records an exclusive timestamp barrier at the last whole millisecond
+before the read. A writer stamped in the read's millisecond is concurrent and
+may still be merged; a write-back from another tab that carries its older stamp
+does not restore a draft after the slot was emptied. Staged files remain local
+to the mounted embed.
 
 Long pastes collapse through the same chat-core Paste atom the main composer
 uses, not a copy: `ChatEmbed` binds its textarea to
@@ -916,8 +947,9 @@ page without naming the app. A `BuiltinAppEntry` in
 parameter its page reads a path from. `website/src/apps/pathOpener.ts` takes the
 first such entry whose app `appNavTarget` routes to that entry's own route, which
 means enabled, not orphaned and not AppHost-routed, and builds
-`<route>?<param>=<encoded path>`. The Files app's row is the one that declares it
-today (`path`). With no such entry it takes the first installed or adopted record in
+`<route>?<param>=<encoded path>`. No registry row declares one: the Files app ships
+from its own repository and declares `path` in its manifest (below). With no such
+entry it takes the first installed or adopted record in
 the `['apps']` list (`origin` other than `builtin`) whose manifest's first
 `ui.pages[]` entry declares `opensPathParam` (seam level 21, `UIPage.opensPathParam`,
 1 to 64 of `A-Z a-z 0-9 _ -`, refused otherwise by `AppManifest.validate` and
@@ -935,15 +967,16 @@ row is absent. The link carries only a path the person chose from the menu, and 
 app's backend gates every path it reads, so the field grants nothing. The adoption pin
 tool counts it at level 21 (§33).
 
-The Files app is held apart from the core on both sides.
+Files ships no wheel copy: it runs from its repository at the commit its pin row names
+(§ 33), and that repository owns its backend, its page and their tests. Its backend
+reaches core only through the backend SDK (§ 40), and its page declares
+`opensPathParam` (above), so the file viewer's **Open in Files** still finds it.
 `test/test_core_file_explorer_decoupling.py` fails on any module under
 `src/kiro_crew` outside `apps/builtins/`, or any script under `scripts/`, that
 imports `kiro_crew.apps.builtins.file_explorer` or names `file_explorer` /
-`file-explorer` in a non-docstring string. `website/src/apps/file-explorer/fileExplorerBoundary.test.ts`
-fails on any dashboard module outside `src/apps/file-explorer/` except
-`builtinRegistry.ts` that imports from it. What the two share is core code the app
-imports (`hooks/useDebouncedValue.ts`, `utils/parentDir.ts`), and the app pins its
-copy of the core file-read endpoint's binary-extension set in its own `tests/`.
+`file-explorer` in a non-docstring string, and on a wheel copy of the app. The app
+pins its copy of the core file-read endpoint's binary-extension set in its own
+`tests/`.
 
 Code Review Sage ships no wheel copy: it runs from its repository at the commit its pin
 row names (§ 33), and that repository owns its backend, its page, its skills, its reviewer
@@ -3694,7 +3727,7 @@ is owner-gated by default:
 |---|---|
 | a dashboard session (present, empty app claim) that is the owner or an admitted Shared Crew teammate | passes; the handler's own owner and identity checks apply |
 | any other dashboard session (a messaging-allowlist link) | 403 `owner_only` (`require_owner_for_dashboard_caller`); `POST /api/chat`, which names its slot in the body, asks the same gate |
-| no app claim (an internal-secret call with no derived app) | passes; the handler's own owner and identity checks apply. A caller the host check does not place on the host acts only on its own slot on the project, workspace, agent, fork and close routes ([dashboard-token-auth](dashboard-token-auth.md#session-less-internal-calls-from-a-sandboxed-process)) |
+| no app claim (an internal-secret call with no derived app) | passes; the handler's own owner and identity checks apply. A caller the host check does not place on the host acts only on its own slot on the project, workspace, agent, fork and close routes, and is refused on the regenerate, edit-resend, rewind, continue, repair-images, side-turn and queue edit and cancel routes unless it is a `cron:` script on a slot it opened ([dashboard-token-auth](dashboard-token-auth.md#session-less-internal-calls-from-a-sandboxed-process)) |
 | app that owns the slot (`slot._app == request["app"]`) while the slot still runs on its own session and writes its own transcript | passes. The slot's own session is `dashboard:<key>`, or, for a task-runner result tab `task-review-<token>`, the `taskrunner:<task_id>:chat:<token>` session minted for that tab (`own_session_key`) |
 | app that owns the slot, but the slot is linked to another session or writes another transcript | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route |
 | any other app, including on a slot with no app scope | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route (`slot_route <METHOD> <template>`) |
@@ -6830,9 +6863,13 @@ the way §18g chooses the pull-request client:
   nothing, so no request is sent. The diff of a picked file needs
   `/api/project/session-file-diff`; without it the diff's place shows its own refusal,
   worded as that file's changes, the row's Show changes, and the diff is never mounted.
-  Each refusal gives its reason first (this app's developer has not allowed it), names
-  the undeclared path after it, and ends by telling the person to ask the app's developer
-  to add it. The two paths are siblings at a slash boundary, so neither declaration
+  Each refusal says what the app can't show, then that only its developer can turn it
+  on, then names the undeclared path in a line for the developer. Its hand-off is
+  labelled Ask the agent to explain this (`appSdk.refusal.ask_agent`, shared by every
+  SDK refusal) and stages a draft that asks the agent to explain the refusal and change
+  nothing (`appSdk.refusal.ask_agent_prompt`, through `ErrorNotice`'s `askAgentPrompt`),
+  not the error hand-off's fix request. Below `sm` the hand-off takes the line under the
+  message (`actionPlacement="below-on-phone"`). The two paths are siblings at a slash boundary, so neither declaration
   admits the other, and the scoped transport still checks each request.
 - **builtin**: the dashboard's client, as §18g keeps it for a builtin page.
 - **none**: the external answer with nothing declared, the refusal.
@@ -8784,6 +8821,7 @@ level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approv
 a prompt only inside their allowlist and work dir and never asked (§32a, §36);
 level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph);
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
+level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, so an app that needs one
@@ -9870,7 +9908,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth and Code Review Sage the fourteenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth and Files the fifteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
@@ -10488,6 +10526,27 @@ artifact's edit, delete, publish or sharing route.
 declarations, the frozen grants, E9 both ways, the paths the token reaches and the
 neighbours it does not, the two poster commands against the catalog, and `ctx.turns` and
 `ctx.github_cli` on a context built from the frozen `permissions`.
+
+Issue Radar (`issue-radar`) still ships its wheel copy, and that copy declares, beside its
+own namespace, its `githubCli` commands (§ 50) and `permissions.workerAutoApprove` (§ 36),
+the public spelling of each host service its repository's backend uses in place of the
+copy's private names: `permissions.chatSlots` (§ 41) for its crews, each an app-owned
+worker slot whose title, model, AutoNudge loop, close hooks and crew log the backend
+drives through `ctx.chat_slots`, including the `crew-<id>` slots it already holds once
+its pin row carries the legacy prefix; `permissions.agentTurns` (§ 32a) for the AI
+summary, label suggestion and tagging one-shots, which run as `ctx.turns.run_oneshot`
+charged to the person who asked (level 26); and `=/api/usage/turns` for the pipeline
+view's cost columns, read with the app's own token. Owner ruling D10 (option A) gives the
+app no path into the usage ledger: the route answers an app only the rows stamped with
+its own name, and the entry is exact, since a bare `/api/usage` would also admit the
+person's spend summary and series. The copy's own code is unchanged: its routes hook
+takes no context. A start approves the exact entry as it approves the rest, and a deletion
+freezes it with both flags, so the repository copy that declares the same list adopts with
+no widening, and one that declares `chatSlots` or the entry over a copy without it is
+`permission_widening`. `test/test_issue_radar_permission_parity.py` pins the declarations,
+the approved and frozen sets, E9 both ways, the path the token reaches and the neighbours
+it does not, and `ctx.chat_slots` and `ctx.turns` on a context built from the copy's
+`permissions`.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as

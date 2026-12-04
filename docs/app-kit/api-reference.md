@@ -373,6 +373,7 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `renderers` | `readonly MessageRenderer[]` | none | Transcript row renderers, handed to the embed's `ChatMessageList` and merged over the built-ins (see [Restyling rows](#restyling-rows)). |
 | `proseFences` | `readonly string[]` | none | Fence tags the transcript draws wrapped, as it draws `markdown` and `text` fences. The tag is the first word of the info string, matched without regard to case. Use it for a fence your app defines for prose or a record, such as a proposed reply. Other fences keep their horizontal scroll. |
 | `onRead` | `(read: ChatEmbedRead) => void` | none | Called once for each read of the session that lands, from a push signal or a poll, and never for a failed read (see [Knowing a read landed](#knowing-a-read-landed)). |
+| `onStatus` | `(status: ChatPanelStatus) => void` | none | Told what the embed's chat shows, with the same states as [`ChatPanel`'s `onStatus`](#native-chat-panel): `opening` until a page for the slot has loaded, `shown` with the `meta.mid` of each row handed to the transcript, `failed` with the load error the embed shows, `gone` when a first read answers 404 or a held page's active query, including a wider history read, has answered 404 for the embed's stall window (`EMBED_STALL_MS`). `failed` and `gone` hold while the next read is out, until one succeeds. Reported from an effect, so the rows have committed. A host before `APP_SDK_LEVEL` 47 never calls it (level 47). |
 
 ### Knowing a read landed
 
@@ -974,7 +975,11 @@ export the host does not provide fails your whole bundle at load time.
 
 The panel reads and writes through your app's scoped client, and needs
 `/api/source/pull-request` in your manifest's `permissions.api`. Without it the panel
-renders a refusal naming the path, with the **Ask the agent** hand-off, and sends nothing.
+renders the refusal "This app can't show pull requests. Only its developer can turn this
+on. Developer: add `/api/source/pull-request` to the app's permissions.", with the
+**Ask the agent to explain this** hand-off, and sends nothing. The hand-off opens a chat
+whose draft asks the agent to explain the refusal and change nothing; the `IssueList`
+and `SessionChanges` refusals offer the same one.
 With it, the panel uses every endpoint below:
 
 | Endpoint | What it backs |
@@ -1029,10 +1034,13 @@ manifest's `permissions.api`:
 | `/api/project/session-file-diff` | The diff of the file picked in the list |
 
 The two are siblings, not parent and child, so declaring one does not declare the
-other. Without the list's path, or outside an app, `SessionChanges` renders a refusal
-naming it, with the **Ask the agent** hand-off, and sends nothing. With the list's path
-alone, the list shows and picking a file renders a refusal naming the diff's path in
-the diff's place, sending nothing. The diff is the change the session recorded; when
+other. Without the list's path, or outside an app, `SessionChanges` renders the refusal
+"This app can't show this chat's changes. Only its developer can turn this on.
+Developer: add `/api/project/session-files` to the app's permissions.", with the
+**Ask the agent to explain this** hand-off, and sends nothing. With the list's path
+alone, the list shows and picking a file renders "This app can't show this file's
+changes." with the diff's path in the diff's place, with the same hand-off, sending
+nothing. The diff is the change the session recorded; when
 its record holds no whole before-and-after copy, the pane says so. Both reads are
 read-only. A built-in page keeps the dashboard's client. The list draws no **Browse**
 hand-off and picking a row does not open the file in a tab: those belong to the chat
@@ -1137,8 +1145,10 @@ returns, through one query (`IssueSearchRequest`) and one result shape
 (`IssueSummary`). The views draw all five providers the route serves (GitHub, GitLab,
 Jira, Linear and ServiceNow) from that shape. They need
 `APP_SDK_LEVEL >= 6` and `/api/source/issues` in your manifest's `permissions.api`.
-Without the declaration, or outside an app, the components render a refusal naming
-the path and send nothing; the hook reports an `AppApiPermissionError`. Declaring
+Without the declaration, or outside an app, the components render the refusal "This app
+can't show issues. Only its developer can turn this on. Developer: add
+`/api/source/issues` to the app's permissions.", with the **Ask the agent to explain
+this** hand-off, and send nothing; the hook reports an `AppApiPermissionError` with the same text. Declaring
 `/api/source/issue` (one issue) does not cover the list. A built-in page keeps the
 dashboard's client. [issues-guide.md](issues-guide.md) walks through a first list.
 
@@ -1209,7 +1219,9 @@ The picker needs every path it sends in your manifest's `permissions.api`:
 a favourite). Declare the three bare families `/api/browse-dirs`,
 `/api/recent-projects` and `/api/favorite-projects`: a bare entry covers its children,
 while an exact `=/api/browse-dirs` leaves **New folder** out and the picker refuses.
-With any path missing, or outside an app, it renders a refusal naming the first
+With any path missing, or outside an app, it renders the refusal "This app can't show
+the project picker. Only its developer can turn this on. Developer: add `<path>` to the
+app's permissions." naming the first
 missing path, with no **Ask the agent** hand-off (it would leave your page and lose
 what the form had not saved), and sends nothing. Declaring them is a real
 grant: **New folder** creates a directory on the gateway's disk, and a favourite is
@@ -1853,8 +1865,10 @@ A failed approval decision, a refused tool-output copy and a failed MCP sign-in 
 navigation would drop passes `handOff={false}` to `ChatMessageList`: those notices then render
 without the button, and renderers see `ctx.handOff === false`. The failed sign-in banner then
 names where to sign in again (MCP Servers) as plain text, not a link,
-so it still offers a next step without navigating away. `ChatEmbed` does this because its
-composer draft lives only in the embed; `ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
+so it still offers a next step without navigating away. `ChatEmbed` does this because staged
+files live only in the embed (its draft text and paste chips are parked per slot in the same
+stores the full chat uses, so `ChatPanel` or a re-mounted embed on that slot shows them);
+`ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
 Default is `true`, so a host with nothing to lose keeps the hand-off.
 
 ### Exports

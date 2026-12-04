@@ -85,20 +85,25 @@ async def announce_moved(state: "DashboardState") -> None:
 
     A folder seen for the first time counts as moved. The new signatures replace the
     old ones on the loop before the push, so two turns that end together announce one
-    move once, and the record holds only the folders of the chats open now.
+    move once, and the record holds only the folders of the chats open now. A record
+    that changed while the stat ran, where the stat found nothing new, was taken after
+    it (a notes write that announced itself), so it is kept and not announced again.
     """
     slots = list(state._slots.items())
     projects = {p for _key, slot in slots if (p := _slot_project(slot))}
     slugs = {s for key, _slot in slots if (s := members.slug_from_dm_slot_key(key))}
-    seen = state._agent_folder_signatures
+    before = state._agent_folder_signatures
     try:
         current = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), _signatures, projects, slugs, seen
+            discovery_executor(), _signatures, projects, slugs, before
         )
     except Exception:
         logger.debug("agents folder check at turn end failed", exc_info=True)
         return
     seen = state._agent_folder_signatures
+    for key, value in current.items():
+        if key in seen and key in before and before[key] == value != seen[key]:
+            current[key] = seen[key]
     moved = any(key not in seen or seen[key] != value for key, value in current.items())
     state._agent_folder_signatures = current
     if moved:

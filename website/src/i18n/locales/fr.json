@@ -377,8 +377,12 @@
     "chatSession": {
       "create_returned_no_session": "La session a été créée, mais le serveur ne l’a pas renvoyée. Réessaie."
     },
+    "refusal": {
+      "ask_agent": "Demander à l'agent de l'expliquer",
+      "ask_agent_prompt": "Explique-moi ce message d'une app : ce que l'app ne peut pas faire et ce que son développeur devrait changer pour l'activer. Explique seulement ; ne change rien.\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "Cette app ne peut pas afficher de pull requests : ses autorisations ne déclarent pas {{path}}."
+      "not_declared": "Cette app ne peut pas afficher de pull requests. Seul le développeur de l'app peut l'activer. Développeur : ajoute {{path}} aux autorisations de l'app."
     },
     "fileTree": {
       "not_declared": "Cette app ne peut pas afficher les fichiers du projet : ses autorisations ne déclarent pas {{path}}.",
@@ -386,11 +390,11 @@
       "status_failed": "Impossible de vérifier quels fichiers ont changé, donc les fichiers modifiés ne sont pas signalés."
     },
     "projectPicker": {
-      "not_declared": "Cette app ne peut pas afficher le sélecteur de projet : ses autorisations ne déclarent pas {{path}}."
+      "not_declared": "Cette app ne peut pas afficher le sélecteur de projet. Seul le développeur de l'app peut l'activer. Développeur : ajoute {{path}} aux autorisations de l'app."
     },
     "sessionChanges": {
-      "not_declared": "Cette app ne peut pas afficher les modifications de ce chat. Le développeur de cette app ne l'a pas autorisé : les autorisations de l'app ne déclarent pas {{path}}. Demande au développeur de l'app de l'ajouter.",
-      "diff_not_declared": "Cette app ne peut pas afficher les modifications de ce fichier. Le développeur de cette app ne l'a pas autorisé : les autorisations de l'app ne déclarent pas {{path}}. Demande au développeur de l'app de l'ajouter.",
+      "not_declared": "Cette app ne peut pas afficher les modifications de ce chat. Seul le développeur de l'app peut l'activer. Développeur : ajoute {{path}} aux autorisations de l'app.",
+      "diff_not_declared": "Cette app ne peut pas afficher les modifications de ce fichier. Seul le développeur de l'app peut l'activer. Développeur : ajoute {{path}} aux autorisations de l'app.",
       "pick_a_file": "Choisis un fichier pour voir ses modifications.",
       "diff_unavailable": "Ce chat n'a pas enregistré le fichier entier avant et après cette modification, il n'y a donc pas de diff à afficher."
     },
@@ -418,7 +422,7 @@
       "loading": "Chargement des tickets…",
       "loading_more": "Chargement…",
       "more_people": "+{{n}}",
-      "not_declared": "Cette app ne peut pas afficher de tickets : ses autorisations ne déclarent pas {{path}}.",
+      "not_declared": "Cette app ne peut pas afficher de tickets. Seul le développeur de l'app peut l'activer. Développeur : ajoute {{path}} aux autorisations de l'app.",
       "open_in": "Ouvrir dans {{provider}}",
       "opened_by": "Ouvert par {{name}}",
       "priority": "Priorité : {{priority}}",
@@ -1079,84 +1083,6 @@
         "page_label": "Dev Fleet",
         "use_case_1": "Gère les worktrees de fonctionnalités de Kiro Crew et des pods de prévisualisation isolés sans toucher à la passerelle en production.",
         "configuration_1": "Indique à l'app un checkout Kiro Crew ; les actions sur les PR nécessitent une CLI gh authentifiée, tandis que les pods exigent systemd --user sous Linux, launchd sous macOS ou le Planificateur de tâches sous Windows et doivent d'abord être provisionnés."
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "Backend inaccessible :",
-        "cannot_open_folder": "Impossible d’ouvrir ce dossier",
-        "folder_unavailable": "Ce dossier n’est pas disponible.",
-        "go_to_parent_folder": "Aller au dossier parent",
-        "chat_about_this": "Discuter de ceci",
-        "copy_path": "Copier le chemin",
-        "open": "Ouvrir",
-        "open_as_workspace_root": "Ouvrir comme racine de l'espace de travail",
-        "resize_panel": "Redimensionner le panneau",
-        "reveal_parent": "Afficher le parent",
-        "link_open_failed": "Impossible d’ouvrir {{path}}.",
-        "link_target_missing": "Il n’y a aucun fichier ni dossier à ce chemin.",
-        "link_target_relative": "Impossible d’ouvrir {{path}} : les liens nécessitent un chemin complet.",
-        "link_target_unsupported": "Ce chemin n’est ni un fichier ni un dossier."
-      },
-      "fileViewer": {
-        "binary_file": "Fichier binaire",
-        "copy_path": "Copier le chemin",
-        "copy_path_2": "Copier le chemin : {{path}}",
-        "download": "Télécharger",
-        "more_options": "Plus d'options",
-        "reload": "Recharger",
-        "select_a_file_to_view": "Sélectionnez un fichier à afficher",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "Fichier sensible — évitez de partager votre écran lors de la consultation d'identifiants",
-        "tip_ctrl_cmd_f_to_search": "Astuce : Ctrl/Cmd+F pour rechercher",
-        "truncated": "· tronqué"
-      },
-      "manifest": {
-        "description": "Parcours et lis les fichiers de la machine qui exécute Kiro Crew sans quitter le tableau de bord. Garde plusieurs fichiers ouverts dans des onglets, explore l’arborescence avec le statut git de chaque fichier affiché à côté, cherche une chaîne dans tout un dossier et lis le markdown rendu plutôt que brut. Il est en lecture seule par conception : il ouvre les fichiers et y effectue des recherches, mais ne les modifie, déplace ni supprime jamais, et il ne peut atteindre que ton répertoire personnel, le répertoire temporaire du système et, sous Linux et macOS, les arborescences /home, /opt et /workplace.",
-        "display_name": "Fichiers",
-        "highlight_1": "Lecture seule : ouvre les fichiers et y effectue des recherches, sans jamais les écrire, les déplacer ni les supprimer",
-        "highlight_2": "Plusieurs fichiers ouverts en même temps dans des onglets, avec coloration syntaxique",
-        "highlight_3": "Les fichiers Markdown s’affichent en texte mis en forme au lieu du source brut",
-        "highlight_4": "L’arborescence affiche le statut git de chaque fichier en ligne",
-        "highlight_5": "Recherche dans un dossier entier, avec correspondances à la ligne et aperçu du contexte",
-        "highlight_6": "Les chemins accessibles sont limités à ton répertoire personnel, au répertoire temporaire du système et, sous Linux et macOS, à /home, /opt et /workplace — les liens symboliques qui en sortent sont refusés",
-        "page_label": "Fichiers",
-        "use_case_1": "Lis, recherche, prévisualise, télécharge ou discute des fichiers de l'hôte de la passerelle sans accorder d'accès en écriture à la page.",
-        "configuration_1": "Active l'app et ouvre un dossier autorisé depuis la barre de chemin ; aucun compte n'est requis, et Git ou ripgrep ajoutent seulement des fonctions facultatives d'état et de recherche."
-      },
-      "pathBar": {
-        "click_to_edit_path": "Cliquer pour modifier le chemin",
-        "folder_path": "Chemin du dossier",
-        "path_to_folder": "/path/to/folder",
-        "refresh_folder": "Actualiser le dossier"
-      },
-      "searchPanel": {
-        "capped": "(tronqué)",
-        "close_esc": "Fermer (Échap)",
-        "close_search": "Fermer la recherche",
-        "comma_separated_glob_patterns": "Motifs glob séparés par des virgules",
-        "glob_e_g_md": "glob (ex. *.md)",
-        "glob_filter_comma_separated_patterns": "Filtre glob (motifs séparés par des virgules)",
-        "no_matches": "Aucun résultat",
-        "search_failed": "échec de la recherche",
-        "search_in": "Rechercher dans {{name}}",
-        "search_in_2": "Rechercher dans {{name}}...",
-        "searching": "recherche..."
-      },
-      "tabStrip": {
-        "close_file_tab": "Fermer l'onglet de fichier",
-        "close_workspace_tab": "Fermer l'onglet d'espace de travail",
-        "new_workspace_tab": "Nouvel onglet d'espace de travail",
-        "new_workspace_tab_ctrl_cmd_t": "Nouvel onglet d'espace de travail (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "Renommer l'onglet d'espace de travail"
-      },
-      "treeNode": {
-        "loading": "chargement...",
-        "git_added": "ajouté",
-        "git_deleted": "supprimé",
-        "git_modified": "modifié",
-        "git_status_code": "état git {{code}}",
-        "git_renamed": "renommé",
-        "git_untracked": "non suivi"
       }
     },
     "issueRadar": {
@@ -4784,6 +4710,7 @@
       "close_terminal": "Fermer le terminal",
       "focus_popout": "Afficher la fenêtre détachée",
       "hide_terminal_panel": "Masquer le panneau du terminal",
+      "hide": "Masquer",
       "new_terminal": "Nouveau terminal",
       "pop_out_to_window": "Détacher dans une fenêtre",
       "resize_terminal_panel": "Redimensionner le panneau du terminal",
@@ -4796,7 +4723,6 @@
       "closing_terminal": "Fermeture du terminal…",
       "fullscreen": "Plein écran",
       "exit_fullscreen": "Quitter le plein écran",
-      "fullscreen_shortcut": "Plein écran ({{shortcut}})",
       "exit_fullscreen_shortcut": "Quitter le plein écran ({{shortcut}})",
       "copy_all_output": "Copier toute la sortie",
       "find": "Rechercher"
@@ -6741,7 +6667,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} a demandé à KAS de désactiver la télémétrie",
         "kas_telemetry_unconfirmed_body": "Ta télémétrie kiro-cli est désactivée, {{productName}} a donc demandé au moteur KAS de désactiver aussi sa télémétrie. KAS ne le confirme pas, {{productName}} ne peut donc pas vérifier que la désactivation a pris effet.",
         "kiro_cli_on_kas_title": "Kiro CLI tourne désormais sur Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage."
+        "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage.",
+        "bots_follow_settings_harness_title": "Les Bots utilisent désormais {{harness}}",
+        "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -10069,8 +9997,10 @@
       "default_colour": "Couleur par défaut",
       "delete": "Supprimer",
       "delete_connector": "Supprimer le connecteur",
+      "dismiss": "Ignorer",
       "edge_white": "Blanc (par défaut)",
       "empty_hint": "Choisis une note dans le dock, ou appuie sur S, puis clique sur le canevas pour en ajouter une.",
+      "add_image": "Ajouter une image",
       "empty_title": "Un canevas vierge",
       "eyedropper": "Pipette",
       "eyedropper_label": "Prélever une couleur à l’écran",
@@ -10081,6 +10011,13 @@
       "fit": "Ajuster au canevas",
       "hex_colour": "Couleur hexadécimale",
       "hue": "Teinte",
+      "image_alt": "Description de l’image",
+      "image_alt_placeholder": "Décris cette image",
+      "image_load_failed": "Impossible de charger cette image",
+      "image_missing": "Impossible de trouver cette image",
+      "image_note_size": "Cette image est trop volumineuse pour être ajoutée.",
+      "image_note_type": "Seules les images PNG, JPEG, WebP et GIF peuvent être ajoutées.",
+      "image_upload_failed": "Impossible d’ajouter cette image",
       "label": "Canevas",
       "label_readonly": "Canevas, lecture seule",
       "line_colour": "Couleur de ligne",
@@ -24135,7 +24072,7 @@
     "adv_title": "Avancé",
     "adv_admission": "Admission équitable",
     "adv_principal": "Tâches simultanées par personne",
-    "adv_crew": "Tâches simultanées de toute la Crew (0 = auto)",
+    "adv_crew": "Tâches simultanées de toute la Crew (0 = sans limite)",
     "adv_typing": "Verrou de saisie inactif (secondes)",
     "adv_direct": "Lien direct tailnet",
     "setup_ssm": "AWS SSM",
