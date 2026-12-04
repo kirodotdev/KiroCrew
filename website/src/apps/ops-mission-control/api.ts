@@ -2,9 +2,9 @@
 //
 // The backend registers its routes directly on the main gateway's aiohttp
 // Application (backend/routes.py:register_routes), so the base path is
-// /api/apps/ops-mission-control, the same convention as issue-radar, NOT the
-// /apps/{name}/api reverse-proxy prefix used by apps that run as a separate
-// child process.
+// /api/apps/ops-mission-control — the same convention as issue-radar and
+// code-review-sage, NOT the /apps/{name}/api reverse-proxy prefix used by apps
+// that run as a separate child process.
 import { i18nT } from '../../i18n/t'
 
 const API = '/api/apps/ops-mission-control'

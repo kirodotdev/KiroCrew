@@ -1,8 +1,8 @@
 // Thin fetch wrapper for the Issue Radar backend (registered directly on the
-// main gateway's aiohttp Application by backend/routes.py:register_routes, so
-// the base path is /api/apps/issue-radar, the in-gateway convention, NOT the
-// /apps/{name}/api reverse-proxy prefix used by apps like file-explorer that
-// run as a separate child process).
+// main gateway's aiohttp Application — see backend/routes.py:register_routes
+// — so the base path is /api/apps/issue-radar, matching code-review-sage's
+// convention, NOT the /apps/{name}/api reverse-proxy prefix used by apps like
+// file-explorer that run as a separate child process).
 import { i18nT } from '../../i18n/t'
 import {
   accountQuery, AssigneesConflictError, DEFAULT_REPO_SETTINGS, gitlabGroupError,
