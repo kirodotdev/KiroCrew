@@ -6,8 +6,8 @@ pass that schema apply the same cap through ``oversized_lesson_reason``: history
 consolidation into the main store and into a Bot's own store, the task runner's
 ``write_lesson``, the JSONL fallback and ``PUT /api/memory/semantic`` with a
 ``lesson.*`` key. Each refuses the lesson whole. A lesson already stored longer stays
-readable, re-tierable and deletable, and the legacy ``lessons.jsonl`` import still
-brings such rows across.
+readable, re-tierable and deletable, a provider move copies it, and the legacy
+``lessons.jsonl`` import and the onboarding import still bring such rows across.
 """
 
 from __future__ import annotations
@@ -208,22 +208,42 @@ async def test_put_semantic_forwards_what_the_cap_allows(key, value) -> None:
 
 
 @pytest.mark.parametrize("vector", [True, False], ids=["vector", "jsonl"])
-def test_onboarding_rejects_an_over_cap_directive(tmp_path, vector) -> None:
+def test_onboarding_keeps_a_directive_over_the_cap(tmp_path, vector) -> None:
     from kiro_crew import onboarding_import
 
     store = _main_store(tmp_path) if vector else None
     try:
         lessons = LessonStore(base_dir=tmp_path / "lessons")
-
-        def write(rule: str) -> str:
-            item = onboarding_import._Item("codex", "instructions", rule[:8], {"rule": rule})
-            return onboarding_import._write_instruction(item, lessons, store).status
-
-        assert write(_OVER) == "rejected"
-        assert write(_AT_CAP) == "imported"
+        item = onboarding_import._Item("codex", "instructions", "over", {"rule": _OVER})
+        # The user's own text keeps the planner's paragraph limit, not this cap.
+        assert onboarding_import._write_instruction(item, lessons, store).status == "imported"
+        stored = _lesson_rows(store) if store is not None else lessons.load_all()
+        assert [row["rule"] if store is not None else row.rule for row in stored] == [_OVER.strip()]
     finally:
         if store is not None:
             store.close()
+
+
+@pytest.mark.parametrize(("rule", "negative", "reason"), _REFUSED, ids=_IDS)
+def test_a_provider_move_keeps_a_stored_over_cap_lesson(rule, negative, reason) -> None:
+    from kiro_crew.memory_provider.builtin import CAPABILITIES
+    from kiro_crew.memory_provider.contract import MemoryItem
+    from kiro_crew.memory_provider.migration import _plan_item, new_job
+
+    job = new_job(
+        source="src",
+        target="dst",
+        store="default",
+        kinds=None,
+        include_retired=False,
+        preserve_timestamps=True,
+        dry_run=True,
+        caller="owner",
+    )
+    meta = {"negative": negative} if negative else {}
+    stored = MemoryItem(id="s1", kind="rule", text=rule, created_at=1_700_000_000.0, meta=meta)
+    # A move copies a lesson already stored; only a new one meets the cap.
+    assert _plan_item(job, stored, CAPABILITIES).outcome == "write", reason
 
 
 @pytest.mark.parametrize(("rule", "negative", "reason"), _REFUSED, ids=_IDS)
@@ -233,8 +253,8 @@ def test_the_provider_screen_refuses_a_new_over_cap_lesson(rule, negative, reaso
 
     meta = {"negative": negative} if negative else {}
     item = NewItem(kind="rule", text=rule, meta=meta)
-    # Create and onboarding screen a new lesson; a move or an edit of a stored
-    # item does not meet the cap.
+    # Create screens a new lesson; a move, an edit of a stored item and the
+    # onboarding import do not meet the cap.
     assert screen_refuses(item)
     assert not screen_refuses(item, new_lesson=False)
     assert not screen_refuses(NewItem(kind="rule", text=_AT_CAP))

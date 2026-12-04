@@ -365,6 +365,42 @@ async def test_items_revisions_and_conformance_through_the_routes(served) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_patch_edit_is_not_held_to_the_new_lesson_cap(served) -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    set_provider("replace", FIXTURE_ID)
+    long_rule = "Keep the deploy retries bounded and log each one. " * 12
+    assert len(long_rule) > MAX_SHORT_STRING
+
+    async def create(text: str) -> dict:
+        return _json(
+            await handlers.api_memory_provider_items_create(
+                _owner(
+                    served,
+                    "/api/memory/provider/items",
+                    method="POST",
+                    body={"item": {"kind": "rule", "text": text}},
+                )
+            )
+        )
+
+    # A new lesson meets the cap; an edit of a stored one does not.
+    assert (await create(long_rule))["reason"] == "content_screen"
+    item_id = (await create("Keep the deploy retries bounded."))["id"]
+    edited = await handlers.api_memory_provider_item(
+        _owner(
+            served,
+            "/x",
+            method="PATCH",
+            body={"item": {"kind": "rule", "text": long_rule}},
+            match_info={"id": item_id},
+        )
+    )
+    assert edited.status == 200 and _json(edited).get("reason") != "content_screen"
+    assert [i["text"] for i in served.items()] == [long_rule]
+
+
+@pytest.mark.asyncio
 async def test_a_bad_list_or_switch_request_is_refused_by_name(served, monkeypatch) -> None:
     for query in (
         {"kinds": "nope"},

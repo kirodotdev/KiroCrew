@@ -778,21 +778,27 @@ def test_an_onboarding_import_runs_crews_screens_before_put() -> None:
     assert outcome.status == "rejected" and puts == []
 
 
-def test_an_onboarding_import_into_a_provider_names_an_over_cap_instruction() -> None:
+def test_an_onboarding_import_into_a_provider_keeps_an_instruction_over_the_lesson_cap() -> None:
     from types import SimpleNamespace
 
     from kiro_crew import onboarding_import
     from kiro_crew.constants import MAX_SHORT_STRING
+    from kiro_crew.memory_provider.contract import WriteResult
 
     puts: list = []
-    provider = SimpleNamespace(blocking_put=lambda *a: puts.append(a))
-    item = SimpleNamespace(
-        payload={"rule": "x" * (MAX_SHORT_STRING + 1)}, source_id="s", fingerprint="f"
-    )
+
+    def put(scope, new, key):
+        puts.append(new)
+        return WriteResult("inserted", id="x1")
+
+    # The import keeps the planner's paragraph limit, not the new-lesson cap.
+    rule = "Always run the full suite. " * 25
+    assert MAX_SHORT_STRING < len(rule.strip()) <= 2_000
+    item = SimpleNamespace(payload={"rule": rule}, source_id="s", fingerprint="f")
     outcome = onboarding_import._write_to_provider(
-        item, "instructions", SimpleNamespace(provider=provider)
+        item, "instructions", SimpleNamespace(provider=SimpleNamespace(blocking_put=put))
     )
-    assert (outcome.status, outcome.reason, puts) == ("rejected", "rule_too_long", [])
+    assert outcome.status == "imported" and [new.text for new in puts] == [rule.strip()]
 
 
 def test_an_onboarding_import_into_a_provider_keeps_value_types_and_importance() -> None:

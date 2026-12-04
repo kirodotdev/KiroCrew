@@ -5693,12 +5693,13 @@ The others ask `oversized_lesson_reason` (`lesson_validation.py`) beside the
 volatile-fact predicate below: `write_lesson()` returns `outcome="refused"` with
 `reason="rule_too_long"` or `"negative_too_long"`, the JSONL `LessonStore` insert
 answers `refused`, the member store's consolidation lesson branch skips the item
-(its receipt counts no lesson), the memory provider's `put_lesson` skips it, the
-onboarding import does not plan an over-cap directive or `lesson.*` memory row
-(diagnostic `rule_too_long` / `negative_too_long`) and its apply refuses one with that
-reason (a directive into Crew's stores or a provider; a `lesson.*` row into Crew's
-stores, since a provider keeps that row as a fact, not a lesson), and `PUT /api/memory/semantic`
-answers 422 for a `lesson.*` key. Writes through a memory provider meet it in the
+(its receipt counts no lesson), the memory provider's `put_lesson` skips it, and `PUT /api/memory/semantic`
+answers 422 for a `lesson.*` key. The onboarding import is exempt: it brings the
+user's own text from another tool, so it keeps the planner's 2,000-character
+paragraph limit ([onboarding-import](onboarding-import.md)), and its writers pass
+`LessonStore.save(..., new_lesson=False)` and `screen_refuses(..., new_lesson=False)`
+(its vector-store and `lesson.*` row writes go through `set_semantic_if_absent`,
+which the cap is not in). Writes through a memory provider meet it in the
 provider content screen (`memory_provider/migration.screen_refuses`): `POST
 /api/memory/provider/items` refuses an over-cap `rule` / `finding` as `content_screen`
 (provider consolidation, whose extraction prompt states the cap too, measures after

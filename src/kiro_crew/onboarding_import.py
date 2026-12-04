@@ -219,15 +219,8 @@ def _write_instruction(
     rule = str(item.payload.get("rule", "")).strip()
     if not rule:
         return _WriteOutcome("rejected")
-    # Local, so the facade's import surface stays as its contract test pins it.
-    from kiro_crew.lesson_validation import oversized_lesson_reason
-
     if contains_volatile_lesson_fact(rule):
         return _WriteOutcome("rejected")
-    # Both branches below, as the JSONL store's own screen already refuses it.
-    too_long = oversized_lesson_reason(rule)
-    if too_long is not None:
-        return _WriteOutcome("rejected", reason=too_long)
 
     # ContextBuilder reads lesson.* from the VECTOR store when it holds any, and
     # then never reads lessons.jsonl (context.py: `if memory.vector_store and
@@ -284,7 +277,10 @@ def _write_instruction(
             ts=datetime.now(timezone.utc).isoformat(),
             rule=rule,
             category="preference",
-        )
+        ),
+        # The user's own text from another tool, held to the planner's paragraph
+        # limit, not the cap on a lesson the model or the API writes.
+        new_lesson=False,
     )
     return _WriteOutcome("rejected" if outcome == "refused" else "imported")
 
@@ -299,13 +295,6 @@ def _write_memory(
             return _WriteOutcome("rejected")
         key = str(item.payload["key"])
         value = item.payload["value"]
-        if key.startswith("lesson."):
-            from kiro_crew.lesson_validation import oversized_lesson_value_reason
-
-            # The planner skips such a row; this holds for a plan it did not build.
-            too_long = oversized_lesson_value_reason(value)
-            if too_long is not None:
-                return _WriteOutcome("rejected", reason=too_long)
         outcome = vector_store.set_semantic_if_absent(
             key,
             value,
@@ -369,13 +358,6 @@ def _write_to_provider(item: _Item, category: str, route: Any) -> _WriteOutcome:
         rule = str(payload.get("rule", "")).strip()
         if not rule or contains_volatile_lesson_fact(rule):
             return _WriteOutcome("rejected")
-        from kiro_crew.lesson_validation import oversized_lesson_reason
-
-        # Named here so the apply result's skipped row says why;
-        # ``screen_refuses`` would refuse it as well, with no reason.
-        too_long = oversized_lesson_reason(rule)
-        if too_long is not None:
-            return _WriteOutcome("rejected", reason=too_long)
         new = NewItem(kind="rule", text=truncate_text(rule), source=item.source_id)
     elif payload.get("kind") == "semantic":
         key = str(payload.get("key", ""))
@@ -407,8 +389,9 @@ def _write_to_provider(item: _Item, category: str, route: Any) -> _WriteOutcome:
     from kiro_crew.memory_provider.migration import screen_refuses
 
     # The screens Crew's own stores run before a write, so a provider never keeps
-    # an imported directive they would refuse.
-    if screen_refuses(new):
+    # an imported directive they would refuse. Not the new-lesson length cap: an
+    # import keeps the planner's paragraph limit, as Crew's own stores do.
+    if screen_refuses(new, new_lesson=False):
         return _WriteOutcome("rejected")
     scope = scope_for("default", session_key="onboarding-import")
     if route.provider is None or scope is None:
@@ -709,7 +692,7 @@ def apply_import(
                         {
                             "source_id": source_id,
                             "category_id": category,
-                            "reason": written.reason or "destination_rejected",
+                            "reason": "destination_rejected",
                         }
                     )
                     item_outcomes.append({**outcome, "outcome": "rejected"})

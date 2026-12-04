@@ -485,7 +485,8 @@ class LessonStore:
 
         *new_lesson* applies the length cap every new lesson meets
         (``oversized_lesson_reason``). A copy of a lesson already stored elsewhere
-        (a provider move or restore) passes False, as the vector store keeps one.
+        (a provider move or restore) passes False, as the vector store keeps one,
+        and so does the onboarding import, which keeps its own paragraph limit.
         """
         return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 

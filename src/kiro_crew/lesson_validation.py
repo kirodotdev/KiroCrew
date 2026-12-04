@@ -100,7 +100,8 @@ def oversized_lesson_reason(rule: object, negative: object = None) -> str | None
     ``learn_add``, ``POST /api/lessons`` and ``kirocrew learn add``; every other
     writer of a NEW lesson asks this, so the cap holds whoever writes. A stored
     lesson that is already longer is not judged here: re-tier, delete, edit and
-    the legacy import reach it without this check. The length is the value's
+    the legacy import reach it without this check, and the onboarding import
+    keeps its own paragraph limit instead. The length is the value's
     as given: each writer passes the form it stores (stripped where it strips,
     raw where it keeps the raw text), so padding can neither slip a long value
     past the cap nor push a short one over it. A non-string field counts as

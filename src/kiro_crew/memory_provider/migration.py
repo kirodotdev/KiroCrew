@@ -544,8 +544,9 @@ def screen_refuses(item: NewItem, *, new_lesson: bool = True) -> bool:
     item gets the injection screen Crew's own stores apply to facts and episodes.
     *new_lesson* adds the length cap every new lesson meets
     (``oversized_lesson_reason``); a move or an edit of a stored item passes False,
-    as Crew's own stores keep a stored lesson that is longer, and so does a writer
-    that redacts first and measures the published item (``published_lesson_reason``).
+    as Crew's own stores keep a stored lesson that is longer, and so do the
+    onboarding import (its own paragraph limit) and a writer that redacts first
+    and measures the published item (``published_lesson_reason``).
     """
     from kiro_crew.learn import lesson_contains_injection
     from kiro_crew.lesson_validation import contains_volatile_lesson_fact, oversized_lesson_reason

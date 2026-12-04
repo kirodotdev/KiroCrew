@@ -628,42 +628,36 @@ class TestLineageMemoryDatabase:
         assert scan.items["memories"] == []
 
     @pytest.mark.parametrize(
-        ("value", "reason"),
-        [
-            ("Always pin. " * 50, "rule_too_long"),
-            ({"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}, "negative_too_long"),
-        ],
+        "value",
+        ["Always pin. " * 50, {"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}],
         ids=["rule", "negative"],
     )
-    def test_a_lesson_semantic_row_over_the_cap_is_not_planned(
-        self, tmp_path: Path, value: Any, reason: str
+    def test_a_lesson_semantic_row_over_the_new_lesson_cap_is_imported(
+        self, tmp_path: Path, value: Any
     ) -> None:
         from kiro_crew import onboarding_import
         from kiro_crew.constants import MAX_SHORT_STRING
 
+        # The import keeps its own limits, not the cap on a lesson the model writes.
+        assert len(json.dumps(value)) > MAX_SHORT_STRING
         scan = _scan(tmp_path, "predecessor")
-        at_cap = "x" * MAX_SHORT_STRING
         _lineage_db(
             scan.root / "memory.db",
-            semantic=[
-                ("lesson.long", json.dumps(value), 1.0, 0, "default", None),
-                ("lesson.fits", json.dumps(at_cap), 1.0, 0, "default", None),
-            ],
+            semantic=[("lesson.long", json.dumps(value), 1.0, 0, "default", None)],
         )
 
         lineage_source._scan_lineage_memory_db(scan)
 
-        assert [item.payload["key"] for item in scan.items["memories"]] == ["lesson.fits"]
-        assert reason in _reasons(scan)
-        # Apply refuses the same row with the same reason, for a plan it did not build.
-        item = onboarding_import._Item(
-            "predecessor",
-            "memories",
-            "f",
-            {"kind": "semantic", "key": "lesson.long", "value": value, "confidence": 1.0},
-        )
-        written = onboarding_import._write_memory(item, tmp_path, object())
-        assert (written.status, written.reason) == ("rejected", reason)
+        (planned,) = scan.items["memories"]
+        assert planned.payload["key"] == "lesson.long"
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        store = VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4)
+        store.init()
+        try:
+            assert onboarding_import._write_memory(planned, tmp_path, store).status == "imported"
+        finally:
+            store.close()
 
     def test_a_mistyped_episodic_text_is_an_invalid_record(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")

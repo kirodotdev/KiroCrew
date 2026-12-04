@@ -247,16 +247,18 @@ Durable tiers only:
    `_MIN_INSTRUCTION_CHARS` (10) and any paragraph whose every line is a
    Markdown heading (a heading carries no directive alone). Each surviving
    paragraph becomes one `Lesson(category="preference", rule=<text>)`;
-   `negative` stays `None`. `LessonStore.save` is itself exact-rule
+   `negative` stays `None`. A directive keeps the `_memory_chunks` bound (2,000
+   characters), not the 500-character cap on a lesson the model or the API writes
+   ([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap"): the
+   writers pass `new_lesson=False`, so a longer paragraph the user wrote is still
+   imported, into Crew's stores or a provider. `LessonStore.save` is itself exact-rule
    deduplicating, so a re-import reports `existing` → `deduplicated` rather than
    a false `accepted`. Because the store prunes **oldest-first at 200** — and the
    user's own corrections are the oldest rows — import is bounded **twice**: a
    per-import ceiling of `_MAX_IMPORTED_LESSONS` (50) at scan time (overflow emits
    `instruction_count_limit`; a directive whose item key is already in the plan
    is skipped before the ceiling is checked, so a duplicate that
-   `_deduplicate_items` would drop never takes a new directive's place; so is a
-   directive over a new lesson's `MAX_SHORT_STRING` cap, which apply would refuse,
-   with diagnostic `rule_too_long`), AND a
+   `_deduplicate_items` would drop never takes a new directive's place), AND a
    hard refusal at write time once the store
    already holds `_MAX_LESSONS_TOTAL` entries. The per-import cap alone is
    insufficient — 151 existing + 50 imported still evicts one — so the write-time
@@ -285,13 +287,11 @@ Durable tiers only:
    an explicit key/value pair whose key matches `_SEMANTIC_KEY_RE` and carries
    one of `_SEMANTIC_PREFIXES` (`pref.` / `project.` / `user.` / `lesson.`).
    Written with `set_semantic_if_absent` so a concurrent native write is never
-   overwritten. A `lesson.*` row is a new lesson in this store, so one whose rule
-   or NOT-clause is over the lesson length cap is not planned (`rule_too_long` /
-   `negative_too_long`), and apply refuses it with that reason too.
+   overwritten.
    **A row the source types as a `directive` is a rule, not a fact**, so it is
    routed to the lesson tier via `_add_db_directive` instead — it passes the same
-   identity guard (`_IDENTITY_PARAGRAPH_RE`), the same length cap and the same
-   `_MAX_IMPORTED_LESSONS` ceiling as a file-sourced directive. It is NOT dropped: a lineage store keeps
+   identity guard (`_IDENTITY_PARAGRAPH_RE`) and the same `_MAX_IMPORTED_LESSONS`
+   ceiling as a file-sourced directive. It is NOT dropped: a lineage store keeps
    every learned lesson this way, so discarding them lost exactly the least
    replaceable rows in the store.
    **Screen the DECODED value, never the raw JSON.** A DB value arrives as JSON
@@ -427,13 +427,10 @@ Rules:
   Quietly treating a typo'd `overwrite` as `skip` would report success while
   replacing nothing. `_normalize_strategy` in the backend is a second,
   fail-safe layer for non-HTTP callers.
-- A writer returns `_WriteOutcome(status, renamed_to, restored_to,
-  destination_key, reason)`. The two strategy detail fields are populated ONLY
-  when a strategy actually took effect, so a plain `skip` apply produces exactly
-  the payload it did before strategies existed. `destination_key` names the
-  single-occupancy destination an item occupies, for the ledger. `reason` is set
-  only on a `rejected` write that can say why, and becomes that item's
-  `skipped[].reason`.
+- A writer returns `_WriteOutcome(status, renamed_to, restored_to)`. The two
+  detail fields are populated ONLY when a strategy actually took effect, so a
+  plain `skip` apply produces exactly the payload it did before strategies
+  existed.
 - `renamed_to` / `restored_to` are **backend-only**. They are filesystem
   details and MUST NOT cross into the browser; the HTTP response carries
   `conflict_strategy` plus `conflicts` / `resolvable_conflicts` **counts** only.
@@ -529,14 +526,6 @@ This vocabulary is the frontend contract — the UI MUST NOT invent a fifth stat
 | `existing` | `deduplicated` | Already present, identical; nothing written |
 | `conflict` | `rejected` | Destination holds a different item; resolvable via strategy |
 | `rejected` | `rejected` | Refused by a safety or validity gate; not resolvable via strategy |
-
-A `rejected` item is also listed in `skipped` with reason `destination_rejected`,
-`write_failed` when the writer failed with an I/O, value or database error, or the
-writer's own reason when it has one: an instruction or `lesson.*` row over a new
-lesson's `MAX_SHORT_STRING` cap is `rule_too_long` / `negative_too_long`
-([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap"). The planner
-already skips such an item with that diagnostic, so this apply check holds for a
-plan the planner did not build.
 
 Apply also returns `skipped` entries (source unavailable, scan diagnostics)
 which are **not** item outcomes — they describe things never attempted.

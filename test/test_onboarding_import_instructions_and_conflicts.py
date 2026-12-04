@@ -788,38 +788,30 @@ class TestReviewFindings:
         # The imported directive is where the agent will actually read it.
         assert "Always squash before opening a pull request" in rules
 
-    def test_an_instruction_over_the_lesson_cap_is_skipped_with_its_reason(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_instruction_over_the_lesson_cap_is_still_imported(self, tmp_path: Path) -> None:
+        """The import keeps its 2,000-character paragraph limit, not the new-lesson cap."""
         from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.learn import LessonStore
 
         api = _api()
         home = tmp_path / "home"
         codex = home / ".codex"
         codex.mkdir(parents=True)
-        long_rule = "Always run the full test suite before a release. " * 12
-        assert MAX_SHORT_STRING < len(long_rule.strip()) <= 2_000
-        # Long paragraphs first, then a full ceiling of short ones: a long one
-        # must not take a place a short one could fill.
-        short = [
-            f"Directive {index} long enough to be kept as a lesson."
-            for index in range(onboarding_plan._MAX_IMPORTED_LESSONS)
-        ]
-        (codex / "AGENTS.md").write_text(
-            "\n\n".join([long_rule.strip()] * 3 + short) + "\n", encoding="utf-8"
-        )
+        long_rule = ("Always run the full test suite before a release. " * 12).strip()
+        assert MAX_SHORT_STRING < len(long_rule) <= 2_000
+        (codex / "AGENTS.md").write_text(long_rule + "\n", encoding="utf-8")
 
         plan = api.preview_import(home=home, env={})
         (codex_plan,) = [source for source in plan["sources"] if source["id"] == "codex"]
         counts = {category["id"]: category["count"] for category in codex_plan["categories"]}
-        assert counts["instructions"] == onboarding_plan._MAX_IMPORTED_LESSONS
-        reasons = [item["reason"] for item in plan["skipped"]]
-        assert "rule_too_long" in reasons and "instruction_count_limit" not in reasons
-
+        assert counts["instructions"] == 1
         destination = tmp_path / "destination"
         destination.mkdir()
         result = api.apply_import(plan, data_home=destination)
-        assert result["imported"]["instructions"] == onboarding_plan._MAX_IMPORTED_LESSONS
+
+        assert result["imported"]["instructions"] == 1
+        stored = LessonStore(base_dir=destination).load_all()
+        assert [lesson.rule for lesson in stored] == [long_rule]
 
     def test_vector_import_never_deletes_a_user_authored_lesson(self, tmp_path: Path) -> None:
         """Import is merge-only, including into the vector store.
