@@ -644,6 +644,18 @@ async def api_project_git_status(request: web.Request) -> web.Response:
         except FileNotFoundError:
             pass
 
+        # The panel re-reads its log when ``head`` changes: a detached HEAD always
+        # reports branch "HEAD" and a branch without an upstream has no ahead
+        # count, so a new commit moves neither. Absent for an unborn HEAD, and a
+        # failed call drops the field without failing the status.
+        head_rc, head_out, _ = _run_git_bounded(
+            [*_git_cmd, "rev-parse", "HEAD"],
+            cwd=base,
+            env=_env,
+            timeout=5,
+        )
+        head = head_out.strip() if head_rc == 0 else ""
+
         result: dict = {"repo": True, "repoRoot": repo_root, "files": files[:500]}
         # Status paths are repo-root-relative; when the project directory sits
         # below the repo root, every path starts with this prefix.
@@ -659,6 +671,8 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             result["ahead"] = ahead
         if behind:
             result["behind"] = behind
+        if head:
+            result["head"] = head
         return result
 
     result = await asyncio.to_thread(_run)

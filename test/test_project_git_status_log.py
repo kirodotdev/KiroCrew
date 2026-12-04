@@ -354,6 +354,8 @@ class TestGitStatus:
 
         assert resp.status == 200
         assert data["repo"] is True
+        # An unborn HEAD names no commit, so the field is absent rather than an error.
+        assert ("head" in data) == (head_state == "detached")
 
     def test_repository_probe_uses_bounded_git_runner(self, repo, monkeypatch):
         from kiro_crew.dashboard.handlers import files as files_mod
@@ -874,6 +876,67 @@ class TestGitStatus:
             data = await resp.json()
         assert data["repo"] is True
         assert data["files"] == []
+
+    @pytest.mark.parametrize("checkout", ("detached", "no_upstream"))
+    @pytest.mark.asyncio
+    async def test_head_moves_with_a_commit_the_branch_label_cannot_show(
+        self, repo, mock_sel, checkout
+    ):
+        """A new commit changes ``head`` where ``branch`` and ``ahead`` stay put.
+
+        The panel re-reads its history when ``branch@ahead`` changes. A detached
+        HEAD (a colocated jj repo keeps one) always reports branch ``HEAD``, and a
+        branch with no upstream reports no ``ahead``, so a commit changed neither
+        and the Commits list stayed stale until a manual refresh.
+        """
+        if checkout == "detached":
+            _git(repo, "checkout", "-q", "--detach", "HEAD")
+
+        async def read_status() -> dict:
+            async with TestClient(TestServer(_make_app(str(repo)))) as client:
+                resp = await client.get(f"/api/project/git/status?path={repo}")
+                return await resp.json()
+
+        before = await read_status()
+        (repo / "b.txt").write_text("second\n")
+        _git(repo, "add", "b.txt")
+        _git(repo, "commit", "-qm", "second commit")
+        after = await read_status()
+
+        assert (before.get("branch"), before.get("ahead")) == (
+            after.get("branch"),
+            after.get("ahead"),
+        )
+        assert before["head"] and after["head"] and before["head"] != after["head"]
+        newest = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(repo), env=_fixture_git_env()
+        )
+        assert after["head"] == newest.decode().strip()
+
+    @pytest.mark.asyncio
+    async def test_failed_head_read_leaves_head_out_without_failing_status(
+        self, repo, mock_sel, monkeypatch
+    ):
+        """A failing ``rev-parse HEAD`` drops ``head`` and the rest of the status survives."""
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        real_popen = files_mod.popen_limited
+
+        def fail_command(argv, *args, **kwargs):
+            if any(argv[i : i + 2] == ["rev-parse", "HEAD"] for i in range(len(argv))):
+                raise OSError("git rev-parse HEAD unavailable")
+            return real_popen(argv, *args, **kwargs)
+
+        monkeypatch.setattr(files_mod, "popen_limited", fail_command)
+
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.get(f"/api/project/git/status?path={repo}")
+            data = await resp.json()
+
+        assert resp.status == 200
+        assert data["repo"] is True
+        assert data["branch"]
+        assert "head" not in data
 
     @pytest.mark.asyncio
     async def test_numstat_additions(self, repo, mock_sel):

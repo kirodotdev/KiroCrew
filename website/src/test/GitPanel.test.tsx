@@ -1271,3 +1271,48 @@ describe('GitPanel list-section status polling', () => {
     dirty.unmount()
   })
 })
+
+describe('GitPanel commits list after a commit', () => {
+  const POLL_WINDOW_MS = 5000 * 2 + 500
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // A detached HEAD always reports branch `HEAD`, and a branch with no upstream
+  // reports no `ahead`, so a commit changed neither half of the old marker.
+  it.each([
+    ['a detached HEAD', 'HEAD'],
+    ['a branch with no upstream', 'main'],
+  ])('reads the log again when HEAD moves on %s', async (_label, branch) => {
+    const quiet = { repo: true, repoRoot: PROJECT, branch, files: [] }
+    H.api.projectGitStatus
+      .mockResolvedValueOnce({ ...quiet, head: '1111111' })
+      .mockResolvedValue({ ...quiet, head: '2222222' })
+
+    const { unmount } = mount()
+    await waitFor(() => expect(H.api.projectGitLog).toHaveBeenCalledTimes(1))
+
+    // Under the log's 30 s staleTime, so only the HEAD change can refetch it.
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_WINDOW_MS) })
+    await waitFor(() => expect(H.api.projectGitLog.mock.calls.length).toBeGreaterThan(1))
+    unmount()
+  })
+
+  it('does not read the log again while HEAD stays put', async () => {
+    H.api.projectGitStatus.mockResolvedValue({
+      repo: true, repoRoot: PROJECT, branch: 'HEAD', files: [], head: '1111111',
+    })
+
+    const { unmount } = mount()
+    await waitFor(() => expect(H.api.projectGitLog).toHaveBeenCalledTimes(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_WINDOW_MS) })
+    await waitFor(() => expect(H.api.projectGitStatus.mock.calls.length).toBeGreaterThan(1))
+    expect(H.api.projectGitLog).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+})
