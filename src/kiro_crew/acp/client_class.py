@@ -398,8 +398,8 @@ class AcpClient:
         # one object a fake; the module's ``time`` stays the shared binding.
         self._turn_clock: Callable[[], float] = time.monotonic
         # When set, this client emits a per-tool-call SEL audit from the ACP
-        # dispatch loop. Used by app/worker-pool clients (e.g. code-review-sage,
-        # knowledge llm_pool) that have no external audit loop. Left None for
+        # dispatch loop. Used by worker-pool clients (e.g. the knowledge llm_pool)
+        # that have no external audit loop. Left None for
         # chat / subagent clients, which already audit via chat_runner /
         # SubagentManager, so they never double-log.
         self._audit_source = audit_source
