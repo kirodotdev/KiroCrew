@@ -16,6 +16,9 @@ import { i18nT } from '../../../i18n/t'
  * (`animate-rise-late`, CSS only), so a wait that ends sooner never shows it and
  * nothing moves when it does. It takes its name from the status line.
  */
+/** The fill's glide, on this bar's indicator only (the shared bar keeps its 200 ms). */
+const GLIDE = '[&>*]:duration-1000 [&>*]:ease-linear'
+
 export function GraphLoading({ progress }: { progress?: number | null }) {
   const id = useId()
   const [most, setMost] = useState<number | null>(null)
@@ -28,7 +31,12 @@ export function GraphLoading({ progress }: { progress?: number | null }) {
   const value = shown === null ? null : Math.round(shown * 100)
   return <div className="w-full">
     <p id={id} role="status" className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.loading_graph_data')}</p>
-    {/* The entrance sits on a wrapper, so it does not replace the sweep on the indicator. */}
-    <div className="mt-2 animate-rise-late"><Progress value={value} aria-labelledby={id} /></div>
+    {/* The entrance sits on a wrapper, so it does not replace the sweep on the indicator.
+        The fill glides to each new share over the 1 s between two polls, linear, so it
+        moves steadily instead of stepping (reduced motion: no glide, in progress.tsx).
+        The first share mounts a new bar, so the fill never glides out of the sweep. */}
+    <div className="mt-2 animate-rise-late">
+      <Progress key={value === null ? 'sweep' : 'fill'} value={value} aria-labelledby={id} className={value === null ? undefined : GLIDE} />
+    </div>
   </div>
 }

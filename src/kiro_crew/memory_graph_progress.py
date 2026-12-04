@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import Callable, Sequence
@@ -36,7 +37,9 @@ PHASE_READ = "read"
 #: ``compute_layout`` up to the names: k-means, the discs, the rows placed by
 #: tokens and the no-topic disc.
 PHASE_GROUP = "group"
-#: ``_label_clusters``: each topic's name.
+#: ``_label_clusters``: each topic's name, counted over two passes as long as
+#: the nodes: the rows' terms (``cluster_terms``), then the topics, each topic
+#: its share of the nodes.
 PHASE_NAME = "name"
 #: ``memory_links``: each memory's nearest neighbours, counted in vector rows
 #: after each cluster.
@@ -47,9 +50,9 @@ PHASE_SAVE = "save"
 PHASE_TITLES = "titles"
 #: Every phase, in the order a build runs them.
 PHASES = (PHASE_READ, PHASE_GROUP, PHASE_NAME, PHASE_LINK, PHASE_SAVE, PHASE_TITLES)
-#: The phases that know their share done. Grouping and naming have no count:
-#: each is several steps of unlike cost, so no one count would move evenly.
-COUNTED = frozenset({PHASE_READ, PHASE_LINK, PHASE_SAVE, PHASE_TITLES})
+#: The phases that know their share done. Grouping has no count: it is several
+#: steps of unlike cost, so no one count would move evenly.
+COUNTED = frozenset({PHASE_READ, PHASE_NAME, PHASE_LINK, PHASE_SAVE, PHASE_TITLES})
 #: Shortest gap between two writes inside a phase.
 WRITE_EVERY_SECS = 0.25
 #: Largest status file a reader accepts; a real one is under 100 bytes.
@@ -197,8 +200,12 @@ def read_progress(path: Path) -> dict:
     if phase not in PHASES or rows is None:
         return {}
     out: dict[str, object] = {"phase": phase, "rows": rows}
-    done, total = _count(state.get("done")), _count(state.get("total"))
-    if phase in COUNTED and done is not None and total is not None and done <= total:
+    if phase in COUNTED:
+        # Every counted phase is written with its counts: one whose counts do not
+        # check says nothing, rather than being read as the phase's start.
+        done, total = _count(state.get("done")), _count(state.get("total"))
+        if done is None or total is None or done > total:
+            return {}
         out.update(done=done, total=total)
     return out
 
@@ -219,10 +226,13 @@ SPANS = {
 }
 #: How a counted phase that reads its rows in passes of one size splits its
 #: span: ``read`` is two vector passes and the text pass (the middle one is
-#: quick), ``titles`` the texts read and then redacted. Measured with the same
-#: trace. A ``read`` of a store with no vectors is one pass.
+#: quick), ``name`` the rows' terms and then the topics, ``titles`` the texts
+#: read and then redacted. Measured with the same trace; the name split lies
+#: between the real store's (.86 / .14) and a store of 2,500-character texts'
+#: (.63 / .37). A ``read`` of a store with no vectors is one pass.
 PASS_SHARES = {
     PHASE_READ: (0.45, 0.10, 0.45),
+    PHASE_NAME: (0.75, 0.25),
     PHASE_TITLES: (0.25, 0.75),
 }
 #: The share at the titles' commit: what is left covers the gateway adopting
@@ -244,7 +254,9 @@ def share(state: dict) -> float | None:
 
     Each phase owns its span of :data:`SPANS`. A counted phase moves through its
     span with ``done``/``total``; a phase with no count stays at its span's start
-    until the next phase begins. So the share only grows within one build.
+    until the next phase begins. So the share only grows within one build. It is
+    cut down to 4 places, and only the last phase's whole (written by its
+    :meth:`BuildProgress.end`, once the titles are committed) gives :data:`TOP`.
     """
     phase = state.get("phase")
     if phase not in SPANS:
@@ -252,13 +264,19 @@ def share(state: dict) -> float | None:
     start = sum(SPANS[p] for p in PHASES[: PHASES.index(phase)])
     done, total = state.get("done"), state.get("total")
     frac = 0.0
-    if phase in COUNTED and isinstance(done, int) and isinstance(total, int) and total > 0:
-        frac = min(done / total, 1.0)
-        shares = PASS_SHARES.get(phase)
-        rows = state.get("rows")
-        if shares and isinstance(rows, int) and rows > 0 and total == rows * len(shares):
-            frac = _passed(frac, shares)
-    return round(TOP * (start + SPANS[phase] * frac), 4)
+    if phase in COUNTED:
+        if not (isinstance(done, int) and isinstance(total, int) and 0 <= done <= total):
+            return None
+        if done == total and phase == PHASES[-1]:
+            return TOP
+        if total:
+            frac = done / total
+            shares = PASS_SHARES.get(phase)
+            rows = state.get("rows")
+            if shares and isinstance(rows, int) and rows > 0 and total == rows * len(shares):
+                frac = _passed(frac, shares)
+    # Down, and one step short of the top: a rounding up must not say "committed".
+    return min(math.floor(TOP * (start + SPANS[phase] * frac) * 10_000) / 10_000, TOP - 0.0001)
 
 
 __all__ = [

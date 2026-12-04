@@ -1341,7 +1341,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A failed Refresh over a graph already drawn keeps the canvas (and its renderer) and says so above it.
   if (failed && !ready) return <Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {isError ? <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />
-      : <GraphLoading />}
+      : <GraphLoading progress={overview?.progress} />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
   if (!overview || overview.status === 'building') return <Card>{title}<GraphLoading progress={overview?.progress} /></Card>

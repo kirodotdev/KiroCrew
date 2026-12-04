@@ -202,7 +202,9 @@ class _Thread:
             self.target(*self.args)
 
 
-def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(monkeypatch):
+def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
+    tmp_path, monkeypatch
+):
     from kiro_crew import memory_graph_layout as gl
 
     def slept(_secs):
@@ -220,7 +222,7 @@ def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
 
     _exits.clear()
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", "out.sqlite", gone_gateway])
+        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), gone_gateway])
 
     assert _exits[0] == build_child.OWNER_GONE_EXIT
     assert built == []
@@ -232,25 +234,63 @@ def test_a_missing_or_non_numeric_gateway_pid_is_a_usage_error(argv):
     assert build_child.main(argv) == 2
 
 
-def test_a_finished_build_exits_0_without_the_interpreters_shutdown(monkeypatch):
+def test_a_finished_build_exits_0_without_the_interpreters_shutdown(tmp_path, monkeypatch):
     from kiro_crew import memory_graph_layout as gl
+    from kiro_crew import memory_graph_redact
 
     built: list[tuple] = []
     filed: list[tuple] = []
+    out = tmp_path / "out.sqlite"
+    # Two looks at the clock: before the chain's load, and after the build.
+    looks = iter([10.0, 12.5])
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
+    monkeypatch.setattr(build_child, "time", types.SimpleNamespace(perf_counter=looks.__next__))
+    monkeypatch.setattr(memory_graph_redact, "warm", lambda: None)
     monkeypatch.setattr(gl, "build_sidecar", lambda *a: built.append(a) or {"seconds": 1.5})
     monkeypatch.setattr(
         "kiro_crew.memory_graph_layout.file_build_seconds", lambda *a: filed.append(a)
     )
 
     with pytest.raises(_Exited) as caught:
-        build_child.main(["build", "store.db", "out.sqlite", str(os.getppid())])
+        build_child.main(["build", "store.db", str(out), str(os.getppid())])
 
     assert caught.value.args == (0,)
-    assert [a[:2] for a in built] == [(Path("store.db"), Path("out.sqlite"))]
-    # The child, not the shared build, files the build's own time.
-    assert filed == [(Path("out.sqlite"), 1.5)]
+    assert [a[:2] for a in built] == [(Path("store.db"), out)]
+    # The child, not the shared build, files the build's own time, from before
+    # the chain's load.
+    assert filed == [(out, 2.5)]
+
+
+def test_the_chain_loads_before_the_first_status_write(tmp_path, monkeypatch):
+    from kiro_crew import memory_graph_layout as gl
+    from kiro_crew import memory_graph_progress as gp
+    from kiro_crew import memory_graph_redact
+
+    out = tmp_path / "attempt.building"
+    seen: list[str] = []
+
+    def warm():
+        seen.append("warm")
+        assert not gp.progress_path(out).exists()
+
+    def build(_db, _out, progress):
+        progress.phase(gp.PHASE_GROUP, rows=3)
+        seen.append("first write")
+        return {"seconds": 1.0}
+
+    monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
+    monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
+    monkeypatch.setattr(memory_graph_redact, "warm", warm)
+    monkeypatch.setattr(gl, "build_sidecar", build)
+    monkeypatch.setattr("kiro_crew.memory_graph_layout.file_build_seconds", lambda *_a: None)
+    _exits.clear()
+
+    with pytest.raises(_Exited):
+        build_child.main(["build", "store.db", str(out), str(os.getpid())])
+
+    assert _exits == [0]
+    assert seen == ["warm", "first write"]
 
 
 class _Recorded:
@@ -263,19 +303,21 @@ class _Recorded:
         pass
 
 
-def test_a_build_that_raises_exits_1_without_the_interpreters_shutdown(monkeypatch):
+def test_a_build_that_raises_exits_1_without_the_interpreters_shutdown(tmp_path, monkeypatch):
     from kiro_crew import memory_graph_layout as gl
+    from kiro_crew import memory_graph_redact
 
     def broken(*_a):
         raise RuntimeError("build failed")
 
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
+    monkeypatch.setattr(memory_graph_redact, "warm", lambda: None)
     monkeypatch.setattr(gl, "build_sidecar", broken)
     _exits.clear()
 
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", "out.sqlite", str(os.getppid())])
+        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), str(os.getppid())])
 
     assert _exits == [1]
 
@@ -297,6 +339,7 @@ def test_the_child_removes_its_status_file_when_its_build_ends(tmp_path, monkeyp
 
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
+    monkeypatch.setattr("kiro_crew.memory_graph_redact.warm", lambda: None)
     monkeypatch.setattr(gl, "build_sidecar", build)
     monkeypatch.setattr("kiro_crew.memory_graph_layout.file_build_seconds", lambda *_a: None)
     _exits.clear()

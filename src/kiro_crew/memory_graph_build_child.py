@@ -102,6 +102,8 @@ def main(argv: Sequence[str]) -> int:
         from kiro_crew import memory_graph_redact
         from kiro_crew.memory_graph_progress import BuildProgress, progress_path
 
+        # The filed build time covers the chain's load below too.
+        t0 = time.perf_counter()
         # The redaction chain's load (seconds on a cold disk) has no count, so it
         # runs before the first status write, while the tab has no share to show,
         # and not inside the titles phase, where the bar would stand still.
@@ -113,8 +115,8 @@ def main(argv: Sequence[str]) -> int:
         # with the work file (memory_graph_service._remove_output).
         progress = BuildProgress(progress_path(out))
         try:
-            built = gl.build_sidecar(Path(argv[1]), out, progress)
-            gl.file_build_seconds(out, built["seconds"])
+            gl.build_sidecar(Path(argv[1]), out, progress)
+            gl.file_build_seconds(out, round(time.perf_counter() - t0, 3))
         finally:
             progress.remove()
     except BaseException:

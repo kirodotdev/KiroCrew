@@ -791,8 +791,10 @@ def compute_layout(rows: StoreRows, progress: BuildProgress = NO_PROGRESS) -> La
     sums = {}
     for p in nodes.values():
         _add_to_sums(sums, (t for t in p.tokens if t in idf), p.x, p.y)
-    progress.phase(PHASE_NAME)
-    _label_clusters(clusters, nodes, idf, rows.texts, rows.names)
+    # Two passes as long as the nodes: the rows' terms, then the topics.
+    progress.phase(PHASE_NAME, total=2 * len(nodes), rows=len(nodes))
+    _label_clusters(clusters, nodes, idf, rows.texts, rows.names, progress)
+    progress.end()
     # Counted in vector rows: only they get links.
     progress.phase(PHASE_LINK, total=len(rows.ids))
     links = memory_links(rows, nodes, clusters, progress)
@@ -887,12 +889,15 @@ def _label_clusters(
     idf: dict[str, float],
     texts: dict[str, str] | None = None,
     names: set[str] | None = None,
+    progress: BuildProgress = NO_PROGRESS,
 ) -> None:
     """Name each cluster from the terms its rows share (:mod:`memory_graph_names`:
     c-TF-IDF over tags, key namespaces and the words and phrases of their text,
     handles and ids pushed down). When even the best term is weak, the cluster
     takes the short title of its most typical row: the one nearest its centre,
-    where the spread puts the most typical. No model call."""
+    where the spread puts the most typical. No model call. *progress*, in its
+    counted name phase, hears the rows' terms read, then the topics named, each
+    topic counting as its share of the nodes."""
     members: dict[int, list[str]] = defaultdict(list)
     for rid, p in nodes.items():
         members[p.cluster].append(rid)
@@ -903,10 +908,13 @@ def _label_clusters(
         texts,
         names or set(),
         lambda t: t in idf and not _id_like(t),
+        progress.advance,
     )
     used: set[str] = set()
+    ordered = sorted(clusters, key=lambda c: (-c.count, c.id))
     # Biggest first, so a name two topics would share goes to the bigger one.
-    for c in sorted(clusters, key=lambda c: (-c.count, c.id)):
+    for i, c in enumerate(ordered):
+        progress.advance(len(nodes) + len(nodes) * i // len(ordered))
         terms = scored.get(c.id) or []
         rows = members.get(c.id) or []
         candidates: list[str] = []

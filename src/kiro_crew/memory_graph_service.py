@@ -239,9 +239,6 @@ class StoreGraph:
         self._seq: int | None = None
         #: When a request last forced a reconcile (None: never).
         self._forced_at: float | None = None
-        #: ``(work file, progress)``: the last good progress read of a running
-        #: attempt, kept for one missed poll (:meth:`build_progress`).
-        self._last_progress: tuple[Path, dict] | None = None
         #: Whether :meth:`start_if_due` has looked at this store yet.
         self._start_asked = False
 
@@ -333,18 +330,9 @@ class StoreGraph:
         build = self._build
         if build is None:
             return {}
-        progress = read_progress(progress_path(build.out))
-        last, self._last_progress = self._last_progress, None
-        if progress:
-            self._last_progress = (build.out, progress)
-        elif last is not None and last[0] == build.out:
-            # shortcut: the read retries the Windows sharing window, and a read
-            # still empty after it is assumed to be the child's rename (not
-            # confirmed on Windows). This attempt's last progress answers ONE
-            # such poll; a second in a row gets none, so the tab shows its
-            # loading line rather than a phase that may be over.
-            return last[1]
-        return progress
+        # A poll that finds no usable file answers none; the tab keeps the
+        # largest share it was given.
+        return read_progress(progress_path(build.out))
 
     # --- full builds -------------------------------------------------------
 

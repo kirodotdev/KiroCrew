@@ -20,6 +20,13 @@ describe('GraphLoading', () => {
     expect(bar.getAttribute('data-state')).toBe('loading')
   })
 
+  it('glides the fill between shares and leaves the sweep as it is', () => {
+    const { rerender } = render(<GraphLoading />)
+    expect(screen.getByRole('progressbar').className).not.toContain('ease-linear')
+    rerender(<GraphLoading progress={0.2} />)
+    expect(screen.getByRole('progressbar').className).toContain('[&>*]:ease-linear')
+  })
+
   it('never lowers the bar when a smaller share follows a larger one', () => {
     const { rerender } = render(<GraphLoading progress={0.6} />)
     rerender(<GraphLoading progress={0.1} />)

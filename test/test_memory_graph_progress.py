@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from kiro_crew import memory_graph_layout as gl
+from kiro_crew import memory_graph_names as graph_names
 from kiro_crew import memory_graph_progress as gp
 
 DIM = 16
@@ -92,6 +93,7 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
     # Small chunks, so the counted phases report several shares on a small store.
     monkeypatch.setattr(gl, "READ_CHUNK", 16)
     monkeypatch.setattr(gl, "REDACT_CHUNK", 25)
+    monkeypatch.setattr(graph_names, "ROWS_TOLD", 16)
     progress = _Recorded(gp.progress_path(out), out)
 
     gl.build_sidecar(store, out, progress)
@@ -104,6 +106,8 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
     # (every row here has a vector, so the link phase counts them all too).
     totals = {
         gp.PHASE_READ: ROWS * gl.READ_PASSES,
+        # Two passes: the rows' terms, then the topics.
+        gp.PHASE_NAME: 2 * ROWS,
         gp.PHASE_LINK: ROWS,
         gp.PHASE_SAVE: ROWS,
         # Two passes: the texts read, then redacted.
@@ -122,6 +126,9 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
             assert done[-1] == totals[phase], (phase, done)
         else:
             assert mine == [{"phase": phase, "rows": ROWS}]
+    # Naming moves while the rows' terms are read, before any topic is named.
+    naming = [s["done"] for s in states if s["phase"] == gp.PHASE_NAME]
+    assert any(0 < d < ROWS for d in naming), naming
     # The texts read count before any title is redacted.
     titles = [s["done"] for s in states if s["phase"] == gp.PHASE_TITLES]
     assert ROWS in titles and titles.index(ROWS) > 0
@@ -133,7 +140,9 @@ def test_a_build_reports_each_phase_in_order_and_its_share_inside_the_long_ones(
         "total": 2 * ROWS,
     }
     whole = [i for i, st in enumerate(states) if st == states[-1]]
-    assert all(progress.committed[i] > 0 for i in whole)
+    # Every node's id and label, committed. The redaction cache starts empty in
+    # each test (conftest_resets_memory_graph._forget_memory_graph_redactions).
+    assert all(progress.committed[i] == 2 * ROWS for i in whole)
     assert all(
         progress.committed[i] == 0
         for i, st in enumerate(states)
@@ -231,8 +240,8 @@ def test_a_failed_write_clears_the_old_status_and_a_later_one_lands(tmp_path, mo
     # The read is over: its status goes rather than stand for a phase that ended.
     assert not path.exists()
     assert gp.read_progress(path) == {}
-    progress.phase(gp.PHASE_NAME)
-    assert gp.read_progress(path) == {"phase": gp.PHASE_NAME, "rows": 10}
+    progress.phase(gp.PHASE_LINK, total=10)
+    assert gp.read_progress(path) == {"phase": gp.PHASE_LINK, "rows": 10, "done": 0, "total": 10}
 
 
 def test_a_write_is_staged_under_the_attempts_own_name(tmp_path, monkeypatch):
@@ -335,16 +344,27 @@ def test_the_share_of_a_whole_build_only_grows_and_stays_below_one(tmp_path, mon
     assert shares[0] == 0.0
     assert all(a <= b for a, b in zip(shares, shares[1:])), shares
     assert len(set(shares)) > len(gp.PHASES)
+    # The top only once the titles are committed: the last write, and no other.
     assert shares[-1] == gp.TOP < 1
+    assert gp.TOP not in shares[:-1]
+
+
+def test_the_last_titles_short_of_their_whole_stay_below_the_top():
+    # A 23,015-node store's last update before the titles' end call.
+    nodes = 23_015
+    last = gp.share({"phase": "titles", "rows": nodes, "done": 2 * nodes - 1, "total": 2 * nodes})
+    assert last is not None and last < gp.TOP
+    whole = gp.share({"phase": "titles", "rows": nodes, "done": 2 * nodes, "total": 2 * nodes})
+    assert whole == gp.TOP
 
 
 def test_a_phase_with_no_count_adds_nothing_until_the_next_begins():
     read_whole = gp.share({"phase": "read", "rows": 9, "done": 27, "total": 27})
     assert gp.share({"phase": "group", "rows": 9}) == read_whole
     # The name phase begins where grouping's whole span ends.
-    assert gp.share({"phase": "name", "rows": 9}) == round(
-        gp.TOP * (gp.SPANS["read"] + gp.SPANS["group"]), 4
-    )
+    name_start = gp.share({"phase": "name", "rows": 9, "done": 0, "total": 18})
+    assert name_start is not None and read_whole is not None
+    assert name_start - read_whole == pytest.approx(gp.TOP * gp.SPANS["group"], abs=2e-4)
     # A count in a phase that has none is not read as one.
     assert gp.share({"phase": "group", "rows": 9, "done": 5, "total": 9}) == read_whole
 
@@ -369,10 +389,12 @@ def test_each_pass_of_the_read_moves_the_bar_by_its_own_share():
 @pytest.mark.parametrize(
     "state, read",
     [
-        # A share is kept only in a counted phase, and only when it fits its total.
+        # Counts are kept only in a counted phase; a counted phase whose counts
+        # do not check says nothing.
         ({"phase": "group", "rows": 9, "done": 1, "total": 9}, {"phase": "group", "rows": 9}),
-        ({"phase": "read", "rows": 9, "done": 10, "total": 9}, {"phase": "read", "rows": 9}),
-        ({"phase": "read", "rows": 9, "done": 3}, {"phase": "read", "rows": 9}),
+        ({"phase": "read", "rows": 9, "done": 10, "total": 9}, {}),
+        ({"phase": "read", "rows": 9, "done": 3}, {}),
+        ({"phase": "name", "rows": 9}, {}),
         (
             {"phase": "titles", "rows": 9, "done": 3, "total": 9, "text": "secret"},
             {"phase": "titles", "rows": 9, "done": 3, "total": 9},
