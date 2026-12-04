@@ -99,7 +99,7 @@ _BLOCK_INTRO: Final = (
 _NOTICES: Final = {
     SAID_DELETED: "A pinned memory was deleted. It is no longer sent.",
     SAID_REPLACED: "A pinned lesson was replaced. The new one is pinned instead.",
-    SAID_EXPIRED: "A pinned memory expired. It is still sent until you unpin it.",
+    SAID_EXPIRED: "Expired, still pinned: {text}",
 }
 #: The block's last line when not every pin fits: for the agent only, never a chat row.
 _LEFT_OUT_LINE: Final = (
@@ -557,15 +557,28 @@ def row_meta(
     return meta
 
 
-def _say(session_key: str, reason: str, pin: Pin, log: Any) -> None:
-    """Give the notice for *reason* in the chat. Never raises."""
-    _give(session_key, _NOTICES[reason], reason, log, pin=pin)
+#: Characters of a memory a notice row names.
+_NOTICE_QUOTE: Final = 80
 
 
-def _give(session_key: str, text: str, reason: str, log: Any, *, pin: Pin | None = None) -> None:
+def _say(session_key: str, reason: str, pin: Pin, log: Any, *, memory: str = "") -> None:
+    """Give the notice for *reason* in the chat; *memory* is the text it names. Never raises."""
+    short = memory if len(memory) <= _NOTICE_QUOTE else memory[: _NOTICE_QUOTE - 1] + "…"
+    _give(session_key, _NOTICES[reason].format(text=short), reason, log, pin=pin, memory=short)
+
+
+def _give(
+    session_key: str,
+    text: str,
+    reason: str,
+    log: Any,
+    *,
+    pin: Pin | None = None,
+    memory: str = "",
+) -> None:
     """Append one notice row, through the dashboard's sink when it takes it."""
     try:
-        meta = row_meta(session_key, reason, pin=pin)
+        meta = row_meta(session_key, reason, text=memory, pin=pin)
         sink = _notice_sink
         if sink is not None and sink(session_key, text, meta):
             return
@@ -866,9 +879,14 @@ def _send(session_key: str, log: Any, kinds: frozenset[str]) -> tuple[str, froze
         logger.warning("pinned memory: not sent for %s", session_key, exc_info=True)
         return "", frozenset()
     if settled.after != pins and save(session_key, pins, settled.after, log, binding=binding):
+        # An expired memory is still sent, so its row names it.
+        sent = {
+            p.ref: row_text(p.kind, p.id, r.text) for p, r in (*settled.entries, *settled.left_out)
+        }
         for reason, pin in settled.said:
             if still_bound(binding):
-                _say(session_key, reason, pin, log)
+                memory = sent.get(pin.ref, "") if reason == SAID_EXPIRED else ""
+                _say(session_key, reason, pin, log, memory=memory)
     # The mode is checked once more right before the block leaves.
     if not still_bound(binding):
         return "", frozenset()

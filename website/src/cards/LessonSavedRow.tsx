@@ -65,7 +65,7 @@ export interface PinnedMemoryRef {
   surface: 'pinned'
   id: string
   slot: string
-  /** The memory's first characters as the gateway recorded them, for a pin or an unpin. */
+  /** The memory's first characters as the gateway recorded them, for a pin, an unpin or an expiry. */
   text: string
   status: PinnedStatus
 }
