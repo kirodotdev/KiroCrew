@@ -387,12 +387,12 @@ async def _mark_recovered(
     The rebuilt child's identity (``forwarder_pid``, ``forwarder_start``,
     ``local_port``) moves with ``was_connected`` in one write, taken from
     :meth:`_forwarder_identity_hints` so it matches :meth:`connect`'s. A rebuild
-    takes its port from the LIVE tunnel (see :meth:`_recover`), which may differ
-    from the recorded one. And ``forwarder_sig`` is a MAC over the port, so
-    recording a pid against a different port than the one it was signed
-    with leaves the signature failing verification — the reclaim then
-    refuses the very child this write exists to record, and every consumer
-    reading the recorded port (the pane URL, :meth:`diagnose`'s fallback)
+    takes its port from the LIVE tunnel when one is tracked (see
+    :meth:`_recover_tiers`), which may differ from the recorded one. And
+    ``forwarder_sig`` is a MAC over the port, so recording a pid against a different
+    port than the one it was signed with leaves the signature failing verification —
+    the reclaim then refuses the very child this write exists to record, and every
+    consumer reading the recorded port (the pane URL, :meth:`diagnose`'s fallback)
     addresses a port nothing is listening on.
 
     The persist stays INSIDE the manager lock so a concurrent
@@ -520,15 +520,13 @@ async def _recover_tiers(self: SshTunnelManager, instance_id: str) -> None:
                 )
                 return
             if inst.disabled or inst.cloud_stopped or inst.via_instance_id:
-                logger.info(
-                    "Self-heal for %s not run: the crew is %s",
-                    instance_id,
-                    (
-                        "disabled"
-                        if inst.disabled
-                        else "stopped" if inst.cloud_stopped else "chained, with no forward tracked"
-                    ),
-                )
+                if inst.disabled:
+                    why = "disabled"
+                elif inst.cloud_stopped:
+                    why = "stopped"
+                else:
+                    why = "chained, with no forward tracked"
+                logger.info("Self-heal for %s not run: the crew is %s", instance_id, why)
                 return
             logger.info("Self-heal for %s runs from its record: no forward is tracked", instance_id)
         elif current.status.state == TunnelState.CONNECTED:
@@ -820,8 +818,7 @@ async def _recover_tiers(self: SshTunnelManager, instance_id: str) -> None:
         # headless crew has no dashboard session to prime, whatever transport
         # reaches it. Leaving this one keyed on the transport would put the
         # self-heal path on the transport while the connect path asks about
-        # the crew. This seam is owned elsewhere, so the change here is one
-        # condition.
+        # the crew.
         if params.method != "fargate" and not is_headless_provisioner(inst.provisioner_id):
             await self._prime_peer_session(instance_id)
         logger.info("Self-heal tier 2 finished for %s", instance_id)
