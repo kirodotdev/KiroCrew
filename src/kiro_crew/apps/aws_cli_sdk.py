@@ -39,6 +39,14 @@ install. So this seam (App Kit level 33):
   probe refuses. An account that moved withdraws the grant, as
   ``aws_consent.authorize`` does. The grant itself is written only by the owner-gated
   consent handler.
+* hardens a bucket only right after creating it (App Kit level 51, ruling D18 A). The
+  four bucket-hardening puts stay off the table; :meth:`AwsCliSDK.harden_bucket` runs
+  them, and versioning before them, with parameters the gateway sets itself
+  (:mod:`kiro_crew.apps.aws_cli_harden`, ``deploy.engine._harden_bucket`` by
+  reference), and only on a bucket a ``create-bucket`` call through this same SDK
+  made within :data:`HARDEN_WINDOW_SECS`, once. The steps run under that create's
+  grant and consent ticket, each checked as a paid call is, each writing its own row,
+  and the first that fails stops the run and names itself.
 
 The CLI's stdout and stderr go through the gateway's credential redactor before the app
 reads them, but for ``s3 presign``'s stdout, which is the signed share link the app asked
@@ -95,6 +103,14 @@ PAID_SERVICES: dict[str, str] = {"s3": "s3", "s3api": "s3", "ce": "ce"}
 TICKET_TTL_SECS = 900.0
 #: The identity probe a paid call runs first.
 PROBE_TIMEOUT_SECS = 15
+#: The one entry whose success makes a bucket this SDK may harden, and whose grant the
+#: hardening runs under.
+CREATE_BUCKET_ENTRY = "s3api create-bucket"
+#: How long after its create a bucket may still be hardened: the create flow's own
+#: calls in between (the owner check, the bucket policy) each take seconds.
+HARDEN_WINDOW_SECS = 300.0
+#: The longest bucket name S3 creates.
+MAX_BUCKET_CHARS = 63
 
 #: Bounds on what one call may pass.
 MAX_ARGS = 256
@@ -130,6 +146,7 @@ ACCOUNT_UNVERIFIED = "account_unverified"
 STAGING_NOT_OWNED = "staging_not_owned"
 STAGING_SHADOWED = "staging_shadowed"
 INVALID_PREFIX = "invalid_prefix"
+NOT_JUST_CREATED = "not_just_created"
 
 
 class AwsCliRefused(PermissionError):
@@ -164,6 +181,21 @@ class ConsentTicket:
     region: str
     account: str
     _grant: dict[str, Any] = field(repr=False)
+    _expires: float = field(repr=False)
+
+
+@dataclass(frozen=True, eq=False)
+class CreatedBucket:
+    """A bucket a ``create-bucket`` call through one SDK made, and what made it.
+
+    Recorded only on that call's success, under the profile, region and ticket it ran
+    with; :meth:`AwsCliSDK.harden_bucket` takes it once, before :data:`HARDEN_WINDOW_SECS`.
+    """
+
+    bucket: str
+    profile: str
+    region: str
+    consent: ConsentTicket = field(repr=False)
     _expires: float = field(repr=False)
 
 
@@ -452,6 +484,8 @@ class AwsCliSDK:
         # Both compared by identity (``eq=False``): only the objects handed out count.
         self._live_staging: set[StagingDir] = set()
         self._tickets: set[ConsentTicket] = set()
+        # The buckets this SDK's own creates made, by name, each until hardened or stale.
+        self._created: dict[str, CreatedBucket] = {}
 
     @property
     def AWSError(self) -> type[Exception]:  # noqa: N802 - the engine's class, by its name
@@ -459,6 +493,13 @@ class AwsCliSDK:
         from kiro_crew.deploy.engine import AWSError
 
         return AWSError
+
+    @property
+    def HardeningFailed(self) -> type[Exception]:  # noqa: N802 - the error class, by its name
+        """What :meth:`harden_bucket` raises when a step fails, an :attr:`AWSError`."""
+        from kiro_crew.apps.aws_cli_harden import BucketHardeningFailed
+
+        return BucketHardeningFailed
 
     # -- refusals --
 
@@ -687,7 +728,10 @@ class AwsCliSDK:
             refused = refused or self._consent_refusal(service, profile, region, consent)
             if refused:
                 raise self._refuse(operation, refused, resources=resources)
-        return self._dispatch(engine, argv, profile, timeout, windows, resources)
+        rc, out, err = self._dispatch(engine, argv, profile, timeout, windows, resources)
+        if rc == 0 and entry == CREATE_BUCKET_ENTRY and isinstance(consent, ConsentTicket):
+            self._note_created(args, profile, call_region, consent)
+        return rc, out, err
 
     def _dispatch(
         self,
@@ -749,6 +793,81 @@ class AwsCliSDK:
         )
         return checked_output(rc, out, err, action=action)
 
+    # -- hardening a bucket just created --
+
+    def _note_created(
+        self, args: Sequence[str], profile: str, region: str, consent: ConsentTicket
+    ) -> None:
+        """Record the bucket a successful ``create-bucket`` made, for one hardening."""
+        flags, _positionals = _split_argv(args)
+        bucket = next((v for name, v in flags if name == "--bucket"), None)
+        if not isinstance(bucket, str) or not bucket:
+            return
+        with self._lock:
+            now = time.monotonic()
+            self._created = {b: c for b, c in self._created.items() if c._expires > now}
+            self._created[bucket] = CreatedBucket(
+                bucket=bucket,
+                profile=profile,
+                region=region,
+                consent=consent,
+                _expires=now + HARDEN_WINDOW_SECS,
+            )
+
+    def _paid_refusal(self, created: CreatedBucket) -> str:
+        """Why the create's ticket does not cover one more paid call now, or ``""``.
+
+        The checks :meth:`run` makes before a paid call, in its order: the ticket and the
+        grant, the live account, then the ticket and the grant once more. Blocking.
+        """
+        service = PAID_SERVICES["s3api"]
+        refused = self._consent_refusal(service, created.profile, created.region, created.consent)
+        refused = refused or self._account_refusal(service, created.consent)
+        return refused or self._consent_refusal(
+            service, created.profile, created.region, created.consent
+        )
+
+    def harden_bucket(self, bucket: str) -> tuple[str, ...]:
+        """Lock down *bucket*, which a ``create-bucket`` call through this SDK just made.
+
+        The gateway runs the steps itself, with every parameter its own
+        (:mod:`kiro_crew.apps.aws_cli_harden`): versioning on, then the deploy engine's
+        ``_harden_bucket`` (the public access block, ownership controls, default
+        encryption, then the drive's tags), under the create's profile, region and
+        consent ticket. Answers the steps run, each named by its IAM action. Blocking:
+        call it through ``asyncio.to_thread``.
+
+        Raises :class:`AwsCliRefused`, having run nothing, for a bucket this SDK did not
+        create within :data:`HARDEN_WINDOW_SECS` or has already hardened
+        (:data:`NOT_JUST_CREATED`; the record is taken by the first attempt either way),
+        and when the create's grant does not stand now. Each step writes one row; the
+        first that fails raises :attr:`HardeningFailed` naming it, and none after it runs.
+        """
+        from kiro_crew.apps import aws_cli_harden
+
+        operation = aws_cli_harden.OPERATION
+        if not isinstance(bucket, str) or not bucket:
+            raise self._refuse(operation, INVALID_ARGS)
+        resources = f"bucket={bucket[:MAX_BUCKET_CHARS]}"
+        with self._lock:
+            now = time.monotonic()
+            created = self._created.pop(bucket, None)
+        if created is None or created._expires <= now:
+            raise self._refuse(operation, NOT_JUST_CREATED, resources=resources)
+        taken: CreatedBucket = created
+        self._require_grant(operation, CREATE_BUCKET_ENTRY, f"{resources} profile={taken.profile}")
+
+        def audit(outcome: str, step_resources: str, error: str) -> None:
+            _audit(self._app, operation, outcome, resources=step_resources, error=error)
+
+        return aws_cli_harden.run_steps(
+            taken.bucket,
+            taken.profile,
+            taken.region,
+            refusal=lambda: self._paid_refusal(taken),
+            audit=audit,
+        )
+
     # -- identity --
 
     async def probe_identity(self, profile: str, region: str, *, refresh: bool = False) -> Any:
@@ -777,7 +896,9 @@ __all__ = [
     "ACCOUNT_UNVERIFIED",
     "CONSENT_CHANGED",
     "CONSENT_REQUIRED",
+    "CREATE_BUCKET_ENTRY",
     "FILE_NOT_ALLOWED",
+    "HARDEN_WINDOW_SECS",
     "INVALID_ARGS",
     "INVALID_PREFIX",
     "INVALID_PROFILE",
@@ -785,6 +906,7 @@ __all__ = [
     "NOT_APPROVED",
     "NOT_DECLARED",
     "NOT_ENABLED",
+    "NOT_JUST_CREATED",
     "OPERATION_NOT_ALLOWED",
     "OPTION_NOT_ALLOWED",
     "PAID_SERVICES",
@@ -797,6 +919,7 @@ __all__ = [
     "AwsCliRefused",
     "AwsCliSDK",
     "ConsentTicket",
+    "CreatedBucket",
     "StagingDir",
     "args_refusal",
     "file_refusal",

@@ -180,5 +180,9 @@
  * prompt shows and the app's page holds when an update adds it: the app's own messages in
  * a Slack channel the owner configured, and replies under a thread it started; a page
  * gains nothing at that level.
+ *
+ * Level 51 adds `harden_bucket` on the backend's `ctx.aws_cli`: the host locks down a
+ * bucket the app just created, with steps and settings of its own; the dashboard gains
+ * nothing at that level.
  */
-export const APP_SDK_LEVEL = 50
+export const APP_SDK_LEVEL = 51
