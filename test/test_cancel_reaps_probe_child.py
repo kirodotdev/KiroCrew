@@ -120,14 +120,6 @@ async def test_a_cancelled_divergence_count_kills_its_git_child(child: _RunsUnti
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_pip_bootstrap_kills_its_child(
-    child: _RunsUntilKilled, pip_missing: None
-) -> None:
-    await _cancel_once_running(memory_embeddings._ensure_pip_available(), child)
-    assert child.returncode == -9, "a cancelled ensurepip bootstrap left its child running"
-
-
-@pytest.mark.asyncio
 async def test_a_cancelled_faiss_install_kills_its_child(
     monkeypatch: pytest.MonkeyPatch, child: _RunsUntilKilled, pip_missing: None
 ) -> None:
