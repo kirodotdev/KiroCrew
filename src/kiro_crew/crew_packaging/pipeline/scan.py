@@ -24,9 +24,8 @@ from dataclasses import dataclass
 # The AWS key-ID prefix group is taken from ``kiro_crew.credential_patterns`` when
 # that import works, because a second hand-written copy of it is exactly the drift a
 # repo guard exists to catch (``test_no_module_spells_the_prefix_group_by_hand``).
-# The literal fallback keeps this module runnable standalone, which is the property
-# that lets it be exercised as ``python -m packaging.build`` from the crew directory
-# alone -- so the fallback is the exception, not the normal path.
+# The literal fallback keeps this module runnable when that import fails, so the
+# fallback is the exception, not the normal path.
 try:  # pragma: no cover - exercised by whichever branch the environment allows
     from kiro_crew.credential_patterns import AWS_KEY_ID_PREFIXES as _AWS_KEY_PREFIXES
 except Exception:  # pragma: no cover

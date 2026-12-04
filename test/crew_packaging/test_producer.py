@@ -6,17 +6,13 @@ ships a credential, so each one is MUTATION-tested: the guard's source line is
 disabled in an exec-loaded copy of the module and the same scenario is shown to
 leak, proving the guard is load-bearing rather than decorative.
 
-The module is loaded by exec-ing its file under a throwaway name rather than
-``import packaging`` -- the environment also carries the unrelated PyPA ``packaging``
-distribution, and a top-level ``import packaging`` would collide. The CLI end-to-end
-test runs ``python -m packaging.build`` in a subprocess whose cwd is the crew root,
-where this directory's ``packaging`` shadows the site-packages one for that child
-only. That cwd is the driver's contract, not a test convenience: see
-``smc-deploy.sh``'s ``cd "$CREW_ROOT" && "$py" -m packaging.build``.
+The module is loaded by exec-ing its files under a throwaway package name
+(``load_build``), so a mutation test can change one guard's source. The CLI end-to-end
+tests run ``python -m kiro_crew.crew_packaging.build`` in a subprocess, the entry that
+``kirocrew crew-bundle`` hands its arguments to.
 
 Run only this file:
-    python -m pytest \
-        src/kiro_crew/apps/builtins/aws_control/crew/packaging/tests/test_producer.py -q
+    python -m pytest test/crew_packaging/test_producer.py -q
 """
 
 from __future__ import annotations
@@ -45,10 +41,14 @@ _posix_only = pytest.mark.skipif(
     "atomic no-follow primitive (Windows). See the POSIX-only entry guard.",
 )
 
-# The crew root: the directory `python -m packaging.build` must run in.
-CREW_ROOT = Path(__file__).resolve().parents[2]
-BUILD_PY = CREW_ROOT / "packaging" / "build.py"
-PIPELINE_DIR = CREW_ROOT / "packaging" / "pipeline"
+# The checkout's root, and the builder package under its ``src``.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SRC = REPO_ROOT / "src"
+PACKAGE_DIR = SRC / "kiro_crew" / "crew_packaging"
+BUILD_PY = PACKAGE_DIR / "build.py"
+PIPELINE_DIR = PACKAGE_DIR / "pipeline"
+#: The builder's ``python -m`` entry.
+BUILD_MODULE = "kiro_crew.crew_packaging.build"
 
 
 def builder_sources() -> tuple[Path, ...]:
@@ -103,24 +103,19 @@ def source_defining(name: str) -> Path:
 
 
 def _child_env() -> dict:
-    """Environment for the CLI subprocess that makes ``packaging`` importable
+    """Environment for the CLI subprocess that imports this checkout's builder
     WITHOUT running the child in the source tree.
 
-    The child runs ``python -m packaging.build`` and needs the crew root on the
-    import path. Running with ``cwd=CREW_ROOT`` would give it that too, which
-    made the interpreter write ``__pycache__`` directories into the source tree
-    (the residue outlived the test). Putting CREW_ROOT on ``PYTHONPATH`` resolves
-    the module identically while letting the child run from a temp cwd, so any
-    bytecode it writes lands under that temp dir and is reclaimed with it.
-
-    CREW_ROOT is PREPENDED so this directory's ``packaging`` shadows the unrelated
-    PyPA ``packaging`` distribution for the child, the same precedence the old
-    cwd gave. ``PYTHONDONTWRITEBYTECODE`` is a belt-and-braces second guard: even
-    the temp-cwd imports write no ``.pyc`` at all.
+    The child runs ``python -m kiro_crew.crew_packaging.build`` from a temp cwd, so any
+    bytecode it writes lands under that temp dir and is reclaimed with it. ``src`` is
+    PREPENDED to ``PYTHONPATH`` so the child imports the builder from this checkout
+    rather than from whatever ``kiro_crew`` the environment installed.
+    ``PYTHONDONTWRITEBYTECODE`` is a belt-and-braces second guard: even the temp-cwd
+    imports write no ``.pyc`` at all.
     """
     env = dict(os.environ)
     existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = str(CREW_ROOT) + (os.pathsep + existing if existing else "")
+    env["PYTHONPATH"] = str(SRC) + (os.pathsep + existing if existing else "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
@@ -267,7 +262,7 @@ def load_build(
     _variant_counter += 1
     root = f"smc_build_v{_variant_counter}"
     files: dict[str, tuple[Path, str, bool]] = {
-        "": (CREW_ROOT / "packaging" / "__init__.py", "", True),
+        "": (PACKAGE_DIR / "__init__.py", "", True),
         "build": (BUILD_PY, "", False),
         "pipeline": (PIPELINE_DIR / "__init__.py", "", True),
     }
@@ -904,7 +899,7 @@ def test_cli_build_prints_bundle_json_last_line(tmp_path):
         [
             sys.executable,
             "-m",
-            "packaging.build",
+            BUILD_MODULE,
             "--crew",
             "frontdesk",
             "--out",
@@ -954,7 +949,7 @@ def test_cli_plan_writes_template_without_bundle(tmp_path):
         [
             sys.executable,
             "-m",
-            "packaging.build",
+            BUILD_MODULE,
             "plan",
             "--crew",
             "frontdesk",
@@ -980,9 +975,9 @@ def test_cli_plan_writes_template_without_bundle(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The CLI subprocess must resolve packaging.build WITHOUT writing bytecode into
-# the source tree. Running with cwd=CREW_ROOT would make the child's imports
-# dropped __pycache__ dirs under the crew tree and the residue outlived the test.
+# The CLI subprocess must resolve the builder WITHOUT writing bytecode into the
+# source tree: run from inside the tree, the child's imports would drop __pycache__
+# dirs under it, and the residue would outlive the test.
 # ---------------------------------------------------------------------------
 def _pyc_files_under(root: Path) -> set[Path]:
     return {p for p in root.rglob("*.pyc")}
@@ -1005,14 +1000,17 @@ def test_cli_subprocess_leaves_no_pycache_in_the_source_tree(tmp_path):
     # property of the CHILD'S ENVIRONMENT (no bytecode written next to the module
     # it imports), not of one particular directory: a fresh tree has no cache by
     # construction, so the child compiles either way.
+    #
+    # The copy is a top-level package of its own name: the builder resolves its owners
+    # against its own package, as ``load_build``'s copies do, so it runs from there.
     pkg_copy_root = tmp_path / "pkgroot"
     shutil.copytree(
-        CREW_ROOT / "packaging",
-        pkg_copy_root / "packaging",
-        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+        PACKAGE_DIR,
+        pkg_copy_root / "crew_bundle_copy",
+        ignore=shutil.ignore_patterns("__pycache__"),
     )
     assert not _pyc_files_under(pkg_copy_root), "the copy must start with a cold cache"
-    before_real = _pyc_files_under(CREW_ROOT)
+    before_real = _pyc_files_under(PACKAGE_DIR)
 
     env = _child_env()
     env["PYTHONPATH"] = str(pkg_copy_root) + os.pathsep + env.get("PYTHONPATH", "")
@@ -1021,7 +1019,7 @@ def test_cli_subprocess_leaves_no_pycache_in_the_source_tree(tmp_path):
         [
             sys.executable,
             "-m",
-            "packaging.build",
+            "crew_bundle_copy.build",
             "--crew",
             "frontdesk",
             "--out",
@@ -1036,7 +1034,7 @@ def test_cli_subprocess_leaves_no_pycache_in_the_source_tree(tmp_path):
         encoding="utf-8",
     )
     # The module still resolves: cwd is a temp dir, so this proves PYTHONPATH,
-    # not cwd, is what makes `python -m packaging.build` importable.
+    # not cwd, is what makes the copy's `python -m` entry importable.
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip().splitlines()[-1].startswith("SMC_BUNDLE_JSON="), proc.stdout
 
@@ -1053,7 +1051,7 @@ def test_cli_subprocess_leaves_no_pycache_in_the_source_tree(tmp_path):
     # checkout legitimately has cached bytecode from every other test in this
     # file and deleting it to get a clean baseline is what this test was fixed
     # for not doing.
-    new = _pyc_files_under(CREW_ROOT) - before_real
+    new = _pyc_files_under(PACKAGE_DIR) - before_real
     assert not new, "the CLI subprocess wrote bytecode into the source tree: " + ", ".join(
         str(p) for p in sorted(new)
     )

@@ -19,8 +19,9 @@ import pathlib
 
 import pytest
 
-from ..build import _STAGING_OWNED_TOP_LEVEL as OWNED
-from ..build import _is_shape_this_build_never_writes as odd
+from kiro_crew.crew_packaging.build import _STAGING_OWNED_TOP_LEVEL as OWNED
+from kiro_crew.crew_packaging.build import _is_shape_this_build_never_writes as odd
+
 from .test_producer import load_build, make_crew
 
 _posix_only = pytest.mark.skipif(

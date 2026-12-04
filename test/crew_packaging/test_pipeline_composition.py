@@ -1,8 +1,8 @@
 """The crew bundle builder's composition: one facade over the ``pipeline`` owners.
 
-``packaging.build`` was one module, and every caller -- the CLI, the suites in this
-directory, the ``python -m packaging.build`` driver -- still reaches the builder through it.
-The rules it runs live in ``packaging.pipeline``, one owner per responsibility. Three
+``crew_packaging.build`` was one module, and every caller -- the CLI, the suites in this
+directory, the ``kirocrew crew-bundle`` command -- still reaches the builder through it.
+The rules it runs live in ``crew_packaging.pipeline``, one owner per responsibility. Three
 properties have to hold for that split to be invisible, and each is pinned here in the
 direction that would catch a regression rather than the direction that restates the code.
 
@@ -37,11 +37,10 @@ from unittest import mock
 
 import pytest
 
-from .test_producer import BUILD_PY, CREW_ROOT, PIPELINE_DIR, builder_owners, load_build
+from .test_producer import BUILD_PY, PIPELINE_DIR, REPO_ROOT, builder_owners, load_build
 
-REPO_ROOT = CREW_ROOT.parents[5]
-FACADE_NAME = "kiro_crew.apps.builtins.aws_control.crew.packaging.build"
-PIPELINE_PACKAGE = "kiro_crew.apps.builtins.aws_control.crew.packaging.pipeline"
+FACADE_NAME = "kiro_crew.crew_packaging.build"
+PIPELINE_PACKAGE = "kiro_crew.crew_packaging.pipeline"
 
 #: The owners in the facade's layer order, lowest first.
 LAYERS: tuple[str, ...] = (
@@ -562,15 +561,14 @@ _MULTIPLE_OPTIONS = frozenset({"target", "spec", "create", "spec_set", "autospec
 _DYNAMIC = "<dynamic>"
 
 #: A loader of a throwaway builder copy, by the dotted path it resolves to.
-_LOADER = "kiro_crew.apps.builtins.aws_control.crew.packaging.tests.test_producer.load_build"
+_LOADER = "crew_packaging.test_producer.load_build"
 
 #: The one deliberate write the rule below refuses, keyed by file and the test enclosing it:
 #: the case that shows a write of an unforwarded name landing on the facade alone.
 _ALLOWED_WRITES = frozenset(
     {
         (
-            "src/kiro_crew/apps/builtins/aws_control/crew/packaging/tests/"
-            "test_pipeline_composition.py",
+            "test/crew_packaging/test_pipeline_composition.py",
             "TestOneNamespaceForWrites."
             "test_a_write_of_a_name_the_facade_does_not_forward_stays_on_the_facade",
         )
@@ -927,8 +925,17 @@ class _Resolver:
 
 
 def _module_name(path: Path) -> str | None:
-    """The dotted import name of a file under ``src/``; a file elsewhere has none."""
+    """The dotted import name of a file under ``src/``, or of a test in a package under
+    ``test/``: pytest imports one by its package chain, up to the first directory without an
+    ``__init__.py``. A file elsewhere, or directly in ``test/``, has none."""
     relative = path.relative_to(REPO_ROOT)
+    if relative.parts[0] == "test":
+        chain = [path.stem]
+        directory = path.parent
+        while (directory / "__init__.py").is_file():
+            chain.insert(0, directory.name)
+            directory = directory.parent
+        return ".".join(chain) if len(chain) > 1 else None
     if relative.parts[0] != "src":
         return None
     parts = list(relative.with_suffix("").parts[1:])
@@ -1212,13 +1219,13 @@ _READER_CASES: list[tuple[str, str, str | None, list[tuple[str, str, bool]]]] = 
     (
         "a copy through a relative import",
         "from .test_producer import load_build\ndef test_x(monkeypatch):\n    mod = load_build()\n    monkeypatch.setattr(mod, 'os', 1)\n",
-        "kiro_crew.apps.builtins.aws_control.crew.packaging.tests.test_case",
+        "crew_packaging.test_case",
         [("monkeypatch.setattr", "os", False)],
     ),
     (
         "a loader of another name",
         "from .other import load_build\nmod = load_build()\nmonkeypatch.setattr(mod, '@F@', 1)\n",
-        "kiro_crew.apps.builtins.aws_control.crew.packaging.tests.test_case",
+        "crew_packaging.test_case",
         [],
     ),
     (
@@ -1437,4 +1444,4 @@ def test_running_build_py_by_path_refuses_with_the_documented_entry(capsys) -> N
         runpy.run_path(str(BUILD_PY), run_name="__main__")
     assert caught.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith("refused: run the crew bundle builder as `python -m packaging.build`")
+    assert err.startswith("refused: run the crew bundle builder as `kirocrew crew-bundle`")
