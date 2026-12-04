@@ -618,6 +618,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -888,6 +889,8 @@ _SESSION_RELOAD_NOTICE = (
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
 #: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
+#: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
+#: entry, of where the person's words start in an @mention's expansion.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -909,6 +912,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
+        MENTION_TYPED_WORDS_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).

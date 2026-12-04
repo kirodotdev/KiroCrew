@@ -24,6 +24,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTH_REQUIRED_KIND,
     KIRO_CLI_SIGN_IN_KIND,
+    MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
@@ -745,6 +746,10 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if turn._text_injected:
         # The turn's text went out as context, not the person's words: so does its re-send.
         meta[TEXT_INJECTED_META_KEY] = True
+    elif (typed_words := getattr(turn, "_mention_typed_words", None)) is not None:
+        # A prompt body that is context stays context: only the words typed beside
+        # its mention are the person's on the re-send too.
+        meta[MENTION_TYPED_WORDS_META_KEY] = typed_words
     return text, meta
 
 
