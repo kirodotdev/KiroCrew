@@ -10,19 +10,23 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { forwardRef, useImperativeHandle, useState, type ReactNode } from 'react'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
-import { act, render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
 
 // Pierre's editable surface lives in a shadow root happy-dom cannot paint; a
-// textarea is the editable field inside the panel's body this needs.
+// textarea is the editable field inside the panel's body this needs. With
+// `stopsEscape` it stands in for a field in the panel that answers its own
+// Escape and stops it (the image comment box in full screen).
+const editorStub = vi.hoisted(() => ({ stopsEscape: false }))
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   PierreEditor: forwardRef<PierreEditorHandle, { file: { contents: string } }>(
     function PierreEditorStub({ file }, ref) {
       useImperativeHandle(ref, () => ({ jumpToLine: () => {}, focus: () => {} }), [])
-      return <textarea data-testid="pierre-editor" aria-label="Code editor" defaultValue={file.contents} />
+      return <textarea data-testid="pierre-editor" aria-label="Code editor" defaultValue={file.contents}
+        onKeyDown={e => { if (e.key === 'Escape' && editorStub.stopsEscape) e.stopPropagation() }} />
     },
   ),
 }))
@@ -142,5 +146,35 @@ describe('MarkdownPanel — Escape through the Escape stack (#25202)', () => {
     await mount(log, <Composer log={log} mode="claim" />)
     fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
     expect(log).toEqual(['composer'])
+  })
+
+  it('still closes the file when the composer layer yields the press', async () => {
+    // While an optimize runs, the composer answers Escape as a stack layer and
+    // yields a press its gate declines, as it does while this panel is open.
+    const log: string[] = []
+    function OptimizingComposer() {
+      useEscapeLayer(true, () => { log.push('composer layer'); return 'yield' }, ESCAPE_PRIORITY.composer)
+      return <Composer log={log} mode="watch" />
+    }
+    await mount(log, <OptimizingComposer />)
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
+    expect(log).toEqual(['composer layer', 'composer', 'panel'])
+  })
+
+  it('lets a field in full screen answer its own Escape first', async () => {
+    const log: string[] = []
+    await mount(log, null)
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /full screen/i }))
+    const dialog = await screen.findByRole('dialog', { name: /full screen/i })
+    editorStub.stopsEscape = true
+    try {
+      fireEvent.keyDown(within(dialog).getByTestId('pierre-editor'), { key: 'Escape' })
+    } finally { editorStub.stopsEscape = false }
+    expect(screen.getByRole('dialog', { name: /full screen/i })).toBeInTheDocument()
+    // A field that does not stop the press still leaves full screen, after it.
+    fireEvent.keyDown(within(dialog).getByTestId('pierre-editor'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /full screen/i })).toBeNull())
+    expect(log).toEqual([])
   })
 })

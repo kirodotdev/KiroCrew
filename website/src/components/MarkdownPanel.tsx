@@ -180,10 +180,12 @@ import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
-/** The docked panel's Escape layer ranks below every other layer, the
- *  composer's included. shortcut: a local value; use `ESCAPE_PRIORITY.panel`
- *  once #46871, which adds it for the artifact panel, is on main. */
-const DOCKED_PANEL_ESCAPE_PRIORITY = ESCAPE_PRIORITY.composer - 10
+/** The docked panel's Escape layer ranks just above the composer's and below
+ *  every other layer. Above the composer because that layer yields a press its
+ *  gate declines (it does while this panel is open), which would end the walk
+ *  before this layer could arm its after-the-composer close; the panel passes
+ *  every press it does not aim at itself, so the composer layer still sees it. */
+const DOCKED_PANEL_ESCAPE_PRIORITY = ESCAPE_PRIORITY.composer + 1
 
 /**
  * File types that render through a dedicated viewer instead of a text editor.
@@ -1236,10 +1238,11 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // A background tab is mounted but invisible, so it holds no layer: Escape
   // would close — or raise a discard prompt for — a document the user cannot
   // see. The whole local dashboard is equally invisible while a remote Crew is
-  // showing. A docked panel ranks below every other layer, the composer's
-  // included: it stays open while the user works around it, so anything opened
-  // over or beside it answers first. Full screen is a modal over everything,
-  // so it then ranks with the dialogs.
+  // showing. A docked panel ranks below the flyouts, menus and dialogs: it
+  // stays open while the user works around it, so anything opened over or
+  // beside it answers first (see DOCKED_PANEL_ESCAPE_PRIORITY for the
+  // composer). Full screen is a modal over everything, so it then ranks with
+  // the dialogs.
   //
   // The layer yields (acts on nothing, consumes nothing):
   //   - while the discard-confirm dialog is open: the dialog's own handler
@@ -1257,14 +1260,17 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // closing the document there would throw the reader's place away (#28747).
   // Leaving full screen goes through the same draft guard as its exit button.
   //
-  // A press from outside the panel (the chat composer above all, or an open
-  // menu or listbox, in the panel or not) still closes the file, but only
-  // after that surface's own key handlers have run, as when this listened on
-  // document bubble: the stack's capture listener would otherwise answer
-  // first, and a picker in the composer that closes on Escape (the prompt
-  // stash list) would lose the press to the file. So the layer yields such a
-  // press and answers it on document bubble, once it is clear no handler on
-  // the way stopped it or claimed it with preventDefault.
+  // Only a press on a control inside the panel (header, body, full-screen
+  // overlay) that is not a field, a menu or a listbox is answered here and
+  // consumed. Any other press (from the chat composer above all, the page
+  // body, a field in full screen such as the image comment box, an open menu)
+  // still closes the file, but only after the key handlers on its way have
+  // run, as when this listened on document bubble: the stack's capture
+  // listener would otherwise answer first, and a picker in the composer that
+  // closes on Escape (the prompt stash list) would lose the press to the file.
+  // So the layer passes such a press on, to the composer's layer too, and
+  // answers it on document bubble once it is clear no handler on the way
+  // stopped it or claimed it with preventDefault.
   const escapeAfterRef = useRef<(() => void) | null>(null)
   useEffect(() => () => escapeAfterRef.current?.(), [])
   const answerEscape = (): void => {
@@ -1276,10 +1282,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (confirmOpen || e.repeat || composerOpenRef.current) return 'yield'
     const path = e.composedPath()
     const target = path[0] instanceof Element ? path[0] : null
-    const onPage = !target || target === document.body || target === document.documentElement
     const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
-    if (onPage || (inPanel && !target.closest('[role="menu"], [role="listbox"]'))) {
-      if (!findOpen && !fullscreen && isEditableTarget(e) && path.includes(splitRowRef.current!)) return 'yield'
+    const field = isEditableTarget(e)
+    if (field && !findOpen && !fullscreen && path.includes(splitRowRef.current!)) return 'yield'
+    if (inPanel && !field && !target?.closest('[role="menu"], [role="listbox"]')) {
       answerEscape()
       return 'take'
     }
@@ -1297,7 +1303,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     const done = () => { clearTimeout(timer); document.removeEventListener('keydown', after); escapeAfterRef.current = null }
     document.addEventListener('keydown', after)
     escapeAfterRef.current = done
-    return 'yield'
+    return 'pass'
   }, fullscreen ? ESCAPE_PRIORITY.dialog : DOCKED_PANEL_ESCAPE_PRIORITY)
 
   useEffect(() => {
