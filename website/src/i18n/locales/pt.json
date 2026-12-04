@@ -8388,7 +8388,7 @@
       "masked_restored_message": "Sua última alteração traz de volta uma nota cuja credencial oculta já havia sido apagada, por isso não foi salva. Refaça a exclusão (Ctrl+Shift+Z ou ⇧⌘Z) para continuar editando ou recarregue a tela.",
       "masked_edited_message": "Uma nota com várias credenciais ocultas só pode ser editada antes da primeira ou depois da última, por isso sua última alteração não foi salva. Desfaça-a (Ctrl+Z ou ⌘Z) para continuar editando ou recarregue a tela.",
       "masked_refused_message": "Sua última alteração mexe em uma credencial oculta de um jeito que não pode ser salvo, por isso não foi salva. Desfaça-a (Ctrl+Z ou ⌘Z) para continuar editando ou recarregue a tela.",
-      "masked_saved_note": "Edite ao redor de [REDACTED: credential] e o valor é mantido. Se apagar, o valor some. Copiá-lo para outra nota não é salvo.",
+      "masked_saved_note": "[REDACTED: credential] oculta uma chave ou senha salva. Edite qualquer texto ao redor e a chave continua lá. Apague a etiqueta para apagar a chave.",
       "masked_stale_message": "Outro dispositivo ou aba alterou esta tela, e ela contém uma credencial oculta, por isso sua versão não pode ser salva por cima. Copie primeiro as suas notas editadas e depois recarregue a tela para continuar.",
       "custom_colour": "Cor personalizada",
       "default_colour": "Cor padrão",

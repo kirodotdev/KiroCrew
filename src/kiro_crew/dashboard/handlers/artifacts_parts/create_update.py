@@ -754,12 +754,14 @@ async def api_artifact_update(request: web.Request) -> web.Response:
         # It says so by naming that read in ``placeholders_token``, which no other
         # writer sends and which main's editor cannot build; only such a save is
         # merged, against the version it names (any other answers 409 below), for
-        # the owner's dashboard. Every other save, literal placeholder text
+        # the owner's dashboard (an app token's save is never merged: it could confirm a
+        # guess at a hidden value). Every other save, literal placeholder text
         # included, is written as sent. A page that opened a canvas hiding nothing
         # never sends the marker.
         placeholders_token = body.get("placeholders_token")
         marked = (
             not is_mcp
+            and not request.get("app")
             and isinstance(content, str)
             and raw_kind is None
             and isinstance(placeholders_token, str)

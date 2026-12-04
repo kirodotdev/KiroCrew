@@ -13,9 +13,13 @@ import json
 import re
 
 import pytest
-from artifacts_handlers_helpers import (  # noqa: F401 -- fixtures are requested by name
+from artifacts_handlers_helpers import (
     _json_body,
-    _request,
+)
+from artifacts_handlers_helpers import (  # noqa: F401 -- fixtures are requested by name
+    _request as _base_request,
+)
+from artifacts_handlers_helpers import (
     isolated_store_fixture,
     patch_restricted_fixture,
 )
@@ -24,7 +28,25 @@ from redaction_structured_cases import github_classic
 from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError
 from kiro_crew.dashboard.artifact_masked_merge import restore_masked_values as _restore
 from kiro_crew.dashboard.handlers.artifacts import api_artifact_detail, api_artifact_update
+from kiro_crew.dashboard.handlers.artifacts_parts import route_plumbing
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _redact_text
+
+
+def _request(*, app: str = "", **kwargs):
+    """The shared request mock, as the owner's dashboard call (an empty ``app`` claim) unless *app* names a token."""
+    req = _base_request(**kwargs)
+    req.get = lambda key, default=None: app if key == "app" else default
+    return req
+
+
+@pytest.fixture(autouse=True)
+def _owner_admitted(monkeypatch):
+    """The owner gate is not under test here: admit the call, so only the ``app`` claim differs."""
+
+    async def admit(_request, _operation):
+        return None
+
+    monkeypatch.setattr(route_plumbing, "require_owner_dashboard_request", admit)
 
 
 def restore_masked_values(stored: str, incoming: str) -> str:
@@ -706,6 +728,21 @@ class TestMergeScope:
             _request(
                 body={"content": save, "placeholders_token": token},
                 match={"slug": "board"},
+            )
+        )
+        assert resp.status == 200
+        assert isolated_store.get("board").content == save
+
+    @pytest.mark.asyncio
+    async def test_an_app_token_save_with_the_marker_is_not_merged(
+        self, isolated_store, patch_restricted
+    ) -> None:
+        save, token = self._masked_save(isolated_store, kind="canvas")
+        resp = await api_artifact_update(
+            _request(
+                body={"content": save, "expected_token": token, "placeholders_token": token},
+                match={"slug": "board"},
+                app="some-app",
             )
         )
         assert resp.status == 200

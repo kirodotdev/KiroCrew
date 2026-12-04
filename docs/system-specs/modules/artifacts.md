@@ -2224,7 +2224,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   nothing never sends it, so literal `[REDACTED: credential]` text (a new sticky
   holding it, a copy of one) is written as sent, including after a credential
   typed in that session was saved. A save from outside the editor (an app token's,
-  an agent's) carries no marker and is written as sent, placeholders and all. The
+  an agent's) is written as sent, placeholders and all, even when it sends the
+  marker: the merge runs only for the owner's dashboard call, because an app that
+  could send it would get a 200/400 oracle on hidden values (`TestMergeScope`). The
   marker was chosen over a caller check or a new route because it is what the
   merge needs anyway (it names the one read whose placeholders can be paired),
   adds the `placeholders_token` field, and cannot be present on a save that main's editor builds.

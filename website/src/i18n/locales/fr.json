@@ -8388,7 +8388,7 @@
       "masked_restored_message": "Ta dernière modification rétablit une note dont l'identifiant masqué avait déjà été supprimé, elle n'a donc pas été enregistrée. Rétablis la suppression (Ctrl+Maj+Z ou ⇧⌘Z) pour continuer, ou recharge le canevas.",
       "masked_edited_message": "Une note qui contient plusieurs identifiants masqués ne se modifie qu'avant le premier ou après le dernier, ta dernière modification n'a donc pas été enregistrée. Annule-la (Ctrl+Z ou ⌘Z) pour continuer, ou recharge le canevas.",
       "masked_refused_message": "Ta dernière modification touche un identifiant masqué d'une façon qui ne peut pas être enregistrée, elle n'a donc pas été enregistrée. Annule-la (Ctrl+Z ou ⌘Z) pour continuer, ou recharge le canevas.",
-      "masked_saved_note": "Modifie autour de [REDACTED: credential] et sa valeur est conservée. Si tu le supprimes, la valeur disparaît. Le copier dans une autre note n'est pas enregistré.",
+      "masked_saved_note": "[REDACTED: credential] masque une clé ou un mot de passe enregistré. Modifie n'importe quel texte autour et la clé est conservée. Supprime l'étiquette pour supprimer la clé.",
       "masked_stale_message": "Un autre appareil ou onglet a modifié ce canevas, et il contient un identifiant masqué, ta version ne peut donc pas être enregistrée par-dessus. Copie d'abord tes notes modifiées, puis recharge le canevas pour continuer.",
       "custom_colour": "Couleur personnalisée",
       "default_colour": "Couleur par défaut",
