@@ -8830,10 +8830,13 @@ level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
 level 49 adds the checkout pin and build state to `pod status --json` and the service unit
 and home to each `pod ls --json` row (§40).
 level 51 adds `harden_bucket` on `ctx.aws_cli`, the gateway's own fixed hardening of a
-bucket the app just created (§51).
+bucket the app just created (§51);
+level 52 adds the backend SDK's `provider_executable_candidates` and
+`apply_session_bus_address` (§40) and the `model_pick_generation`, `model_pick_by_runtime`,
+`model_withheld` and `retry_queued` fields of `ctx.chat_slots.status` (§41).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46 and 52, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11828,6 +11831,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Host tools (level 46) | `vetted_executable(path)` | `github_runner.validate_provider_executable`, called with the path, plus `require_protected=True` in a process Kiro Crew started that was not told the strict mode; a refusal (`ValueError`, `OSError`, `RuntimeError`) answered as `None` |
+| Host tools (level 52) | `provider_executable_candidates(executable)`, `apply_session_bus_address(env)` | `github_runner.provider_executable_candidates`, after a type check and with a name holding a `/` or `\` answered `()`; `github_runner.apply_session_bus_address`, after a check that *env* is a `dict` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
@@ -12018,6 +12022,30 @@ nothing and lifts no fence: a file it accepts runs only through a spawn the call
 under that spawn's own sandbox (`run_sandboxed` for a backend that uses the SDK). Neither name writes a Security Event Log row, as
 neither private owner does for these answers: each is a check the app's own process could
 make, and its refusal is the app's to report.
+The provider CLI pair (level 52) is for an app that runs `glab` or `az` itself, as Issue
+Radar's built-in ran both; `gh` is the gateway's to run (`ctx.github_cli`, §50, ruling D5 A
+on #26967, whose note keeps the `glab` and `az` spawns the app's own). The search list is
+the one the gateway walks for its own provider CLIs (`dashboard/source_providers/runner.py`,
+`monitoring/provider_cli.py`, `github_runner.resolve_gh`): the well-known install paths
+(`PROVIDER_EXECUTABLE_CANDIDATES` on POSIX, listed whether or not a file is there, and the
+machine-wide install folders under the Program Files roots on Windows), then each `PATH`
+hit that lies in the folder it was found in, and no `PATH` hit in the operator's strict
+mode. It judges nothing: each path goes through `vetted_executable`, which refuses a `PATH`
+hit the strict rule refuses, in a process Kiro Crew started that was not told the strict
+mode too, so the list needs no strict rule of its own there. A name that is empty or
+holds a path separator lists nothing, so the list is never a probe of a path the app
+names. The bus pin is the step every allowlist-built provider CLI environment takes before
+its spawn (`session_bus_address`): `gh`, `glab` and `az` reach a stored login over the
+user's D-Bus session bus, and a child handed no address finds none, execs `dbus-launch` and
+leaves a private bus and keyring daemon behind on every call, so the variable is set to the
+user's bus socket when one is there and to the inert `disabled:` otherwise, and removed
+where there is no uid (Windows). It sets that one variable on the environment the app
+built and copies nothing else into it; the address comes from the process's
+`XDG_RUNTIME_DIR` and uid, never its own `DBUS_SESSION_BUS_ADDRESS`. In a spawned backend,
+which starts with `minimal_env`, the uid's standard path is still tried, and a socket the
+sandbox does not show reads as none, so the answer is the inert address. Neither name runs
+anything or writes a Security Event Log row, as neither private owner does: the app's spawn
+and its audit stay the app's (`audit_log().record_or_raise` for an audit-or-deny row).
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -12599,7 +12627,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. Level 46 adds `read_prefix_nofollow` and
 `vetted_executable`. Level 48 adds `stricter_sandbox_mode`. Level 50 adds `AppSlackRefused`,
 `AppSlackUnavailable` and `AppSlackUnrecorded`, the classes the context member `ctx.slack`
-raises (`_CONTEXT_SEAMS`, §57). A host from level 7
+raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` and
+`apply_session_bus_address`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -12825,6 +12854,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`,
+`test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
@@ -12940,7 +12970,26 @@ the role of each row it holds in memory (`loaded_messages()`, so a status read o
 loop never loads a restored row's window; `slot.messages` would) and `window_pending`;
 never the rows, the last message, the
 title or a link preview the row also carries. A row that cannot be built leaves `running`
-from the slot's own property and every other state field `None`. `set_title` stores the
+from the slot's own property and every other state field `None`. Level 52 adds what an app
+that moves its own slot's model with `set_model` needs to leave a person's pick alone,
+and what one that sends with consumption callbacks needs to know a retry is still owed,
+each a count or a flag and none of it content: `model_withheld`, the row's own verdict on
+`model` (`slot.model_withheld`: `True` the account cannot run it, `False` it can, `None`
+not known), one of `STATUS_ROW_FIELDS`; `model_pick_generation`, the slot's
+`_model_pick_gen` when it is an `int` (else `None`), which every deliberate pick bumps
+(the picker, the bulk pick, a committed `session_set_model` pick, `set_model` itself) and
+the runtime's respelling of a pin it holds does not; `model_pick_by_runtime`, whether that
+generation equals `_model_runtime_pick_gen`, the stamp the gateway's own model writes leave
+(the provider switch clearing every slot's model in `server_runtime/config_watch.py`, the
+engine fallback moving a pinned slot in `engine_fallback.py`), so a generation nobody picked
+reads as no pick (`model_pick_state`); and `retry_queued`, whether the slot's queue holds an
+entry carrying `_on_consumed` or `_on_irreversibly_consumed`, the retry the runner queues of
+a message whose turn failed before it was consumed (`chat_turn/turn_ledgers.py`,
+`queue_insert`), which on an app's slot is one the app sent with `send`'s callbacks
+(`retry_queued`). The entry, its text and the callbacks are never returned. These are read
+from the slot the gateway holds after the same ownership check, so a slot that is not the
+app's answers no status at all, and a rebuilt slot (closed and resumed, archived and
+restored) is a new object whose generation starts again. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
@@ -13292,6 +13341,7 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`, `test/test_app_chat_slot_sdk_nudge_update.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
+`test/test_app_chat_slot_status_model_pick.py`,
 `test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_app_chat_slot_crew_log.py`,
 `test/test_crew_log_session_app_guest.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.

@@ -363,7 +363,10 @@ class ChatSlotSDK:
         state as its own sidebar row answers it (running, queued, waiting on an
         approval or a person, interrupted), its agent, workspace and model, and the
         role of each row it holds, never a row's text
-        (``chat_slot_status.slot_status``). Answers without blocking.
+        (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
+        generation and whether the runtime wrote it, the backend's verdict on the model,
+        and whether a retry carrying a turn's consumption callbacks is queued, never the
+        entry or a callback. Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
