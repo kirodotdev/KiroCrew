@@ -21658,6 +21658,7 @@
         "on": "Il controllo remoto è attivo. Il tuo account Kiro può raggiungere {{productName}} dagli altri tuoi dispositivi.",
         "not_connected": "Il controllo remoto è attivo, ma non è connesso. Se il controllo remoto è stato attivato o configurato dopo l'ultimo avvio di {{productName}}, riavvia {{productName}}. Se il riquadro Tunnel della Panoramica mostra un errore, quell'errore ne indica il motivo. Se il controllo remoto usa l'accesso a Kiro di questa Crew e non è un accesso valido con l'SSO aziendale, accedi con l'SSO aziendale da Impostazioni → Account Kiro.",
         "connecting": "Il controllo remoto è attivo e si sta connettendo. Si connette da solo, quindi non serve riavviare.",
+        "restart_needed": "Il controllo remoto è attivo e si connette al riavvio di {{productName}}. Riavvialo qui sotto, oppure esegui <command/> in un terminale sulla macchina che esegue {{productName}}.",
         "locked": "Il controllo remoto è gestito da questa build e non può essere attivato qui.",
         "turn_off": "Disattiva",
         "turning_off": "Disattivazione…",
