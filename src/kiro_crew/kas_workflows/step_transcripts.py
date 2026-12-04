@@ -332,7 +332,7 @@ class StepTranscripts:
         """
         if not isinstance(update, Mapping):
             return
-        from kiro_crew.acp.types import UPDATE_CONFIG_OPTION
+        from kiro_crew.agent_sdk.kas_workflows_driver import UPDATE_CONFIG_OPTION
 
         if update.get("sessionUpdate") != UPDATE_CONFIG_OPTION or session_id in self._transcripts:
             return
@@ -487,7 +487,7 @@ def _append_text(held: _Transcript, entry: dict[str, Any], key: str, text: str, 
 
 def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
     """Apply one update to *held*; True when what the step pane shows changed."""
-    from kiro_crew.acp.types import (
+    from kiro_crew.agent_sdk.kas_workflows_driver import (
         UPDATE_AGENT_MESSAGE_CHUNK,
         UPDATE_AGENT_THOUGHT_CHUNK,
         UPDATE_CONFIG_OPTION,
