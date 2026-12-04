@@ -400,8 +400,14 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     }
   }, [deletingFolder, folders, scopeFolderId, openFolder, invalidateFolders])
 
+  // With no server-side filter the list is the same unfiltered read the tag
+  // options below make, so it takes their cache entry: one request per open
+  // or refetch answers both.
+  const listFiltered = !!(tagFilter || kindFilter || chatScopeActive)
   const { data, isLoading, error, refetch } = useQuery<{ artifacts: Artifact[]; output_cap?: number }>({
-    queryKey: ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }],
+    queryKey: listFiltered
+      ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
+      : ['artifacts', 'all-tags'],
     queryFn: () =>
       api.artifacts({
         tag: tagFilter || undefined,
