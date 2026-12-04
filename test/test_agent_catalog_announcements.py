@@ -21,6 +21,9 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.state import DashboardState
 
+#: How long the overlap test waits on a handshake it unblocks itself, so a miss fails at that line.
+_HANDSHAKE_DEADLINE_SECS = 30.0
+
 
 def test_a_spec_file_written_since_the_last_turn_end_is_announced_once(tmp_path, monkeypatch):
     user, mate, project = tmp_path / "agents", tmp_path / "mates", tmp_path / "proj"
@@ -102,19 +105,21 @@ def test_a_notes_write_announced_during_a_turn_end_check_is_announced_once(tmp_p
                 return signatures(*args)
             finally:
                 loop.call_soon_threadsafe(stat_taken.set)
-                release.wait()
+                released.append(release.wait(_HANDSHAKE_DEADLINE_SECS))
 
         monkeypatch.setattr(agent_folders, "_signatures", held_signatures)
         turn_end = asyncio.create_task(agent_folders.announce_moved(state))
         try:
-            await stat_taken.wait()
+            await asyncio.wait_for(stat_taken.wait(), _HANDSHAKE_DEADLINE_SECS)
             briefing.write_text("Notes the save_notes route wrote, a different length.")
             await agent_folders.announce_briefing(state, "ada")
         finally:
             release.set()
-        await turn_end
+        await asyncio.wait_for(turn_end, _HANDSHAKE_DEADLINE_SECS)
 
+    released: list[bool] = []
     asyncio.run(overlap())
+    assert released == [True], "the turn end's stat was not released"
     assert pushed == [("agents",)], "the turn end announced a write its route had announced"
     newer = agent_folders._briefing_signature("ada")
     assert state._agent_folder_signatures[("briefing", "ada")] == newer
