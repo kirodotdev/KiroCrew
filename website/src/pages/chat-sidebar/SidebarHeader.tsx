@@ -14,6 +14,10 @@ import { loadChatConfig, saveChatConfig } from '../chat/ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { PrivateChatRow } from './PrivateChatRow'
+import { FavoriteChatMenu } from './FavoriteChatMenu'
+import { SESSION_FAVORITES_SETTINGS_PATH } from '../../lib/sessionFavoritesWire'
+import { isFramedOrEmbeddedPath } from '../../lib/framedWindow'
+import { appPathname } from '../../lib/basePath'
 import { createTabModeForClick } from './chrome'
 import type { SidebarScope } from './scope'
 import OfflineMenuReason from '../../components/OfflineMenuReason'
@@ -39,7 +43,7 @@ function AppSessionCreateRows({ connected, gatewayConnecting, disabled, onPick }
 
 /** The header row. */
 export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
-  const { boardColumnsLoading, boardLaneActive, cleanupOpen, columnsError, columnsReady, collapseAllFolders, collapsible, connected, gatewayConnecting, createAppSessionMutation, createChatInFolder, createChatMutation, createEphemeralChatMutation,
+  const { boardColumnsLoading, boardLaneActive, cleanupOpen, columnsError, columnsReady, collapseAllFolders, collapsible, connected, gatewayConnecting, createAppSessionMutation, createChatInFolder, createChatMutation, createEphemeralChatMutation, createFavoriteChatMutation,
     createRemoteChatMutation, creatingSlot, folderCleanupOpen, folderModeCompare, folderRowsDrawn, folders, isMobile,
     missingLanes, navigate, newChatMenuOpen, onMenuCloseAutoFocus, onOpenSlotInNewTab,
     paintedSidebarWidth, rawColumns, refuseCreateOffline, remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId,
@@ -246,6 +250,21 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <DropdownMenuItem className="items-start" data-testid="new-temporary-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createEphemeralChatMutation.mutate('temporary') }, gatewayConnecting)} {...uiLocation('sessions.create-menu.temporary')}>
                   <PrivateChatRow kind="temporary">{i18nT('pages.chatSidebar.new_temporary_chat')}</PrivateChatRow>
                 </DropdownMenuItem>
+                {/* Saved favorites, below the divider with the other kinds of
+                 *  session: each is a New chat that starts on its own agent,
+                 *  model, effort and mode. New chat and New folder stay the two
+                 *  everyday rows above it. Absent until a favorite is saved. */}
+                <FavoriteChatMenu
+                  connected={connected}
+                  gatewayConnecting={gatewayConnecting}
+                  disabled={creatingSlot}
+                  isMobile={isMobile}
+                  // Cmd/Ctrl-click opens it as a tab, as on the New button.
+                  onPick={(favorite, click) => { createFavoriteChatMutation.mutate({ favorite, inNewTab: onOpenSlotInNewTab && click ? createTabModeForClick(click) : false }) }}
+                  // An embedded or framed pane's router sends the full Settings
+                  // page back into the pane, so there it offers no Manage row.
+                  onManage={isFramedOrEmbeddedPath(appPathname()) ? undefined : () => { navigate(SESSION_FAVORITES_SETTINGS_PATH) }}
+                />
                 {/* Rows enabled apps contribute (`contributes.sessionCreateItems`):
                  *  host-rendered, each naming its app. */}
                 <AppSessionCreateRows connected={connected} gatewayConnecting={gatewayConnecting} disabled={creatingSlot || createAppSessionMutation.isPending} onPick={item => { createAppSessionMutation.mutate(item) }} />

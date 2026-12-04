@@ -448,6 +448,19 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ memory_mode: 'persistent' })
   })
 
+  it('createChatSlot sends a favorite\'s reasoning effort only when one is set', async () => {
+    await api.createChatSlot(
+      undefined, 'a', undefined, '', 'persistent', undefined, undefined, undefined,
+      'template', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'high',
+    )
+    expect(call().body).toEqual({ agent: 'a', agent_kind: 'template', memory_mode: 'persistent', reasoning_effort: 'high' })
+    await api.createChatSlot(
+      undefined, 'a', undefined, '', 'persistent', undefined, undefined, undefined,
+      'template', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, '',
+    )
+    expect(call(1).body).toEqual({ agent: 'a', agent_kind: 'template', memory_mode: 'persistent' })
+  })
+
   it('sessionStorageRestore adds the uid list only for a partial restore', async () => {
     await api.sessionStorageRestore('b1')
     expect(call().body).toEqual({ batch_id: 'b1' })

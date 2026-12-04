@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:b633ad575876e91ce9fd439087c106af806cb1f6483ba0baec1f7d12a119898d"
+export const GUIDE_BUILD_DIGEST = "sha256:01f9f55ea6487abbd603cdcacca89fcf7c04bc379303068913b82b030cd76c9d"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -133,7 +133,9 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "schedule.templates",
   "schedule.view-executions",
   "sessions.create-menu",
+  "sessions.create-menu.favorites",
   "sessions.create-menu.incognito",
+  "sessions.create-menu.manage-favorites",
   "sessions.create-menu.new-folder",
   "sessions.create-menu.temporary",
   "sessions.list",
@@ -263,6 +265,10 @@ export const GUIDE_REVEAL_SCOPES = {
   "menu:sessions.create-menu": {
     "kind": "menu",
     "revealer": "sessions.create-menu"
+  },
+  "menu:sessions.create-menu.favorites": {
+    "kind": "menu",
+    "revealer": "sessions.create-menu.favorites"
   },
   "menu:sessions.list-menu": {
     "kind": "menu",
