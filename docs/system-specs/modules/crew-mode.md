@@ -3665,7 +3665,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   the Memory page shows it, dates, confidence or importance, and `last_used`, when
   recall last returned the row, only where the store recorded it: a V1 experience's
   `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
-  `uses`). The card carries up to 20 changes, each `delete` or `edit`
+  `uses`). A page that would render past the 100,000-character tool cut keeps the rows
+  that fit and answers `has_more` true with `next_offset` at the first row left out
+  (`mcp_page_fit.fit_page_reply`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
