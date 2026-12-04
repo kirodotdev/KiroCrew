@@ -664,9 +664,9 @@ class TestTheChannelMigrationSyncsBeforeItDeletesTheOrphan:
             order.append(f"fsync_dir:{Path(directory).name}:{kwargs}")
             real_fsync_dir(directory, **kwargs)
 
-        def recording_delete(self: Any, key: str) -> bool:
+        def recording_delete(self: Any, key: str, **kwargs: Any) -> bool:
             order.append(f"delete:{key}")
-            return real_delete(self, key)
+            return real_delete(self, key, **kwargs)
 
         monkeypatch.setattr(history_rewrite, "atomic_write", recording_write)
         monkeypatch.setattr(channel_transcript_migration, "fsync_dir", recording_fsync_dir)
