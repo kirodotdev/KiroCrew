@@ -1529,7 +1529,8 @@ the slot detail page read, a fork and a peer transfer). A bounded open (`GET
 load it: the row holds nothing in memory, so `slot_window_tail.read_row_page`
 serves the page as a ranged read of the transcript, decoding only the rows it
 returns, behind the same transient-role byte search. A hit, a failed read, a load
-that lands during the read, or a rotated archive sends the open down the usual
+that lands during the read, or a rotated archive whose rows the page needs or
+whose row count is not stored sends the open down the usual
 path, which loads the window first. A read that reaches a pending
 row on the loop without that still loads it and logs a warning. A load reads the
 transcript before it takes the load lock, which covers only the replay, and the row
@@ -3004,7 +3005,31 @@ archived instead of being permanently deleted:
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'
-  stat signature. Retention still applies: archives past
+  stat signature.
+- **A page in the live rows does not read the archive.** A paged slot-detail
+  read whose page lies wholly in the live rows needs only how many archived rows
+  come before them (`dashboard/archived_prefix.py`). Each chat keeps a record
+  of them, `archive/.rotated/<stem>.json` (`history_archive_text`): every
+  segment's size, mtime and row count, and the identity of the live file's first
+  row (`meta.mid`, else a digest of ts, role and content) that those rows all
+  come before. `_maybe_rotate` adds its segment once its live rewrite has landed,
+  and `read_messages_chained_full` writes the whole record once it has found no
+  row in two files, so an archive older than the record is parsed once. The
+  record is derived data and is trusted only while it describes the files as
+  they are: every segment on disk is in it unchanged, and the live file still
+  starts with the row it names. The page is then read from the live files by
+  the bounded readers and `total`, `next_before`, the cursor and the
+  prompt-above index are moved up by the count. The full reader still serves
+  when the record does not vouch (a rotation cut off before its live rewrite, a
+  whole-file save that put archived rows back at the head of the live file,
+  rows on both sides of a rotation cut that the full read takes for copies),
+  when a chain member after the first rotated, when the count moved during the
+  read, when the page starts at the first live row or reaches below it, when
+  the prompt-above scan runs out of live rows with budget left, and when the
+  window's oldest durable row is not the row at the slot's `_disk_older_count`
+  (a rotation landed under a loaded window). A segment of another reason, or an
+  empty one, counts 0, recorded after one read of its header. Deleting a chat
+  removes its record. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
 
