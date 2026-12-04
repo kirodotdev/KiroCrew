@@ -909,7 +909,9 @@ Two distinct serializations:
   finished run's `agent_results` stays a record of every call, a failed one as
   `None`. The
   `workflow_result` MCP projection includes these outputs through the same
-  recursive redaction as the aggregate result and errors. The completion message
+  recursive redaction as the aggregate result and errors. It sends a finished
+  run's result once, as `result`: its `run_finished` event goes out without the
+  copy of the result it holds, unless that copy differs. The completion message
   names the recorded-call count and this field, and explicitly separates a
   returned workflow function from verified required artifacts.
 - `to_store_json()` / `from_store_json()` is the **durable** round-trip of the
