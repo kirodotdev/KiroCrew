@@ -35,6 +35,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from kiro_crew.platform_compat_links import is_link_or_junction, unlink_link_or_junction
+
 #: The exact pinned versions downloaded and verified. usearch matches the lower
 #: bound of the ``memory-index`` extra (``usearch>=2.26.6,<3`` in ``extras.py``);
 #: faiss-cpu is pinned here. numkong is usearch's native runtime dependency
@@ -173,7 +175,7 @@ def _read_regular_file_bounded(path: Path) -> bytes:
     (``O_NONBLOCK``), and the type and size are checked on that same descriptor before
     a bounded read.
     """
-    if path.is_symlink():
+    if is_link_or_junction(path):
         raise PromoteError(f"{path.name} is a link, not a wheel file; it is not promoted")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
@@ -241,7 +243,7 @@ def promote_staged_wheels(
         raise PromoteError(f"the staging directory {staging_dir} does not exist")
     wheels: list[Path] = []
     for entry in sorted(staging_dir.iterdir()):
-        if entry.is_symlink():
+        if is_link_or_junction(entry):
             raise PromoteError(f"unexpected link in the staging area: {entry.name}")
         if entry.is_dir():
             raise PromoteError(f"unexpected directory in the staging area: {entry.name}")
@@ -270,9 +272,11 @@ def promote_staged_wheels(
             _unpack_wheel_bytes(data, filename, work)
         for entry in sorted(work.iterdir()):
             target = dest_prefix / entry.name
-            if target.is_dir() and not target.is_symlink():
+            if is_link_or_junction(target):
+                unlink_link_or_junction(target)
+            elif target.is_dir():
                 shutil.rmtree(target)
-            elif target.exists() or target.is_symlink():
+            elif target.exists():
                 target.unlink()
             os.replace(entry, target)
     finally:
@@ -280,13 +284,13 @@ def promote_staged_wheels(
 
 
 def _refuse_linked_staging(staging_dir: Path) -> None:
-    """Raise ``OSError`` if the staging directory or its parent is a link.
+    """Raise ``OSError`` if the staging directory or its parent is a link or a junction.
 
     The staging area is child-writable, so the gateway (unsandboxed) never follows a
     link there: a link would aim its reset or its reads at another directory.
     """
     for path in (staging_dir.parent, staging_dir):
-        if path.is_symlink():
+        if is_link_or_junction(path):
             raise OSError(errno.ELOOP, f"{path} is a link; the staging area must be a directory")
 
 

@@ -1041,7 +1041,11 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         "error": "faiss-cpu staging directory unusable — click Enable to retry",
                     }
                     return web.json_response(
-                        {"error": "faiss-cpu staging directory unusable."}, status=500
+                        {
+                            "error": "faiss-cpu staging directory unusable.",
+                            "code": "provisioning_staging_unusable",
+                        },
+                        status=500,
                     )
                 # Download only: the sandboxed child fetches the pinned wheel into the
                 # child-writable staging area; the gateway verifies and unpacks it below.

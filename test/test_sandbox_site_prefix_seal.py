@@ -346,6 +346,24 @@ def test_a_linked_staging_directory_is_refused_and_its_target_untouched(
     assert sorted(p.name for p in elsewhere.iterdir()) == ["keep.txt"]
 
 
+def test_a_junction_staging_parent_is_refused_before_any_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows junction is not a symlink to ``Path.is_symlink``; the shared
+    link-or-junction check refuses it before anything is removed."""
+    from kiro_crew import provisioning_wheels as pw
+
+    root = tmp_path / "provisioning-staging"
+    staging = root / "usearch"
+    staging.mkdir(parents=True)
+    (staging / "keep.whl").write_bytes(b"x")
+    monkeypatch.setattr(pw, "is_link_or_junction", lambda p: Path(p) == root)
+
+    with pytest.raises(OSError):
+        pw.reset_staging_dir(staging)
+    assert (staging / "keep.whl").exists()
+
+
 def test_reset_gives_an_empty_staging_directory(tmp_path: Path) -> None:
     from kiro_crew import provisioning_wheels as pw
 
