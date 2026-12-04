@@ -1795,6 +1795,9 @@ composes the edition's policy slots through `compose_policy_context_unbooted`
 and applies them to that wrap only; it installs no context
 (`docs/system-specs/modules/platform-context.md`). The wrap applies the
 edition's governed tier; an edition that will not compose refuses the share.
+gatewayd's log names a refusal built from another error by that error's class
+only (`admission_protocol._target_unknown_log_reason`): a companion package can
+have written its message, which stays in the `rejected` reply and its audit row.
 On Windows it runs unsandboxed
 (`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
 rules below are what the store records, and what a pass without `auto` (the
