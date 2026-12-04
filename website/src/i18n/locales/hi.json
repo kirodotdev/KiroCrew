@@ -14960,6 +14960,8 @@
       "matcher_placeholder_contains": "Matcher (contains, e.g. deploy|release)",
       "skills_inert_warning": "These skills can't fire on this configuration: {{skills}}. To save, switch to UserPromptSubmit or AgentSpawn without a command — or remove the skills.",
       "retry": "फिर कोशिश करें",
+      "reverse_order": "क्रम उलटो",
+      "sort_by": "इससे क्रमबद्ध करो",
       "show_last_error": "{{name}} की पिछली त्रुटि दिखाएँ",
       "test_failed_for": "{{name}} के लिए परीक्षण विफल",
       "saved_switched_off": "यह हुक बंद अवस्था में सहेजा जाएगा — अभी इस ट्रिगर को कुछ भी नहीं चलाता।",

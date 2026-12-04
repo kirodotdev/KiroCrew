@@ -18,6 +18,8 @@ import { useArmedDelete } from '../hooks/useArmedDelete'
 import SortableHeader from '../components/SortableHeader'
 import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS } from './hookEventWireValues'
 import HookLaneMatcherHelp, { laneSelector } from './HookLaneMatcherHelp'
+import HooksPhoneList, { HooksPhoneSort, PhoneFact } from './HooksPhoneList'
+import { useIsMobile } from '../hooks/useIsMobile'
 
 import { i18nT } from '../i18n/t'
 interface Hook {
@@ -380,6 +382,9 @@ function HookForm({ hook, onSave, onCancel }: {
 
 export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const provider = useProvider()
+  // Below the dashboard's phone width the table's columns cannot fit, so the hooks
+  // read as a stacked list instead (HooksPhoneList): no sideways scroll on a phone.
+  const phone = useIsMobile()
   const { data: hooks = [], isLoading: loading, error: hooksErr, refetch: refresh } = useQuery<Hook[]>({
     queryKey: ['hooks'],
     queryFn: () => api.hooks().then((r: { hooks?: Hook[] }) => r.hooks || []),
@@ -490,7 +495,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     status: (a: Hook, b: Hook) => compareText(a.last_status || '', b.last_status || ''),
     lastRun: (a: Hook, b: Hook) => (a.last_run || 0) - (b.last_run || 0),
   }), [])
-  const { sorted: sortedHooks, sort: hookSort, toggle: toggleHookSort } = useSortableTable(filtered, 'hooks', hookComparators, { key: 'name', dir: 'asc' })
+  const { sorted: sortedHooks, sort: hookSort, toggle: toggleHookSort, set: setHookSort } = useSortableTable(filtered, 'hooks', hookComparators, { key: 'name', dir: 'asc' })
   // Measured overflow state for the hooks table's scroller — gates the pinned
   // Actions column's seam (border + fade). Measured, not breakpoint-inferred:
   // the table overflows whenever its container is narrower than the declared
@@ -517,20 +522,144 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     }
   }, [attachHooksScroller])
 
+  // One renderer per fact, shared by the desktop table and the phone list, so the
+  // two layouts can never say different things about the same hook.
+  const toggleFor = (h: Hook) => (
+    <button
+      className={`w-9 h-5 rounded-full relative transition-colors cursor-pointer ${h.enabled ? 'bg-accent' : 'bg-border'}`}
+      onClick={() => handleToggle(h.id)}
+      // "Everything is enabled" and "this never runs on its own" read
+      // as a contradiction on the same row. They are both true: the
+      // switch is the author's intent, the mark is what the gateway
+      // does, and for these triggers the two do not meet yet.
+      //
+      // In the NAME, not only the `title`: a tooltip reaches a pointer
+      // and nothing else, so a keyboard or touch user met an ON switch
+      // beside `never fires` with nothing reconciling them. The action
+      // stays first, so the control still announces what it does.
+      aria-label={!h.enabled ? i18nT('pages.hooksPage.enable_hook')
+        : dormantOnNote(h.event)
+          ? i18nT('pages.hooksPage.disable_hook_with_note', { note: dormantOnNote(h.event) })
+          : i18nT('pages.hooksPage.disable_hook')}
+      title={h.enabled ? dormantOnNote(h.event) : undefined}
+    >
+      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${h.enabled ? 'left-[18px]' : 'left-0.5'}`} />
+    </button>
+  )
+  const eventFor = (h: Hook) => <span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span>
+  const statusFor = (h: Hook, wide = false) => (
+    /* The persisted last_error is not tooltip-only: the
+        chevron expands it beneath the row as an ErrorNotice
+        (the status column is too narrow to hold it inline). */
+    /* The mark and the result are different kinds of fact —
+        whether anything fires this trigger, and how the last run
+        went — so they SHARE the cell rather than replace each
+        other. A Tested dormant hook otherwise lost the row's only
+        "this never fires on its own" statement for good, and the
+        reader was left with a bare OK on a hook nothing runs.
+    
+        `muted`, not `warn`: amber beside a green OK read as a
+        fault, and a designed dormant state is not one. The mark
+        is short enough to fit the column, so it carries its own
+        decode in `title` rather than sending the reader to the
+        panel's "?".
+    
+        STACKED, not side by side: this table is AUTO layout inside
+        an `overflow-x-auto` scroller whose ACTIONS column is `sticky
+        right-0`, so a pixel the cell adds is a pixel the sticky column
+        takes from LAST RUN rather than one the reader can scroll to.
+        Measured at 1440px, the MARK alone takes Status from 67px to
+        92px; a Tested dormant row adding its result beside it would
+        take more again, and stacking caps the column at the wider of
+        the two. The 18px the marks cost overall is given back by
+        COMMAND, which truncates with a tooltip. */
+    <span className={wide ? "inline-flex flex-wrap items-center gap-1" : "inline-flex flex-col items-start gap-0.5"}>
+      {dormantMark(h.event) && (
+        // The mark WRAPS here rather than widening the column. Marks
+        // that state the fact ("not fired yet") are longer than the
+        // words they replaced, and on one line they cost 45px -- enough
+        // to slide LAST RUN back under the sticky ACTIONS column. Two
+        // short lines in a capped badge cost less than the single line
+        // did before.
+        <Badge
+          variant="muted"
+          title={dormantHint(h.event)}
+          // A `title` reaches a pointer and nothing else. The
+          // accessible name carries the whole sentence so a
+          // screen reader hears which of the two marks this is
+          // and why, while the visible text stays the short
+          // mark the column can hold.
+          aria-label={`${dormantMark(h.event)} — ${dormantHint(h.event)}`}
+          className={`text-[11px] leading-[1.15] ${wide ? 'whitespace-nowrap' : 'whitespace-normal max-w-[4.75rem]'} ${dormantBadgeClass(h.event)}`}
+        >{dormantMark(h.event)}</Badge>
+      )}
+      {/* An em dash reads as "has not run yet", which is the
+          wrong story for a row nothing will ever run — so the
+          mark stands alone there instead. */}
+      {/* A result under `never fires` reads as a contradiction
+          until the row says where the run came from: Test is the
+          only thing that can have run it. */}
+      {h.last_status && dormantMark(h.event) && (
+        <span className="text-muted text-[11px]">{i18nT('pages.hooksPage.via_test')}</span>
+      )}
+      {!h.last_status
+      ? (dormantMark(h.event) ? null : <span className="text-muted italic">—</span>)
+      : h.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.hooksPage.ok')}</Badge>
+      : (
+        <span className="inline-flex items-center gap-1">
+          <Badge variant={h.last_status === 'error' ? 'err' : 'warn'}>{h.last_status === 'error' ? i18nT('pages.hooksPage.error') : h.last_status}</Badge>
+          {h.last_error && (
+            <Btn
+              type="button"
+              className="px-1 py-0 border-transparent text-muted hover:text-text"
+              aria-expanded={openErrorId === h.id}
+              aria-label={i18nT('pages.hooksPage.show_last_error', { name: h.name })}
+              onClick={() => setOpenErrorId(openErrorId === h.id ? null : h.id)}
+            >
+              <ChevronDown size={13} className={`transition-transform ${openErrorId === h.id ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </Btn>
+          )}
+        </span>
+      )}
+    </span>
+  )
+  const lastRunFor = (h: Hook) => (
+    <>
+      {!h.last_run && dormantMark(h.event)
+        ? <span className="italic">—</span>
+        : timeAgo(h.last_run)}
+    </>
+  )
+
+  const stats = [
+    { label: i18nT('pages.hooksPage.total'), value: hooks.length, accent: true },
+    { label: i18nT('pages.hooksPage.enabled'), value: enabled, accent: false },
+    { label: i18nT('pages.hooksPage.total_runs'), value: totalRuns, accent: false },
+    { label: i18nT('pages.hooksPage.errors'), value: lastErr, accent: false },
+  ]
+
   if (loading) return <div className="p-6 text-muted">{i18nT('pages.hooksPage.loading')}</div>
 
   const content = (
     <>
+      {phone ? (
+        // One compact row on a phone: the four counters as label over number, so they
+        // cost one line of the screen instead of four cards.
+        <dl className="mb-4 grid grid-cols-4 gap-2 rounded-lg border border-border bg-card px-3 py-2" data-testid="hooks-phone-stats">
+          {stats.map(s => (
+            <div key={s.label} className="min-w-0">
+              <dt className="truncate text-[11px] uppercase tracking-[.04em] text-muted" title={s.label}>{s.label}</dt>
+              <dd className={`m-0 text-lg font-semibold leading-6 ${s.accent ? 'text-accent' : 'text-text'}`}>{fmtNumber(s.value)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
       <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
-        {[
-          { label: i18nT('pages.hooksPage.total'), value: hooks.length, accent: true },
-          { label: i18nT('pages.hooksPage.enabled'), value: enabled },
-          { label: i18nT('pages.hooksPage.total_runs'), value: totalRuns },
-          { label: i18nT('pages.hooksPage.errors'), value: lastErr },
-        ].map((s, i) => (
+        {stats.map((s, i) => (
           <StatCard key={s.label} label={s.label} value={fmtNumber(s.value)} delay={i * 60} accent={s.accent} />
         ))}
         </div>
+      )}
 
         {(error || mutError) && (
           <div className="mb-4 flex items-start gap-2 animate-rise">
@@ -567,9 +696,36 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
         <Card>
           <CardTitle>{i18nT('pages.hooksPage.hooks')} <InfoTip text={i18nT('pages.hooksPage.hooks_run_shell_commands_on_chat_events_agentspa')} /></CardTitle>
-          <div className="mb-3"><SearchInput placeholder={i18nT('pages.hooksPage.filter_hooks')} value={filter} onChange={e => setFilter(e.target.value)} /></div>
+          <div className={phone ? 'mb-2 flex items-center gap-1.5' : 'mb-3'}>
+            <SearchInput className={phone ? 'min-w-0 flex-1' : ''} placeholder={i18nT('pages.hooksPage.filter_hooks')} value={filter} onChange={e => setFilter(e.target.value)} />
+            {phone && hooks.length > 0 && <HooksPhoneSort sort={hookSort} onChange={setHookSort} />}
+          </div>
           {hooks.length === 0 ? (
             <EmptyState icon={<Anchor className="lucide-inline" />} title={i18nT('pages.hooksPage.no_hooks_yet')} subtitle={i18nT('pages.hooksPage.create_a_hook_to_run_scripts_on_chat_events')} />
+          ) : phone ? (
+            <>
+              {filtered.length === 0 ? (
+                <p className="text-muted italic py-3.5 text-sm">{i18nT('pages.hooksPage.no_matching_hooks')}</p>
+              ) : (
+                <HooksPhoneList
+                  hooks={sortedHooks}
+                  toggleFor={toggleFor}
+                  eventFor={eventFor}
+                  // A hook with no run and no mark has no status to show.
+                  statusFor={h => (h.last_status || dormantMark(h.event) ? statusFor(h, true) : null)}
+                  lastRunFor={lastRunFor}
+                  errorFor={h => openErrorId === h.id && h.last_error ? <ErrorNotice message={h.last_error} askAgent={handoffSafe} /> : null}
+                  onTest={handleTest}
+                  testPending={testMut.isPending}
+                  onEdit={id => { setEditing(id); setCreating(false) }}
+                  armedId={confirmDeleteId}
+                  isDeleting={isDeleting}
+                  onArmDelete={armDelete}
+                  onConfirmDelete={id => { void confirmDelete(id) }}
+                  rowMuted={h => !h.enabled}
+                />
+              )}
+            </>
           ) : (
             <div ref={attachHooksScrollerMeasured} className="overflow-x-auto">
               {/* This table is AUTO layout (`w-full border-collapse`, no
@@ -626,28 +782,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                   ) : sortedHooks.map((h, i) => (
                     <Fragment key={h.id}>
                     <tr className="group/hookrow hover:bg-bg-hover transition-colors">
-                      <td className={rowCell(h.enabled)}>
-                        <button
-                          className={`w-9 h-5 rounded-full relative transition-colors cursor-pointer ${h.enabled ? 'bg-accent' : 'bg-border'}`}
-                          onClick={() => handleToggle(h.id)}
-                          // "Everything is enabled" and "this never runs on its own" read
-                          // as a contradiction on the same row. They are both true: the
-                          // switch is the author's intent, the mark is what the gateway
-                          // does, and for these triggers the two do not meet yet.
-                          //
-                          // In the NAME, not only the `title`: a tooltip reaches a pointer
-                          // and nothing else, so a keyboard or touch user met an ON switch
-                          // beside `never fires` with nothing reconciling them. The action
-                          // stays first, so the control still announces what it does.
-                          aria-label={!h.enabled ? i18nT('pages.hooksPage.enable_hook')
-                            : dormantOnNote(h.event)
-                              ? i18nT('pages.hooksPage.disable_hook_with_note', { note: dormantOnNote(h.event) })
-                              : i18nT('pages.hooksPage.disable_hook')}
-                          title={h.enabled ? dormantOnNote(h.event) : undefined}
-                        >
-                          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${h.enabled ? 'left-[18px]' : 'left-0.5'}`} />
-                        </button>
-                      </td>
+                      <td className={rowCell(h.enabled)}>{toggleFor(h)}</td>
                       <td className={rowCell(h.enabled, 'text-sm font-medium text-text')}>{h.name}</td>
                       {/* The gloss STACKS under the pill rather than sitting beside it.
                           This table is auto-layout inside an overflow-x scroller whose
@@ -657,97 +792,18 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                           min-content their SUM and the sticky cell lands on LAST RUN.
                           Stacked, it is max(pill, gloss) instead. Same idiom the Status
                           cell already uses for its mark and result. */}
-                      <td className={rowCell(h.enabled, 'text-sm')}><span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span></td>
+                      <td className={rowCell(h.enabled, 'text-sm')}>{eventFor(h)}</td>
                       {/* 280px plus the cell's 20px padding caps this column at 300px. */}
                       <td className={rowCell(h.enabled, 'text-sm font-mono text-text/80')}>{h.command ? <TruncatedText full={h.command} className="block max-w-[280px]" /> : null}</td>
                       <td className={rowCell(h.enabled, 'text-sm text-muted')}>{h.matcher ? h.matcher : <span className="italic">—</span>}</td>
                       <td className={rowCell(h.enabled, 'text-sm font-mono')}>{h.run_count}</td>
-                      <td className={rowCell(h.enabled, 'text-sm')}>
-                        {/* The persisted last_error is not tooltip-only: the
-                            chevron expands it beneath the row as an ErrorNotice
-                            (the status column is too narrow to hold it inline). */}
-                        {/* The mark and the result are different kinds of fact —
-                            whether anything fires this trigger, and how the last run
-                            went — so they SHARE the cell rather than replace each
-                            other. A Tested dormant hook otherwise lost the row's only
-                            "this never fires on its own" statement for good, and the
-                            reader was left with a bare OK on a hook nothing runs.
-
-                            `muted`, not `warn`: amber beside a green OK read as a
-                            fault, and a designed dormant state is not one. The mark
-                            is short enough to fit the column, so it carries its own
-                            decode in `title` rather than sending the reader to the
-                            panel's "?".
-
-                            STACKED, not side by side: this table is AUTO layout inside
-                            an `overflow-x-auto` scroller whose ACTIONS column is `sticky
-                            right-0`, so a pixel the cell adds is a pixel the sticky column
-                            takes from LAST RUN rather than one the reader can scroll to.
-                            Measured at 1440px, the MARK alone takes Status from 67px to
-                            92px; a Tested dormant row adding its result beside it would
-                            take more again, and stacking caps the column at the wider of
-                            the two. The 18px the marks cost overall is given back by
-                            COMMAND, which truncates with a tooltip. */}
-                        <span className="inline-flex flex-col items-start gap-0.5">
-                          {dormantMark(h.event) && (
-                            // The mark WRAPS here rather than widening the column. Marks
-                            // that state the fact ("not fired yet") are longer than the
-                            // words they replaced, and on one line they cost 45px -- enough
-                            // to slide LAST RUN back under the sticky ACTIONS column. Two
-                            // short lines in a capped badge cost less than the single line
-                            // did before.
-                            <Badge
-                              variant="muted"
-                              title={dormantHint(h.event)}
-                              // A `title` reaches a pointer and nothing else. The
-                              // accessible name carries the whole sentence so a
-                              // screen reader hears which of the two marks this is
-                              // and why, while the visible text stays the short
-                              // mark the column can hold.
-                              aria-label={`${dormantMark(h.event)} — ${dormantHint(h.event)}`}
-                              className={`whitespace-normal text-[11px] leading-[1.15] max-w-[4.75rem] ${dormantBadgeClass(h.event)}`}
-                            >{dormantMark(h.event)}</Badge>
-                          )}
-                          {/* An em dash reads as "has not run yet", which is the
-                              wrong story for a row nothing will ever run — so the
-                              mark stands alone there instead. */}
-                          {/* A result under `never fires` reads as a contradiction
-                              until the row says where the run came from: Test is the
-                              only thing that can have run it. */}
-                          {h.last_status && dormantMark(h.event) && (
-                            <span className="text-muted text-[11px]">{i18nT('pages.hooksPage.via_test')}</span>
-                          )}
-                          {!h.last_status
-                          ? (dormantMark(h.event) ? null : <span className="text-muted italic">—</span>)
-                          : h.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.hooksPage.ok')}</Badge>
-                          : (
-                            <span className="inline-flex items-center gap-1">
-                              <Badge variant={h.last_status === 'error' ? 'err' : 'warn'}>{h.last_status === 'error' ? i18nT('pages.hooksPage.error') : h.last_status}</Badge>
-                              {h.last_error && (
-                                <Btn
-                                  type="button"
-                                  className="px-1 py-0 border-transparent text-muted hover:text-text"
-                                  aria-expanded={openErrorId === h.id}
-                                  aria-label={i18nT('pages.hooksPage.show_last_error', { name: h.name })}
-                                  onClick={() => setOpenErrorId(openErrorId === h.id ? null : h.id)}
-                                >
-                                  <ChevronDown size={13} className={`transition-transform ${openErrorId === h.id ? 'rotate-180' : ''}`} aria-hidden="true" />
-                                </Btn>
-                              )}
-                            </span>
-                          )}
-                        </span>
-                      </td>
+                      <td className={rowCell(h.enabled, 'text-sm')}>{statusFor(h)}</td>
                       {/* `timeAgo(0)` is the word "never", which one column from a
                           `never fires` badge reads as the same fact twice — and it is
                           not: one is "no run recorded", the other "no event fires
                           this". An em dash for a dormant row that has not run says
                           the first without borrowing the second's word. */}
-                      <td className={rowCell(h.enabled, 'text-sm text-muted')}>
-                        {!h.last_run && dormantMark(h.event)
-                          ? <span className="italic">—</span>
-                          : timeAgo(h.last_run)}
-                      </td>
+                      <td className={rowCell(h.enabled, 'text-sm text-muted')}>{lastRunFor(h)}</td>
                       {/* Pinned like the header cell, on an OPAQUE `bg-card`.
                           The row states live on the <tr>, which the opaque base
                           would hide, so the overlay re-applies them: even rows
@@ -922,6 +978,45 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               />
               <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
+          ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
+            // On a phone the read-only table's 700px of columns become one stacked block
+            // per hook, with the table's own header words: no sideways scroll.
+            <ul className="m-0 list-none divide-y divide-border p-0" data-testid="provider-hooks-phone-list">
+              {(() => {
+                let order = 0
+                return Object.entries(providerHooks).sort(([a], [b]) => (EVENT_ORDER[normalizeEvent(a)] ?? 999) - (EVENT_ORDER[normalizeEvent(b)] ?? 999)).flatMap(([event, entries]) =>
+                  entries.map((entry, i) => {
+                    order++
+                    return (
+                      <li key={`${event}-${i}`} className="flex flex-col gap-1.5 py-3 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[12px] text-muted">{order}</span>
+                          <Badge variant={EVENT_BADGE[normalizeEvent(event)] || 'warn'}>{normalizeEvent(event)}</Badge>
+                          {entry.source === 'bundled' ? <span className="inline-flex items-center gap-1"><Lock className="w-3 h-3 text-muted" /><Badge variant="ok">{i18nT('pages.hooksPage.bundled')}</Badge></span> : <Badge variant="warn">{i18nT('pages.hooksPage.user')}</Badge>}
+                        </div>
+                        <PhoneFact label={i18nT('pages.hooksPage.matcher')}>{entry.matcher ? <span className="text-muted">{entry.matcher}</span> : <span className="italic text-muted">—</span>}</PhoneFact>
+                        {entry.command && <div className="whitespace-pre-wrap font-mono text-[12px] text-text/80 [overflow-wrap:anywhere]">{entry.command}</div>}
+                      </li>
+                    )
+                  }),
+                )
+              })()}
+              {unsentHooks.map((u, i) => {
+                const reason = unsentReason(u.reason)
+                return (
+                  <li key={`unsent-${i}`} data-testid="unsent-hook-row" className="flex flex-col gap-1.5 py-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="muted">{u.trigger}</Badge>
+                      <Badge variant="warn">{i18nT('pages.hooksPage.user')}</Badge>
+                      <Badge variant="muted" title={reason} aria-label={i18nT('pages.hooksPage.stored_only_reason', { reason })} className="bg-transparent border border-dashed border-border">{i18nT('pages.hooksPage.stored_only')}</Badge>
+                    </div>
+                    <PhoneFact label={i18nT('pages.hooksPage.matcher')}>{u.matcher ? <span className="text-muted">{u.matcher}</span> : <span className="italic text-muted">—</span>}</PhoneFact>
+                    {u.command && <div className="whitespace-pre-wrap font-mono text-[12px] text-text/80 [overflow-wrap:anywhere]">{u.command}</div>}
+                    <div className="text-[11px] text-muted">{reason}</div>
+                  </li>
+                )
+              })}
+            </ul>
           ) : Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0 ? (
             // Focusable, named scrollport. This table is read-only — no cell holds
             // a control; a command line is a tab stop only so its tip opens, and a
@@ -1011,7 +1106,15 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               </table>
             </div>
           ) : (
+            phone ? (
+              // On a phone the empty state is its two lines of text, not a tall card.
+              <div className="text-[13px] text-muted" data-testid="empty-state">
+                <div className="font-medium">{i18nT('pages.hooksPage.none_configured', { section: provider.labels.hooksSection })}</div>
+                {provider.labels.configFile && <div>{i18nT('pages.hooksPage.configure_via', { path: provider.labels.configFile })}</div>}
+              </div>
+            ) : (
             <EmptyState icon={<Link2 className="lucide-inline" />} title={i18nT('pages.hooksPage.none_configured', { section: provider.labels.hooksSection })} subtitle={provider.labels.configFile ? i18nT('pages.hooksPage.configure_via', { path: provider.labels.configFile }) : ''} />
+            )
           )}
         </Card>
         )}

@@ -14960,6 +14960,8 @@
       "matcher_placeholder_contains": "Matcher (contains, e.g. deploy|release)",
       "skills_inert_warning": "These skills can't fire on this configuration: {{skills}}. To save, switch to UserPromptSubmit or AgentSpawn without a command — or remove the skills.",
       "retry": "আবার চেষ্টা করুন",
+      "reverse_order": "ক্রম উল্টাও",
+      "sort_by": "এভাবে সাজাও",
       "show_last_error": "{{name}}-এর সর্বশেষ ত্রুটি দেখান",
       "test_failed_for": "{{name}}-এর পরীক্ষা ব্যর্থ",
       "saved_switched_off": "এই হুক বন্ধ অবস্থায় সংরক্ষিত হবে — এখনও কিছুই এই ট্রিগার চালায় না।",

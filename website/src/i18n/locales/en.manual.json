@@ -7795,6 +7795,8 @@
       "skills_inert_warning": "These skills can't fire on this configuration: {{skills}}. To save, switch to UserPromptSubmit or AgentSpawn without a command — or remove the skills.",
       "test_failed": "Test failed",
       "retry": "Retry",
+      "reverse_order": "Reverse order",
+      "sort_by": "Sort by",
       "show_last_error": "Show last error for {{name}}",
       "test_failed_for": "Test failed for {{name}}",
       "saved_switched_off": "This hook will be saved turned off — nothing fires this trigger yet.",

@@ -14960,6 +14960,8 @@
       "matcher_placeholder_contains": "Matcher (contains, e.g. deploy|release)",
       "skills_inert_warning": "These skills can't fire on this configuration: {{skills}}. To save, switch to UserPromptSubmit or AgentSpawn without a command — or remove the skills.",
       "retry": "Wiederholen",
+      "reverse_order": "Reihenfolge umkehren",
+      "sort_by": "Sortieren nach",
       "show_last_error": "Letzten Fehler für {{name}} anzeigen",
       "test_failed_for": "Test für {{name}} fehlgeschlagen",
       "saved_switched_off": "Dieser Hook wird ausgeschaltet gespeichert — noch löst nichts diesen Auslöser aus.",

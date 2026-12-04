@@ -14577,6 +14577,8 @@
       "matcher_placeholder_contains": "Matcher (contains, e.g. deploy|release)",
       "skills_inert_warning": "These skills can't fire on this configuration: {{skills}}. To save, switch to UserPromptSubmit or AgentSpawn without a command — or remove the skills.",
       "retry": "다시 시도",
+      "reverse_order": "역순으로 정렬",
+      "sort_by": "정렬 기준",
       "show_last_error": "{{name}}의 마지막 오류 표시",
       "test_failed_for": "{{name}} 테스트 실패",
       "saved_switched_off": "이 훅은 꺼진 상태로 저장됩니다. 이 트리거는 아직 아무것도 실행하지 않습니다.",

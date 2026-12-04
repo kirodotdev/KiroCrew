@@ -15343,6 +15343,8 @@
       "matcher_placeholder_contains": "Correspondência (contains, ex.: deploy|release)",
       "skills_inert_warning": "Estas habilidades não podem ser acionadas nesta configuração: {{skills}}. Para salvar, mude para UserPromptSubmit ou AgentSpawn sem comando — ou remova as habilidades.",
       "retry": "Tentar novamente",
+      "reverse_order": "Inverter a ordem",
+      "sort_by": "Ordenar por",
       "show_last_error": "Mostrar o último erro de {{name}}",
       "test_failed_for": "Falha no teste de {{name}}",
       "saved_switched_off": "Este hook será salvo desativado — nada aciona este acionador ainda.",

@@ -1,0 +1,192 @@
+/**
+ * The Hooks list on a phone (below `MOBILE_BREAKPOINT`, where the table's ~1,010px of
+ * columns cannot fit): one compact block per hook, so nothing on the page scrolls
+ * sideways. Every column of the desktop table is still on the block, rendered by the
+ * SAME functions the table uses; the row actions sit in one menu per hook.
+ *
+ * The block has no left column: the name starts at the left edge with the switch and
+ * the menu at the end of its line, and everything below uses the full width. The facts
+ * the table gives a column each share one line of small text, and an empty one is left
+ * out rather than shown as a dash.
+ *
+ * Delete keeps the table's press-then-confirm: choosing it in the menu arms it, and the
+ * block then shows the same "Delete?" button the table does, which decays the same way
+ * (`useArmedDelete`). A menu closes on select, so it cannot hold that state.
+ */
+import { useRef, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowUp, Loader2, MoreHorizontal, Pencil, Play, Trash2 } from 'lucide-react'
+import { Btn } from '../components/ui'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
+import SimpleSelect from '../components/SimpleSelect'
+import type { SortState } from '../hooks/useSortableTable'
+import { i18nT } from '../i18n/t'
+
+export interface PhoneHook { id: string; name: string; command: string; matcher: string; run_count: number; last_run: number; enabled: boolean }
+
+/** The sort keys the table's headers offer, with the header word each one shows. */
+export const PHONE_SORT_KEYS = ['name', 'event', 'runs', 'status', 'lastRun'] as const
+
+const sortLabel = (key: string): string => ({
+  name: i18nT('pages.hooksPage.name'),
+  event: i18nT('pages.hooksPage.event'),
+  runs: i18nT('pages.hooksPage.runs'),
+  status: i18nT('pages.hooksPage.status'),
+  lastRun: i18nT('pages.hooksPage.last_run'),
+} as Record<string, string>)[key] ?? key
+
+/** A labelled fact for the stacked provider list: the column's header word, then the value. */
+export function PhoneFact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2 text-[12px]">
+      <span className="shrink-0 text-muted">{label}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+    </div>
+  )
+}
+
+/** The sort picker and the reverse button, beside the filter box on one line. */
+export function HooksPhoneSort({ sort, onChange }: { sort: SortState; onChange: (next: SortState) => void }) {
+  const key = sort.key ?? 'name'
+  const dir = sort.dir ?? 'asc'
+  return (
+    <div className="flex shrink-0 items-center gap-1.5" data-testid="hooks-phone-sort">
+      <SimpleSelect
+        options={[...PHONE_SORT_KEYS]}
+        optionLabels={PHONE_SORT_KEYS.map(sortLabel)}
+        value={key}
+        onChange={k => onChange({ key: k, dir: 'asc' })}
+        aria-label={i18nT('pages.hooksPage.sort_by')}
+        style={{ minWidth: 0 }}
+      />
+      <Btn
+        className="h-11 w-11 shrink-0 !px-0 justify-center"
+        aria-label={i18nT('pages.hooksPage.reverse_order')}
+        aria-pressed={dir === 'desc'}
+        onClick={() => onChange({ key, dir: dir === 'asc' ? 'desc' : 'asc' })}
+      >
+        {dir === 'asc' ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+      </Btn>
+    </div>
+  )
+}
+
+/** A command longer than two lines of a phone block, which then opens on a tap. */
+const LONG_COMMAND = 70
+
+/** The command, two lines at most until tapped; the whole text is always in the DOM,
+ *  so it is read out and can be selected and copied once open. */
+function PhoneCommand({ command }: { command: string }) {
+  const [open, setOpen] = useState(false)
+  const text = 'whitespace-pre-wrap font-mono text-[12px] leading-[1.35] text-text/80 [overflow-wrap:anywhere]'
+  if (command.length <= LONG_COMMAND && !command.includes('\n')) {
+    return <div className={text} data-testid="hooks-phone-command">{command}</div>
+  }
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => setOpen(o => !o)}
+      className={`w-full text-left ${text} ${open ? 'block select-text' : 'line-clamp-2'}`}
+      data-testid="hooks-phone-command"
+    >{command}</button>
+  )
+}
+
+export interface HooksPhoneListProps<H extends PhoneHook> {
+  hooks: H[]
+  toggleFor: (h: H) => ReactNode
+  eventFor: (h: H) => ReactNode
+  statusFor: (h: H) => ReactNode
+  lastRunFor: (h: H) => ReactNode
+  /** The hook's opened last error, or nothing. */
+  errorFor: (h: H) => ReactNode
+  onTest: (id: string) => void
+  testPending: boolean
+  onEdit: (id: string) => void
+  armedId: string | null
+  isDeleting: (id: string) => boolean
+  onArmDelete: (id: string) => void
+  onConfirmDelete: (id: string) => void
+  rowMuted: (h: H) => boolean
+}
+
+export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListProps<H>) {
+  // The menu hands focus back to its trigger as it closes, so the hand-over happens
+  // there: the press that chose Delete marks it, and the close moves focus on.
+  const confirmRef = useRef<HTMLButtonElement | null>(null)
+  const arming = useRef(false)
+  return (
+    <ul className="m-0 list-none divide-y divide-border p-0" data-testid="hooks-phone-list">
+      {p.hooks.map(h => {
+        const armed = p.armedId === h.id
+        return (
+          <li key={h.id} className={`pb-2 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
+            {/* The switch and the menu float at the end of the name's first line, so a
+                long name wraps under them instead of leaving a strip empty beside it. */}
+            <div className="flow-root">
+              <span className="float-right ml-1 flex items-center gap-1">
+              {armed && (
+                <Btn
+                  ref={confirmRef}
+                  danger
+                  aria-disabled={p.isDeleting(h.id) || undefined}
+                  aria-busy={p.isDeleting(h.id) || undefined}
+                  className="relative min-h-11 shrink-0 aria-disabled:cursor-progress"
+                  onClick={() => p.onConfirmDelete(h.id)}
+                >{p.isDeleting(h.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={p.isDeleting(h.id) ? 'opacity-0' : undefined}>{i18nT('pages.hooksPage.confirm_delete_hook')}</span></Btn>
+              )}
+              {/* A 44px hit area around the 36x20 switch. */}
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center">{p.toggleFor(h)}</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Btn
+                    className="h-11 w-11 shrink-0 !px-0 justify-center border-transparent"
+                    aria-label={i18nT('pages.hooksPage.more_actions')}
+                    title={i18nT('pages.hooksPage.more_actions')}
+                  >
+                    <MoreHorizontal size={16} aria-hidden="true" />
+                  </Btn>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="min-w-[180px]"
+                  onCloseAutoFocus={e => {
+                    if (!arming.current) return
+                    arming.current = false
+                    e.preventDefault()
+                    requestAnimationFrame(() => confirmRef.current?.focus())
+                  }}
+                >
+                  <DropdownMenuItem className="min-h-11" disabled={p.testPending} onSelect={() => p.onTest(h.id)}>
+                    <Play size={13} className="shrink-0 text-accent" />
+                    <span>{i18nT('pages.hooksPage.test')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11" onSelect={() => p.onEdit(h.id)}>
+                    <Pencil size={13} className="shrink-0 text-muted" />
+                    <span>{i18nT('pages.hooksPage.edit')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11 text-danger" disabled={p.isDeleting(h.id)} onSelect={() => { arming.current = true; p.onArmDelete(h.id) }}>
+                    <Trash2 size={13} className="shrink-0" />
+                    <span>{i18nT('pages.hooksPage.delete')}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              </span>
+              <span className="block py-3 text-sm font-medium leading-5 text-text [overflow-wrap:anywhere]">{h.name}</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="hooks-phone-chips">{p.eventFor(h)}{p.statusFor(h)}</div>
+              {h.command && <PhoneCommand command={h.command} />}
+              <div className="flex flex-wrap gap-x-1.5 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="hooks-phone-meta">
+                {h.matcher && <><span>{h.matcher}</span><span aria-hidden="true">·</span></>}
+                <span>{i18nT('pages.hooksPage.runs')} <span className="font-mono">{h.run_count}</span></span>
+                {h.last_run > 0 && <><span aria-hidden="true">·</span><span>{p.lastRunFor(h)}</span></>}
+              </div>
+              {p.errorFor(h)}
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}

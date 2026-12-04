@@ -15343,6 +15343,8 @@
       "matcher_placeholder_contains": "Patrón (contains, p. ej. deploy|release)",
       "skills_inert_warning": "Estas habilidades no pueden activarse con esta configuración: {{skills}}. Para guardar, cambia a UserPromptSubmit o AgentSpawn sin comando, o quita las habilidades.",
       "retry": "Reintentar",
+      "reverse_order": "Invertir el orden",
+      "sort_by": "Ordenar por",
       "show_last_error": "Mostrar el último error de {{name}}",
       "test_failed_for": "Prueba fallida para {{name}}",
       "saved_switched_off": "Este hook se guardará desactivado: todavía nada activa este disparador.",
