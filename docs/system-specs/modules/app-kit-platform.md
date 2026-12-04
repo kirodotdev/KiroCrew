@@ -998,10 +998,11 @@ Review Sage among them), and the next app to leave adds a gate that does the sam
 never another scanner. An app that core never calls, as with Auto-Improvement, needs no
 seam: its gate pins that direction and the reasoned rows left (see `auto-improvement.md`,
 "Repository boundary").
-Issue Radar's gate (`test/test_core_issue_radar_decoupling.py`) pins the rows
-that still name it; its three agent tools are its own, declared in its manifest and
-served by its own route through the `agentTools` seam (section 30.1; `issue-radar.md`,
-"Repository boundary").
+Issue Radar ships no wheel copy, and its gate (`test/test_core_issue_radar_decoupling.py`)
+pins the rows that still name it (the work-dir sweep's key shapes for the directories its
+built-in's model calls left, and a retired tip doc); its three agent tools are its own,
+declared in its repository's manifest and served by its own route through the
+`agentTools` seam (section 30.1).
 Notes' gate (`test/test_core_md_notebook_decoupling.py`) pins the rows that still name
 it: the masks, stubs, sweeps and moves for its earlier state layouts, which core keeps
 for a host still holding them (`md-notebook.md`, "State Layout"). Notes ships no wheel
@@ -2159,8 +2160,8 @@ record is repaired, the next start reconciles the app normally. Test:
 `test_app_bridges_agent_configs.py::TestRegisterPrunesUpgradedAwayResources::test_an_unreadable_record_keeps_registered_resources`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
-The four apps reached through that server (Issue Radar, Dev Fleet, Ops Mission
-Control, and Design Tweak, which ships no wheel copy) gate every agent route on
+The four apps reached through that server (Dev Fleet, Ops Mission Control, and Issue
+Radar and Design Tweak, which ship no wheel copy) gate every agent route on
 `is_app_enabled` (a 403
 from `POST /api/app-tools/call`, which all four apps' declared tools go through,
 named `app_not_enabled`), and `tools/list` emits a tool's
@@ -8332,10 +8333,10 @@ level 2; a level-3 build from before them refuses a block that declares
 level-3 host refuses a block carrying a level-4 key, so a pin of an app that declares
 one sets `minAppSdkLevel` to 4.
 
-Two shipped tools are on the seam. Design Tweak's `design_tweak_update_thread`: its
-repository's `app.json` declares it, with the description and schema it always had plus
-each string's `maxLength` (200, 200, 2,048), and its backend serves `POST /api/agent-tools`
-as the same `/thread` write the tool always made. The app ships no wheel copy: its pin
+Two shipped tools' apps are on the seam with no wheel copy left. Design Tweak's
+`design_tweak_update_thread`: its repository's `app.json` declares it, with the description
+and schema it always had plus each string's `maxLength` (200, 200, 2,048), and its backend
+serves `POST /api/agent-tools` as the same `/thread` write the tool always made. Its pin
 row froze the block from the copy the release deleted (`deletedCopy.agentTools`, § 33),
 which is the listing's ceiling and stays in the deny universe. The title table has no
 row for it, so its chat label is the humanised tool name and a remote session's
@@ -8349,19 +8350,16 @@ app's repository pins its declaration and route.
 core string names it.
 
 Issue Radar's `issue_radar_record_investigation`, `issue_radar_crew_read` and
-`issue_radar_crew_record` are on the seam too, with the names, descriptions and
-arguments they had in the core: its `app.json` declares them (the two crew tools
-`strictSession`, with a 60,000-character cap), its `backend/agent_tools.py` serves
-`POST /agent-tools` through `backend.hooks.routes` and answers `{"text": ...}`, and it
-runs the crew read, the crew write and the investigation write in-process, so no
-`/api/apps/issue-radar` path is admitted to internal-secret callers. What its old core
-schema checked beyond this seam's subset (a `base_sha` pattern and the event/phase
-coupling) the app checks, with the same refusal text. `test/test_core_issue_radar_decoupling.py`
-pins the rows that still name it, and `test/test_issue_radar_crew_mcp_tools.py` and
-`test/test_issue_radar_investigation_tool.py` drive the tools through the real
-`kirocrew-core` call path (`issue-radar.md`, "Repository boundary"). Its `radar` crew-log
-fold is still core's while the wheel copy ships; the app-keyed crew log seam that replaces
-it is §41's level-30 crew log methods.
+`issue_radar_crew_record` are on the seam the same way, with the names, descriptions and
+arguments they had in the core (the two crew tools `strictSession`, with a
+60,000-character cap): its repository's `app.json` declares them and its backend serves
+`POST /agent-tools` and answers `{"text": ...}`, so no `/api/apps/issue-radar` path is
+admitted to internal-secret callers. Its pin row froze the three tools with the rest of
+the deleted copy, the title table has no row for them, and a remote session's
+`@kirocrew-core` grant no longer expands to them. `test/test_core_issue_radar_decoupling.py`
+is its gate, and the app's repository drives the tools through the real call path. Its
+crews' ledger is folded by the app itself over §41's level-30 crew log methods, reading
+the entries the built-in wrote with the level-47 legacy read.
 
 Dev Fleet's five pod tools are on the seam: its shipped `app.json` declares `pod_up`,
 `pod_restart`, `pod_down`, `pod_status` and `pod_ls` under the namespace `pod`, with the
@@ -10001,7 +9999,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth and Files the fifteenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth and Issue Radar the sixteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
@@ -10620,26 +10618,27 @@ declarations, the frozen grants, E9 both ways, the paths the token reaches and t
 neighbours it does not, the two poster commands against the catalog, and `ctx.turns` and
 `ctx.github_cli` on a context built from the frozen `permissions`.
 
-Issue Radar (`issue-radar`) still ships its wheel copy, and that copy declares, beside its
-own namespace, its `githubCli` commands (§ 50) and `permissions.workerAutoApprove` (§ 36),
-the public spelling of each host service its repository's backend uses in place of the
-copy's private names: `permissions.chatSlots` (§ 41) for its crews, each an app-owned
-worker slot whose title, model, AutoNudge loop, close hooks and crew log the backend
-drives through `ctx.chat_slots`, including the `crew-<id>` slots it already holds once
-its pin row carries the legacy prefix; `permissions.agentTurns` (§ 32a) for the AI
-summary, label suggestion and tagging one-shots, which run as `ctx.turns.run_oneshot`
-charged to the person who asked (level 26); and `=/api/usage/turns` for the pipeline
-view's cost columns, read with the app's own token. Owner ruling D10 (option A) gives the
-app no path into the usage ledger: the route answers an app only the rows stamped with
-its own name, and the entry is exact, since a bare `/api/usage` would also admit the
-person's spend summary and series. The copy's own code is unchanged: its routes hook
-takes no context. A start approves the exact entry as it approves the rest, and a deletion
-freezes it with both flags, so the repository copy that declares the same list adopts with
-no widening, and one that declares `chatSlots` or the entry over a copy without it is
-`permission_widening`. `test/test_issue_radar_permission_parity.py` pins the declarations,
-the approved and frozen sets, E9 both ways, the path the token reaches and the neighbours
-it does not, and `ctx.chat_slots` and `ctx.turns` on a context built from the copy's
-`permissions`.
+Issue Radar (`issue-radar`) ships no wheel copy. Its pin row's frozen copy declares, beside
+its own namespace, its `githubCli` commands (§ 50) and `permissions.workerAutoApprove`
+(§ 36), the public spelling of each host service its repository's backend uses in place
+of the deleted copy's private names: `permissions.chatSlots` (§ 41) for its crews, each an
+app-owned worker slot whose title, model, AutoNudge loop, close hooks and crew log the
+backend drives through `ctx.chat_slots`, including the `crew-<id>` slots it already held
+(the row's `legacySlotKeyPrefixes`) and their `radar/recorded` ledger entries (the row's
+`legacyLogEntryTypes`, read back with `read_log(..., legacy=True)`); `permissions.agentTurns`
+(§ 32a) for the AI summary, label suggestion and tagging one-shots, which run as
+`ctx.turns.run_oneshot` charged to the person who asked (level 26); its three agent tools
+(§ 30.1, the frozen `agentTools` block); and `=/api/usage/turns` for the pipeline view's cost
+columns, read with the app's own token. Owner ruling D10 (option A) gives the app no path
+into the usage ledger: the route answers an app only the rows stamped with its own name,
+and the entry is exact, since a bare `/api/usage` would also admit the person's spend
+summary and series. The deletion froze the entry with both flags, so the repository copy
+that declares the same list adopts with no widening, and one that declares `chatSlots` or
+the entry over a copy without it is `permission_widening`.
+`test/test_issue_radar_permission_parity.py` reads the row's frozen copy and pins the
+declarations, the frozen grants, the legacy keys, E9 both ways, the path the token reaches
+and the neighbours it does not, and `ctx.chat_slots`, `ctx.turns`, `ctx.auto_approve` and
+`ctx.github_cli` on a context built from the frozen `permissions`.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -11387,16 +11386,12 @@ refusal returns `False` and leaves the slot on interactive approval. Revocation 
 permission. The seam adds no reach an app's in-gateway Python lacks: it makes the grant
 declared, shown, approved, bounded and revoked with the app.
 
-Issue Radar declares it and holds its crews' grant through it
-(`crew_runtime_session._GRANTS`, scope name `crew-<id>`), with the same 900 s TTL slid
-each watchdog cycle, the same re-mint at the ceiling and the same revocation paths.
-`apps/builtins/issue_radar/tests/test_auto_approve_seam.py` pins the declaration, that
-no backend module imports `kiro_crew.safety_override`, and that the built-in registered
-as at startup passes the seam's own gate with nothing stubbed. Its SEL source is
-`app:issue-radar` and the scope key `app:issue-radar:grant:crew-<id>:autoapprove`.
-Research Lab's pin row freezes the same declaration from its deleted copy, so its
-repository holds its campaign worker's grant through the seam (§ 33, "Permission parity
-of the wheel copies").
+Issue Radar's and Research Lab's pin rows freeze the declaration from their deleted
+copies, so each repository holds its workers' grant through the seam (§ 33, "Permission
+parity of the wheel copies"): Issue Radar's crews under the scope name `crew-<id>`, with
+a 900 s TTL slid each watchdog cycle and a re-mint at the ceiling, SEL source
+`app:issue-radar` and scope key `app:issue-radar:grant:crew-<id>:autoapprove`, and
+Research Lab's campaign worker.
 
 **Is the grant still held** (level 37). `holds(slot, name)` answers whether this app's
 grant *name* is still live on its own *slot*: the slot's `_app` is the app, its
@@ -13233,8 +13228,8 @@ its own before this seam existed (Research Lab's workers under `research-<cid>`,
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
 (`legacySlotKeyPrefixes`, §33). Research Lab's row carries `["research-"]` since the
 re-pin that deleted its wheel copy: a campaign that already ran keeps its `research-<cid>`
-worker and a new one opens `auto-research-<cid>`. Issue Radar's prefix lands with its own
-re-pin, since a PR that changes a row names that row's `Wheel-copy base:` (PR Hygiene).
+worker and a new one opens `auto-research-<cid>`. Issue Radar's row carries `["crew-"]` since
+the re-pin that deleted its wheel copy, so its crews keep their `crew-<id>` slots.
 `is_own_key` then also accepts `<prefix><id>`, with the
 same id grammar and length bound, for that app alone (`is_legacy_key`, read from
 `builtin_adoption_pins.legacy_slot_key_prefixes` at each call, `()` on any failure), so
@@ -13471,9 +13466,9 @@ of a foreign session or log, and of the spent budget writes one
 The format half (crew-log-core.md § 4a): a session's crew log takes the `app:` guest, and
 the session folds' vocabulary (`KNOWN_TYPES`, a `schema.GuestAwareTypes`) holds every
 well-formed guest type, so a fold passes such an entry by rather than skipping it into the
-seq gap the `class` fold reads as damage. Issue Radar's own fold moves into its app
-repository with its re-pin. The entries its crews already wrote are `radar/recorded`, signed
-`gateway`, so the read returns them only when asked.
+seq gap the `class` fold reads as damage. Issue Radar's repository folds its crews' ledger
+itself; the entries its built-in already wrote are `radar/recorded`, signed `gateway`, so
+the read returns them only when asked.
 
 **Legacy entries** (level 53). A former built-in whose ledger appended a core entry type
 of its own before this seam existed (Issue Radar's crews' `radar/recorded`) would lose its
@@ -13492,9 +13487,10 @@ record that lacks everything the built-in wrote. With no row, or one naming none
 is the one without `legacy`. The cursor records the legacy set it was read under, and a
 continuation under another set starts over (`restarted`). It only reads: `append_log_entry`
 still writes only `app:<ctx.name>/<action>`, so nothing can be added under a legacy type,
-and the crew log keeps those types declared so its folds still pass such an entry by.
-An installed app's manifest cannot name a type: only the wheel's pin table can, and no
-shipped row names one yet; Issue Radar's `["radar/recorded"]` lands with its own re-pin.
+and the crew log keeps those types in its folds' vocabulary (a retired type,
+`entry_types.RETIRED_SESSION_ENTRY_TYPES`) so they still pass such an entry by. An
+installed app's manifest cannot name a type: only the wheel's pin table can, and Issue
+Radar's row is the one that does (`["radar/recorded"]`).
 
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
@@ -14426,8 +14422,8 @@ the built-in copy already ran, audits every call, shows the grant at install, an
 gives the app the token.
 
 **The catalog.** `apps/github_cli_commands.py` holds the frozen list, one `GhCommand` per
-shape, taken from the argv builders of Issue Radar's wheel copy and of Code Review Sage's
-copy before its deletion, and from the two calls that copy's poster session ran through its
+shape, taken from the argv builders of the Issue Radar and Code Review Sage copies before
+their deletion, and from the two calls Code Review Sage's poster session ran through its
 shell (`DELETE
 repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
 `POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
@@ -14451,8 +14447,7 @@ copy's documents (two of them are built per call from one aliased field per numb
 to that shape); a `-F` value is one of the copy's typed variables and never starts with
 `@`, which `gh` reads as a file. Any other token, a `--flag=value` spelling, a second
 endpoint, a `-R`, a `-H`, a `--template`, an absolute URL or a `--` matches nothing. Two
-write helpers no caller reaches (`create_pull_request`, `update_issue_comment`) are not in
-it. A new shape is a change to this module, reviewed as a widening.
+write helpers of the deleted copy that no caller reached are not in it. A new shape is a change to this module, reviewed as a widening.
 
 **The declaration and the grant.** `permissions.githubCli` lists command ids; an entry the
 catalog does not hold, a repeat and anything but a list are dropped (`declared_commands`),
@@ -14460,8 +14455,8 @@ so a malformed value grants less. Each id is an entry of the `githubCli` grant f
 registered explicit-only in `point_grants`: an install approves the declared ids, an update
 that adds one holds it until the owner approves it on the app's page (`githubCliGrant`,
 `staged-github-cli`), and a set stored before this host knew the key approves none. A
-built-in approves what its copy ships, so Issue Radar's wheel copy declares the 37 ids it
-runs and Code Review Sage's pin row freezes its 11 (§ 33, "A pin row with no wheel copy"),
+built-in approved what its copy shipped, so Issue Radar's pin row freezes the 37 ids it
+ran and Code Review Sage's its 11 (§ 33, "A pin row with no wheel copy"),
 and an adopted copy that declares more is `permission_widening` (E9). Sage's repository
 copy runs its two poster commands from its own code through this seam. The trust prompt lists every declared id (`trust-github-cli`),
 the catalog discloses them before a store install (`_disclosed_permissions_manifest`), and
@@ -14511,10 +14506,10 @@ never an argument value, a path, a query or the input.
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
 in-process. A Shared Crew teammate who approves a held command, and one who installs an app
 that declares commands, consents for the host owner's `gh` login, as for any install grant.
-Issue Radar's wheel copy keeps calling `github_runner` until it is deleted;
-`issue_radar/tests/test_github_cli_catalog.py` drives its argv builders through a recording
-runner and holds every argv to its manifest's list, and every listed id to a call. Code
-Review Sage's repository carries the same test for its own calls, the poster's included. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
+Issue Radar's and Code Review Sage's repositories each carry a test that drives their argv
+builders through a recording runner and holds every argv to the manifest's list, and every
+listed id to a call (Code Review Sage's poster included). The pin tool counts
+`permissions.githubCli` and `ctx.github_cli` at level 32
 (`_seam_level_uses`, `_CONTEXT_SEAMS`).
 
 Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/app_redaction.py`,
@@ -14526,8 +14521,8 @@ Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/app_reda
 `scripts/adoption_pin.py`, `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/appDetailPageStagedGrants.ts`. Tests: `test/test_app_github_cli_sdk.py`,
-the two apps' `tests/test_github_cli_catalog.py`,
-`website/src/test/TrustAppModalGithubCli.test.tsx`. App authors:
+`website/src/test/TrustAppModalGithubCli.test.tsx` (the two apps' repositories carry
+their own catalog tests). App authors:
 `docs/app-kit/api-reference.md` § GitHub CLI, `docs/app-kit/manifest-reference.md`
 (`permissions.githubCli`).
 ## 51. An app runs the AWS CLI through the gateway, paid calls under the operator's consent (seam level 33)
