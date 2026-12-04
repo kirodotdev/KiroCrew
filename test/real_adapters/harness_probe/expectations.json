@@ -33,8 +33,8 @@
       "literal": "Y",
       "expansion": {"p-dollar": "L", "p-envprefix": "L"},
       "ambient": [],
-      "crew_tool_bytes_ceiling": 160001,
-      "note": "160001: the 184 bytes memory_recall's mode argument adds take this harness one byte past 160000 (#46586: 160609 bytes measured with a description 608 bytes longer than the one that ships), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 161633,
+      "note": "161633: the 160001 bytes goose 1.50.1 carried (the 184 bytes memory_recall's mode argument adds took it one byte past 160000, #46586) plus 1632 that goose 1.61.1 adds itself. 1.61.1 writes \"strict\": false into every function tool it sends on an OpenAI chat request, 17 bytes each over Crew's 96 tools; nothing else in Crew's tool specs differs between the two releases on the same checkout (the largest request's tool lists were compared tool by tool). It drops back to the target once tool specs are deferred (#30603)."
     },
     "pi": {
       "literal": "-",
