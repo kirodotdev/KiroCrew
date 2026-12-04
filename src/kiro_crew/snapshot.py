@@ -1338,6 +1338,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             return 1
 
     mc = _mc_dir()
+    from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+    unmoved = unmoved_store_refusal(mc)
+    if unmoved:
+        print(f"❌ Restore refused: {unmoved}", file=sys.stderr)
+        return 1
     mode = _resolve_mode(getattr(args, "mode", None))
     if mode is None:
         return 1

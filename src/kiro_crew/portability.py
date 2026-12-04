@@ -838,6 +838,11 @@ def apply_import_zip(
         raise zipfile.BadZipFile("Invalid zip file") from exc
 
     mc = _mc_dir()
+    from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+    unmoved = unmoved_store_refusal(mc)
+    if unmoved:
+        raise ValueError(f"Import refused: {unmoved}")
     # Asked once, at the top, before anything is extracted or written. Both branches
     # below mutate the data home, and the merge branch writes core files with
     # shutil.copy2 BEFORE it reaches the first tree call -- so gating inside the tree

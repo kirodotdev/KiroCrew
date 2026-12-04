@@ -23,6 +23,7 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
@@ -300,12 +301,15 @@ def _build_snapshot(
         try:
             for comp in selected:
                 for f in COMPONENTS[comp].files:
-                    src = mc / f
+                    # Where the file is READ from: a home whose cron store could not be
+                    # moved still holds the jobs at the old location. Staged under ``f``.
+                    read_as = component_source(mc, f)
+                    src = mc / read_as
                     if mc_fd is not None:
                         # Stat through mc_fd: a link or junction is not S_ISREG, and no
                         # name is left for a swap to redirect. An absent file is not an
                         # omission; only one that exists and is not regular is recorded.
-                        live_st = pinned_fs.stat_at(mc_fd, f)
+                        live_st = pinned_fs.stat_at(mc_fd, read_as)
                         if live_st is None:
                             continue
                         if not _stat.S_ISREG(live_st.st_mode):
@@ -343,7 +347,7 @@ def _build_snapshot(
                             str(src),
                             str(stage / f),
                             dir_fd=mc_fd,
-                            name=f,
+                            name=read_as,
                             on_skip=_record_skip,
                         )
                     else:

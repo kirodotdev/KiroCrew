@@ -140,6 +140,40 @@ class CronStoreMigrationError(RuntimeError):
     """The old-location store could not be moved, so the new path must not be written."""
 
 
+def store_unmoved(store_dir: Path) -> bool:
+    """Whether an old-location store still waits to be moved, so the new path is not yet the store."""
+    legacy = store_dir / LEGACY_CRONS_FILE
+    return (
+        os.path.lexists(legacy) and not (store_dir / _CRONS_FILE).parent.joinpath(MARKER).exists()
+    )
+
+
+def unmoved_store_refusal(store_dir: Path) -> str | None:
+    """Why a restore or import must not install a cron store here, or ``None``.
+
+    A store installed beside an unmoved old-location one would be kept by the next move
+    and the original jobs set aside.
+    """
+    if not store_unmoved(store_dir):
+        return None
+    return (
+        f"the cron store at {store_dir / LEGACY_CRONS_FILE} could not be moved to "
+        f"{store_dir / _CRONS_FILE} (the store lock may be held), so nothing was changed. "
+        "Retry once the store is not in use."
+    )
+
+
+def component_source(home: Path, name: str) -> str:
+    """The data-home-relative name to READ for the component file *name*.
+
+    The cron store's component name is its new path, but a home whose move failed
+    still holds the jobs at the old one, and a backup must carry them from there.
+    """
+    if name == _CRONS_FILE:
+        return store_path(home).relative_to(home).as_posix()
+    return name
+
+
 def writable_store_path(store_dir: Path) -> Path:
     """The cron store file under *store_dir* for a WRITER, after the one-time move.
 
@@ -150,7 +184,7 @@ def writable_store_path(store_dir: Path) -> Path:
     """
     migrate_legacy_store(store_dir)
     legacy = store_dir / LEGACY_CRONS_FILE
-    if os.path.lexists(legacy) and not (store_dir / _CRONS_FILE).parent.joinpath(MARKER).exists():
+    if store_unmoved(store_dir):
         raise CronStoreMigrationError(
             f"the cron store at {legacy} could not be moved to {store_dir / _CRONS_FILE} "
             "(see the log); nothing was written. Retry once the store is not in use."
