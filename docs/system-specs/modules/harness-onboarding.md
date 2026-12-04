@@ -1196,7 +1196,8 @@ any call reported `completed` with no permission request stops it too, after tha
 call ran, unless it is a read-only built-in (the spawn arms
 `AcpClient._tripwire_pi_gate`, the tripwire MiMo Code uses, with Antigravity's
 `HARNESS_UNASKED_TOOL_IDS` row; an unasked read is named from its `Running <name>`
-title), and the prompt-command allowlist admits only `plan` and `usage`, so `/logout` cannot
+title) or the step that writes a new file Crew allowed under its separate
+`Run create_file?` ask (`acp/antigravity_new_file_ask.py`), and the prompt-command allowlist admits only `plan` and `usage`, so `/logout` cannot
 arrive through channel or subagent text. `default` advertises the prompt flow, but
 a signed-in turn ran every file read without asking, so Crew does not claim that
 this harness can serve a `"tools": []` worker.

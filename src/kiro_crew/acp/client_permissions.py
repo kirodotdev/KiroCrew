@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import antigravity_new_file_ask, batch_guard
 from kiro_crew.acp._dispatch import (
     ACP_BACKENDS_META_IDENTITY,
     REFUSAL_FOREIGN_SERVER,
@@ -1111,7 +1111,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     request on ``POST /permission/:id/reply``, and an answer Crew did not send is one
     its gate never gave. ``approve_tool`` and ``reject_tool`` remove the request from
     the outstanding set before their answer is written, so Crew's own answer can never
-    arrive after the completion it allowed.
+    arrive after the completion it allowed. On Google Antigravity an allowed new-file
+    ask also vouches for the one step that writes the file under an id of its own
+    (``acp.antigravity_new_file_ask``).
     """
     shell_only = bool(getattr(self, "_unasked_shell_tripwire", False))
     if not (
@@ -1122,7 +1124,13 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         return
     params = msg.params if isinstance(msg.params, dict) else {}
     update = params.get("update")
-    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+    if not isinstance(update, dict):
+        return
+    if update.get("sessionUpdate") == "tool_call":
+        # Antigravity writes an allowed new file under a step id of its own.
+        antigravity_new_file_ask.bind_step(self, update)
+        return
+    if update.get("sessionUpdate") != "tool_call_update":
         return
     status = update.get("status")
     if status not in ("completed", "failed"):
@@ -1153,6 +1161,7 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     self._pi_gate_asked_ids.discard(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
     unanswered = shell_only and _consume_unanswered_asks(self, tool_call_id)
+    vouched = antigravity_new_file_ask.settle_step(self, tool_call_id)
     if status != "completed":
         return
     is_shell = _completed_call_is_shell(
@@ -1166,6 +1175,8 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     elif unanswered:
         outcome, what = "ran_before_answer", "before Kiro Crew answered its permission request"
     elif not asked:
+        if vouched:
+            return
         if (
             shell_only
             and not is_shell
@@ -1476,6 +1487,7 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     self._pi_gate_denied_ids.discard(tool_call_id)
     if msg.id is not None:
         self._pi_gate_request_tool[str(msg.id)] = tool_call_id
+    antigravity_new_file_ask.note_prompt(self, tool_call, tool_call_id)
 
 
 def _is_child_permission_frame(msg: JsonRpcMessage, own_sid: str) -> bool:

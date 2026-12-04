@@ -341,7 +341,8 @@ HARNESS_UNASKED_TOOL_IDS: dict[str, frozenset[str]] = {
     # ``ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL`` (``fs_read``, ``grep``, ``glob``) and
     # nothing that writes, fetches or starts a sub-agent. The tripwire is fail-closed:
     # any other call that completes unasked, a read whose name was never recorded
-    # included, stops the session after it ran.
+    # included, stops the session after it ran, except the ``edit_file`` step an
+    # allowed ``create_file`` ask vouches for (``acp.antigravity_new_file_ask``).
     ACP_BACKEND_ANTIGRAVITY: frozenset(
         {
             *ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL["fs_read"],
