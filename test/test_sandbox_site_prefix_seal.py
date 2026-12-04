@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -155,6 +156,14 @@ def test_prefixes_live_under_the_data_home(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(paths, "data_home", lambda: home)
     assert sandbox_site_prefix.gateway_site_prefix() == home / "gateway-site"
     assert sandbox_site_prefix.provisioning_staging_dir() == home / "provisioning-staging"
+    # Each accelerator downloads into its own subdirectory.
+    assert (
+        sandbox_site_prefix.provisioning_staging_dir("usearch")
+        == home / "provisioning-staging" / "usearch"
+    )
+    assert sandbox_site_prefix.provisioning_staging_dir(
+        "usearch"
+    ) != sandbox_site_prefix.provisioning_staging_dir("faiss-cpu")
 
 
 def test_ensure_gateway_site_appends_to_path_without_running_pth(
@@ -263,12 +272,62 @@ def test_a_wheel_with_a_different_hash_is_refused(
     fn = "fakepkg-1.0-py3-none-any.whl"
     data = _make_wheel(staging / fn)
     _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
-    # A child rewrites the staged wheel after the pin was computed.
+    # The staged bytes differ from the pinned ones.
     (staging / fn).write_bytes(data + b"extra")
 
     with pytest.raises(pw.PromoteError, match="sha256 mismatch"):
         pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")
     assert not dest.exists() or not any(dest.iterdir())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
+def test_a_staged_link_is_refused_without_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    real = tmp_path / "elsewhere.whl"
+    data = _make_wheel(real)
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+    (staging / fn).symlink_to(real)
+
+    with pytest.raises(pw.PromoteError, match="link"):
+        pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="fakepkg")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a POSIX FIFO")
+def test_a_staged_pipe_is_refused_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    _pin(monkeypatch, fn, "0" * 64)
+    os.mkfifo(staging / fn)
+
+    with pytest.raises(pw.PromoteError, match="not a regular file"):
+        pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="fakepkg")
+
+
+def test_an_oversized_staged_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    fn = "fakepkg-1.0-py3-none-any.whl"
+    data = _make_wheel(staging / fn)
+    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(pw, "MAX_WHEEL_BYTES", len(data) - 1)
+
+    with pytest.raises(pw.PromoteError, match="larger than a pinned wheel"):
+        pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="fakepkg")
 
 
 def test_a_wheel_with_a_self_consistent_record_but_wrong_pinned_hash_is_refused(
@@ -414,7 +473,7 @@ async def test_memory_index_install_downloads_into_staging_not_the_gateway_path(
     await mod._pip_install()
 
     argv = captured["argv"]
-    staging = str(home / "provisioning-staging")
+    staging = str(home / "provisioning-staging" / "usearch")
     assert "download" in argv, argv
     assert "install" not in argv, argv
     assert "--dest" in argv and argv[argv.index("--dest") + 1] == staging, argv

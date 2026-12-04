@@ -100,7 +100,7 @@ async def _pip_install() -> str:
     )
     from kiro_crew.sandbox_site_prefix import gateway_site_prefix, provisioning_staging_dir
 
-    staging = provisioning_staging_dir()
+    staging = provisioning_staging_dir("usearch")
     try:
         await asyncio.to_thread(reset_staging_dir, staging)
     except OSError as exc:

@@ -1031,7 +1031,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 )
                 from kiro_crew.sandbox_site_prefix import provisioning_staging_dir
 
-                _staging = provisioning_staging_dir()
+                _staging = provisioning_staging_dir("faiss-cpu")
                 try:
                     await asyncio.to_thread(reset_staging_dir, _staging)
                 except OSError as exc:

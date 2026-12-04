@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import stat
 import zipfile
 from pathlib import Path
 
@@ -103,6 +105,11 @@ USEARCH_DOWNLOAD: tuple[str, ...] = (USEARCH_REQUIREMENT, NUMKONG_REQUIREMENT)
 USEARCH_DISTS: tuple[str, ...] = ("usearch", "numkong")
 
 
+#: The largest staged wheel read for verification. The pinned wheels are tens of MiB at
+#: most; anything larger is refused before it is read in full.
+MAX_WHEEL_BYTES = 256 * 1024 * 1024
+
+
 class PromoteError(Exception):
     """A staged wheel could not be verified or unpacked, so nothing was promoted."""
 
@@ -148,10 +155,48 @@ def _verified_wheel_bytes(wheel: Path) -> bytes:
             f"no pinned hash for {wheel.name}; this platform or Python version is not "
             "covered by the checked-in wheel table, so it is not promoted"
         )
-    data = wheel.read_bytes()
+    data = _read_regular_file_bounded(wheel)
     actual = hashlib.sha256(data).hexdigest()
     if actual != pinned:
         raise PromoteError(f"sha256 mismatch for {wheel.name}; it is not promoted")
+    return data
+
+
+def _read_regular_file_bounded(path: Path) -> bytes:
+    """Read *path* only if it is a regular file of at most :data:`MAX_WHEEL_BYTES`.
+
+    The staging directory is child-writable, so the name is opened without following
+    a link where the platform allows it (``O_NOFOLLOW``), without blocking on a pipe
+    (``O_NONBLOCK``), and the type and size are checked on that same descriptor before
+    a bounded read.
+    """
+    if path.is_symlink():
+        raise PromoteError(f"{path.name} is a link, not a wheel file; it is not promoted")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise PromoteError(f"{path.name} could not be opened: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PromoteError(f"{path.name} is not a regular file; it is not promoted")
+        if st.st_size > MAX_WHEEL_BYTES:
+            raise PromoteError(f"{path.name} is larger than a pinned wheel; it is not promoted")
+        chunks: list[bytes] = []
+        remaining = MAX_WHEEL_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > MAX_WHEEL_BYTES:
+        raise PromoteError(f"{path.name} is larger than a pinned wheel; it is not promoted")
     return data
 
 
@@ -189,6 +234,8 @@ def promote_staged_wheels(
         raise PromoteError(f"the staging directory {staging_dir} does not exist")
     wheels: list[Path] = []
     for entry in sorted(staging_dir.iterdir()):
+        if entry.is_symlink():
+            raise PromoteError(f"unexpected link in the staging area: {entry.name}")
         if entry.is_dir():
             raise PromoteError(f"unexpected directory in the staging area: {entry.name}")
         if not entry.name.endswith(".whl"):

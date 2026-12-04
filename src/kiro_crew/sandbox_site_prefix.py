@@ -38,11 +38,16 @@ def gateway_site_prefix() -> Path:
     return data_home() / GATEWAY_SITE_LEAF
 
 
-def provisioning_staging_dir() -> Path:
-    """``<data home>/provisioning-staging``: the child-writable wheel download area."""
+def provisioning_staging_dir(dist: str = "") -> Path:
+    """``<data home>/provisioning-staging``: the child-writable wheel download area.
+
+    With *dist*, the subdirectory one accelerator downloads into, so two provisioning
+    steps that run at once never reset or promote each other's wheels.
+    """
     from kiro_crew.config.paths import data_home
 
-    return data_home() / PROVISIONING_STAGING_LEAF
+    root = data_home() / PROVISIONING_STAGING_LEAF
+    return root / dist if dist else root
 
 
 def ensure_gateway_site_on_path() -> Path:
