@@ -5825,7 +5825,7 @@
       "unpinned": "已取消固定：{{text}}",
       "deleted": "一条固定的记忆被删了，不再发送。",
       "replaced": "一条固定的经验被替代了，现在固定新的那条。",
-      "expired": "一条固定的记忆已过期。取消固定之前仍会发送。"
+      "expired": "已过期，仍固定：{{text}}"
     },
     "selfChange": {
       "changed_display_name": "{{name}} 改了名字",

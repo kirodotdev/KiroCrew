@@ -6069,7 +6069,7 @@
       "unpinned": "Ya no está fijado: {{text}}",
       "deleted": "Se eliminó un recuerdo fijado. Ya no se envía.",
       "replaced": "Se sustituyó una lección fijada. Ahora está fijada la nueva.",
-      "expired": "Un recuerdo fijado caducó. Se sigue enviando hasta que lo desfijes."
+      "expired": "Caducado, sigue fijado: {{text}}"
     },
     "selfChange": {
       "changed_display_name": "{{name}} cambió su nombre",

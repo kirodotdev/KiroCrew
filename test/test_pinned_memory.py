@@ -277,6 +277,9 @@ class TestSend:
         assert "user.old: x" in pm.compaction_block(_KEY)
         assert "user.old: x" in pm.compaction_block(_KEY)
         assert world.log.notices() == [pm.SAID_EXPIRED]
+        # The row names the memory that is still sent, by its value.
+        (row,) = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == pm.SAID_EXPIRED]
+        assert row["meta"]["card"]["text"] == "x"
 
     def test_a_long_memory_is_sent_whole_with_no_notice(self, world):
         store = world.store("")
