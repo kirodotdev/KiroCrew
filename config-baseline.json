@@ -4246,7 +4246,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Memory Index Mode",
-      "help": "'on' (the default) answers recall from an index beside each store once it is ready, and reads every memory until then. 'off' reads every memory and stops using the index. 'shadow' builds the index but answers from the full read, to compare the two.",
+      "help": "'on' answers recall from an index beside each store, and reads every memory until the index is ready. 'off' reads every memory. 'shadow' builds the index but answers from the full read, to compare the two.",
       "hasChildren": false,
       "enumValues": [
         "off",

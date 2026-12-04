@@ -90,10 +90,9 @@ class MemoryIndexConfig:
         default="on",
         metadata=_meta(
             "Memory Index Mode",
-            "'on' (the default) answers recall from an index beside each store once it "
-            "is ready, and reads every memory until then. 'off' reads every memory and "
-            "stops using the index. 'shadow' builds the index but answers from the full "
-            "read, to compare the two.",
+            "'on' answers recall from an index beside each store, and reads every "
+            "memory until the index is ready. 'off' reads every memory. 'shadow' builds "
+            "the index but answers from the full read, to compare the two.",
             enum=list(MEMORY_INDEX_MODES),
         ),
     )
