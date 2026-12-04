@@ -8,6 +8,7 @@ the same total, or the row reads "0 items" for a source that still holds some.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -56,7 +57,8 @@ async def test_an_item_owned_and_located_in_one_source_counts_once(store):
 @pytest.mark.asyncio
 async def test_owned_items_empty_sources_and_the_uri_filter_keep_their_counts(store):
     a = store.add_source("A", "local_folder", "/x/a")
-    b = store.add_source("B", "local_folder", "/x/b")
+    # Stored the way the filter resolves `/x/b`, so it matches on Windows' drive-qualified path too.
+    b = store.add_source("B", "local_folder", str(Path("/x/b").resolve()))
     store.add_source("Empty", "local_folder", "/x/empty")
     store.add_item("t1", "one", "doc", source_id=a)
     store.add_item("t2", "two", "doc", source_id=a)
