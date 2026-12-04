@@ -8569,6 +8569,11 @@ For the same reason `update_status.published_index` gives a `market:` install
 no `update` field: `GET /api/apps/<name>`, the installed list and the App SDK
 never tell such an app that a git version is out.
 
+The `update` stamp reads the cached rows of the apps it stamps, and a registry
+row's cached `app.json` only for those apps, never for every name the caches
+hold: `GET /api/apps/<name>` reads one app's rows, the installed list the
+installed apps' rows. Each app's answer is the one the whole index gives it.
+
 Each added store is one more source in the App Store rail. Picking it shows
 only that store's block; a git source hides every store block; the category
 and installed-only filters apply to store rows (a row's category is
