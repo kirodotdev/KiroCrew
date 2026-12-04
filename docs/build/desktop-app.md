@@ -307,7 +307,14 @@ each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
 crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
 `@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
 WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
-each version was found) and the license of the Roboto font it embeds. The
+each version was found) and the license of the Roboto font it embeds. Each of
+those Rust-built packages' folders also keeps, in a `rust-<version>/` subfolder
+for the toolchain that built it, the Rust standard library's license and a
+`crates.txt` of what that standard library links in for its target, with the
+license files of each: the crates.io crates it compiles in (and the libm code
+a crates.io `compiler_builtins` bundles), the parts of its tree that keep
+license files of their own, LLVM's compiler-rt and, in the Linux `rg` builds,
+LLVM's libunwind and musl. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
