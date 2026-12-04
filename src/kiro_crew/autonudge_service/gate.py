@@ -123,8 +123,11 @@ def _pr_waits_only_on_review(monitor: MonitorState, baseline: object = None) -> 
     """Whether a watched pull request has nothing left but a reviewer's approval.
 
     Read whole, open, not a draft, mergeable, every check finished with none failed,
-    and ``REVIEW_REQUIRED``. Nothing the owner can do moves it, so a floor turn
-    every :data:`_MAX_QUIET_STREAK` ticks only re-reads the same page. A review or
+    and ``REVIEW_REQUIRED``, or no review decision with the merge ``BLOCKED``: a
+    branch rule that requires no approving review count reports an empty decision
+    while the merge still waits on a maintainer. Nothing the owner can do moves it,
+    so a floor turn every :data:`_MAX_QUIET_STREAK` ticks only re-reads the same
+    page. A review or
     a comment changes the reading, which the judge and the typed probe still wake
     on at once; :data:`_REVIEW_WAIT_QUIET_FLOOR` bounds only the silence. A
     mergeability GitHub is still computing reads as the value the judged *baseline*
@@ -141,12 +144,20 @@ def _pr_waits_only_on_review(monitor: MonitorState, baseline: object = None) -> 
         facts.get("state") == "OPEN"
         and facts.get("draft") is not True
         and facts.get("mergeability") == "MERGEABLE"
-        and facts.get("review_decision") == "REVIEW_REQUIRED"
+        and _waits_on_a_reviewer(facts)
         and facts.get("checks_complete") is True
         and isinstance(checks, Mapping)
         and bool(checks.get("passed"))
         and not any(checks.get(bucket) for bucket in judge.NAMED_CHECK_BUCKETS)
     )
+
+
+def _waits_on_a_reviewer(facts: Mapping[str, object]) -> bool:
+    """Whether the review decision leaves the merge to a reviewer."""
+    decision = facts.get("review_decision")
+    if decision == "REVIEW_REQUIRED":
+        return True
+    return not decision and facts.get("merge_state") == "BLOCKED"
 
 
 def _note_ledger_revision(monitor: MonitorState, probe: object) -> None:
