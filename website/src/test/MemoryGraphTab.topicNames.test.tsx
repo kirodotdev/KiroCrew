@@ -426,6 +426,28 @@ describe('topic names in the memories view', () => {
     expect(under(g, names()[0], nodes)).toEqual(['cc'])
   })
 
+  it('names only the topics with a memory drawn while the rest of the store is still being read', async () => {
+    const west = [mem('wa', 0, -50, 0), mem('wb', 0, -45, 10)], east = [mem('ea', 1, 50, 0), mem('eb', 1, 45, -10)]
+    const nodes = [...west, ...east]
+    // A store over one page is read by tiles: every tile with an east memory waits.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), clusters: [topic(0, -48, 5, 'west', 2), topic(1, 48, -5, 'east', 2)] } as never)
+    const held: (() => void)[] = []
+    const inBox = (box: number[]) => (r: Row) => r.x >= box[0] && r.x < box[2] && r.y >= box[1] && r.y < box[3]
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
+      const page = { status: 'ready', layout: 'L1', cursor: null, nodes: nodes.filter(inBox(box)) }
+      return page.nodes.some(n => n.cluster === 1) ? new Promise(r => { held.push(() => r(page)) }) : Promise.resolve(page)
+    }) as never)
+    renderTab()
+    const g = await drawn(2)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    // The east topic's centre is on screen, but nothing of it is drawn: it has no name.
+    expect(names().map(el => under(g, el, nodes))).toEqual([[expect.stringMatching(/^w/)]])
+    await act(async () => { for (const r of held) r() })
+    for (let i = 0; i < 60 && names().length < 2; i++) await clock.frame(16)
+    expect(names().map(el => under(g, el, nodes)[0][0]).sort()).toEqual(['e', 'w'])
+  })
+
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
     // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, its one memory far off.
     const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40), mem('dd', 1, 3000, 0)]
