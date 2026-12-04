@@ -71,8 +71,8 @@ has a "not measured" value and an unmeasured field never fires.
 | `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) |
 | `completion_rate` | successful runs / successful plus attributable runs finished in window (needs >= 5; `non_congestion` runs are left out) | both tracks | `< 0.5` |
 | `slow_keys` | distinct PoolKeys with a slow or failing start in the window | both tracks | `>= 2` |
-| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate) | both tracks; **sufficient alone for the gate** | `>= 2` in window |
-| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), so one slow but healthy server does not cut it |
+| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate) | both tracks; **sufficient alone for the gate** | `>= 2` in window, from `>= slow_keys` (2) pools (below) |
+| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), from `>= slow_keys` (2) pools (below), so one slow but healthy server does not cut it |
 | provider 429 | `record_provider_throttle(scope)` | **per provider** | reported on `Decision.throttled_providers`; **never** a host signal |
 
 `PressureReport.exec_signals` is the set minus `HOST_ONLY_SIGNALS`, and
@@ -84,6 +84,19 @@ distinct gate signals, `gate_severe` is memory at the critical line, and
 `gate_clear_for_increase` is no gate signal with memory at or above the pressure
 line. `corroborated` (which `SUFFICIENT_ALONE` still feeds) only retires slow
 start.
+
+**One pool failing is that server, not the host.** The daemon's snapshot also
+reports `failing_pools` and `slow_init_pools`: how many distinct pools (the
+permit's PoolKey label) the failures and the slow inits of its last
+`SLOW_INIT_WINDOW_SECS` (60) came from. `gate_failures` and `gate_slow_inits`
+fire only when that count reaches `slow_keys` (2), on both tracks, so a server
+whose own starts keep failing or keep running slow, two a minute, neither cuts
+the gate every other server starts through nor keeps a cut gate from climbing
+back. A fork the OS refused with a pressure errno (`ENOMEM`, `EAGAIN`, `EMFILE`,
+`ENFILE`, `ENOSPC`) is the host's whichever pool asked, so each counts as a pool
+of its own. A daemon or an in-process gate that does not report the two counts
+(`-1` in `SpawnGateStats`) is judged on the counts alone. Two pools failing in the same
+window still cut the gate, whatever the reason they fail.
 
 Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).

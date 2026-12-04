@@ -91,7 +91,6 @@ const ROUTES = [
   { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
   { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
   { path: '/file-explorer', name: 'app-file-explorer', ready: 'README.md' },
-  { path: '/code-review-sage', name: 'app-code-review-sage', ready: 'Pick a repo to see its pull requests' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
   { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },

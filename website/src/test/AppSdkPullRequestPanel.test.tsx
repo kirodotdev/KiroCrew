@@ -200,7 +200,7 @@ describe('the App SDK PullRequestPanel', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <AppIdentityProvider appId="code-review-sage" origin="builtin">{panel}</AppIdentityProvider>
+        <AppIdentityProvider appId="issue-radar" origin="builtin">{panel}</AppIdentityProvider>
       </QueryClientProvider>,
     )
     expect(await screen.findByRole('button', { name: /Ready for review/i }, LAZY_PANEL)).toBeInTheDocument()

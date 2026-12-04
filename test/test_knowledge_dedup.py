@@ -665,6 +665,73 @@ class TestDedupDocument:
         assert _n_uploads(store) == 1
         store.db.close()
 
+    @staticmethod
+    def _library(tmp_path, size):
+        """*size* documents of each enumerated kind (folder file, upload, agent row),
+        none a duplicate of another, plus the folder file a scan just changed."""
+        store = KnowledgeStore(str(tmp_path / f"k{size}.db"))
+        agent = store.add_source(name="Auto-added", source_type="agent", uri="agent://a")
+        for i in range(size):
+            _add_folder_file(store, f"/p/f{i}.md", f"F{i}", [1.0, 0.0])
+            _add_upload(store, f"u{i}.md", f"U{i}", [0.0, 1.0], sig=None)
+            iid = store.add_item(title=f"a{i}", content="body", item_type="document",
+                                 source_id=agent, content_hash=f"A{i}")
+            store.db.execute(
+                "INSERT INTO agent_item_state (source_id, slug, content_hash, item_ids, "
+                "updated_at, name) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00', ?)",
+                (agent, f"a{i}", f"A{i}", json.dumps([iid]), f"a{i}.md"))
+        sid, _ = _add_folder_file(store, "/p/changed.md", "NEW", [1.0, 0.0])
+        return store, sid
+
+    def test_one_changed_file_costs_the_same_statements_at_any_library_size(
+            self, tmp_path):
+        counts = []
+        for size in (3, 9):
+            store, sid = self._library(tmp_path, size)
+            statements: list[str] = []
+            store.db.set_trace_callback(statements.append)
+            try:
+                assert dedup_document(store, sid, file_path="/p/changed.md",
+                                      apply=True) == []
+            finally:
+                store.db.set_trace_callback(None)
+                store.db.close()
+            counts.append(len(statements))
+        assert counts[0] == counts[1], (
+            f"statements for one changed file grew with the Library: {counts}")
+
+    def test_batched_item_read_builds_what_a_per_document_read_built(self, tmp_path):
+        store, _ = self._library(tmp_path, 2)
+        sid = _folder_source(store)
+        ids = [store.add_item(title="multi.md", content=f"c{c}", item_type="document",
+                              source_id=sid, content_hash=h)
+               for c, h in enumerate(("", "M1", "M2"))]
+        for iid, sig, created in zip(ids, (None, "s1", "s2"),
+                                     ("2026-03-01T00:00:00", "2026-02-01T00:00:00",
+                                      "2026-04-01T00:00:00")):
+            store.db.execute("UPDATE items SET embedding_sig = ?, created_at = ? "
+                             "WHERE id = ?", (sig, created, iid))
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, content_hash, mtime, "
+            "item_ids, last_seen, status) VALUES (?, '/p/multi.md', 'b', 1.0, ?, "
+            "'2026-01-01', 'done')",
+            (sid, json.dumps(sorted(ids, reverse=True) + ["gone"])))
+        store.db.commit()
+        try:
+            docs = dedup_module.enumerate_docs(store)
+            assert any(d.file_path == "/p/multi.md" for d in docs)
+            for d in docs:
+                rows = store.db.execute(
+                    f"SELECT content_hash, embedding_sig, created_at FROM items "  # noqa: S608
+                    f"WHERE id IN ({','.join('?' * len(d.item_ids))})",
+                    d.item_ids).fetchall()
+                assert (d.content_hash, d.embedding_sig, d.resident_since) == (
+                    next((r[0] for r in rows if r[0]), None),
+                    next((r[1] for r in rows if r[1]), None),
+                    min(dedup_module._iso_to_epoch(r[2]) for r in rows)), d.filename
+        finally:
+            store.db.close()
+
     def test_aggregate_ingest_path_collapses_the_duplicate_not_the_survivor(self, tmp_path):
         # dedup_document(source_id) runs on EVERY artifact save (ingestion.py's
         # per-ingest targeted dedup). _build_doc_for builds the DocRef for one

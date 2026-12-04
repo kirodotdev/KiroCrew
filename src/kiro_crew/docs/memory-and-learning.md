@@ -91,6 +91,36 @@ Markdown notebook carry no dates, so a timed query does not search them. The
 filters narrow the ranked candidates: a date range asks for the best matches inside
 it, not for every record in it.
 
+### Choosing how to search
+
+`memory_recall` takes an optional `mode`. Leave it out (or pass `auto`) and the
+answer is the ranked one above. The other modes list up to 8 whole rows, each
+with the date it was recorded, and take no filters:
+
+| Mode | Lists |
+|---|---|
+| `words` | Rows holding every word of the query, in the order the Memory page's word search lists them. When no row holds every word, the rows holding the most of its words, most first, with a line naming the words no row holds. A word that redacting the query changed is not quoted; the reply says one was left out. |
+| `meaning` | Rows closest in meaning to the query, in the order the Memory page's meaning search lists them. |
+| `exact` | Rows naming an identifier in the query (a PR or issue number, a session key, a SHA, a version), newest first. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
+| `latest` | Rows holding every word of the query, newest first by the date each was last written or confirmed (an experience's creation; a fact or lesson's last write, which a write of the same value also moves). The newest row is not proof that a value is still current. |
+| `browse` | Fact and lesson rows whose key starts with the query, by key. |
+
+These modes list only rows ordinary recall could show the session: retired,
+superseded and blocked rows, and lessons scoped to another project, are left out.
+Each mode reads every such row before it answers, so "none" means none of them.
+On a very large memory, or a busy computer, that read can run out of time; the
+call then fails with "Memory recall timed out" and says nothing about the rows.
+
+Every `memory_recall` result that came back from the search says how many
+seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
+and the default answer carries it as `took_seconds`. A call refused before the
+search runs, such as a filter passed with a mode, has no time to report.
+
+The modes work on a Bot's memory. A session with no Bot also keeps a notebook,
+which these modes do not read, so there they are refused and `auto` is the way
+to search. The same holds while a memory provider is on: its rows are not in
+the read.
+
 ### Lessons
 
 Corrections and rules you teach Kiro Crew. Two ways to create:

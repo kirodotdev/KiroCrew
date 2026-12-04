@@ -1374,7 +1374,8 @@ exception: a conductor's own workers. For a caller that holds a work-ledger boar
 `caller_worker_rows` adds a `workers` list, one row per open item on that board
 whose worker's binding file names that board and item (`read_binding`), keyed by the
 caller's own `item_id` and carrying `rss_mb`, `procs`, `test_mb` (the largest
-test-runner tree, from one `/proc` child map on Linux, else `null`), `turn`
+test-runner tree, on Linux from one `/proc` child map that the call reads once
+for all its rows, else `null`), `turn`
 (`busy`/`idle`) and `volume_free_pct` of the worker's working directory. A session
 bound to another board is never listed, a remote item is skipped, and a shared
 runtime withholds `procs` and `test_mb` as above
@@ -1868,7 +1869,10 @@ can only answer in text; a bare name in front of a model read like any other
 child, and a file job sent to one was lost. The mark is advisory: the agent stays
 spawnable by name, and the gate is unchanged. Both rosters list the user-level folder only (`list_agents()` with no project dir); a
 row of another scope (an edition's catalog row) is left unmarked, because the
-resolver judges only specs in that folder.
+resolver judges only specs in that folder. The judgement reads those specs from
+the `agent_discovery.parsed_agent_specs` snapshot, revalidated by the folder
+signature `list_agents` uses, so a `tools/list` built again while no spec changed
+opens no spec file.
 
 ### Parent agent spec denies (KAS runs)
 
@@ -3869,6 +3873,18 @@ per-sub-agent completion note. Dashboard chat only.
   says the output is not a finished result. The dispatch is never refused and
   its reply carries no note: whether a task needs writes is not decidable from
   its prose, and the narration arrives in the completion, not the dispatch.
+- **A watchdog-ended turn** retains `end_turn` and the completed outcome for
+  compatibility. The completion's `stale_idle_secs` is carried on `SubagentInfo`;
+  `stale_turn_end_note` formats `run_record.STALE_TURN_END_NOTE`.
+  The lone completion and each wave member warn how many seconds the run stopped
+  producing output, that the watchdog ended the turn, and that unfinished files
+  or steps require artifact verification. `GET /api/spawn/{id}` carries the note
+  as `stale_turn_end`; `spawn_sub_agents` and `spawn_status` preserve it outside
+  the result's truncation. The run records `stale_idle_secs` in `state.json`
+  in the same write as `result_complete`, so after a gateway restart the
+  rebuilt completion notice and `GET /api/spawn/{id}` carry the same warning.
+  Other completions carry no such warning. No retry is
+  started, since earlier tool calls may already have taken effect.
 - **A leaked final tool call** — a run can end on a normal `end_turn` with its
   last tool call written into its text instead of run. The run reads the text
   streamed after its last tool call (a `tool_call` frame or the run's own

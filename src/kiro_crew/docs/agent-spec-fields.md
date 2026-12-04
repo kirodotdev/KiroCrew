@@ -1012,7 +1012,9 @@ once the new `SKILL.md` exists and the old one is gone. Workspace-relative
 entries, wildcards and markdown specs are left alone, and so is an enrolled
 member's spec: it is a saved capability generation whose digest the intent
 records, so it picks up the new path when the member is re-saved in
-Capabilities.
+Capabilities. The enrolment is read only for a spec whose mapping the pass
+would rewrite, so the pass reads no capability state for a spec with nothing
+to move.
 
 `file://<glob>` is a steering glob, and a narrower mechanism than it looks:
 `_load_steering_resources` in `src/kiro_crew/context_assembly/agent_spec.py` reads `resources` from

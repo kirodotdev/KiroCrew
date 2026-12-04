@@ -7,15 +7,25 @@ These exercise the acceptance criteria EB-1, EB-3, EB-4, EB-5, EB-7b from
 
 from __future__ import annotations
 
+import builtins
+import io
+import json
+import os
+from datetime import UTC, datetime
+
 import pytest
 from redaction_structured_cases import github_classic
 
-from kiro_crew import mcp_core
+from kiro_crew import history_listing_memo, mcp_core
 from kiro_crew.history import ConversationLog
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: A credential the rule table masks (an AWS key ID is an identifier and stays visible).
 _TOKEN = github_classic(seed=11)
+
+#: ``open`` as the interpreter ships it, for the counting wrapper in ``TestRepeatSearchReads``.
+_REAL_OPEN = io.open
 
 
 @pytest.fixture(autouse=True)
@@ -783,3 +793,89 @@ class TestPostMergeHardening:
         out = mcp_core._call_tool_inner("search_chat_history", {"query": "widget", "limit": 5})
         assert "real" in out
         assert "decoy-" not in out
+
+
+class TestRepeatSearchReads:
+    SESSIONS = 60
+    LIMIT = 5
+
+    @pytest.fixture
+    def sessions(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        # Each call below stands for a call made after the whole-listing memo expired.
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+        base = tmp_path / "sessions"
+        base.mkdir(parents=True)
+        cl = ConversationLog(base_dir=base)
+        oldest = datetime(2020, 1, 1, tzinfo=UTC).timestamp()
+        for i in range(self.SESSIONS):
+            key = f"dashboard_chat-{i:03d}"
+            cl.append(key, "user", f"question {i} about the deploy pipeline")
+            cl.append(key, "assistant", "x" * 200)
+            os.utime(base / f"{key}.jsonl", (oldest + i, oldest + i))
+        # The gateway's index worker has indexed these quiet transcripts, as it does in
+        # an install, so the search reads their text from the index.
+        report = ConversationLog(base_dir=base)._catalog_projection.backfill_index(
+            budget_secs=FALLBACK_TIMEOUT_SECS
+        )
+        assert report["indexed"] == self.SESSIONS
+        return base
+
+    @classmethod
+    def _counted_search(cls, base, query: str, **extra) -> tuple[str, int]:
+        """The tool's answer and how many times it opened a transcript under *base*.
+
+        Counted at ``open`` itself rather than by an audit hook, so the count is the
+        same on every platform. A read through ``os.open`` is not counted; no
+        transcript reader uses it.
+        """
+        prefix = os.path.normcase(os.fspath(base))
+        opened = 0
+
+        def counting_open(file, *args, **kwargs):
+            nonlocal opened
+            if isinstance(file, (str, bytes, os.PathLike)):
+                path = os.path.normcase(os.fsdecode(file))
+                if path.startswith(prefix) and path.endswith(".jsonl"):
+                    opened += 1
+            return _REAL_OPEN(file, *args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(builtins, "open", counting_open)
+            patch.setattr(io, "open", counting_open)
+            out = mcp_core._call_tool_inner(
+                "search_chat_history",
+                {"query": query, "limit": cls.LIMIT, "all_workspaces": True, **extra},
+            )
+        return out, opened
+
+    @staticmethod
+    def _keys(out: str) -> list[str]:
+        return [line.split("`")[1] for line in out.splitlines() if line.startswith("**")]
+
+    def test_a_repeat_search_opens_only_the_transcripts_it_returns(self, sessions):
+        first, opened_first = self._counted_search(sessions, "deploy")
+        second, opened_second = self._counted_search(sessions, "deploy")
+        third, opened_third = self._counted_search(sessions, "deploy pipeline")
+        assert opened_first >= self.SESSIONS
+        assert first == second
+        rows = len(self._keys(second))
+        assert rows == self.LIMIT
+        # Each returned row reads its own metadata line and its rows for the excerpt.
+        budget = 2 * rows
+        assert opened_second <= budget and opened_third <= budget, (
+            f"search_chat_history opened {opened_second} and {opened_third} transcripts on"
+            f" calls 2 and 3 with none changed ({opened_first} on call 1, {rows} rows"
+            f" returned); a repeat search reads only what changed and what it returns"
+        )
+
+    def test_another_writers_append_shows_on_the_next_search(self, sessions):
+        self._counted_search(sessions, "deploy")
+        oldest = "dashboard_chat-000"
+        with open(sessions / f"{oldest}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"role": "assistant", "content": "the quokka rollout"}) + "\n")
+        found, _ = self._counted_search(sessions, "quokka")
+        assert self._keys(found) == [oldest]
+        # Every seeded session was last active in 2020; the append moved this one past it.
+        dated, _ = self._counted_search(sessions, "deploy", after="2021-01-01")
+        assert self._keys(dated) == [oldest]

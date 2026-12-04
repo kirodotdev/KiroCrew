@@ -3316,7 +3316,10 @@ report or monthly review under `Crewmates/<name>/Reports`, as `markdown` or as
 notification linking it. `save_notes` replaces the Bot's own briefing
 (`members/<slug>/briefing.md`, its `[CURRENT ASSIGNMENT]` section) through
 `/api/member/self/notes` (`member_notes.write_member_notes`, the read side's
-pinned, no-follow open), under the same admission as the goal writes. These goal operations are deliberately
+pinned, no-follow open), under the same admission as the goal writes. The
+route pushes one `agents` refresh for the write and records the notes file as
+seen (`agent_folders.announce_briefing`), so the end-of-turn folder check
+does not announce the same write again. These goal operations are deliberately
 NOT in `_USER_TURN_OPERATIONS`: the check-in turns of
 `dashboard/goal_reminder.py` are gateway-authored hidden turns in the
 Bot's own thread, and recording readings and filing reports is what they
@@ -3558,7 +3561,9 @@ a `crewmate.update` card). `find_setting` matches a query word at the start of a
 word in a setting's id, label, help or config key, after dropping question words
 such as `how`, `do` and `I` (kept when nothing else is left); a setting ranks by the
 words it holds, a word in its id or label counting three times, and a word found
-on many settings counting for little. The write target is resolved from data: the dashboard-config
+on many settings counting for little. A setting's words are split and stemmed once per
+process (`change_cards_settings._stems` is cached per text, up to 4,096 texts), not on
+every search, since the registry is packaged data. The write target is resolved from data: the dashboard-config
 controls in `change_card_catalog.DASHBOARD_SETTINGS` (Response Verbosity and the
 other Chat toggles) write `PUT /api/dashboard/config` with a one-key partial
 body, a registry `configKey` the config route accepts writes
@@ -3637,7 +3642,8 @@ cannot outrank a page holding every word of "run a task in the background",
 while a missed common word costs almost nothing. The word itself, with a common ending
 (`updat` + `e`, `automatic` + `ally`), counts full; only the start of a longer
 word (`mode` in `model`, `run` in `runner`) counts half. A tie goes to the
-shorter page name. It calls no
+shorter page name. Only the pages it returns are split into lines for their title
+and matching lines; every other page is only scored. It calls no
 gateway route, needs no caller identity, and is granted as
 part of `agent._GUIDE_AUTO_GRANTS`; so is `find_ui`, the read of the packaged
 dashboard location index described in
@@ -3963,7 +3969,16 @@ answers `tools/list` from):
   It accepts a task query and the optional `kind` (`fact`, `episode`, `lesson`),
   `since`, `until` and `as_of` filters (`memory_recall_filters.py`; a malformed
   filter is dropped with a one-line warning rather than refusing the recall),
-  never a store selector. The gateway resolves the caller's bound V1 or private V2 memory
+  and an optional `mode`: `auto` (the default, everything below) or one of `words`,
+  `meaning`, `exact`, `latest` and `browse`, which the same route answers through
+  `memory_recall_tools.py` behind the same gates and return as one bounded text
+  (filters are refused beside them),
+  never a store selector. Every reply that reached the gateway says how many seconds
+  the tool waited for it: the last line of a mode's text, and the `took_seconds`
+  field of the default document, where the reply budget counts it. `words` lists the
+  rows holding the most of the query's words when no row holds them all, and names
+  the words no row holds; a word that redacting the query changed is not quoted, and
+  the reply says one was left out. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,

@@ -89,7 +89,7 @@ from kiro_crew.agent_sdk.backends import (
 # * deepseek: not through ``DSH_PERMISSION_MODE``, which denies instead of asking
 #   and so leaves no READ_ONLY decision or SEL row. Crew's verified gate plugin
 #   turns every stock dsh ``tools/pre-execute`` allow into ``ask``.
-#   Captured on dsh 0.2.0-rc.2 with the composed plugin
+#   Captured on dsh 0.2.2-rc.5 with the composed plugin
 #   (``test/fixtures/acp_frames/deepseek/side-read-only-live.jsonl``): ``read``,
 #   ``grep``, ``glob``, ``write``, ``bash`` and an unknown ``mcp__probe__read`` all
 #   asked; rejected writes and commands left no file. Only stock dsh-owned

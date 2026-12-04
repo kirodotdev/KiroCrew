@@ -862,7 +862,7 @@ engine instead ([aws-control.md](aws-control.md)).
   because that query is otherwise refetched only when a session spawns. The
   authorized sign-in also asks for a fresh credit reading
   (`POST /api/sessions/usage/refresh`) and writes it into the top bar's
-  `['kiro-usage']`, because the GET serves its cached "sign in" marker while it
+  `['kiro-usage']`, because the GET serves only the loading state while it
   refreshes and the bar's next poll is 30 s away; a 409 or refused refresh falls
   back to re-reading the GET. It re-reads the Team Crews list
   (`RELAY_VIEWER_CREWS_KEY`) at once too, which otherwise holds its signed-out

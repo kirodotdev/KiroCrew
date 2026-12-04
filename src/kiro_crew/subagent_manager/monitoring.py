@@ -852,6 +852,10 @@ class OrphanStallMonitor(ManagerComponent):
                 if has_result
                 else ["It finished before the restart without writing any text."]
             )
+            # The live completion's watchdog warning, read back from the record.
+            stale = SubagentInfo.stale_turn_end_note_from_state(state)
+            if stale:
+                lines.append(f"Warning: Agent `{agent_id}` {stale}")
         elif has_result:
             # Interrupted, and the note has to carry it: the wording is all that
             # stops a parent from acting on an opening sentence as though it

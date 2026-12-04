@@ -25,7 +25,7 @@ from kiro_crew.dashboard.handlers import artifacts as art_handlers
 
 #: Every name the facade exposes to callers: the public API plus the private
 #: names other modules import from it (``slugify``, ``_validate_slug``,
-#: ``_SLUG_RE``, ``_infer_kind``) and the module attributes tests rebind.
+#: ``_infer_kind``) and the module attributes tests rebind.
 FACADE_NAMES = (
     "ALLOWED_EVENT_TYPES",
     "ALLOWED_KINDS",
@@ -68,7 +68,6 @@ FACADE_NAMES = (
     "_ExpectAbsent",
     "_IMAGE_MIME_EXT",
     "_NO_GENERATIONS",
-    "_SLUG_RE",
     "_default_folder_store",
     "_default_store",
     "_fence_refusal",

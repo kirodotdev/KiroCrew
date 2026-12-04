@@ -19,7 +19,7 @@ import sys
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.learn import LessonStore
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
-from kiro_crew.security import redact, redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import redact
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
 from kiro_crew.validation import normalize_lesson_category
 from kiro_crew.vector_memory import (
@@ -75,13 +75,13 @@ def _lesson_scope_suffix(scope: str | None) -> str:
         return " (scope: unusable)"
     if not scope:
         return ""
-    # Strip terminal controls FIRST, then judge the stripped text: a credential
-    # split by an embedded escape sequence would pass the redactor whole and be
-    # reassembled by the stripping, so only the value that is printed is judged.
+    # Judge the scope as stored AND as printed. Stripping terminal controls can join
+    # what they separated, so the printed text is judged; it can also leave a control
+    # code's printable characters behind, so the stored text is judged too.
     from kiro_crew.security import refuses
 
     printable = _TERMINAL_CTRL_RE.sub("", scope)
-    if not printable or refuses(printable, redact):
+    if not printable or refuses(scope, redact) or refuses(printable, redact):
         return " (scope: unusable)"
     return f" (scope: {printable})"
 
@@ -299,15 +299,13 @@ def _learn(args: argparse.Namespace) -> None:
             # copy.
             lost = ""
             if result.superseded:
-                # Strip terminal controls FIRST, then redact. The order is the whole
-                # correctness of this function, and the intuitive order is the wrong
-                # one: redacting first leaves `AKIA<CSI>IOSFODNN7EXAMPLE` untouched,
-                # because the escape breaks the token so the credential regex does not
-                # match it -- and the control-strip then REASSEMBLES the complete
-                # credential and prints it. Measured: redact-then-strip leaks that
-                # input verbatim; strip-then-redact masks it. Stripping can only ever
-                # JOIN characters, never split a token, so running it first can only
-                # help the regex, never hide a credential from it.
+                # Redact, strip terminal controls, then redact again. The first pass
+                # reads the rule with its control codes in place, which is where a code's
+                # own printable characters can still be told from the rule's. The
+                # stripping can JOIN what a control separated, so the text that is
+                # printed is redacted once more. Stripping first and redacting once is
+                # the other order, and each order can mask a value the other shows part
+                # of, so a rule on which the two disagree is printed as the tag alone.
                 #
                 # Both treatments are needed: an OSC payload stored in a rule
                 # would otherwise be interpreted by the terminal, and a credential
@@ -324,11 +322,22 @@ def _learn(args: argparse.Namespace) -> None:
                 # disagree about whether a superseded rule may carry a secret. A lesson
                 # written by history consolidation also holds model output the user
                 # never typed, so "their own store" is not "their own knowledge".
+                from kiro_crew.external_text import scrub_untrusted_text
+                from kiro_crew.security import redact_exfiltration_urls_then_credentials
+                from kiro_crew.security.redaction import REDACTED_CREDENTIAL_TAG
+
+                # The terminal strip runs here rather than as the ``strip`` step of
+                # ``scrub_untrusted_text``. Like that step, it leads to a second
+                # redaction only when it removed something; the default step then has
+                # no control character left to remove.
                 def _safe(text: str) -> str:
+                    redacted = redact_exfiltration_urls_then_credentials(text)
+                    printed = _TERMINAL_CTRL_RE.sub("", redacted)
+                    shown = scrub_untrusted_text(printed if printed != redacted else text)
                     text = _TERMINAL_CTRL_RE.sub("", text)
-                    text, _ = redact_exfiltration_urls(text)
-                    text, _ = redact_credentials(text)
-                    return text
+                    if shown != scrub_untrusted_text(text):
+                        return REDACTED_CREDENTIAL_TAG
+                    return shown
 
                 lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
                 lost = (

@@ -201,6 +201,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `beacon_enabled` | `true` | The anonymous daily heartbeat. See "Anonymous outbound telemetry" below. |
 | `beacon_endpoint` | the shipped CloudFront URL | HTTPS base URL of the heartbeat; empty sends nothing, a non-https value is cleared. |
 | `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). Empty = no alerts. |
+| `day_spike_factor` | `0` | One notification per local day when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
 
 Field validation (`TelemetryConfig.__post_init__`): `export_interval_seconds`
 below 1 is floored to 1; negative `retention_days` / `max_total_mb` are clamped
@@ -1977,7 +1978,7 @@ from fields the row store already carries — no new instrumentation:
 |-----------|-----------|
 | totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them; `credits_subagents` beside them, never inside them (see "What a session's sub-agents spent" above) |
 | `by_model` | per-`model` credits, share, credits-per-turn, and per-model delta vs the prior window. **Every model, never truncated** — a top-N cut hides exactly the cheap-model-creep this block exists to show. The stored model is keyed through `model_registry.canonicalize_for_provider` with the row's `provider`, the same reading the daily chart and the series use, so a model stored under two ids across a provider's id migration is one row |
-| `by_channel` | same shape, keyed by `telemetry_channel_of(slot)` |
+| `by_channel` | same shape, keyed by `usage_store.usage_channel_of(slot, agent)`: `telemetry_channel_of(slot)`, except that a Bot's own chat (a `member-` slot in any layer spelling, or a `thread:` reply on one) and any turn whose `agent` is a Bot service agent (`kirocrew-mate-conductor`, `kirocrew-mate-worker`) read `bot`. Decided at read time, so stored rows keep their fields and past spend is relabelled with them. A conversation row's `channel` stays `telemetry_channel_of(slot)`, the transport the panel links by |
 | `context_bands` | mean credits per turn bucketed by absolute `context_used`, which is what makes the cost/context relationship legible (a turn at 900k costs ~4.7x one at 100k) |
 | `conversations` | EVERY session in the window (not a top-N), each with its `category`, the unollapsed `channel` beneath it, peak occupancy, span, per-turn growth rate, and a projected turns-to-compaction. Named `conversations` for payload compatibility; the entity is a session |
 | `by_category` | same shape as `by_model`, keyed by `usage.session_category(slot)` — the taxonomy the panel groups by: `bg` for an unattended session (cron, heartbeat, task runner), otherwise the transport (`dashboard`, `telegram`, `slack`, …) |
@@ -2521,7 +2522,9 @@ turn logs one WARNING line, `turn-anomaly <json>`, when its first
 output took over `FIRST_OUTPUT_SLOW_SECS` (30 s) or never came on a turn that ran
 that long, its longest model silence was over `MODEL_GAP_SLOW_SECS` (60 s), the
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
-stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised. A
+stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
+A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
+reasons and records the idle duration, without changing its `end_turn` stop reason. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
 event and tool-call counts, notice counts, the stop reason and the exception class
 name; never prompt text, tool data or an exception message. The line goes through

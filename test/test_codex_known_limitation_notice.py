@@ -48,7 +48,7 @@ def test_an_adapter_without_external_sandbox_gets_the_notice():
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
-    # codex-acp 2.3.0, the Real Adapter lane's pin, as recorded.
+    # codex-acp 2.12.1, the Real Adapter lane's pin, as recorded.
     assert known_limitation_issue(CODEX, _live_config_options())
 
 

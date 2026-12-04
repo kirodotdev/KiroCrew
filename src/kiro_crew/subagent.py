@@ -427,6 +427,7 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
     CREW_OWN_TOOLS,
     CREW_TOOLS_WITHHELD_NOTE,
+    STALE_TURN_END_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,

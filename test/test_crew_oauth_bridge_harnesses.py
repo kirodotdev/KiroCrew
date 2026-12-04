@@ -429,7 +429,7 @@ def test_a_ceiling_denying_the_server_refuses_the_dsh_ask_before_any_mint(tmp_pa
 
 
 def test_opencode_stays_out_because_its_ask_carries_no_arguments(tmp_path):
-    """opencode 1.19.1 in ask mode: both the ``tool_call`` and the request carry
+    """opencode 1.19.6 in ask mode: both the ``tool_call`` and the request carry
     ``rawInput`` ``{}``, and the arguments the server got arrive only after the answer."""
     frames = _frames("opencode/crew-oauth-bridge-args-live.jsonl")
     ask = next(f for f in frames if f.get("method") == "session/request_permission")

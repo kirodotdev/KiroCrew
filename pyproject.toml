@@ -133,12 +133,7 @@ line-length = 100
 force-exclude = "/_vendor/|/test/workflows/malicious/"
 
 [tool.isort]
-# `tests` covers the builtin apps' own test packages (e.g.
-# src/kiro_crew/apps/builtins/code_review_sage/tests), imported as
-# `from tests.fixtures import ...` with the app dir as the sys.path root.
-# isort used to infer first-party from the repo-root tests/ directory; that
-# directory was removed in #6577, so the classification is pinned explicitly.
-known_first_party = ["kiro_crew", "tests"]
+known_first_party = ["kiro_crew"]
 
 # required for compatibility with black:
 profile = "black"

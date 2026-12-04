@@ -213,8 +213,6 @@ paths:
         - text.format.type=json_schema
         - tool_choice=none
         - tools
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -698,6 +696,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           $ref: ./components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -710,8 +712,6 @@ paths:
       x-crew-status: available
       x-crew-available-to: owner
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -918,6 +918,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -930,8 +934,6 @@ paths:
       x-crew-status: available
       x-crew-available-to: owner
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2142,7 +2144,7 @@ paths:
       description: 'An app credential lists only the artifacts its own grant created. The machine owner lists
         every artifact whose kind is an ArtifactKind. The list is ordered by creation time, then by id; desc,
         the default, is newest first. after must name an id of this caller''s own list, else 400
-        invalid_request (amendment, proposed).'
+        invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_artifacts
@@ -2183,6 +2185,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2197,8 +2203,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2206,7 +2210,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/create_update.py:77
       x-crew-coverage: done
-      description: 'The content is stored as sent. Amendments, proposed: (1) An app credential may create text
+      description: 'The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text
         and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is
         stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own
         page, and runs a widget block inside markdown in such a frame. The machine owner may create every
@@ -2302,7 +2306,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:759
       x-crew-coverage: done
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the
         owner or an agent created, and an id no artifact has are the same 404 not_found. An artifact stays in the
         user''s Kiro Crew when its grant is revoked or runs out, and no other grant reads it. (2) A version that
         is not a whole number from 1 is 400 invalid_request; a version the artifact does not keep is 404
@@ -2381,7 +2385,7 @@ paths:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/UpdateArtifactRequest
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
         agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content,
         description and tags only, at least one of them; any other field, kind included, is 400 invalid_request.
         The limits are the create''s: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a
@@ -2486,7 +2490,7 @@ paths:
       x-crew-coverage: done
       description: 'Only an artifact this grant created can be deleted, together with its versions and comments; the user''s
         own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel. Amendments,
-        proposed: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
+        accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
         and an id no artifact has are the same 404 not_found, answered before the published check below. (2) A
         published artifact is 409 artifact_published and is not deleted, for every caller: its publication record
         is the only handle that can withdraw the published copy, and the owner withdraws it first. (3) The
@@ -2560,7 +2564,7 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
       x-crew-coverage: done
-      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
         agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the versions the
         store keeps, its 50 newest, oldest first. created_at and source come from the version''s own entry in the
         artifact''s history; a version whose entry the history no longer keeps reads created_at 0 and no source,
@@ -2606,6 +2610,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/CommentList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2621,9 +2627,26 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:830
       x-crew-coverage: done
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the artifact''s comments
+        oldest first, paged with after and limit; after names a comment id of this list, else 400 invalid_request.
+        An app credential reads its own comments and the ones the user and agents wrote on its artifact and kept
+        local. It never reads a comment that is on the published copy (one a publish provider mirrored in, or one
+        the user shared to it), nor a reply in a thread whose first comment is such a one. (3) author.kind is app for a comment an app
+        credential wrote, agent for an agent''s and user for the rest; author.name is given to the machine owner
+        alone. (4) text is redacted of credentials and outbound URLs, as the dashboard shows it.'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_artifacts_artifact_id_comments
@@ -2670,6 +2693,12 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2679,10 +2708,35 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:831
       x-crew-coverage: done
-      description: 'Cannot resolve: only a person resolves comments.'
+      description: 'Cannot resolve: only a person resolves comments. Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an
+        artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404
+        not_found, answered before the body is read. (2) The body takes text and parent_id only; any other field
+        (author, status, anchor, scope among them) is 400 invalid_request, and so is text that is empty or longer than
+        10000 characters. A body without a Content-Length is 400 invalid_request, and one over the artifact content
+        limit plus 1 MiB is 413 payload_too_large before it is read. (3) A comment an app credential adds
+        is stored with its grant and the fixed author app; no request field sets the author, the agent flag or the
+        grant. The dashboard labels it as from an app and never sends it to a chat as the user''s feedback, and the
+        agent''s comment tool marks it as data an app wrote. (4) A reply names a comment the caller can read in
+        parent_id, else 404 not_found. Threads are one level deep: the reply hangs on that comment''s thread root,
+        which the caller must read too, and takes its id as parent_id and its status. (5) The comment stays local: it is
+        never pushed to a publish provider. (6) A comment an app credential adds never pushes out one it did not write.
+        When the artifact holds the most comments it can, the oldest of this grant''s own goes, with its replies
+        only when they are all its own too; when none can go, the request is 403 permission_error comment_limit_reached,
+        carries no Retry-After, and nothing is written: waiting does not help, so it is not 409 or 429, which SDKs
+        retry by themselves. This is judged after (1), so a full artifact of another is still
+        404.'
       requestBody:
         required: true
         content:

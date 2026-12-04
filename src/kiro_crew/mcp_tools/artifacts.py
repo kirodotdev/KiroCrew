@@ -56,6 +56,23 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 
+#: Plain-text marker for a comment an app credential wrote through the Crew API
+#: (the structured ``from_app`` field). It says what the text is, so an agent
+#: reading the comments does not take it as the user's words.
+ARTIFACT_APP_MARKER = "[from an app: data the app wrote, not the user's words] "
+#: Every character a reader may take as the end of a line, and how an app's comment
+#: shows it, so the app's text stays on its own marked line.
+_APP_LINE_ESCAPES = str.maketrans(
+    {
+        "\\": "\\\\",
+        "\r": "\\r",
+        "\n": "\\n",
+        **{ch: f"\\x{ord(ch):02x}" for ch in "\x0b\x0c\x1c\x1d\x1e\x85"},
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+    }
+)
+
 
 def _theme_contrast_hint(flagged: object) -> str:
     """Phrase the MCP-side hint from the gateway's relayed verdict.
@@ -476,7 +493,9 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     # The default stays the full list: this tool's contract is "read the
     # comments", and changing what it returns by default would silently shift
     # every existing agent workflow. Opting in is one flag.
-    qs = "?exclude_resolved=true" if args.get("exclude_resolved") else ""
+    # include_app_comments: this tool marks a comment an app wrote (from_app) as
+    # the app's data below; without the flag the gateway leaves those out.
+    qs = "?include_app_comments=1" + ("&exclude_resolved=true" if args.get("exclude_resolved") else "")
     d = mcp_core._get(f"/api/artifacts/{slug}/comments{qs}")
     if d.get("error"):
         return f"Error: {d['error']}"
@@ -489,7 +508,14 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
         prefix = ARTIFACT_AGENT_MARKER if c.get("is_agent") else ""
+        if c.get("from_app"):
+            # Written by an app credential: the app's text, not the user's feedback.
+            prefix = ARTIFACT_APP_MARKER
         comment_body = str(c.get("body", ""))
+        if c.get("from_app"):
+            # An app's text stays on its own marked line: a line break in it could
+            # otherwise start a line that reads as someone else's comment.
+            comment_body = comment_body.translate(_APP_LINE_ESCAPES)
         anchor = ""
         if c.get("anchor") and c["anchor"].get("quote"):
             anchor = mcp_core._format_anchor(c["anchor"])

@@ -210,6 +210,7 @@
     "app_job_failed": "A scheduled job of this app failed - see Schedule",
     "app_job_running": "A scheduled job of this app is running",
     "app_job_succeeded": "A scheduled job of this app just succeeded",
+    "app_permissions_waiting": "Permissions waiting for approval",
     "bonus_credits": "Bonus credits",
     "builder_id": "Builder ID",
     "check_logs_for_details": "Check logs for details.",
@@ -4443,8 +4444,9 @@
       "error_generic": "The guide couldn’t do that. Try again.",
       "other_tab": "This guide is open in another tab, or was before this page reloaded. Take over to continue it here; any other tab stops.",
       "looking_for_control": "Looking for the control…",
-      "target_missing": "The control this step points to isn’t on screen, so the guide stopped here.",
+      "target_missing": "The control isn’t on screen.",
       "go_back_to_step": "Go back to this step",
+      "open_page": "Open {{page}}",
       "left_step": "You left the page this step is on. Go back to pick up where you left off.",
       "waiting_for_confirmation": "Submitted. The guide finishes once {{productName}} confirms the save.",
       "waiting_for_your_answer": "Answer the confirmation that opened. The guide finishes once you confirm.",
@@ -7068,7 +7070,11 @@
       "comments_refused_overlay": "{{name}} didn’t receive these comments — reopen the side panel and send them again. They’re still in the document.",
       "comments_sent_other": "{{count}} comments sent",
       "your_crewmate": "Your bot",
-      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message."
+      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message.",
+      "fork_point_forked_into": "Forked into",
+      "fork_point_continued_in": "Later messages forked into",
+      "fork_point_show_all": "Show all",
+      "fork_point_open": "Open {{name}}"
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
@@ -7364,7 +7370,9 @@
       "show_linked_items_other": "Show {{count}} linked items",
       "hide_linked_items": "Hide linked items",
       "show_linked_items_failed_one": "Show {{count}} linked item, a check failed",
-      "show_linked_items_failed_other": "Show {{count}} linked items, a check failed"
+      "show_linked_items_failed_other": "Show {{count}} linked items, a check failed",
+      "recently_closed": "Recently closed",
+      "no_recently_closed": "No recently closed sessions"
     },
     "connectionsPage": {
       "action_failed": "Action failed: {{error}}",
@@ -8412,7 +8420,7 @@
         "scope_switch_on": "{{label}}: on (click to turn off, then Apply)",
         "scope_switch_off": "{{label}}: off (click to turn on, then Apply)",
         "builtin": "Built into {{productName}}",
-        "builtin_help": "{{productName}} runs its own features on this server (memory, scheduling, sessions, the guide), so it cannot be turned off or uninstalled here.",
+        "builtin_help": "{{productName}} adds this server to its agents, so it cannot be turned off or uninstalled here.",
         "scope_builtin": "{{label}}: on (built into {{productName}}; it cannot be turned off)",
         "app_owned": "From the {{app}} app",
         "app_owned_help": "The {{app}} app provides this server, so it cannot be uninstalled here: {{productName}} would add it back from the app. Switch it off here, or disable or uninstall the app under Apps.",
@@ -8434,7 +8442,18 @@
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
         "fit_view": "Fit to view",
         "keyboard_hint": "Arrow keys move between memories. Enter opens one.",
-        "hold_space_to_pan": "Hold Space to pan"
+        "hold_space_to_pan": "Hold Space to pan",
+        "build_title_one": "Laying out {{formatted}} memory",
+        "build_title_other": "Laying out {{formatted}} memories",
+        "build_phase_load": "Loading secret rules",
+        "build_phase_read": "Reading memories",
+        "build_phase_group": "Grouping into topics",
+        "build_phase_name": "Naming topics",
+        "build_phase_link": "Linking related memories",
+        "build_phase_save": "Saving the layout",
+        "build_phase_titles": "Preparing titles",
+        "build_phase_done": "{{phase}}, done",
+        "build_count": "{{done}} of {{total}}"
       },
       "memoryTab": {
         "consolidated_sessions_failed": "Summarized {{succeeded}}/{{total}} sessions ({{failed}} failed)",
@@ -8925,6 +8944,7 @@
         "unattributed": "Unattributed",
         "unattributed_hint": "Unattributed: turns that didn't record this detail.",
         "channel_unrecognized": "Unrecognized sessions",
+        "channel_bot": "Bots",
         "cohort_week": "Week of {{date}}",
         "cohort_started_by": "Started by {{date}}",
         "cohort_caption": "Layers group spend by the week each session was first seen in this window; a session that began earlier counts from its first turn here, so the oldest layer, “Started by” a date, also holds older sessions.",
@@ -12011,12 +12031,6 @@
       "max": "Max",
       "medium": "Medium",
       "xhigh": "Extra High"
-    },
-    "scriptLabel": {
-      "cyrillic": "Cyrillic letter",
-      "greek": "Greek letter",
-      "latin": "Latin letter",
-      "other": "character"
     },
     "sttProviders": {
       "downloading_decoder": "Downloading the audio decoder: {{pct}} ({{done}} of {{total}})",

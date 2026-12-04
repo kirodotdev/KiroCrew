@@ -48,6 +48,7 @@ RULE_SOURCES: tuple[str, ...] = (
     "redaction_seams.py",
     "credential_patterns.py",
     "default_ignorable.py",
+    "terminal_safe.py",
     "jwt_header.py",
     "security/redaction_patterns.py",
     "security/redaction_entropy.py",

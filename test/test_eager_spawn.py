@@ -496,6 +496,31 @@ class TestEagerSpawn:
         state.sessions.release.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("before", "after"), [("default", ""), ("", "default")])
+    async def test_keeps_session_when_the_global_store_is_respelled_mid_handshake(
+        self, before, after
+    ):
+        """The agent switch commits the global store as ``"default"`` and the first
+        turn's admission writes it back as ``""``. A message sent while the switched
+        chat's session is still starting changes only that spelling, so the session
+        it is about to use must stay registered, not be torn down and cold-started
+        again for the same store."""
+        slot = _ChatSlot("t1")
+        slot.memory_store = before
+        state = _mock_state(slot)
+
+        async def _create_then_respell(*a, **kw):
+            slot.memory_store = after
+            return (MagicMock(), True, False)
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_create_then_respell)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await _eager_spawn(state, slot)
+        key = state.sessions.get_or_create.await_args.args[0]
+        state.sessions.remove.assert_not_awaited()
+        state.sessions.release.assert_called_once_with(key)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("arm", ["vanished", "bindings", "pending_reset"])
     async def test_a_cancel_mid_teardown_still_ends_the_process(self, tmp_path, arm):
         """Every later slot signal cancels the pending eager task. A cancel that

@@ -107,7 +107,7 @@ logger = logging.getLogger("kiro_crew.acp.client")
 # ``initialize`` -- the tripwire still catches a call that ran unasked, this
 # names the likely reason before it does. A warning, not a refusal: a newer
 # adapter is the common case and the tripwire is the control.
-PI_ACP_VERIFIED_VERSION = "0.0.34"
+PI_ACP_VERIFIED_VERSION = "0.0.35"
 # Versions already named this process, so a gateway on a newer adapter says so
 # once, not on every session.
 _pi_adapter_versions_noted: set[str] = set()
@@ -1199,15 +1199,12 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         logger.debug("pi gate: audit of the tripwire failed", exc_info=True)
     await self._kill_process_ending_leftovers(force=True)
     # The remedy is per harness because the unpinned link differs: pi's is the
-    # adapter that must keep running Crew's launcher and forwarding dialogs, and
-    # this harness's is the plugin composition its own launcher performs.
+    # adapter that must keep running Crew's launcher and forwarding dialogs, and a
+    # gate plugin's is the composition its own launcher performs. A session armed
+    # with the unasked-call tripwire reads its own client's remedy, so one
+    # harness's advice never reaches another's chat.
     if shell_only:
-        remedy = (
-            "Start a new chat. Something answered or switched off the harness's "
-            "approvals mid-session -- for MiMo Code, a request to its own loopback "
-            "permission route, or an approval it stored earlier -- so its tool calls "
-            "no longer reach Kiro Crew's gate."
-        )
+        remedy = self._unasked_call_tripwire_remedy
         call = "shell command" if is_shell else "tool"
         # The call id stays in the log and the audit row above; in the chat it would
         # name nothing the person can act on.

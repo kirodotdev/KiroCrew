@@ -326,6 +326,8 @@ class SshTunnelManager:
     _rebuild = _self_heal._rebuild
     _mark_recovered = _self_heal._mark_recovered
     _recover = _self_heal._recover
+    _resume_if_superseding_connect_failed = _self_heal._resume_if_superseding_connect_failed
+    _recover_tiers = _self_heal._recover_tiers
     # Operations on a crew's own gateway: ``ssh_tunnel_manager_remote_ops``.
     diagnose = _remote_ops.diagnose
     restart_remote = _remote_ops.restart_remote
@@ -489,6 +491,8 @@ class SshTunnelManager:
         # write, and recovery refuses to run for an instance named in it — which
         # closes the window instead of racing it with a retry loop.
         self._reconfiguring: set[str] = set()
+        # Set first thing by ``shutdown``; the self-heal seams schedule nothing past it.
+        self._shut_down = False
         # Generation counter per instance, bumped every time a tunnel is
         # INSTALLED and every time one is torn down (_teardown_locked): both
         # events end the generation a slow unlocked mint or rebuild ran for.
