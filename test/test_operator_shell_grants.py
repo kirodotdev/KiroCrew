@@ -248,3 +248,91 @@ def test_every_judging_reader_reaches_the_shared_shell_matcher():
         fn = next(f for (r, n, _), f in readers.items() if (r, n) == (rel, name))
         modules = {n.module for n in ast.walk(fn) if isinstance(n, ast.ImportFrom)}
         assert "kiro_crew.shell_grant_match" in modules, (rel, name)
+
+
+# ── the trust matcher asks for commands it cannot split the way the shell does ──
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_quote_inside_a_comment_does_not_join_two_lines(quote):
+    cmd = f"npm test #{quote}\n{OTHER}\n#{quote}"
+    assert not _approved(_shell(cmd, cmd), auto_approve_tools=BARE_PATTERN)
+
+
+def test_a_chat_trust_grant_does_not_join_two_lines_either():
+    from kiro_crew.trust_patterns import matches_trusted_pattern
+
+    assert matches_trusted_pattern(f"npm test #'\n{OTHER}\n#'", {"npm test*"}) is None
+    assert matches_trusted_pattern("npm test --watch", {"npm test*"}) == "npm test*"
+
+
+@pytest.mark.parametrize("blank", ["\u00a0", "\r", "\v"])
+def test_a_segment_that_is_not_ascii_blanks_must_match_too(blank):
+    cmd = f"npm test ;{blank}"
+    assert not _approved(_shell(cmd, cmd), auto_approve_tools=BARE_PATTERN)
+
+
+def test_a_segment_of_spaces_is_still_skipped():
+    cmd = "npm test ;  "
+    assert _approved(_shell(cmd, cmd), auto_approve_tools=BARE_PATTERN)
+
+
+def test_a_confirm_list_asks_for_a_command_it_cannot_split():
+    call = _shell("Build it", "make $(cat target)")
+    assert not _approved(call, auto_approve_tools=["*"], confirm_tools=["rm *"])
+    assert _approved(call, auto_approve_tools=["*"])
+
+
+def test_a_confirm_pattern_reads_a_command_with_leading_blanks():
+    call = _shell("Clean", "  rm -rf build")
+    assert not _approved(call, auto_approve_tools=["*"], confirm_tools=["rm *"])
+
+
+def test_the_dashboard_confirm_rung_asks_for_a_command_it_cannot_split():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_turn.tool_approval import _operator_confirms_call
+
+    config = HooksConfig(confirm_tools=["rm *"])
+    state = SimpleNamespace(context_builder=SimpleNamespace(hooks=SimpleNamespace(_config=config)))
+    event = SimpleNamespace(
+        title="Build it",
+        is_shell=True,
+        shell_command="make $(cat target)",
+        mcp_server_name="",
+        tool_name="",
+    )
+    assert _operator_confirms_call(state, event)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"git log # it's\n{OTHER}",
+        f"cat <<E\nit's\nE\n{OTHER}",
+        f"echo $'a' ; {OTHER}",
+    ],
+)
+def test_a_confirm_list_asks_when_the_split_cannot_be_judged(cmd):
+    call = _shell("Look around", cmd)
+    assert not _approved(call, auto_approve_tools=["*"], confirm_tools=["make deploy*"])
+
+
+def test_a_blank_looking_segment_is_never_matched_by_a_one_character_glob():
+    cmd = "npm test ;\u00a0"
+    assert not _approved(_shell(cmd, cmd), auto_approve_tools=["npm test", "?"])
+
+
+def test_a_quoted_multiline_message_keeps_its_grant():
+    cmd = 'git commit -m "Subject\n\nBody line"'
+    assert _approved(_shell(cmd, cmd), auto_approve_tools=["git *"])
+
+
+def test_a_confirm_pattern_reads_a_command_with_trailing_blanks():
+    call = _shell("Lint", "  make lint  ")
+    assert not _approved(call, auto_approve_tools=["*"], confirm_tools=["make lint"])
+
+
+def test_a_line_continuation_asks():
+    cmd = "npm test \\\n  --watch"
+    assert not _approved(_shell(cmd, cmd), auto_approve_tools=BARE_PATTERN)

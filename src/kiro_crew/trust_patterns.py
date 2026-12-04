@@ -373,7 +373,8 @@ def split_command_segments(
     redirect_iter = iter(redirects)
     segments: list[str] = []
     for part in parts:
-        if not part.strip():
+        # Only space and tab are blanks to bash; a part of U+00A0 or CR is a word.
+        if not part.strip(" \t"):
             continue
         restored = part
         while _REDIRECT_PLACEHOLDER in restored:
@@ -385,21 +386,43 @@ def split_command_segments(
     return normalized, segments
 
 
+def judged_segments(command: str) -> list[str] | None:
+    """The segments a grant or a confirm pattern is judged on, or ``None``.
+
+    ``None`` when the split may not be the one bash makes, so no pattern can vouch
+    for the command and a confirm list cannot see inside it: the splitter refuses
+    it, it holds a line continuation, a heredoc or ``$'...'`` (quoting the masker does not model), a
+    segment is a non-blank word Python's ``strip`` would call empty (U+00A0, CR),
+    or a command holding a comment or ``${`` keeps a newline inside one segment
+    (the masker misread a quote there, and bash runs that line on its own).
+    """
+    # A backslash-newline is a line continuation bash removes before it reads
+    # tokens, so the text checked here is not the text bash reads.
+    if "\\\n" in command or any(token in command for token in _UNSPLIT_QUOTING):
+        return None
+    split = split_command_segments(command)
+    if split is None:
+        return None
+    segments = split[1]
+    if any(not segment.strip() for segment in segments):
+        return None
+    if ("#" in command or "${" in command) and any("\n" in s for s in segments):
+        return None
+    return segments
+
+
 def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
     """Return the trusted fnmatch pattern covering ``command``, if any.
 
     The input is the canonical command from ``tool_input``.  Presentation
     prefixes are never stripped here: they are ordinary executable text at this
-    boundary, not UI decoration. A heredoc or ``$'...'`` quotes differently from
-    what :func:`split_command_segments` models, so a command holding one matches
-    nothing.
+    boundary, not UI decoration. A command :func:`judged_segments` cannot judge
+    matches nothing.
     """
-    if any(token in command for token in _UNSPLIT_QUOTING):
+    segments = judged_segments(command)
+    if segments is None:
         return None
-    split = split_command_segments(command)
-    if split is None:
-        return None
-    normalized, segments = split
+    normalized = command
     if len(segments) > 1:
         matched_patterns: list[str] = []
         for segment in segments:

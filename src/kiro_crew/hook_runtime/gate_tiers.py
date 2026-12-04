@@ -1155,7 +1155,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
     may hold the list, the call asks.
     """
     from kiro_crew.platform.governance import confirm_tools_unknown_now
-    from kiro_crew.shell_grant_match import confirm_targets
+    from kiro_crew.shell_grant_match import confirm_targets, shell_confirm_unknown
 
     if getattr(facts.config, "confirm_tools_unknown", False):
         return True
@@ -1170,7 +1170,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
         if call.mcp_server:
             tool_ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
             targets += [tool_ref, f"Running: {tool_ref}", mcp_identity_ref(call.mcp_server, "")]
-        if any(
+        if shell_confirm_unknown(call.command, call.is_shell) or any(
             target and _tool_matches(pattern, target) for pattern in patterns for target in targets
         ):
             return True
