@@ -315,6 +315,14 @@ adoption pin row names the core crew log entry types its ledger writer appended
 types the gateway's own writer signed, beside its ``app:<name>/`` ones, so the record it
 held before the seam is not lost. It reads only, and a pin table or row that cannot be
 read refuses the read and writes a denial row.
+
+Level 54 adds ``ctx.sealed_record``, one JSON record per app in the data home's
+``host-exec-grants/`` folder, which every sandbox seals read-only (the app backend's own
+included) and only the gateway writes: an in-process app reads and writes its own record,
+atomically and no-follow, under a size cap and with a Security Event Log row on every
+write, and a read fails closed on any state it cannot read; and the backend SDK's
+``read_sealed_record`` and ``SealedRecordUnreadable``, the read alone, for a spawned
+backend's own app.
 """
 
-APP_SDK_LEVEL = 53
+APP_SDK_LEVEL = 54

@@ -48,6 +48,7 @@ from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
@@ -231,10 +232,17 @@ class AppContext:
     # and writes only under the data directory the app can already write, and it
     # builds its store on first use, so a context that never touches it costs nothing.
     appearance_packs: AppearancePacks = field(init=False)
+    # This app's one record in the sealed ``host-exec-grants/`` folder, which every
+    # sandbox mounts read-only and only the gateway writes (seam level 54,
+    # ``sealed_record_sdk``). Unconditional, like `untrusted`: built from `name`, it
+    # reads and writes that app's own record and no other, from code that already runs
+    # in the gateway.
+    sealed_record: SealedRecordSDK = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
+        self.sealed_record = SealedRecordSDK(self.name)
 
     @property
     def browser(self) -> BrowserSDK | None:
