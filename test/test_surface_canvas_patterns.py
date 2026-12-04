@@ -171,7 +171,9 @@ def test_the_summary_gives_each_pattern_a_style_line() -> None:
     doc = _laid_out_pattern()
     text = cs.summarize(doc)
     line = next(ln for ln in text.splitlines() if ln.strip().startswith("style"))
-    assert "fills" in line and "cream" in line and "sizes 64" in line and "shapes" in line
+    # Its groups' cards take their sections' hues, which the style line names.
+    assert "fills" in line and "sizes 64" in line and "shapes" in line
+    assert "blue" in line and "green" in line
 
 
 def test_a_drawn_pattern_is_placed_at_x_and_y() -> None:

@@ -63,12 +63,11 @@ content:
   tree; radial for a mind map, down for a hierarchy
 - ideas not yet sorted (a brainstorm, an affinity map): cluster
 
-Containers nest. A group is usually a container with a "heading": a header row over
-its cards, with no box round them ("badge": "1" puts a number before it, "note" adds
-a line of small grey text under it, "pill": true draws the heading as a red pill).
-Give a container a "title" instead only for real columns that need a box each: a
-kanban, a retro. A mind map is a radial tree. Place a new top-level container next to
-what it belongs with ("below book", "right-of retro"), or "free".
+Containers nest. A group is a container with a "heading", over its cards ("badge":
+"1" puts a number before the heading, "note" adds a line of small grey text under
+it, "pill": true draws the heading as a red pill); the board's look decides how a
+group is drawn. A mind map is a radial tree. Place a new top-level container
+next to what it belongs with ("below book", "right-of retro"), or "free".
 
 """
 
@@ -116,31 +115,52 @@ Never change a pattern section: agents may not edit it, and it is not board cont
 """
 
 _WHITEBOARD_DESIGN = """
-DESIGN. Make the board look like real work: a clear order of importance from top to
-bottom, mostly plain text and pale cards, and colour only where it means something.
+DESIGN. There is no standard board. Look at what the person is working on (a retro, a
+plan, a mind map, a kanban, a comparison, a timeline, a pile of ideas to sort) and
+pick the shape that makes that content easy to read and to work on. Build the board
+in one container step where you can, so its parts line up: for groups side by side,
+a grid of them ("columns" 2 to 4).
 
-Build a new board as a downward sequence with "arrows": false, in these levels:
+THE LOOK. A board has one look, and every group on it is drawn in it, so the board
+never mixes two. Set it with "look" on the board's first container step; it stays
+for every later step (the summary's first line names it). Pick it from the work, or
+take the one the person asks for:
 
-1. "role": "title" for the board's name (huge plain text), then "role": "subtitle"
-   for one quiet line saying what it is and when.
-2. "role": "rule", a thin band across the board, between the title and the content
-   or between parts.
-3. Groups, each a container with a "heading", side by side in a grid. Number them
-   with "badge" when they have an order or a priority. Use "pill" for the one group
-   the person must act on.
-4. A "note" under a heading when the group needs a word of explanation.
-5. Cards: stickies, one idea each, a few words to two lines. Leave every colour out:
-   cards are pale cream by default, and one card colour across the board is right.
-6. Status goes on a card as a "stamp" (an emoji such as 👍 ❓ 🔥 ✅), not as a card
-   colour. When the board uses stamps, end it with a small "Key" group of notes
-   saying what each stamp means.
+- "colour" (the default): headings over loose stickies, each group's stickies in a
+  bold hue of its own, so colour shows the grouping. Right for most boards.
+- "sections": each group boxed in a pale tint, its stickies in that tint's bold
+  colour, all boxes in a grid sharing their sizes. For groups that need a clear edge:
+  lanes of a plan, kanban columns, areas of a map.
+- "paper": headings over loose pale yellow stickies, all one colour, status shown
+  with stamps. For a quiet, minimal board, or when colour would distract.
 
-Mark the one card that matters most in a group with "role": "callout", at most one
-per group. Use colour sparingly: a card colour only when the person's own categories
-call for it (then the same colour means the same thing everywhere), and strong
-colours only for badges and pills. One shape means one thing: stickies for items,
-rect for facts, ellipse for steps, diamond only for decisions. Add a stamp to an
-existing card with {{"op":"add","role":"stamp","text":"👍","on":"<card id>"}}.
+THE MATERIALS, and what each is for:
+
+- Sticky: one idea, a few words to two lines, in the person's own words.
+- Group: a container with a "heading" (see above), drawn in the board's look.
+- Colour: the look colours the groups. Give a group a "color" only when its colour
+  should mean something (the same colour means the same thing everywhere); the look
+  still decides whether it is a box or bold stickies. Give one card a "color" for a
+  state that stands out from its group (at risk, blocked); on a paper board, use a
+  stamp for that instead.
+  Colours: black, dark, red, orange, yellow, green, teal, blue, violet, magenta,
+  white, silver, smoke, rose, peach, cream, mint, ice, sky, lavender, blush.
+- Stamp: an emoji on a card's corner for a vote, a reaction or a status ("stamp" on a
+  card, or {{"op":"add","role":"stamp","text":"👍","on":"<card id>"}}). When stamps or
+  colours are not obvious, a small "Key" section says what they mean.
+- Callout: "role": "callout" on the one card that matters most in a group (in the
+  sections look, drawn as a band across the box's foot).
+- Page: a table, a list of facts or a passage of prose, which never go on a sticky.
+  In a container it is a child {{"type":"page","text":"## Heading\\n- point"}}; on its
+  own, {{"op":"add","type":"page","text":...,"id":...}}. Optional "w" (default 320;
+  480 for a wide table). Markdown: ## and ### headings, lists,
+  - [ ] to-dos, | tables | with a header row, **bold**, `code`, links.
+- Text: "role": "title" once for the board's name and "subtitle" for one line under
+  it. "rule" is a thin divider band, only where parts need dividing; give it a
+  "color" that fits the board.
+- Shapes and lines: rect for a fact, ellipse for a step, diamond for a decision; a
+  sequence draws arrows between its children, and connect draws one where one thing
+  leads to another.
 """
 
 _DIAGRAM = """
@@ -214,13 +234,16 @@ in what reading order. Then pick its shape:
   Lay the whole board out with one arrange: above holds the title, the subtitle and
   a row of the "In numbers" frame beside the short version, as
   "above":["title","sub",["stats","tldr"]]; rows hold one row of every section frame
-  in reading order. Every
-  section goes in that arrange, including one you add later: arrange again with it.
+  in reading order.
   Research with the web first when you are asked to, then build the board in as few
   calls as you need: all of a section's pieces and its frame in one call is fine.
 
-To change an arranged board, send arrange again with the new grid rather than moving
-shapes one by one; add to a frame by framing its members again in a new frame.
+ADDING TO A BOARD. Leave what is already there where it is. To add a section, draw
+it and its pieces, then place only the new section with
+{{"op":"arrange","rows":[["new"]],"place":"below <id>"}} (or "right-of <id>"),
+next to the section it follows. Never arrange the sections you are not changing:
+the person has read the board as it is. Re-arrange the whole board only when the
+person asks you to tidy or re-lay it.
 
 REVIEW. When a write leaves something wrong (a line between sections, frames that
 overlap, a page or node too small for its text), its reply ends with "Review, to fix

@@ -1805,7 +1805,8 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
               {t('components.canvasSurface.pattern_tag')}
             </span>
           )}
-          {s.text || <span style={{ opacity: 0.45 }}>{t('components.canvas.section_placeholder')}</span>}
+          {/* A whiteboard group's heading is its own text, inside the box: no placeholder over it. */}
+          {s.text || (inside ? null : <span style={{ opacity: 0.45 }}>{t('components.canvas.section_placeholder')}</span>)}
         </div>
       )}
       {inside && s.subtitle && !editing && (

@@ -437,12 +437,15 @@ def test_a_real_work_board_reads_top_down_through_its_levels() -> None:
     # The subtitle hugs the title, and the rule runs the whole width of the board.
     assert sub["y"] == title["y"] + title["height"]
     assert hr["height"] == 8 and hr["width"] == ops._container_box(out["nodes"], "page")[2]
-    # A heading group has a header row and no box; its cards are pale by default.
+    # In the default colour look a heading group has a header row and no box, and
+    # each group's cards take a bold hue of their own.
     assert not any(n.get("shape") == "section" for n in out["nodes"])
     assert nodes["win-badge"]["text"] == "1" and nodes["win-head"]["text"] == "Windows"
     assert nodes["win-head"]["x"] > nodes["win-badge"]["x"]
     assert nodes["win-note"]["y"] > nodes["win-head"]["y"]
-    assert nodes["w1"]["y"] > nodes["win-note"]["y"] and nodes["w1"]["swatch"] == "cream"
+    assert nodes["w1"]["y"] > nodes["win-note"]["y"]
+    assert nodes["w1"]["swatch"] != nodes["chat-1"]["swatch"]
+    assert "cream" not in (nodes["w1"]["swatch"], nodes["chat-1"]["swatch"])
     assert nodes["next-head"]["shape"] == "rect" and nodes["next-head"]["swatch"] == "red"
     # A stamp sits on its card's corner.
     stamp = nodes["w1-stamp"]
@@ -475,3 +478,73 @@ def test_a_container_has_a_title_or_a_heading_not_both() -> None:
     step = {"op": "container", "title": "Box", "heading": "Row", "children": ["x"]}
     with pytest.raises(ops.CanvasOpError, match="not both"):
         ops.apply(ops.parse(""), [step])
+
+
+def _groups(look: str | None = None, **extra: object) -> dict:
+    step = {
+        "op": "container",
+        "id": "g",
+        "arrange": "grid",
+        "columns": 2,
+        "children": [
+            {"id": "a", "heading": "Went well", "children": ["Fast deploys", "Runbooks"]},
+            {"id": "b", "heading": "Went badly", "children": ["Flaky tests"], **extra},
+        ],
+    }
+    if look is not None:
+        step["look"] = look
+    return step
+
+
+def test_each_look_draws_every_group_its_own_way() -> None:
+    paper, _ = ops.apply(ops.parse(""), [_groups("paper")])
+    p = _nodes(paper)
+    assert not any(n.get("shape") == "section" for n in paper["nodes"])
+    assert p["a-1"]["swatch"] == p["b-1"]["swatch"] == "cream"
+
+    colour, _ = ops.apply(ops.parse(""), [_groups("colour")])
+    c = _nodes(colour)
+    assert not any(n.get("shape") == "section" for n in colour["nodes"])
+    assert c["a-1"]["swatch"] != c["b-1"]["swatch"]
+
+    boxed, _ = ops.apply(ops.parse(""), [_groups("sections")])
+    s = _nodes(boxed)
+    assert s["a"]["shape"] == "section" and s["a"]["titleInside"] is True
+    # A pale box, its cards that box's bold colour, and the boxes sharing one size.
+    assert L.PAIRS[s["a"]["swatch"]] == (s["a"]["swatch"], s["a-1"]["swatch"])
+    assert (s["a"]["width"], s["a"]["height"]) == (s["b"]["width"], s["b"]["height"])
+    assert "edited" not in cs.summarize(boxed)
+
+
+def test_the_look_stays_on_the_board_for_later_steps() -> None:
+    doc, _ = ops.apply(ops.parse(""), [_groups("sections")])
+    assert doc["look"] == "sections" and "look sections" in cs.summarize(doc)
+    more = _groups()
+    more["id"], more["place"] = "g2", "below g"
+    more["children"] = [{**c, "id": c["id"] + "2"} for c in more["children"]]
+    later, _ = ops.apply(doc, [more])
+    assert _nodes(later)["a2"]["shape"] == "section"
+
+
+def test_a_group_colour_keeps_the_look() -> None:
+    boxed, _ = ops.apply(ops.parse(""), [_groups("sections", color="red")])
+    s = _nodes(boxed)
+    assert (s["b"]["swatch"], s["b-1"]["swatch"]) == ("rose", "red")
+    colour, _ = ops.apply(ops.parse(""), [_groups("colour", color="rose")])
+    assert _nodes(colour)["b-1"]["swatch"] == "red"
+
+
+def test_a_bad_look_is_refused() -> None:
+    with pytest.raises(ops.CanvasOpError, match="look must be one of"):
+        ops.apply(ops.parse(""), [_groups("neon")])
+
+
+def test_a_page_among_cards_is_a_markdown_page_sized_to_its_text() -> None:
+    step = _groups("paper")
+    step["children"][1]["children"].append(
+        {"id": "facts", "type": "page", "text": "## Numbers\n| a | b |\n|---|---|\n| 1 | 2 |"}
+    )
+    doc, _ = ops.apply(ops.parse(""), [step])
+    page = _nodes(doc)["facts"]
+    assert page["format"] == "md" and page["shape"] == "rect" and page["swatch"] == "white"
+    assert page["text"].startswith("## Numbers")

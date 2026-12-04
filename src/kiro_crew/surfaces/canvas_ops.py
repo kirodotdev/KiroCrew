@@ -850,7 +850,13 @@ def apply(
                     raise canvas_layout.LayoutError(
                         f"place names {anchor!r}, which is not on the canvas"
                     )
-                return canvas_layout.find_place(others, w, h, side, box)
+                # A diagram's sections sit at the board's own gap from what they follow.
+                gap = (
+                    canvas_diagram.BOARD_GAP
+                    if out.get("mode") == "diagram"
+                    else canvas_layout.CONTAINER_GAP
+                )
+                return canvas_layout.find_place(others, w, h, side, box, gap)
             if here is not None:
                 spot = (canvas_layout.snap(here[0]), canvas_layout.snap(here[1]), w, h)
                 if not any(canvas_layout._overlap(spot, o, canvas_diagram.GAP / 2) for o in others):
@@ -1138,8 +1144,26 @@ def apply(
             looks = {
                 str(n["id"]): n for n in nodes if _drawable(n) and isinstance(n.get("id"), str)
             }
+            # A board has one look; the step that names one sets it for every later step.
+            look = step.get("look")
+            if look is not None:
+                if look not in canvas_layout.LOOKS:
+                    raise canvas_layout.LayoutError(
+                        f"look must be one of {', '.join(canvas_layout.LOOKS)}"
+                    )
+                out["look"] = look
+            board_look = out.get("look")
+            if out.get("mode") == "diagram":
+                board_look = ""
+            elif board_look not in canvas_layout.LOOKS:
+                board_look = canvas_layout.DEFAULT_LOOK
             cid, laid = canvas_layout.build(
-                step, set(taken) | set(registry()), COLORS, KINDS, looks
+                step,
+                set(taken) | set(registry()),
+                COLORS,
+                KINDS,
+                looks,
+                look=str(board_look),
             )
             x0, y0 = canvas_layout.find_place(_occupied(nodes), laid.w, laid.h, side, box)
         except canvas_layout.LayoutError as exc:
@@ -1168,6 +1192,7 @@ def apply(
                         else {}
                     ),
                     **({"_look": it.look} if it.look else {}),
+                    **({"_heading": {"titleInside": True}} if it.inside else {}),
                     "_layout": it.layout,
                 },
             )

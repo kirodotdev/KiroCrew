@@ -1,23 +1,28 @@
 /**
- * The right-click item that switches a board between its modes: Whiteboard, the
- * default, and Diagram, for software diagrams and docs. The mode decides which rules
- * the board's agents draw by; it changes nothing already on the board.
+ * The right-click items that switch a board between its modes: Whiteboard, the
+ * default, for brainstorming and sorting things out; and Diagram, for software
+ * diagrams and docs. The mode decides which rules the board's
+ * agents draw by; it changes nothing already on the board.
  */
 
-import type { TFunction } from 'i18next'
 import type { ExtraMenuItem } from './CanvasContextMenu'
-import type { Canvas } from './canvasModel'
+import type { BoardMode, Canvas } from './canvasModel'
 
-export function boardModeMenu(canvas: Canvas | null, onChange: (next: Canvas) => void, t: TFunction): ExtraMenuItem[] {
+const MODES: ReadonlyArray<{ mode: BoardMode; label: string }> = [
+  { mode: 'whiteboard', label: 'Use Whiteboard mode' },
+  { mode: 'diagram', label: 'Use Diagram mode' },
+]
+
+export function boardModeMenu(canvas: Canvas | null, onChange: (next: Canvas) => void): ExtraMenuItem[] {
   if (!canvas) return []
-  const diagram = canvas.mode === 'diagram'
-  return [{
-    id: 'canvas-board-mode',
-    label: diagram ? t('components.canvasSurface.mode_to_whiteboard') : t('components.canvasSurface.mode_to_diagram'),
+  const current = canvas.mode ?? 'whiteboard'
+  return MODES.filter(m => m.mode !== current).map(m => ({
+    id: `canvas-board-mode-${m.mode}`,
+    label: m.label,
     onSelect: () => {
       const { mode: _old, ...rest } = canvas
       void _old
-      onChange(diagram ? rest : { ...rest, mode: 'diagram' })
+      onChange(m.mode === 'whiteboard' ? rest : { ...rest, mode: m.mode })
     },
-  }]
+  }))
 }

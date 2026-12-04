@@ -39,6 +39,10 @@ GROUP_GAP_X = 72
 GROUP_GAP_Y = 96
 PAD = 24
 CONTAINER_GAP = 144
+#: Between the sections of a whiteboard, whose headings sit inside them.
+PANEL_GAP = 48
+#: How many cards wide a section of cards is at the least, so sections share a size.
+PANEL_CARDS = 3
 TREE_GAP = 96
 SEQUENCE_GAP = 96
 TITLE_BAND = 48
@@ -61,7 +65,8 @@ ROLES: dict[str, tuple[str, int | None, bool, str]] = {
     "subtitle": ("text", TEXT_SIZES["medium"], False, "dark"),
     "heading": ("text", TEXT_SIZES["large"], True, "black"),
     "note": ("text", TEXT_SIZES["small"], False, "dark"),
-    "rule": ("rect", None, False, "lavender"),
+    # A rule with no colour of its own is a quiet grey; the brief has it pick one.
+    "rule": ("rect", None, False, "silver"),
     "badge": ("rect", TEXT_SIZES["medium"], True, "yellow"),
     "pill": ("rect", TEXT_SIZES["medium"], True, "red"),
     "callout": ("rect", TEXT_SIZES["large"], True, ""),
@@ -92,6 +97,15 @@ PALETTE: tuple[tuple[str, str], ...] = (
     ("ice", "teal"),
     ("rose", "red"),
 )
+
+#: A whiteboard's look, one per board, which every group on it is drawn in:
+#: ``paper`` is header text over loose pale stickies, all one colour; ``colour`` is the
+#: same with each group's stickies in a bold hue of its own; ``sections`` boxes each
+#: group in a pale tint with its stickies in that tint's bold colour.
+LOOKS = ("paper", "colour", "sections")
+DEFAULT_LOOK = "colour"
+#: Each colour of :data:`PALETTE` to its ``(pale, bold)`` pair, from either end.
+PAIRS: dict[str, tuple[str, str]] = {c: (t, s) for t, s in PALETTE for c in (t, s)}
 
 #: Shapes one container step may expand into.
 MAX_SHAPES = 300
@@ -182,6 +196,8 @@ class Item:
     role: str | None = None
     #: The look fields of the shape this card is ``like``, copied onto it as they are.
     look: dict[str, Any] = field(default_factory=dict)
+    #: A section whose heading is drawn inside it, as the group's own header row.
+    inside: bool = False
 
 
 #: The fields that make up a shape's look, copied from the shape a card is ``like``.
@@ -220,6 +236,13 @@ class Laid:
     anchor: str = ""
     #: Untitled containers' layouts, for the document's top-level ``layouts`` map.
     registry: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The section this container is drawn as, when it is one ("" for a bare grid of
+    #: groups, whose first shape may be a section of one of its children).
+    own: str = ""
+
+    def boxed(self) -> bool:
+        """Whether this is a container drawn as its own section, first of its shapes."""
+        return bool(self.own) and bool(self.items) and self.items[0].id == self.own
 
     def shift(self, dx: float, dy: float) -> None:
         for it in self.items:
@@ -253,9 +276,14 @@ def grid_columns(n: int, containers: bool, columns: Any = None) -> int:
 
 
 def arrange_grid(
-    sizes: list[tuple[float, float]], cols: int, containers: bool
+    sizes: list[tuple[float, float]], cols: int, containers: bool, gap: float | None = None
 ) -> tuple[list[tuple[float, float]], float, float]:
+    """*gap* sets the space between groups, for groups whose titles sit inside them."""
+    gx: float
+    gy: float
     gx, gy = (GROUP_GAP_X, GROUP_GAP_Y) if containers else (CARD_GAP, CARD_GAP)
+    if containers and gap is not None:
+        gx = gy = gap
     rows = math.ceil(len(sizes) / cols) if sizes else 0
     col_w = [0.0] * cols
     row_h = [0.0] * rows
@@ -452,9 +480,15 @@ class _Builder:
         colors: frozenset[str],
         kinds: tuple[str, ...],
         looks: dict[str, dict[str, Any]] | None = None,
+        look: str = "",
     ) -> None:
         #: Shapes on the board a card may look like, by id.
         self.looks = looks or {}
+        #: The board's look (:data:`LOOKS`), which every group here is drawn in.
+        self.look = look
+        #: Whether a group with a heading is drawn as a tinted section holding its header
+        #: row and cards, rather than as a header over loose cards.
+        self.boxed = look == "sections"
         self.taken = taken
         self.colors = colors
         self.kinds = kinds
@@ -495,6 +529,27 @@ class _Builder:
             raise LayoutError("a card's text must be a string of at most 4000 characters")
         if spec.get("like") is not None:
             return self._like(spec, text, cid, at)
+        if spec.get("type") == "page":
+            # A page among cards: a white markdown card sized to its text.
+            from kiro_crew.surfaces import canvas_diagram
+
+            pw = spec.get("w")
+            width = pw if isinstance(pw, (int, float)) and not isinstance(pw, bool) else None
+            page = canvas_diagram.page(text, width)
+            return Item(
+                id=self.new_id(spec.get("id"), f"{cid}-{at + 1}"),
+                kind="rect",
+                x=0,
+                y=0,
+                w=float(page["w"]),
+                h=float(page["h"]),
+                text=text,
+                color="white",
+                layout={"in": cid, "at": at},
+                look={"format": "md"},
+            )
+        if spec.get("type") is not None:
+            raise LayoutError("a card's type is page, or leave it out for a sticky")
         role = spec.get("role")
         if role is not None and role not in ROLES:
             raise LayoutError(f"a card's role must be one of {', '.join(ROLES)}")
@@ -619,6 +674,16 @@ class _Builder:
         title = spec.get("title")
         if title is not None and (not isinstance(title, str) or len(title) > 200):
             raise LayoutError("a title must be a string of at most 200 characters")
+        if (
+            self.look in ("colour", "sections")
+            and spec.get("heading") is not None
+            and spec.get("color") in PAIRS
+            and "card_color" not in spec
+        ):
+            # A group given a colour keeps the board's look: a pale box and bold cards
+            # in sections, bold cards in colour, whichever end of the pair was named.
+            pale, bold = PAIRS[str(spec["color"])]
+            spec = {**spec, "color": pale, "card_color": bold}
         card_color = self.color(spec.get("card_color"), card_color)
         meta: dict[str, Any] = {"arrange": arrange}
         direction = spec.get("direction")
@@ -631,9 +696,10 @@ class _Builder:
                 )
             meta["direction"] = direction
         sec_color = self.color(spec.get("color"), tint)
+        boxed = title is not None or (self.boxed and spec.get("heading") is not None)
         # Inside a titled section, nested sections are white so the outer tint shows.
-        inner = (hued or sec_color not in ("smoke", "white")) if title is not None else hued
-        in_frame = title is not None or hued
+        inner = (hued or sec_color not in ("smoke", "white")) if boxed else hued
+        in_frame = boxed or hued
         if arrange == "tree":
             laid = self._tree(children, cid, card_color, depth, str(direction), inner, in_frame)
         else:
@@ -657,23 +723,33 @@ class _Builder:
             laid.shift(0, hh)
             laid.items[:0] = head
             laid.w, laid.h = max(laid.w, hw), laid.h + hh
-        if title is not None:
+        if boxed:
             top = frame_top(any(it.layout.get("frame") for it in laid.items))
+            width = laid.w + 2 * PAD
+            if title is None and arrange == "grid" and not any(_is_container(c) for c in children):
+                # Every panel of cards is at least three cards wide, so a board of them is
+                # a grid of one size whatever each holds.
+                floor = PANEL_CARDS * card_size("sticky", "")[0] + (PANEL_CARDS - 1) * CARD_GAP
+                if width < floor + 2 * PAD:
+                    width = floor + 2 * PAD
+                    meta["fill"] = "width"
             sec = Item(
                 id=cid,
                 kind="section",
                 x=0,
                 y=0,
-                w=laid.w + 2 * PAD,
+                w=width,
                 h=laid.h + PAD + top,
-                text=title,
+                text=title if title is not None else "",
                 color=sec_color,
                 layout={"in": cid, "frame": True, **meta},
+                inside=title is None,
             )
             laid.shift(PAD, top)
             laid.items.insert(0, sec)
             laid.w, laid.h = sec.w, sec.h
             laid.anchor = cid
+            laid.own = cid
         else:
             laid.registry[cid] = dict(meta)
         return laid
@@ -693,18 +769,40 @@ class _Builder:
     ) -> Laid:
         parts: list[Laid] = []
         is_box = [_is_container(c) for c in children]
-        looks = hues(children, card_color, hued, in_frame)
-        # Whether this container sets its children side by side in one row.
+        looks = hues(
+            children,
+            card_color,
+            hued,
+            in_frame,
+            boxed=self.boxed,
+            tinted=self.look in ("colour", "sections"),
+        )
+        if self.boxed and arrange == "grid" and any(is_box) and "columns" not in spec:
+            # A grid of sections reads as panels: at most three across, two by two for four.
+            n = len(children)
+            spec = {**spec, "columns": n if n <= 3 else 2 if n == 4 else 3}
+        # Whether this container sets its children side by side in one row. A lone
+        # child is not a row: its cards keep their own grid rather than one column.
         in_row = (arrange == "sequence" and meta.get("direction") == "right") or (
-            arrange == "grid"
+            len(children) > 1
+            and arrange == "grid"
             and grid_columns(len(children), any(is_box), spec.get("columns")) == len(children)
         )
         for i, c in enumerate(children):
             if is_box[i]:
                 sub_id = self.new_id(c.get("id"), f"{cid}-{i + 1}")
                 tint, cc, sub_hued = looks[i]
+                # A section is a panel with its cards in their own grid, not a narrow
+                # column of them, so sections in a row are never squeezed into one.
+                panel = self.boxed and isinstance(c, dict) and c.get("heading") is not None
                 sub = self.container(
-                    c, sub_id, cc, depth + 1, stack=in_row, tint=tint, hued=sub_hued
+                    c,
+                    sub_id,
+                    cc,
+                    depth + 1,
+                    stack=in_row and not panel,
+                    tint=tint,
+                    hued=sub_hued,
                 )
                 self._link(sub, sub_id, cid, i)
                 parts.append(sub)
@@ -714,11 +812,7 @@ class _Builder:
         # downward sequence share one width, so the row reads evenly and arrows run straight.
         down = arrange == "sequence" and meta.get("direction") == "down"
         if in_row or down:
-            framed = [
-                p
-                for p in parts
-                if p.items and p.items[0].kind == "section" and p.items[0].id == p.anchor
-            ]
+            framed = [p for p in parts if p.boxed()]
             if len(framed) > 1:
                 span = max(p.w if down else p.h for p in framed)
                 for p in framed:
@@ -728,6 +822,17 @@ class _Builder:
                     else:
                         sec.h = p.h = span
                     sec.layout["fill"] = "width" if down else "height"
+        if self.boxed and arrange == "grid" and all(is_box) and len(parts) > 1:
+            _even_sections(parts, grid_columns(len(parts), True, spec.get("columns")))
+        # On a whiteboard a group's callout is its takeaway: a band across the foot
+        # of its cards, so its width never opens a hole in their grid.
+        banded: list[Laid] = []
+        if self.look in LOOKS and arrange == "grid" and not any(is_box):
+            keep = [p.items[0].role != "callout" if p.items else True for p in parts]
+            if any(keep) and not all(keep):
+                banded = [p for p, k in zip(parts, keep) if not k]
+                parts = [p for p, k in zip(parts, keep) if k]
+                is_box = [False] * len(parts)
         roles = [
             p.items[0].role if len(p.items) and not is_box[i] else None for i, p in enumerate(parts)
         ]
@@ -742,7 +847,9 @@ class _Builder:
                 spec.get("columns") or (1 if stack and not containers else None),
             )
             meta["columns"] = cols
-            offs, w, h = arrange_grid(sizes, cols, containers)
+            if self.boxed and containers:
+                meta["gap"] = PANEL_GAP
+            offs, w, h = arrange_grid(sizes, cols, containers, meta.get("gap"))
             if not containers:
                 # Cards in one row share its height, so a row reads as a tidy band.
                 tallest: dict[float, float] = {}
@@ -799,6 +906,13 @@ class _Builder:
         for p, r in zip(parts, roles):
             if r == "rule" and arrange == "sequence" and meta.get("direction") == "down":
                 p.items[0].w = p.w = w
+        for band in banded:
+            sec = band.items[0]
+            band.shift(-sec.x, -sec.y)
+            sec.w = band.w = w
+            parts.append(band)
+            offs.append((0.0, h + CARD_GAP))
+            h += CARD_GAP + band.h
         out = Laid(w, h, list(labels))
         for p, (ox, oy) in zip(parts, offs):
             p.shift(ox, oy)
@@ -961,8 +1075,31 @@ class _Builder:
             rec["under"] = under
 
 
+def _even_sections(parts: list[Laid], cols: int) -> None:
+    """Stretch a grid of sections so each column shares one width and each row one
+    height: the sections then line up edge to edge, as panels on a board."""
+    col_w: dict[int, float] = {}
+    row_h: dict[int, float] = {}
+    for i, p in enumerate(parts):
+        col_w[i % cols] = max(col_w.get(i % cols, 0.0), p.w)
+        row_h[i // cols] = max(row_h.get(i // cols, 0.0), p.h)
+    for i, p in enumerate(parts):
+        if not p.boxed():
+            continue
+        sec = p.items[0]
+        sec.w = p.w = col_w[i % cols]
+        sec.h = p.h = row_h[i // cols]
+        sec.layout["fill"] = "both"
+
+
 def hues(
-    children: list[Any], card_color: str, hued: bool, framed: bool, cards: bool = False
+    children: list[Any],
+    card_color: str,
+    hued: bool,
+    framed: bool,
+    cards: bool = False,
+    boxed: bool = False,
+    tinted: bool = False,
 ) -> list[tuple[str, str, bool]]:
     """``(section tint, card colour, hued)`` for each child, when its step sets none.
 
@@ -970,12 +1107,16 @@ def hues(
     :data:`PALETTE`, so every group has a hue of its own: titled containers always,
     and with *cards* (a tree's branches) single cards too. A group already inside a
     hued one does not take another; its sections stay white, and a section inside
-    any titled one is white rather than the same grey.
+    any titled one is white rather than the same grey. With *boxed* or *tinted* (a
+    board in the sections or colour look), a group with a heading takes a hue the same
+    way, boxed or not.
     """
 
     def free(c: Any) -> bool:
         if _is_container(c):
-            return c.get("title") is not None and "color" not in c and "card_color" not in c
+            headed = (boxed or tinted) and c.get("heading") is not None
+            sectioned = c.get("title") is not None or headed
+            return sectioned and "color" not in c and "card_color" not in c
         return cards and (isinstance(c, str) or (isinstance(c, dict) and "color" not in c))
 
     takers = [i for i, c in enumerate(children) if free(c)]
@@ -1004,12 +1145,14 @@ def build(
     colors: frozenset[str],
     kinds: tuple[str, ...],
     looks: dict[str, dict[str, Any]] | None = None,
+    look: str = "",
 ) -> tuple[str, Laid]:
     """Lay out a top-level container step, at its own corner; *taken* gains its ids.
 
-    *looks* are the board's shapes by id, for cards that say ``like``.
+    *looks* are the board's shapes by id, for cards that say ``like``; *look* is the
+    board's look (:data:`LOOKS`), which every group in the step is drawn in.
     """
-    b = _Builder(taken, colors, kinds, looks)
+    b = _Builder(taken, colors, kinds, looks, look)
     cid = b.new_id(spec.get("id"), "c")
     laid = b.container(spec, cid, DEFAULT_CARD, 0)
     head_record(laid, cid)["parent"] = None
@@ -1023,15 +1166,17 @@ Box = tuple[float, float, float, float]
 SIDES = ("right-of", "left-of", "below", "above", "under")
 
 
-def placement_candidates(anchor: Box, w: float, h: float, side: str) -> list[tuple[float, float]]:
-    """Positions along one side of *anchor*, nearest first, then further out."""
+def placement_candidates(
+    anchor: Box, w: float, h: float, side: str, gap: float = CONTAINER_GAP
+) -> list[tuple[float, float]]:
+    """Positions along one side of *anchor*, *gap* away first, then further out."""
     ax, ay, aw, ah = anchor
     out: list[tuple[float, float]] = []
     if side == "under":
         # Close under the anchor, left edges lined up, as a caption sits under a box.
         return [(ax, ay + ah + GRID * (1 + k)) for k in range(40)]
     for ring in range(12):
-        step = CONTAINER_GAP + ring * CONTAINER_GAP
+        step = gap + ring * gap
         for slide in range(0, 40):
             off = slide * GRID
             if side == "right-of":
@@ -1046,9 +1191,14 @@ def placement_candidates(anchor: Box, w: float, h: float, side: str) -> list[tup
 
 
 def find_place(
-    occupied: list[Box], w: float, h: float, place: str, anchor: Box | None
+    occupied: list[Box],
+    w: float,
+    h: float,
+    place: str,
+    anchor: Box | None,
+    gap: float = CONTAINER_GAP,
 ) -> tuple[int, int]:
-    """Where a box of *w* x *h* goes for *place*, clear of *occupied*."""
+    """Where a box of *w* x *h* goes for *place*, clear of *occupied* by about *gap*."""
     if not occupied:
         return 0, 0
     if anchor is None:
@@ -1066,9 +1216,9 @@ def find_place(
         near = ["right-of", "below", "left-of", "above"]
         sides = near if side == "near" else [side, *[s for s in near if s != side]]
     for side in sides:
-        for x, y in placement_candidates(anchor, w, h, side):
+        for x, y in placement_candidates(anchor, w, h, side, gap):
             box = (snap(x), snap(y), w, h)
-            margin = GRID / 2 - 1 if side == "under" else CONTAINER_GAP / 2 - 1
+            margin = GRID / 2 - 1 if side == "under" else gap / 2 - 1
             if not any(_overlap(box, o, margin) for o in occupied):
                 return int(box[0]), int(box[1])
     raise LayoutError(f"no free space was found for {place!r}")

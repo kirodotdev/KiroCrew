@@ -419,7 +419,9 @@ def _step(board: cs._Board, c: cs._Container, stamps: dict[str, str]) -> dict[st
     if "gaps" in meta:
         step["arrows"] = False
     if c.frame is not None:
-        step["title"] = cs._text(c.frame)
+        # A group drawn as a box round its own heading has no title of its own.
+        if not c.frame.get("titleInside") or cs._text(c.frame):
+            step["title"] = cs._text(c.frame)
         sw = c.frame.get("swatch")
         if isinstance(sw, str):
             step["color"] = sw

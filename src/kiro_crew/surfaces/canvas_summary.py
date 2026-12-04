@@ -190,6 +190,14 @@ class _Board:
         for s in c.subs:
             self.judge(s)
         rows = self.children(c)
+        headed = c.frame is not None and any(n["layout"].get("label") == "head" for n in c.labels)
+        if headed:
+            # A whiteboard section's callout is a band under its cards, outside their grid.
+            rows = [
+                r
+                for r in rows
+                if isinstance(r[3], _Container) or r[3]["layout"].get("role") != "callout"
+            ]
         if not rows:
             c.fits = False
             return
@@ -198,7 +206,7 @@ class _Board:
         arrange = c.meta.get("arrange")
         if arrange == "grid":
             cols = L.grid_columns(len(rows), boxes_kids, c.meta.get("columns"))
-            offs, w, h = L.arrange_grid(sizes, cols, boxes_kids)
+            offs, w, h = L.arrange_grid(sizes, cols, boxes_kids, c.meta.get("gap"))
             dx = (
                 (L.ROW_TITLE_W + L.CARD_GAP)
                 if any(n["layout"].get("label") == "row" for n in c.labels)
@@ -235,12 +243,17 @@ class _Board:
         if c.frame is not None:
             fx, fy, fw, fh = _box(c.frame)
             top = L.frame_top(self.has_frame(c))
+            if headed:
+                # Its header row (heading, badge, note) sits inside, above the cards.
+                noted = any(n["layout"].get("label") == "note" for n in c.labels)
+                top += L.snap(L.HEADER_H + (L.NOTE_H if noted else 0) + L.CARD_GAP)
             ox, oy = fx + L.PAD, fy + top
-            # A section stretched to match its row may be larger than its content, never smaller.
+            # A section stretched to match its row may be larger than its content, never
+            # smaller; a whiteboard section also holds its callout band below the grid.
             fill = c.meta.get("fill")
             dw, dh = fw - (w + 2 * L.PAD), fh - (h + L.PAD + top)
-            if (dw < -L.GRID or (dw > L.GRID and fill != "width")) or (
-                dh < -L.GRID or (dh > L.GRID and fill != "height")
+            if (dw < -L.GRID or (dw > L.GRID and fill not in ("width", "both"))) or (
+                dh < -L.GRID or (dh > L.GRID and fill not in ("height", "both") and not headed)
             ):
                 c.fits = False
                 return
@@ -329,15 +342,14 @@ def summarize(
             opts.append(str(c.meta["direction"]))
         state = "fits layout" if c.fits else "edited"
         header = next((n for n in c.labels if n["layout"].get("label") == "head"), None)
-        head = (
-            f"group {c.id} \"{_cut(_text(c.frame))}\" ({c.frame.get('swatch', 'smoke')})"
-            if c.frame is not None
-            else (
-                f'group {c.id} heading "{_cut(_text(header))}"'
-                if header is not None
-                else f"container {c.id}"
-            )
-        )
+        if header is not None:
+            # A group named by its header row, boxed in a tinted section or not.
+            tint = f" ({c.frame.get('swatch', 'smoke')})" if c.frame is not None else ""
+            head = f'group {c.id} heading "{_cut(_text(header))}"{tint}'
+        elif c.frame is not None:
+            head = f"group {c.id} \"{_cut(_text(c.frame))}\" ({c.frame.get('swatch', 'smoke')})"
+        else:
+            head = f"container {c.id}"
         prot = " (protected)" if c.id in protected else ""
         shape = " ".join([str(arr), *opts])
         lines.append(f"{pad}{head}{prot} {shape}, {state}{where}")
@@ -400,6 +412,9 @@ def summarize(
         )
     patterns = canvas_patterns.listing(doc)
     mode = " (diagram mode)" if doc.get("mode") == "diagram" else ""
+    if not mode and doc.get("look") in L.LOOKS:
+        # The look every new group on this whiteboard is drawn in.
+        mode = f", look {doc['look']}"
     lines.append(f"board {int(every[2])} x {int(every[3])}, {total} shapes{mode}")
     for i, (b, name, item) in enumerate(tops):
         where = ""

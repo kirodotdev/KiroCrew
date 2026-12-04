@@ -550,7 +550,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
       <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
         <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
           imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
-          overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids), ...boardModeMenu(canvas, onChange, t)] : undefined}
+          overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids), ...boardModeMenu(canvas, onChange)] : undefined}
           hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
         {playback.layer}
       </div>

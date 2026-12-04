@@ -635,3 +635,21 @@ def test_a_frame_moves_with_what_it_holds_and_a_board_with_no_overlaps_is_untouc
     assert fixed and _clear(out)
     assert (by["n1"]["x"] - by["fig"]["x"], by["n1"]["y"] - by["fig"]["y"]) == offset
     assert S.settle(out, set(made)) == []
+
+
+def test_a_new_section_placed_below_another_sits_at_the_board_gap() -> None:
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []}, [*_sections(2), {"op": "arrange", "rows": [["s0", "s1"]]}]
+    )
+    before = {n["id"]: (n["x"], n["y"]) for n in doc["nodes"] if n["id"] in ("s0", "s1")}
+    more = [
+        {"op": "add", "id": "p9", "type": "page", "text": "## Later\n- a point"},
+        {"op": "frame", "id": "s9", "label": "9 · Later", "rows": [["p9"]]},
+        {"op": "arrange", "rows": [["s9"]], "place": "below s0"},
+    ]
+    out, _ = ops.apply(doc, more)
+    by = {n["id"]: n for n in out["nodes"]}
+    # The sections already there stay where they were.
+    assert {i: (by[i]["x"], by[i]["y"]) for i in before} == before
+    assert by["s9"]["x"] == by["s0"]["x"]
+    assert by["s9"]["y"] - (by["s0"]["y"] + by["s0"]["height"]) <= 2 * D.BOARD_GAP
