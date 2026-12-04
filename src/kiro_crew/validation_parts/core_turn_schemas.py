@@ -192,6 +192,18 @@ REQUEST_SERVER_SCHEMA = ToolSchema(
     ],
 )
 
+# propose_hook names the hook; the gateway offers the scope and the card shows it.
+PROPOSE_HOOK_SCHEMA = ToolSchema(
+    tool_name="propose_hook",
+    fields=[
+        FieldSpec("name", str, required=True, max_len=200),
+        FieldSpec("does", str, required=True, max_len=200),
+        FieldSpec("matcher", str, max_len=500),
+        FieldSpec("command", str, required=True, max_len=2000),
+        FieldSpec("reason", str, required=True, max_len=500),
+    ],
+)
+
 CHAT_TAG_SCHEMA = ToolSchema(
     tool_name="chat_tag",
     fields=[

@@ -47,7 +47,7 @@ class _Refusing:
     def get(self, _hook_id: str) -> None:
         return None
 
-    def update(self, *_args: object) -> None:
+    def update(self, *_args: object, **_kwargs: object) -> None:
         raise OSError("read-only file system")
 
     delete = toggle = update

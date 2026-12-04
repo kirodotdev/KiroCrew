@@ -698,6 +698,7 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
+        ("POST", "/api/hooks"),
     }
 )
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
@@ -737,6 +738,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),
     ("POST", _memory_kind.APPLY_ROUTE),
+    # A hook is a command the gateway runs: code, never a memory line.
+    ("POST", "/api/hooks"),
 }
 
 
@@ -793,6 +796,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         GATEWAY_RESOLVED_KINDS,
         HEARTBEAT_HOURS_KEY,
         KIND_CREWMATE_MEMORY,
+        KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
@@ -895,6 +899,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
