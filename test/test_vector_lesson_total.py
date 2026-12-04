@@ -101,7 +101,7 @@ def test_vector_lesson_store_stays_within_the_lesson_total(store: VectorMemorySt
     assert store.count_lessons() == _MAX_LESSONS_TOTAL
 
 
-@pytest.mark.parametrize("protected", ["user_explicit", "user_seed", ""])
+@pytest.mark.parametrize("protected", ["user_explicit", "user_seed", "migration", "import", ""])
 def test_an_automated_write_never_evicts_a_row_a_person_wrote(
     store: VectorMemoryStore, protected: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -528,3 +528,48 @@ def test_a_bot_pass_on_a_store_past_the_total_evicts_what_it_adds(
     assert receipt["lessons"] == 3
     assert bot.count_lessons() == _MAX_LESSONS_TOTAL + 10
     assert _active_rules(bot) == set(rules[3:]) | set(new)
+
+
+def test_a_consolidation_never_evicts_a_migrated_lesson(store: VectorMemoryStore) -> None:
+    from kiro_crew.config import config_dir
+
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    rules = _rules(_MAX_LESSONS_TOTAL)
+    (home / "lessons.jsonl").write_text(
+        "".join(
+            json.dumps({"ts": _STAMP, "rule": rule, "category": "knowledge"}) + "\n"
+            for rule in rules
+        ),
+        encoding="utf-8",
+    )
+    store.migrate_from_markdown()
+    assert _active_rules(store) == set(rules)
+    new = _rules(1, start=500)[0]
+
+    assert store.write_lesson(new, "knowledge", source=_AUTO).outcome is LessonWriteOutcome.INSERTED
+
+    assert _active_rules(store) == set(rules) | {new}
+
+
+def test_only_a_revived_lesson_takes_a_fresh_created_at(store: VectorMemoryStore) -> None:
+    def created(key: str) -> str:
+        with store._db_lock:
+            row = store.db.execute(
+                f"SELECT created_at FROM {store._sem_rel} WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row[0])
+
+    rule = _rules(1, start=700)[0]
+    key = _lesson_key(rule)
+    store.write_lesson(rule, "knowledge")
+    assert store.set_semantic("project.codename", "aurora", 1.0, "user_explicit") is None
+    first_lesson, first_fact = created(key), created("project.codename")
+    assert store.delete_lesson(rule, exact=True)
+    assert store.delete_semantic("project.codename", "user_explicit")
+
+    store.write_lesson(rule, "knowledge")
+    assert store.set_semantic("project.codename", "aurora", 1.0, "user_explicit") is None
+
+    assert created(key) > first_lesson
+    assert created("project.codename") == first_fact

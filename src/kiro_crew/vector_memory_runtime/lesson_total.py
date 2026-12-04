@@ -11,8 +11,8 @@ the total on its own, so a merge never evicts anything.
 
 Two limits keep eviction from taking what a person kept:
 
-* A row the owner wrote or seeded (``PROTECTED_SOURCES``, or a row whose writer is
-  unknown) is never evicted. A write that finds no row it may evict lands anyway,
+* A row the owner wrote, seeded, migrated or imported (``PROTECTED_SOURCES``, or a
+  row whose writer is unknown) is never evicted. A write that finds no row it may evict lands anyway,
   so a store holding only such rows passes the total, and ``hold`` logs it.
 * One write evicts at most as many rows as it adds. A store already past the total
   (one written before the total applied) is held where it is, never trimmed in bulk;
@@ -38,9 +38,16 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 EVICTION_REASON = "lesson_total"
 
 #: The writers whose lessons eviction never removes: a person (``learn_add``, the
-#: Memory tab, the CLI) and the owner's seed of a Bot. A row whose writer is unknown
-#: is protected too, as the contradiction sweep treats it.
-PROTECTED_SOURCES = frozenset({"user_explicit", "user_seed"})
+#: Memory tab, the CLI), the owner's seed of a Bot, a lesson migrated from
+#: ``lessons.jsonl`` (which records no writer) and the onboarding import of the
+#: operator's own instruction files. A row whose writer is unknown is protected too,
+#: as the contradiction sweep treats it.
+PROTECTED_SOURCES = frozenset({"user_explicit", "user_seed", "migration", "import"})
+
+#: The owner's own writes, which land even at the total: a person's lesson and a
+#: Bot seed. A migration or an import is protected once stored, but a merge of one
+#: still stops at the total (``semantic.insert_if_absent``).
+OWNER_SOURCES = frozenset({"user_explicit", "user_seed"})
 
 #: The active lesson rows; ``semantic_memory`` is a view in the crew lineage.
 _ACTIVE = "FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"

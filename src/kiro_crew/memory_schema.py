@@ -376,14 +376,16 @@ _SEMANTIC_INSERT_CREW: Final = (
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)"
 )
 
-#: v1's semantic upsert. Any row revived from its tombstone takes the new
-#: ``created_at`` and reads as new; ``lesson_total`` ranks a re-added lesson by it.
+#: v1's semantic upsert. A lesson row revived from its tombstone takes the new
+#: ``created_at`` and reads as new, since ``lesson_total`` ranks a re-added lesson by
+#: it; every other revived row keeps its first ``created_at``.
 _SEMANTIC_UPSERT_V1: Final = (
     "INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, "
     "updated_at, is_deleted) "
     "VALUES (?, ?, ?, ?, ?, ?, 0) "
     "ON CONFLICT(key) DO UPDATE SET value_json=?, confidence=?, source=?, updated_at=?, "
-    "created_at=CASE WHEN semantic_memory.is_deleted = 1 THEN excluded.created_at "
+    "created_at=CASE WHEN semantic_memory.is_deleted = 1 "
+    "AND semantic_memory.key LIKE 'lesson.%' THEN excluded.created_at "
     "ELSE semantic_memory.created_at END, is_deleted=0, "
     "embedding=CASE WHEN semantic_memory.value_json = excluded.value_json "
     "THEN semantic_memory.embedding ELSE NULL END"
@@ -399,7 +401,8 @@ _SEMANTIC_UPSERT_CREW: Final = (
     "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, "
     "text=excluded.text, confidence=excluded.confidence, source=excluded.source, "
     "updated_at=excluded.updated_at, "
-    "created_at=CASE WHEN memory_items.is_deleted = 1 THEN excluded.created_at "
+    "created_at=CASE WHEN memory_items.is_deleted = 1 "
+    "AND memory_items.key LIKE 'lesson.%' THEN excluded.created_at "
     "ELSE memory_items.created_at END, is_deleted=0, "
     "embedding=CASE WHEN memory_items.value_json = excluded.value_json "
     "THEN memory_items.embedding ELSE NULL END"

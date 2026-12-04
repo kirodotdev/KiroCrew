@@ -725,7 +725,7 @@ def insert_if_absent(
         # the total. The owner's own (a Bot seed) lands, as their direct write does.
         if (
             key.startswith("lesson.")
-            and source not in _lesson_total.PROTECTED_SOURCES
+            and source not in _lesson_total.OWNER_SOURCES
             and _lesson_total.is_full(store.db)
         ):
             logger.info("Refused %s: the store holds the lesson total", key)
