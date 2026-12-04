@@ -198,6 +198,17 @@ def test_the_on_forms_turn_delegation_on(
     assert _decide(tmp_path, monkeypatch, content) is True
 
 
+# The launcher's tokenizer skips every code point from 1 to 32 before the object,
+# including U+0001-U+0008 and U+000E-U+001B, which ``str.lstrip`` keeps.
+@pytest.mark.parametrize(
+    "blank", [chr(c) for c in range(0x01, 0x1C)], ids=lambda c: f"U+{ord(c):04X}"
+)
+def test_each_control_character_before_the_object_is_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    assert _decide(tmp_path, monkeypatch, blank + '{"sandbox": true}') is True
+
+
 @pytest.mark.parametrize(
     "content",
     [
