@@ -639,6 +639,12 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * caller's handlers for the same events; each one runs before the hint's.
  * No `aria-describedby`: the description would repeat the accessible name
  * the screen reader just read.
+ *
+ * The bubble is keyed by its label: a press can change a control's name while
+ * its hint is open, and the bubble fits itself to the viewport only when it
+ * opens, so a longer name would otherwise run past the edge the shorter one
+ * was fitted to. Its width is capped at the window less the 8px the fit keeps
+ * on each side, so a long name wraps instead of crossing the right edge.
  */
 export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
   const { tip, tipHandlers, tipId } = useInstantTip()
@@ -653,6 +659,6 @@ export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {
       onFocus: both(own.onFocus, e => { if (keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
       onBlur: both(own.onBlur, tipHandlers.onBlur),
     },
-    bubble: <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[20rem] break-words">{label}</InstantTip>,
+    bubble: <InstantTip key={label} tip={tip} tipId={tipId} className="w-max max-w-[min(20rem,calc(100vw-1rem))] break-words">{label}</InstantTip>,
   }
 }
