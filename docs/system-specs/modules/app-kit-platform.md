@@ -1165,9 +1165,10 @@ file is what the listing's `version`, `update_status` and the owner-tier
 prewarm's warm check read as what the branch publishes; stored there, an
 installed app read as current for the cache's life and the prewarm never renewed
 it. The listing reads the source file first and the installed copy second, the
-prewarm clones rows that have an installed copy ahead of every other row, and the
-registry-refresh sweep expires the installed copy with the others, so a Sync
-shows after the next refresh.
+prewarm clones rows that have an installed copy ahead of every other row (unless
+the batch budget cancelled the row's clone on an earlier batch; such a row waits
+with the other marked rows, below), and the registry-refresh sweep expires the
+installed copy with the others, so a Sync shows after the next refresh.
 
 An index-tier registry has no prewarm, so its fresh index reads those tips
 itself, on both paths that fetch one: `refresh_registries`, after the expiry
@@ -4156,15 +4157,21 @@ them reads the tier off a cached row:
   CONSIDERS at `_PREWARM_MAX_ROWS` (200), checked at the TOP of the per-row loop
   BEFORE any per-row I/O (the provenance/manifest-cache/backoff reads), so an
   oversized index bounds not just task creation but preprocessing: the cap counts
-  rows EXAMINED, whether a row turns out warm, skipped or kept, so every row past
-  the 200th is counted as overflow and skipped without a read. It drives the candidates through a FIXED pool of
+  rows EXAMINED, whether a row turns out warm, skipped or kept. A longer index is
+  examined as a moving window: each batch starts at the row after the last one the
+  previous batch of that registry examined (`_PREWARM_NEXT_ROW`, in memory, one
+  int per registry longer than the cap) and wraps at the end, so every row of an
+  unchanged index is examined within `ceil(rows / 200)` fresh index fetches and no
+  tail is left out. A 300-row index is fully examined by its second fresh fetch
+  (the index cache lapses after an hour, or Refresh the store fetches it at once).
+  An examined cold row still lands only if the batch budget reaches it; the budget
+  marks below keep slow rows from taking those slots again. A restart only starts
+  the window at the top again. It drives the candidates through a FIXED pool of
   `_PREWARM_CONCURRENCY` workers pulling from a queue — never a task per row — so
   an owner-tier index with thousands of rows cannot exhaust memory by retaining a
   row and a coroutine for each; the cap sits at or above what the budget can
-  finish anyway; rows past it stay cold, and because every batch walks the index
-  in order from the top a stable tail past the cap stays cold on later fetches
-  too, so the overflow is logged once per batch with the index size and the cap.
-  Inside the cap the workers take the kept rows cold-first: a row whose
+  finish anyway.
+  Inside the window the workers take the kept rows cold-first: a row whose
   declared art is all in the blob cache (or recorded unobtainable) and that is not
   warm only because its manifest cache aged out goes after every row whose art is
   missing, index order kept inside each group (`_stale_row_art_present`, which
@@ -4175,10 +4182,12 @@ them reads the tier off a cached row:
   re-warm when the budget allows. When the batch budget cancels a row's in-flight
   clone, the worker writes a `.budget-cancelled.json` marker beside the row's
   manifest cache (no payload; its age is its mtime); an outer cancellation marks
-  nothing. A marked row that is not installed goes after the unmarked rows of its
-  own group, oldest mark first, and is never skipped, so the order is installed,
-  unmarked cold, marked cold, unmarked stale, marked stale: slow rows stop taking
-  every slot from rows not yet tried, and cold rows still go before stale ones
+  nothing. An installed row goes first only while it carries no marker. A marked
+  row, installed or not, goes after the unmarked rows of its own group (cold or
+  stale), oldest mark first, and is never skipped, so the order is unmarked
+  installed, unmarked cold, marked cold, unmarked stale, marked stale: slow rows
+  stop taking every slot from rows not yet tried, and cold rows still go before
+  stale ones
   (#36688). A row that lands clears its marker,
   and a marker no batch has renewed for `_PREWARM_BUDGET_MARK_TTL` (24 h) reads as
   absent.
