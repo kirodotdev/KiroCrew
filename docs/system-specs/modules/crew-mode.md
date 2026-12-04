@@ -4011,7 +4011,9 @@ only strings they lengthen (credential-shaped URLs), readings above all, eat int
 that margin. Every
 goal string leaves the record through the dashboard's exfiltration-URL and
 credential scrubbers (`member_goals.scrub_text`): the Goals tab and `goal_read`
-view (`public_view`) and the saved report's title and Markdown. The goal
+view (`public_view`) and the saved report's title and Markdown. Both routes build
+that view off the serving loop, as the app and Crew API reads of it do, because it
+scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
