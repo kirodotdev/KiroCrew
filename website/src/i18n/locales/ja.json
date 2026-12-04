@@ -6379,7 +6379,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
         "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
         "kiro_cli_on_kas_title": "Kiro CLI は Kiro Agent で動くようになりました",
-        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。"
+        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。",
+        "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
+        "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
