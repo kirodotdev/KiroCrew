@@ -32,7 +32,7 @@ const Progress = React.forwardRef<
         // Under reduced motion the sweep does not run, and a still solid bar
         // reads as a fill (a quarter as 25 % done, the whole track as
         // finished): the segment becomes a row of dashes along the track.
-        value == null && 'w-1/4 progress-indeterminate motion-reduce:w-full motion-reduce:bg-transparent motion-reduce:bg-[repeating-linear-gradient(90deg,var(--accent)_0_6px,transparent_6px_12px)]',
+        value == null && 'w-1/4 progress-indeterminate motion-reduce:w-full motion-reduce:bg-transparent motion-reduce:[background-image:repeating-linear-gradient(90deg,var(--accent)_0_6px,transparent_6px_12px)]',
       )}
       style={value == null ? undefined : { transform: `translateX(-${100 - value}%)` }}
     />
