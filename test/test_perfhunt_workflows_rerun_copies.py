@@ -1,12 +1,12 @@
-"""A checkpoint queued behind a write in flight copies the run record only for its own write.
+"""Every copy of the run record a workflow checkpoint builds is written.
 
-A checkpoint queued behind a write in flight must not copy the run record
-(``to_store_json``) before it knows it is still the newest. A subtree rerun
-replays its cached calls back to back and queues a checkpoint every fifth
-replayed event, so an early copy would rebuild the record on the event loop for
-writes that never happen. Real ``WorkflowRunner`` + ``RunRegistry`` + ``WorkflowRunStore`` with a
-stub agent and, as a service run has, an execution guard that hops to a worker
-thread before every call; no gateway, no kiro-cli. Spec:
+A subtree rerun replays its cached calls back to back and queues a checkpoint
+every fifth replayed event, so a copy (``to_store_json``) that a checkpoint
+builds and then drops rebuilds the record on the event loop for a write that
+never happens. Real ``WorkflowRunner`` + ``RunRegistry`` + ``WorkflowRunStore``
+with a stub agent, run with the execution guard a service run has (a hop to a
+worker thread before every call) and with none, where every checkpoint of a
+burst is queued in one loop step; no gateway, no kiro-cli. Spec:
 ``docs/system-specs/modules/workflows.md`` (``registry.py``).
 """
 
@@ -37,8 +37,11 @@ async def _guard() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("guard", [_guard, None], ids=["thread-hop", "no-guard"])
 @pytest.mark.parametrize("steps", [20, 100])
-async def test_a_rerun_copies_only_the_records_it_writes(tmp_path, monkeypatch, steps) -> None:
+async def test_a_rerun_copies_only_the_records_it_writes(
+    tmp_path, monkeypatch, steps, guard
+) -> None:
     store = WorkflowRunStore(tmp_path / "workflows")
     registry = RunRegistry(store=store)
 
@@ -51,7 +54,7 @@ async def test_a_rerun_copies_only_the_records_it_writes(tmp_path, monkeypatch, 
         return f"{prompt}: " + "x" * 1000
 
     def runner() -> WorkflowRunner:
-        return WorkflowRunner(agent_fn=agent, audit=lambda *a, **k: None, execution_guard=_guard)
+        return WorkflowRunner(agent_fn=agent, audit=lambda *a, **k: None, execution_guard=guard)
 
     await runner().run_background(
         SCRIPT, registry=registry, run_id="wf_first", now="t", args={"steps": steps}

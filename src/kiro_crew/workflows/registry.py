@@ -676,22 +676,22 @@ class RunRegistry:
         if handle._persist_lock is None:
             handle._persist_lock = asyncio.Lock()
         lock = handle._persist_lock
-        # Behind a write in flight a newer checkpoint can replace this one before
-        # its turn, so it copies the record only once it holds the lock and is
-        # still the newest. shortcut: checkpoints queued in one loop step with no
-        # write in flight (a run with no yielding execution guard) all copy at
-        # once; count queued writers on the handle if such a run appears.
+        # With no write in flight the record is copied now, as of this moment,
+        # and that copy is written even if a newer checkpoint arrives before its
+        # turn. Behind a write in flight it is copied only once this checkpoint
+        # holds the lock and is still the newest, so a replaced one copies nothing.
         payload = None if lock.locked() else handle.to_store_json()
 
         async def _write_latest() -> None:
             async with lock:
-                if (
-                    generation != handle._persist_generation
-                    or self._runs.get(run_id) is not handle
-                    or not handle.allows_persistence
-                ):
+                if self._runs.get(run_id) is not handle or not handle.allows_persistence:
                     return
-                record = handle.to_store_json() if payload is None else payload
+                if payload is not None:
+                    record = payload
+                elif generation == handle._persist_generation:
+                    record = handle.to_store_json()
+                else:
+                    return
                 handle._persistence_error = await asyncio.to_thread(
                     self._persist_snapshot, run_id, record
                 )
