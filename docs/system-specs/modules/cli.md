@@ -1360,18 +1360,26 @@ value back.
 
 Once logging is set up, every record at the `kiro_crew` logger's level goes to
 `gateway.log`, and a command run from a terminal echoes it there too.
-`kirocrew chat` and `kirocrew doctor` without `-v` are the exceptions, whatever
-`agent.log_level` says: chat's terminal is the conversation and doctor's is its
-report, so each echoes only `kiro_crew` records at ERROR and above, its own
-logger's records (`kiro_crew.cli_chat`'s warnings explain a refusal its notice
-tells the user to fix; doctor's is `kiro_crew.cli_doctor`), every `SECURITY:`
+`kirocrew chat`, `kirocrew doctor` and `kirocrew cloud` without `-v` are the
+exceptions, whatever `agent.log_level` says: chat's terminal is the conversation
+and doctor's and cloud's are their reports, so each echoes only `kiro_crew`
+records at ERROR and above, its own logger's records (`kiro_crew.cli_chat`'s
+warnings explain a refusal its notice tells the user to fix; doctor's is
+`kiro_crew.cli_doctor`, cloud's `kiro_crew.cli_cloud`), every `SECURITY:`
 warning (a lost isolation or ceiling stays loud, SEC-009), and third-party
 warnings, which reach no file (`cli_logging._kept_on_console`). When doctor kept
 any record off its terminal, its last line, on stdout, says how many and that
 `kirocrew -v doctor` shows them (`-vv` when one was a DEBUG record: `-v` sets
 INFO whatever `agent.log_level` says); the dispatch prints it in a `finally`, so
 it follows a doctor that exits 1 too (`cli_logging.print_doctor_held_back_line`).
-If the log file cannot be opened, both echo every record.
+Cloud's last line says the same on stderr, where those records would have gone,
+since a verb's stdout can be a document (`kirocrew cloud iam-policy`), and names
+the `gateway.log` path, where those records already are, because rerunning a verb
+such as `launch` or `destroy` changes AWS; the cloud dispatch prints it in a
+`finally` too (`cli_logging.print_cloud_held_back_line`). A launch
+whose cloud crew installs `main` because no release tag was confirmed says so in
+a warning line of its own ([cloud](cloud.md)). If the log file cannot be opened,
+all three echo every record.
 
 ## Interactive Mode
 
