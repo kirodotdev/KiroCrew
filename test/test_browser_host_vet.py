@@ -595,3 +595,13 @@ def test_lookups_in_flight_are_capped_and_the_overflow_counts_as_unresolved(
 
     assert run(scenario()) == [()] * 5, "every name, held or refused, is unresolved"
     assert len(hanging.asked) <= 3, "an overflow host never reaches the resolver"
+
+
+@pytest.mark.parametrize("leave", [True, False])
+def test_each_test_starts_with_no_lookup_in_flight(leave: bool) -> None:
+    """The suite floor resets ``_inflight``: a lookup one test leaves is not joined later."""
+    assert host_vet._inflight == {}
+    if leave:
+        import concurrent.futures
+
+        host_vet._inflight["left.example"] = concurrent.futures.Future()
