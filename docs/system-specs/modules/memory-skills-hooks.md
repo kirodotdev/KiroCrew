@@ -6435,7 +6435,8 @@ pin anything.
   says it already existed; when the match was by similarity and cannot be named, the
   answer says it already exists and to pin it by its id. Every pin and unpin appends one
   display-only `card` row of surface `pinned` for the person, `status` `pinned` or
-  `unpinned` and `text` the memory's first 80 characters (through the live window on
+  `unpinned` (and `expired`, which names the memory it still sends) and `text` the
+  memory's first 80 characters (through the live window on
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
   (`cards/LessonSavedRow.PinnedMemoryRow`): nothing to press or focus, no hint, and
