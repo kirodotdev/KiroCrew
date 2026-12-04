@@ -1307,9 +1307,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #
     # Write-only, NOT ``_SENSITIVE_HOME_DIRS``, and the asymmetry is load-bearing:
     # app source carries no secret and is legitimately READ all the time — the
-    # dashboard file viewer lists ``app-sources`` as a browsable root
-    # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
-    # reading an installed app's code is how anyone debugs one. Classifying it
+    # Files app lists ``app-sources`` among the data-home folders it browses,
+    # knowledge indexing walks it, and reading an installed app's code is how
+    # anyone debugs one. Classifying it
     # read+write sensitive would break those. Shell writes sit on the same footing
     # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
     #
