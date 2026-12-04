@@ -17553,7 +17553,7 @@
         "build_title_few": "Раскладка {{formatted}} записей памяти",
         "build_title_many": "Раскладка {{formatted}} записей памяти",
         "build_title_other": "Раскладка {{formatted}} записи памяти",
-        "build_phase_load": "Загрузка фильтра секретов",
+        "build_phase_load": "Загрузка правил для секретов",
         "build_phase_read": "Чтение записей памяти",
         "build_phase_group": "Группировка по темам",
         "build_phase_name": "Названия тем",

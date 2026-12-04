@@ -16641,7 +16641,7 @@
         "hold_space_to_pan": "खिसकाने के लिए Space दबाए रखो।",
         "build_title_one": "{{formatted}} मेमोरी का लेआउट बन रहा है",
         "build_title_other": "{{formatted}} मेमोरी का लेआउट बन रहा है",
-        "build_phase_load": "गोपनीय जानकारी का फ़िल्टर लोड करना",
+        "build_phase_load": "गोपनीय जानकारी के नियम लोड करना",
         "build_phase_read": "मेमोरी पढ़ना",
         "build_phase_group": "विषयों में समूह बनाना",
         "build_phase_name": "विषयों के नाम रखना",

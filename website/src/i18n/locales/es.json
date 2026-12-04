@@ -17097,7 +17097,7 @@
         "build_title_one": "Organizando {{formatted}} memoria",
         "build_title_many": "Organizando {{formatted}} memorias",
         "build_title_other": "Organizando {{formatted}} memorias",
-        "build_phase_load": "Cargar el filtro de secretos",
+        "build_phase_load": "Cargar las reglas de secretos",
         "build_phase_read": "Leer las memorias",
         "build_phase_group": "Agrupar en temas",
         "build_phase_name": "Nombrar los temas",

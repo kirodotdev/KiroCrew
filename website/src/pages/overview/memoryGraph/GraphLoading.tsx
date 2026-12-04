@@ -7,7 +7,7 @@ import { i18nT } from '../../../i18n/t'
 /**
  * The graph's wait: the status line and, under it, the product's one bar.
  * `progress` is how far the wait is, from 0 to 1, when its source knows; with
- * none the bar sweeps and never fills. The component does not know where the
+ * none the bar shows its empty track, and sweeps only after SWEEP_AFTER_MS. The component does not know where the
  * number comes from (the layout build's share today).
  *
  * The bar never goes back while this stays mounted: it shows the largest
@@ -20,6 +20,8 @@ import { i18nT } from '../../../i18n/t'
  */
 /** The fill's glide, on this bar's indicator only (the shared bar keeps its 200 ms). */
 const GLIDE = '[&>*]:duration-1000 [&>*]:ease-linear'
+/** How long a wait with no number shows the empty track before it sweeps. */
+export const SWEEP_AFTER_MS = 3000
 
 export function GraphLoading({ progress, steps }: { progress?: number | null; steps?: GraphLoadSteps | null }) {
   const id = useId()
@@ -31,8 +33,17 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
   if (given !== null && (most === null || given > most)) setMost(given)
   const shown = given !== null && (most === null || given > most) ? given : most
   const value = shown === null ? null : Math.round(shown * 100)
-  // Whether this wait began with no amount: then the sweep leaves before the fill shows.
-  const [sweptFirst] = useState(given === null)
+  // With no number yet the bar shows its empty track: a number usually follows
+  // within a second, and a sweep segment standing right of where the fill will
+  // start reads as the bar going back. Only a wait that has had no number for
+  // SWEEP_AFTER_MS (an older gateway, Windows, a child that never reports) sweeps.
+  const [sweeping, setSweeping] = useState(false)
+  useEffect(() => {
+    if (value !== null) return
+    const timer = setTimeout(() => setSweeping(true), SWEEP_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [value])
+  // Once the sweep has shown, a later number fades it out before the fill shows.
   const [swept, setSwept] = useState(false)
   // The status element mounts empty and gets its text a frame later: a screen
   // reader announces a live region's change, not the text it arrived with.
@@ -52,17 +63,19 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
     {/* The entrance sits on a wrapper, so it does not replace the sweep on the indicator.
         The fill glides to each new share over the 1 s between two polls, linear, so it
         moves steadily instead of stepping (reduced motion: no glide, in progress.tsx).
-        When the first share follows the sweep, the sweep fades out over it (180 ms) and
+        When a share follows a sweep that had started, the sweep fades out over it (180 ms) and
         the fill appears only after (`animate-bar-enter`), so a solid segment and a fill
         are never seen one after the other; reduced motion: the fill replaces the dashes
         at once. The fill is a new bar, so it never glides out of the sweep. */}
     <div className="mt-2 animate-rise-late">
       <div className="relative">
         {value === null
-          ? <Progress key="sweep" value={null} aria-labelledby={id} />
+          // Before the sweep starts the indicator is not drawn: an empty track,
+          // still a progress bar with no value for a screen reader.
+          ? <Progress key="sweep" value={null} aria-labelledby={id} data-sweeping={sweeping || undefined} className={sweeping ? undefined : '[&>*]:hidden'} />
           : <>
-            <Progress key="fill" value={value} aria-labelledby={id} className={cn(GLIDE, sweptFirst && 'animate-bar-enter motion-reduce:animate-none')} />
-            {sweptFirst && !swept && <Progress
+            <Progress key="fill" value={value} aria-labelledby={id} className={cn(GLIDE, sweeping && 'animate-bar-enter motion-reduce:animate-none')} />
+            {sweeping && !swept && <Progress
               value={null}
               aria-hidden
               data-testid="graph-loading-leaving"

@@ -2327,18 +2327,23 @@ Windows, a cut-off or foreign file) the answer has no `progress`.
 The tab says it is loading while the answer is `building` and while its first overview
 read is still in flight. Under the line it shows the shared `Progress` bar
 (`memoryGraph/GraphLoading.tsx`): filled to `progress` when the answer carries it,
-indeterminate when it does not. The bar shows the largest share it was given since it
+indeterminate when it does not: an empty track (no value, the indicator not drawn) for
+the first 3 s (`SWEEP_AFTER_MS`), and only then the sweep, so an ordinary open (the first
+read in flight, then a number within a second or two) goes from the empty track straight
+to the fill and nothing ever stands right of where the bar is next; the sweep is left for a
+wait that has had no number for 3 s (Windows, an older gateway, a child that never
+reports, or a retried read that takes that long). The bar shows the largest share it was given since it
 mounted, so it never goes back (a build that fails and starts again holds the bar until
 the new one passes it) and a poll with no share keeps the fill. The fill glides to each
 new share over 1 s, linear (the gap between two polls), on this bar only. The build's first
 status comes before the chain's load, so a build's bar normally starts as a fill at 0. When
-a share follows a sweep (a first read in flight, a `building` answer before the child's
-first write), the sweep fades out over 180 ms (`animate-bar-leave`) and the fill, a new bar
+a share follows a sweep that had started, the sweep fades out over 180 ms (`animate-bar-leave`) and the fill, a new bar
 that never glides out of the sweep, appears only after (`animate-bar-enter`), so a sweep
 segment and a fill are never seen one after the other; under reduced motion the fill
 replaces the dashes at once. The bar holds its place from the first frame
 and rises in after 300 ms (`animate-rise-late`), so a quick answer never shows
-it. Under reduced motion it appears still after the same wait: with no share as a row
+it. Under reduced motion it appears still after the same wait: with no share the empty
+track, then after the same 3 s a row
 of dashes along the track, which cannot be read as a fill, and with one as a fill that
 moves to each new share without a transition.
 When the answer also says which phase runs (`phase`, `rows`, `done`/`total`, beside

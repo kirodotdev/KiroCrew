@@ -17097,7 +17097,7 @@
         "build_title_one": "Disposizione di {{formatted}} memoria",
         "build_title_many": "Disposizione di {{formatted}} memorie",
         "build_title_other": "Disposizione di {{formatted}} memorie",
-        "build_phase_load": "Caricamento del filtro dei segreti",
+        "build_phase_load": "Caricamento delle regole sui segreti",
         "build_phase_read": "Lettura delle memorie",
         "build_phase_group": "Raggruppamento per temi",
         "build_phase_name": "Assegnazione dei nomi ai temi",
