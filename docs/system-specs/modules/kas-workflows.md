@@ -750,7 +750,13 @@ Stop only.
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
   with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
   row of their own under it; while the step waits for a reply that row says
-  ending the step this way sends no reply. The tab's chip and the session row in the
+  ending the step this way sends no reply. Each mark first asks for a confirm
+  (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`) that names the step and
+  says what the mark does: the step ends (or fails) with no reply sent, a run
+  whose only step it is completes (or fails) at once, and a run the person
+  paused stays paused. Its buttons are Cancel and the mark's own name; the
+  request is sent only on the second, and an open confirm is withdrawn once the
+  step can no longer be marked. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`); the row names
   the run, or how many of the chat's runs need the person when more than one does.
 - While the switch is on, the composer handles `/workflow-run`,
