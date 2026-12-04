@@ -726,6 +726,19 @@ class TestPastedThenEditedNote:
         with pytest.raises(MaskedMergeError):
             restore_masked_values(self.PAIR, self._pasted_over_b("!"))
 
+    def test_a_paste_that_still_reads_closest_to_its_own_note_never_takes_its_value(self) -> None:
+        # Both ends rewritten: the text scores closer to b's own original than to a's,
+        # but it is a's words with a placeholder under them, so b's value must not land.
+        save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG} (staging)")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(self.PAIR, save)
+        assert err.value.code == "masked_merge_copied"
+
+    def test_a_bare_hidden_note_does_not_block_editing_the_others(self) -> None:
+        stored = _doc(_node("a", ONE), _node("b", f"staging key {TWO}"))
+        save = _edit(_redact_text(stored), b=f"staging key {TAG} (rotated)")
+        assert _texts(restore_masked_values(stored, save))["b"] == f"staging key {TWO} (rotated)"
+
     def test_the_words_around_a_placeholder_replaced_on_one_side_are_refused(self) -> None:
         save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG}")
         with pytest.raises(MaskedMergeError):
@@ -738,6 +751,7 @@ class TestPastedThenEditedNote:
             (f"prod key {TAG}", f"new staging key {TAG}"),
             (f"prod {TAG}", f"staging key {TAG}"),
             (f"prod key {TAG}", f"staging {TAG}"),
+            (f"prod key {TAG}", f"new staging key {TAG} more"),
         ],
     )
     def test_typing_around_a_placeholder_still_saves(self, a: str, b: str) -> None:

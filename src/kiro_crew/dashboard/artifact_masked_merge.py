@@ -11,10 +11,11 @@ A value goes back only where the pairing of placeholder and value is certain.
 Identical placeholders carry no identity, so a text that still carries
 placeholders must carry exactly as many as it did, with the text between each
 two of them unchanged; only the text before the first and after the last may
-change. Anything else (one of several deleted, a placeholder moved, copied or
-pasted into another shape, an undo of a deletion an earlier save already stored)
-is refused rather than guessed. Plain placeholder text the store already held
-stays as it is, and a text with no placeholder left deletes its values. The
+change, and only while those words fit no other hidden note's at least as well
+as the text's own. Anything else (one of several deleted, a placeholder moved,
+copied or pasted into another shape, an undo of a deletion an earlier save
+already stored) is refused rather than guessed. Plain placeholder text the store
+already held stays as it is, and a text with no placeholder left deletes its values. The
 merged document must mask to exactly what the save showed, or nothing is
 written: a restored value can never become visible to a reader the filter masks
 it for.
@@ -224,6 +225,51 @@ def _resembles_another(text: str, path: _Path, hidden: dict[_Path, tuple[str, st
     )
 
 
+def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]]) -> bool:
+    """Whether another hidden note explains the edited masked *text* as well as its own.
+
+    A score of closeness alone cannot prove a note's placeholder is its own:
+    ``prod key <A>`` pasted over ``staging key <B>``, then `` (staging)`` typed after
+    it, still scores closest to its own original. So the words before and after the
+    edit's placeholders are matched against each hidden note's: a note explains them
+    when they only add to or cut from that note's, and by as many characters as the
+    two keep in common. The edit is refused when another note explains them at least
+    as well as its own does. A note whose masked form is this one's own is no rival:
+    the two cannot be told apart, so no value could land under the other's words.
+    """
+    own = hidden[path][0]
+    now = _TAG_RE.split(text)
+    mine = _explained(own, now)
+    return any(
+        (theirs := _explained(masked, now)) is not None and (mine is None or theirs >= mine)
+        for p, (masked, _value) in hidden.items()
+        if p != path and masked != own
+    )
+
+
+def _explained(masked: str, now: list[str]) -> int | None:
+    """Characters *masked*'s outer runs share with *now*'s, or None if they do not.
+
+    They do when each of *now*'s outer runs only adds to or cuts from *masked*'s.
+    """
+    runs = _TAG_RE.split(masked)
+    if len(runs) != len(now):
+        return None
+    total = 0
+    for was, run in ((runs[0], now[0]), (runs[-1], now[-1])):
+        short, long_ = sorted((was, run), key=len)
+        if not _in_order(short, long_):
+            return None
+        total += len(short)
+    return total
+
+
+def _in_order(part: str, whole: str) -> bool:
+    """Whether every character of *part* occurs in *whole*, in order."""
+    chars = iter(whole)
+    return all(c in chars for c in part)
+
+
 #: How close a new note must be to a hidden one to read as a copy of it.
 _COPY_SCORE = 0.6
 
@@ -298,10 +344,14 @@ def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str
             # A text that reads at least as much like another hidden text's masked
             # form as like its own was pasted or swapped in from it, edited or not:
             # placeholders carry no identity, so the value of this shape would end up
-            # under the other's words. shortcut: an owner who rewrites a note to look
-            # like another masked note is refused too; upgrade with placeholder
-            # identity.
-            if text != hidden[path][0] and _resembles_another(read_filter(text), path, hidden):
+            # under the other's words. Scoring closer to its own cannot prove it is
+            # not a paste, so a text another hidden note could have come from is
+            # refused too. shortcut: an owner who makes a note read like another
+            # masked note is refused; upgrade with placeholder identity.
+            if text != hidden[path][0] and (
+                _origin_unproven(read_filter(text), path, hidden)
+                or _resembles_another(read_filter(text), path, hidden)
+            ):
                 raise MaskedMergeError(_UNBACKED, CODE_COPIED)
             restored[path] = _restore_leaf(*hidden[path], text, read_filter)
         elif path in stored_leaves:
