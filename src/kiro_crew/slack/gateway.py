@@ -297,6 +297,7 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    RefusalHopText,
     ToolApprovalPolicy,
     acp_error_after_tool_activity,
     acp_error_is_session_not_found,

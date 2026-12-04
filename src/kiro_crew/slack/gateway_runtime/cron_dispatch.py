@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         CronJob,
         CronQueueTimeout,
         DashboardState,
+        RefusalHopText,
         acp_error_is_transient,
         asyncio,
         cron_gate_budget,
@@ -482,7 +483,24 @@ async def _cron_stream_with_posttoken_resume(
     )
 
     parts: list[str] = []
+    # What the streamed chunks deliver once a refusal hop's cut is applied, the
+    # same fold stream_and_collect gives its own text: ``on_chunk`` passes the
+    # refused model's text on before the hop that cuts it.
+    refusal = RefusalHopText()
+    delivered = ""
+
+    def _on_chunk(chunk: str) -> None:
+        nonlocal delivered
+        parts.append(chunk)
+        delivered += chunk
+
+    async def _on_event(event: Any) -> None:
+        nonlocal delivered
+        delivered = refusal.fold(event, delivered)
+        await _refuse_person_only(event)
+
     preserved = ""
+    unanswered = ""
     carried_credits: float | None = None
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
     msg = message
@@ -491,7 +509,7 @@ async def _cron_stream_with_posttoken_resume(
             text = await stream_and_collect(
                 client,
                 msg,
-                on_chunk=parts.append,
+                on_chunk=_on_chunk,
                 # The continuation call owns NO further transient budget: its
                 # in-stream retry re-sends the prompt whenever no text has
                 # streamed, so a mutating tool completed by the continuation
@@ -499,7 +517,8 @@ async def _cron_stream_with_posttoken_resume(
                 # inner replay — amplifying the one-shot. The first call keeps
                 # the default (existing pre-token behaviour, unchanged).
                 retry_transient=not _resume_used,
-                on_event=_refuse_person_only,
+                on_event=_on_event,
+                refused_text=unanswered,
                 **stream_kwargs,
             )
             # A directive tool result the reply quotes is protocol, not the run's result.
@@ -518,8 +537,14 @@ async def _cron_stream_with_posttoken_resume(
             if _resume_used or not partial or not acp_error_is_transient(exc):
                 raise
             _resume_used = True
-            preserved = partial
+            # Whether to resume reads what streamed; what is kept is what it delivers.
+            preserved = delivered
+            # A hop nothing has answered yet hands its cut text to the continuation,
+            # which puts it back if it too ends ``refusal`` with no text. Text after
+            # the hop answered it, whether or not a later event cleared ``kept``.
+            unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
             parts.clear()
+            refusal, delivered = RefusalHopText(), ""
             # Snapshot the interrupted prompt's billing NOW: sending the
             # continuation runs AcpPromptStats.carry_over(), which zeroes the
             # per-turn credit counter, and the caller's single post-turn read
