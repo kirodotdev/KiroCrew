@@ -415,12 +415,12 @@ def _end_turn_asks(self: KasWorkflowRouter, session_id: str, update: Any, runtim
     runs nothing.
     """
     # Deferred: kiro_crew.acp's reader loop imports this module.
-    from kiro_crew.acp import kas_wire
+    from kiro_crew.agent_sdk.kas_workflows_driver import KIND_TURN_END, kiro_meta, turn_boundary
 
-    boundary = kas_wire.turn_boundary(update)
-    if boundary is None or boundary[0] != kas_wire.KIND_TURN_END:
+    boundary = turn_boundary(update)
+    if boundary is None or boundary[0] != KIND_TURN_END:
         return
-    if (kas_wire.kiro_meta(update) or {}).get("replay") is True:
+    if (kiro_meta(update) or {}).get("replay") is True:
         return
     live = runtime() if runtime is not None else None
     owed = _unanswered(
