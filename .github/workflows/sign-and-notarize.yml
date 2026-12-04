@@ -54,8 +54,10 @@ name: Sign and Notarize macOS (reusable)
 #     platform with no arch suffix on macOS, so the DIRECTORY is the only
 #     seam. A single-arch app reads `desktopDistArch` from its own
 #     package.json (stamped by packaging/build-desktop.sh) and resolves that
-#     directory; the universal app has no stamp and keeps resolving
-#     feed/<channel>/latest-mac.yml, whose bytes this change never touches.
+#     directory; the universal app has no stamp and follows its host's arch
+#     (feed/<channel>/<arch>/). The channel root feed, whose bytes this change
+#     never touches, serves installs that predate per-arch routing and any
+#     whose arch cannot be read.
 # With mac_variant empty, every expression below collapses to the exact
 # string it was before, so the universal leg is byte-for-byte unchanged.
 #
@@ -1214,7 +1216,7 @@ jobs:
           # ZIP names no floor this script can translate.
           MIN_OS=$(python3 scripts/feed_min_system_version.py "work/${NOTARIZED_ZIP}")
           echo "Feed floor: minimumSystemVersion ${MIN_OS}"
-          # The version's CHANGELOG.md section as one JSON string, which the
+          # The version's CHANGELOG.md section as one YAML quoted string, which the
           # app shows before the update installs; "" when it has none.
           RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")
           cat > /tmp/latest-mac.yml <<EOF

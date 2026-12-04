@@ -378,7 +378,9 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "_is_self_module_invocation",
     "_is_self_program",
     "_is_self_restart",
+    "_is_self_service_uninstall",
     "_is_self_skills_authority_retire",
+    "_is_self_stop",
     "_is_self_update",
     "_is_git_tar_to_self",
     "_is_shell_command_flag",
@@ -568,6 +570,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "redact_and_truncate",
     "redact_credentials",
     "redact_exfiltration_urls",
+    "redact_exfiltration_urls_then_credentials",
     "redact_local_paths",
     "redact_path_segments",
     "redact_with_findings",
@@ -598,4 +601,5 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "urlparse",
     "uuid",
     "write_protected_home_paths",
+    "write_protected_home_targets",
 )

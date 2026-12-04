@@ -15,7 +15,9 @@ enterprise KAS floor still decide what is selectable.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -251,9 +253,11 @@ class TestSource:
 class _State:
     def __init__(self) -> None:
         self.notes: list[tuple] = []
+        self.copies: list = []
 
-    def notify(self, kind, title, body, *, url=None, channel=None):
+    def notify(self, kind, title, body, *, url=None, channel=None, i18n=None):
         self.notes.append((kind, title, body, url, channel))
+        self.copies.append(i18n)
 
 
 class TestAlarm:
@@ -306,6 +310,15 @@ class TestAlarm:
         assert "Claude Code" in title and "Kiro Agent" in body
         assert "Agent harness in its Profile → Settings" in body
         assert url == "/members?member=atlas" and channel == crewmate_harness_notice.NOTE_CHANNEL
+        # It names its dashboard copy, whose English says what the note stores.
+        assert state.copies == [
+            {"id": "bots_follow_settings_harness", "params": {"harness": "Claude Code"}}
+        ]
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        for key, stored in (("title", title), ("body", body)):
+            text = copy["systemNote"][f"bots_follow_settings_harness_{key}"]
+            assert text.replace("{{harness}}", "Claude Code") == stored
 
     @pytest.mark.parametrize(
         "cfg",

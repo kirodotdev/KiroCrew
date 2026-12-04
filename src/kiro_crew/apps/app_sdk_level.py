@@ -160,6 +160,114 @@ from the writer's own completion of that append; ``read_log`` reads back only th
 entries across the units the slot ran under, in their durable succession, with a cursor
 that continues a read. A session's crew log takes the app guest for it, and the session
 folds pass its entries by as known.
+
+Level 31 adds ``ctx.is_local_internal_caller``: an in-process route's check that the
+gateway itself verified its request as a local Kiro Crew process (the internal secret or
+an agent-socket capability the token middleware checked, not through an SSM port
+forward, on the dashboard's unix socket or loopback), read from what the middleware
+recorded and never from a header or an address alone; every refusal writes a denial
+row. It also gives the pod CLI's read verbs one JSON document each: ``pod url
+--json`` and ``pod logs --json`` are new, and ``pod status --json`` names the pod's
+service unit and isolated home, so an app that drives the CLI reads no pod internals.
+
+Level 32 adds ``permissions.githubCli`` and ``ctx.github_cli``: the gateway runs an app's
+own ``gh`` commands with the person's ``gh`` login, only the shapes of the frozen catalog
+the app declares (shown at install, an added one held for the owner), each call matched
+whole, checked against the live declaration, the approved set and the owner's enable,
+audited, and answered with redacted output. The token never reaches the app.
+
+Level 33 adds ``permissions.awsCli`` and ``ctx.aws_cli``: the AWS CLI through the
+gateway's chokepoint in the standard sandbox, for the operations the app declares from a
+frozen table, each with its own flags only and the profile and region set by the gateway;
+local files only inside a staging directory the gateway cut for the app, which the child
+sees as a private window; and an ``s3`` or ``ce`` call only under a ticket the gateway
+issued against the operator's recorded consent, the grant and the live account checked
+again right before the call, all shown at install. Level 33 also cuts that staging
+directory under core's own root, which the MicroVM control calls use with no app, and
+loads the seam providers of a former built-in whose wheel copy is gone from its tree
+adopted under pin trust, in every process; neither adds a name.
+
+Level 34 adds the live-target routes under ``/api/gateway/live-target``: ``POST
+.../cutover``, the gateway's cutover onto another worktree of the repository it runs
+from, which the gateway checks itself and answers to the machine owner alone (an app's
+page calls it with the owner's session, through an exact ``permissions.api`` entry it
+declares); and ``GET /api/gateway/live-target`` and ``.../removal-lease``, the pointer
+state and the removal lease that holds a cutover off, answered only to an app token
+whose app holds that route's approved exact entry.
+
+Level 35 adds ``permissions.workflows`` and ``ctx.workflows``: an app runs the Dynamic
+Workflows it ships (``workflows/<id>.py``, the ids it declares, shown at install, an added
+one held for the owner) as itself, each start checked against the live declaration, the
+approved set and the owner's enable, through the workflow service's own validation,
+ceilings, Shared Crew admission and audit, with its steps judged under the app's profile
+and given none of Kiro Crew's own tools; and it reads and cancels only the runs it
+started. The ``/api/workflows/*`` routes keep refusing every app-owned caller.
+
+Level 36 adds ``permissions.members`` and ``ctx.members``: an app creates Bots of its own,
+made as the dashboard makes a Bot, runs their turns on a session of the app's own that
+starts no other session, and retires them through the dashboard's delete, never a Bot a
+person or another app made. A Bot is the app's while its roster record names the app as
+its source, the grant is read with the owner's approval and enable on every call, and it
+is shown at install and held on an update that adds it.
+
+Level 37 adds the controls an app needs to run an unattended worker loop of its own:
+``update`` on ``ctx.chat_slots.nudges()``, which pauses one of the app's own AutoNudge
+loops, optionally marked ``app:<name>:<marker>``, and revives one only from a plain
+pause or the host's app-disable stop, on the app's own live slot, never as a fresh run;
+and ``ctx.auto_approve.holds``, which reads whether the app's worker grant is still live
+on its slot, so a grant a person took away is not minted again.
+
+Level 38 adds ``ctx.turns.pool()``, an app's bounded pool of one-session-per-task
+turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.turns.run``
+is, in a work dir inside the app's own data directory, at its own model and reasoning
+effort, with a redacted tool-event callback, under one per-app bound the app may lower
+but never raise past the host's ceiling; it runs only one of the app's own agents.
+
+Level 39 adds ``permissions.hostData``, the gateway's own records an app reads or edits
+through the gateway, each an entry of a frozen table shown at install, an added one held
+for the owner, and every call checked against the live declaration, the approved set and
+the owner's enable: ``ctx.aws_profiles``, the deploy profile registry read
+(``awsProfiles.read``) and edited under the registry's own lock (``awsProfiles.edit``);
+and ``ctx.artifact_library``, the person's artifact library listed and read, read-only,
+every read through a pinned, no-follow open (``artifacts.read``).
+
+Level 40 adds ``ctx.chat_launch`` for an app that declares ``permissions.chatLaunch``:
+``prepare`` finds or makes the declared folder and checks a resume of a transcript the
+gateway recorded as the app's own pooled turn (``pool.run(..., keep_transcript=True)``,
+whose ``PooledTurn.resume`` names that record), and the page's create carries the
+checked id as ``resume``, which the create alone applies, only to a new chat it makes.
+
+Level 41 adds ``ctx.host_exports``, behind three more ``permissions.hostData`` entries:
+redacted copies of the person's data the gateway makes itself and writes into the app's
+own ``exports`` folder through a pinned, exclusive, no-follow create. ``export.snapshot``
+is the data-home snapshot, always redacted by the snapshot format's own egress pass;
+``export.sessions`` the chat sessions (and kiro-cli's session files on request), each file
+redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-scoped and
+redacted, under core's own credential-read audit.
+
+Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
+the parts of the panel's chat an app can remove (the follow-up option chips); the backend
+gains nothing at that level.
+
+Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
+own agent's tools, a step cap and a credit cap that stop the task, and the credits and
+steps on ``PooledTurn``.
+
+Level 44 adds ``permissions.unattended`` (shown at install, held on an update that adds
+it): a pooled task run ``unattended=True`` has a call approved without a prompt only when
+its tool is on the allowlist, every path it touches is inside the task's work dir and
+``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
+refused and never asked.
+
+Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
+whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
+failed or gone; the backend gains nothing at that level.
+
+Level 46 adds two backend SDK reads by reference, neither gated: ``read_prefix_nofollow``,
+the gateway's no-follow read cut at a byte count, which refuses a hardlinked file and
+judges a link by its real target as the whole-file read does; and
+``vetted_executable``, the gateway's provenance check of an executable the app found,
+which only refuses and runs nothing.
 """
 
-APP_SDK_LEVEL = 30
+APP_SDK_LEVEL = 46

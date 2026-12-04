@@ -2,7 +2,7 @@
 ``Develop Kiro Crew itself`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: secrets,
-security, policy, telemetry, cloud, tailnet, snapshot, restore, pod and
+security, policy, telemetry, cloud, crew-bundle, tailnet, snapshot, restore, pod and
 eval (``bench``, ``perf`` and ``desktop`` register from their own modules).
 ``kiro_crew.cli.main`` builds the top-level parser and calls every registrar in the command
 line's registration order, so a new command of these sections gets a registrar here and a
@@ -210,6 +210,7 @@ def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) ->
 Examples:
   kirocrew eval                         # smoke test (~30s)
   kirocrew eval memory_recall_basic     # specific scenario
+  kirocrew eval capture chat-3-1700000000   # save a recorded chat as a scenario in ./evals/
   kirocrew eval --all                   # all scenarios (slow)
   kirocrew eval --dir ./evals           # your own scenario files (.json, .yaml, .yml)
   kirocrew eval --file ./evals/a.yaml --agent reviewer --model my-model-id --repeat 3
@@ -224,12 +225,19 @@ Examples:
         "scenarios",
         nargs="*",
         default=[],
-        help="Scenario names to run (without extension). Default: smoke_test",
+        help="Scenario names to run (without extension). Default: smoke_test. "
+        "'capture KEY' saves the recorded chat KEY as a scenario file instead",
     )
     eval_parser.add_argument(
         "--all", action="store_true", dest="all_scenarios", help="Run all scenarios"
     )
     eval_parser.add_argument("--judge", action="store_true", help="Enable LLM judge scoring")
+    eval_parser.add_argument(
+        "--force",
+        action="store_true",
+        dest="eval_force",
+        help="With 'capture': replace the file if it exists",
+    )
     eval_parser.add_argument(
         "--dir",
         dest="eval_dir",
@@ -292,7 +300,12 @@ Examples:
         metavar="DIR",
         help="Root for the per-run isolated homes (required to run arms)",
     )
-    run.add_argument("--out", metavar="DIR", help="Results directory (default: ./eval_results)")
+    run.add_argument(
+        "--out",
+        metavar="PATH",
+        help="Results directory (default: ./eval_results). With 'capture': the scenario "
+        "file, or a folder to put it in (default: ./evals/captured_<transcript key>.json)",
+    )
     run.add_argument("--json", action="store_true", help="Print the summary as one JSON object")
     run.add_argument(
         "--use-operator-credentials",
@@ -674,6 +687,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_token.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_url = pod_sub.add_parser("url", help="Print a pod's base URL")
     pod_url.add_argument("name", help="Worktree name")
+    pod_url.add_argument("--json", action="store_true", help="Emit {name, port, base_url} as JSON")
     pod_scenarios = pod_sub.add_parser(
         "scenarios",
         help="List the seed scenarios `pod up --seed <scenario>` accepts",
@@ -740,6 +754,9 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_logs.add_argument(
         "-n", "--lines", type=positive_int, default=50, help="Lines to tail (default: 50)"
     )
+    pod_logs.add_argument(
+        "--json", action="store_true", help="Emit {name, lines, log} as one JSON object"
+    )
     pod_exec = pod_sub.add_parser(
         "exec",
         help="Run a kirocrew command against a pod, using the pod's own binary and data",
@@ -776,6 +793,17 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_run.add_argument("name")
     pod_cleanup = pod_sub.add_parser("_cleanup")
     pod_cleanup.add_argument("name")
+
+
+def register_crew_bundle_parser(sub: _Commands) -> None:
+    # crew-bundle -- the crew bundle builder (kiro_crew.crew_packaging). Its own parser
+    # reads every argument after the command name, so the verbs (`build`, the default,
+    # and `plan`), their flags and `--help` behave exactly as they do under
+    # `python -m kiro_crew.crew_packaging.build`. This parser only collects them: with
+    # `-` not a prefix character here, an option-first line such as
+    # `crew-bundle --crew X --out D` is not read as options this parser lacks.
+    crew_bundle = cli_help.add_command(sub, "crew-bundle", add_help=False, prefix_chars="+")
+    crew_bundle.add_argument("crew_bundle_args", nargs=argparse.REMAINDER)
 
 
 def register_cloud_parser(sub: _Commands) -> None:

@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, ScriptHookStore
+from kiro_crew.shell_quoting import shell_quoted
 
 _AGENT = "a1"
 
@@ -70,7 +71,7 @@ def _deny_listed(tmp_path: Path, name: str) -> tuple[str, Path]:
     witness, sentinel = _witness(tmp_path, name)
     probe = tmp_path / "probe"
     probe.write_text("", encoding="utf-8")
-    return f"{witness} && chmod 777 {probe}", sentinel
+    return f"{witness} && chmod 777 {shell_quoted(probe)}", sentinel
 
 
 def _write_spec(agents_dir: Path, command: str) -> None:
@@ -164,6 +165,29 @@ def test_a_spec_hook_that_exits_2_still_blocks(tmp_path, agents_dir):
     _write_spec(agents_dir, "echo no-reads 1>&2 && exit 2")
     reason = _gate(tmp_path, ScriptHookStore(config_dir=tmp_path))
     assert reason is not None and "no-reads" in reason
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs a real cmd.exe")
+def test_on_windows_a_hook_is_named_exactly_when_cmd_exe_cannot_start_it(tmp_path, agents_dir):
+    # At the named limit cmd.exe runs the guard and its exit 2 blocks; one unit
+    # past it cmd.exe never starts the guard, which is the hook the notice names.
+    limit = spec_hooks._windows_command_limit()
+    assert limit is not None
+    witness, sentinel = _witness(tmp_path, "long")
+    head = f"{witness} & echo guard-denied 1>&2 & exit /b 2 & rem "
+    at_limit = head + "x" * (limit - len(head))
+    _write_spec(agents_dir, at_limit)
+    reason = _gate(tmp_path, ScriptHookStore(config_dir=tmp_path))
+    assert reason is not None and "guard-denied" in reason
+    assert sentinel.exists()
+    assert spec_hooks.overlong_spec_hook_commands(_AGENT) == []
+    sentinel.unlink()
+    spec_hooks._cache.clear()
+    _write_spec(agents_dir, at_limit + "x")
+    _gate(tmp_path, ScriptHookStore(config_dir=tmp_path))
+    assert not sentinel.exists(), "cmd.exe starts no line past the named limit"
+    found = spec_hooks.overlong_spec_hook_commands(_AGENT)
+    assert [(o.length, o.limit, o.windows) for o in found] == [(limit + 1, limit, True)]
 
 
 def test_a_spec_linked_in_from_outside_the_agents_dir_stays_vetted(tmp_path, monkeypatch):

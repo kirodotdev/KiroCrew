@@ -6,6 +6,7 @@ import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav
 import { Btn } from '../../components/ui'
 import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { FOLLOWUP_START_SENDS_KEY } from '../chat/followupStartSends'
 import { loadChatConfig, saveChatConfig, MIN_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, type ChatConfig, type ContentWidth, type DashboardConfig, type MemoryMode, type SendMode } from '../chat/ChatSettings'
@@ -23,9 +24,11 @@ import {
   asVerbosity, completionKeepLabels, COMPLETION_KEEP_CHARS_MIN, COMPLETION_KEEP_CHARS_MAX,
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
+  IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
+import { useIdleCompactionFields, idleCompactionPct } from './useIdleCompactionFields'
 import { chatPanelConfigOpts, useChatPanelFallbackModels, useChatPanelModelDefaults } from './useChatPanelModels'
 import { AppModelsSection } from './AppModelsSection'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
@@ -61,6 +64,10 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
   const provider = useProvider()
   const [chatCfg, setChatCfg] = useState<ChatConfig>(loadChatConfig)
+  // In the phone layout the chat fills the screen whatever Content Width says,
+  // so the row says on one visible line that the choice applies in the desktop
+  // layout (the form useIsMobile reports, not a screen width).
+  const phoneLayout = useIsMobile()
   const [saveError, rawSetSaveError] = useState('')
   // The failure banner is one shared slot written by every save on this panel,
   // so a pick may only auto-clear a failure that came from the SAME picker —
@@ -271,6 +278,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     keepModeMut, compactSelect, pickCompact, localCompactPct, editCompactPct, commitCompactPct,
     compactClampNotice, compactPctMut,
   } = useChatPanelTypedFields({ qc, setSaveError, setPathSaveError, clearOwnPathError, dashQ, mcQ })
+  const {
+    idleCompactionOn, idleToggleMut, localIdleMinPct, editIdleMinPct, commitIdleMinPct,
+    idleMinClampNotice, idleMinPctMut,
+  } = useIdleCompactionFields({
+    qc, setPathSaveError, clearOwnPathError, mcQ, overlay,
+    onSaveFailure: () => setChatSaveFailTick(t => t + 1),
+  })
 
   const {
     availableModelsQ, availableModels, selectedModelIds, modelPickerSummary, toggleVisibleModel,
@@ -847,6 +861,49 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.idle_compaction')}
+            description={i18nT('pages.settings.chatPanel.idle_compaction_description')}
+            hint={i18nT('pages.settings.chatPanel.idle_compaction_hint')}
+            checked={idleCompactionOn}
+            onChange={v => idleToggleMut.mutate(v)}
+            disabled={!mcQ.isSuccess || idleToggleMut.isPending}
+            configKey="session.idle_compaction"
+          />
+          {/* SettingsInput draws a disabled field the same as an enabled one,
+              so this row takes the classes a disabled SettingsToggle row uses
+              while the switch is off. An in-flight save does not dim it, so a
+              save on blur does not make the row flash. The clamp notice sits
+              inside this row, under the field, so it reads as part of the
+              minimum row and not as another setting. */}
+          <div className={idleCompactionOn ? undefined : 'opacity-40 cursor-not-allowed'}>
+            <SettingsInput
+              label={i18nT('pages.settings.chatPanel.idle_compaction_min_context')}
+              // While the switch is off, the dimmed row says why it is locked.
+              description={idleCompactionOn
+                ? i18nT('pages.settings.chatPanel.idle_compaction_min_context_description', {
+                  min: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MIN),
+                  max: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MAX),
+                  default: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_DEFAULT),
+                })
+                : i18nT('pages.settings.chatPanel.idle_compaction_min_context_locked')}
+              hint={i18nT('pages.settings.chatPanel.idle_compaction_min_context_hint', { min: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MIN) })}
+              type="number"
+              value={localIdleMinPct}
+              min={IDLE_COMPACTION_MIN_PCT_MIN}
+              max={IDLE_COMPACTION_MIN_PCT_MAX}
+              step={1}
+              onChange={editIdleMinPct}
+              onBlur={commitIdleMinPct}
+              onKeyDown={e => { if (e.key === 'Enter') commitIdleMinPct() }}
+              // Disabled while idle compaction is off, because the minimum then
+              // gates nothing, and while a save is in flight, because its result
+              // rewrites the field and must never land on a newer draft.
+              disabled={!mcQ.isSuccess || !idleCompactionOn || idleMinPctMut.isPending}
+              configKey="session.idle_compaction_min_context_pct"
+            />
+            <FieldHint message={idleMinClampNotice} tone="neutral" />
+          </div>
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.compaction_wait_budget')}
             description={i18nT('pages.settings.chatPanel.compaction_wait_budget_description')}
@@ -976,6 +1033,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={!mcQ.isSuccess || !optimizerEffortSupported}
           />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_pasted_text_in_full')} description={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc_summary')} hint={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.showFullPastes} onChange={v => setChat('showFullPastes', v)} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.paste_code_as_code_block')} hint={i18nT('pages.settings.chatPanel.paste_code_as_code_block_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.fencePastedCode} onChange={v => setChat('fencePastedCode', v)} />
           <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.follow_up_bar_layout')} hint={i18nT('pages.settings.chatPanel.multiline_wraps_suggestions_onto_multiple_rows_s')} value={chatCfg.followUpLayout} options={[{ value: "multiline", label: i18nT('pages.settings.chatPanel.multiline') }, { value: "scroll", label: i18nT('pages.settings.chatPanel.single_line') }]} onChange={v => setChat('followUpLayout', v as ChatConfig['followUpLayout'])} />
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.soft_stop_budget_seconds')}
@@ -1023,7 +1081,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               acts on this browser's clipboard. Default off, since it
               overwrites the clipboard on every drag. */}
           <SettingsToggle label={i18nT('pages.settings.chatPanel.copy_on_select')} hint={i18nT('pages.settings.chatPanel.copy_on_select_desc')} checked={copyOnSelect} onChange={setCopyOnSelect} />
-          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} hint={i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
+          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} description={phoneLayout ? i18nT('pages.settings.chatPanel.content_width_phone_desc') : undefined} hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
           <SettingsStepper
             label={i18nT('pages.settings.chatPanel.message_font_size')}
             hint={i18nT('pages.settings.chatPanel.message_font_size_desc')}
@@ -1201,6 +1259,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} description={i18nT('pages.settings.chatPanel.new_chat_crew_mode_description')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_previous_project')} description={i18nT('pages.settings.chatPanel.new_chat_previous_project_description')} hint={i18nT('pages.settings.chatPanel.new_chat_previous_project_hint')} configKey="dashboard.new_chat_previous_project" checked={dashCfg.new_chat_previous_project ?? false} onChange={v => setDash({ new_chat_previous_project: v })} disabled={dashDisabled} />
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.session_folder_root')}
             description={i18nT('pages.settings.chatPanel.session_folder_root_desc')}

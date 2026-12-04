@@ -275,6 +275,9 @@ def _git_env() -> dict[str, str]:
     """
     env = _without_git_location(dict(os.environ))
     env.pop("GIT_CONFIG_PARAMETERS", None)
+    # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode.
+    for mode in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(mode, None)
     return env
 
 
@@ -643,8 +646,21 @@ def dirty_among(changed: list[str], repo: Path) -> list[str]:
     the same shape of false pass this script exists to prevent, so it is refused
     rather than warned about.
     """
-    out = _git_ok(["status", "--porcelain", "--", *changed], repo) if changed else ""
-    return [ln[3:].strip() for ln in out.splitlines() if ln.strip()]
+    if not changed:
+        return []
+    # Literal, or a path holding `[`, `*` or `?` also matches a file not under proof.
+    # `-z` names each path verbatim; a rename's entry is followed by its former path.
+    fields = _git_ok(
+        ["--literal-pathspecs", "status", "--porcelain", "-z", "--", *changed], repo
+    ).split("\0")
+    dirty: list[str] = []
+    at = 0
+    while at < len(fields):
+        entry = fields[at]
+        at += 2 if {"R", "C"} & set(entry[:2]) else 1
+        if len(entry) > 3:
+            dirty.append(entry[3:])
+    return dirty
 
 
 def resolve_base(repo: Path, base: str) -> str:
@@ -819,7 +835,13 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         )
 
     # Unquoted headers: `split_hunks` reads each hunk's path from `diff --git`.
-    patch = _git_ok(["-c", "core.quotepath=false", "diff", merge_base, commit, "--", *prod], repo)
+    # `--literal-pathspecs`: a path holding `[`, `*` or `?` would also match another
+    # file, whose hunks would then be reverted as production code.
+    patch = _git_ok(
+        ["-c", "core.quotepath=false", "--literal-pathspecs", "diff", merge_base, commit]
+        + ["--", *prod],
+        repo,
+    )
     if not patch.strip():
         return {
             "verdict": "NOTHING_TO_PROVE",

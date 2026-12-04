@@ -1,0 +1,314 @@
+name: Publish Helm chart
+
+# Package deploy/helm/kiro-crew and push it to GitHub Container Registry as an
+# OCI chart: oci://ghcr.io/<owner>/charts/kiro-crew, tagged with the chart's
+# own Chart.yaml version. The chart is versioned separately from Kiro Crew:
+# its appVersion and default image digest name the Crew release it runs, and
+# publishing the chart builds no image.
+#
+# Modeled on publish-docker.yml: GHCR with the workflow's own GITHUB_TOKEN
+# (packages: write, no AWS credentials), SLSA provenance attested against the
+# pushed manifest digest, and an anonymous pull check behind
+# require_public_access.
+#
+# Version discipline: a chart version is immutable. When the version tag is
+# already in the registry the run pushes nothing; it verifies that the
+# existing digest carries provenance from this workflow and goes on to the
+# anonymous check. That is also how to re-run after the one-time visibility
+# change below: the first run pushes and attests, then fails the anonymous
+# check because GHCR creates every new package private.
+#
+# Triggers: workflow_dispatch from main, and a published, non-prerelease
+# GitHub Release. A release that release.yml creates with GITHUB_TOKEN starts
+# no other workflow (GitHub suppresses events from that token), so dispatch is
+# the reliable route; the release trigger fires when a person publishes one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      require_public_access:
+        description: >-
+          Require an anonymous pull to succeed after publishing. The check runs
+          only when github.repository_owner is kirodotdev.
+        required: false
+        type: boolean
+        default: true
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: publish-helm
+  cancel-in-progress: false
+
+env:
+  CHART_DIR: deploy/helm/kiro-crew
+  HELM_VERSION: v4.3.1
+  # sha256 of get.helm.sh/helm-<version>-linux-<arch>.tar.gz.
+  HELM_SHA256_AMD64: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+  HELM_SHA256_ARM64: 8cf8f66ecbc252ac8f7f06cca68aba88508ddfde3a6a34feb1678ad1694b4f88
+
+jobs:
+  publish-helm:
+    name: Publish Helm chart
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && !github.event.release.prerelease &&
+      startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # helm push to ghcr.io/<owner>/charts
+      id-token: write # Sigstore signing certificate for the attestation
+      attestations: write # store the chart's provenance attestation
+    env:
+      REQUIRE_PUBLIC_ACCESS: ${{ github.event_name == 'release' || inputs.require_public_access }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Helm
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SUM="$HELM_SHA256_AMD64" ;;
+            aarch64) ARCH=arm64; SUM="$HELM_SHA256_ARM64" ;;
+            *) echo "::error::Unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          TARBALL="helm-${HELM_VERSION}-linux-${ARCH}.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$TARBALL" "https://get.helm.sh/$TARBALL"
+          echo "${SUM}  $RUNNER_TEMP/$TARBALL" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/helm"
+          tar -xzf "$RUNNER_TEMP/$TARBALL" -C "$RUNNER_TEMP/helm" --strip-components=1 "linux-${ARCH}/helm"
+          echo "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/helm/helm" version
+
+      - name: Resolve chart reference
+        id: chart
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          # Owner lowercased: OCI references must be lowercase.
+          OWNER="$(echo "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          NAME="$(helm show chart "$CHART_DIR" | awk '$1 == "name:" {print $2}')"
+          VERSION="$(helm show chart "$CHART_DIR" | awk '$1 == "version:" {print $2}')"
+          if ! [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Chart.yaml name '${NAME}' or version '${VERSION}' is not a plain name and X.Y.Z version."
+            exit 1
+          fi
+          {
+            echo "registry=oci://ghcr.io/${OWNER}/charts"
+            echo "name=ghcr.io/${OWNER}/charts/${NAME}"
+            echo "chart=${NAME}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Chart ${NAME} ${VERSION} -> oci://ghcr.io/${OWNER}/charts/${NAME}"
+
+      - name: Lint and render the chart
+        run: |
+          set -euo pipefail
+          helm lint "$CHART_DIR"
+          helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check > /dev/null
+
+      # helm push and the attestation's registry push both need credentials:
+      # helm reads its own registry config, the attest action reads Docker's.
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry (Helm)
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: printf '%s' "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$REGISTRY_USER" --password-stdin
+
+      # Only an explicit not-found may select the push path. A transport or
+      # auth failure fails the job: treating it as absent could push different
+      # bytes under a published version.
+      - name: Check for existing chart version
+        id: existing
+        env:
+          NAME: ${{ steps.chart.outputs.name }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/existing"
+          set +e
+          PULL_OUT=$(helm pull "oci://${NAME}" --version "$VERSION" --destination "$RUNNER_TEMP/existing" 2>&1)
+          PULL_RC=$?
+          set -e
+          if [ "$PULL_RC" -eq 0 ]; then
+            DIGEST=$(echo "$PULL_OUT" | awk '$1 == "Digest:" {print $2}')
+            if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::helm pull found ${NAME}:${VERSION} but printed no manifest digest."
+              echo "$PULL_OUT"
+              exit 1
+            fi
+            echo "Chart version already published: ${NAME}:${VERSION}@${DIGEST}"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          elif echo "$PULL_OUT" | grep -qiE 'manifest unknown|name unknown|not found|MANIFEST_UNKNOWN|NAME_UNKNOWN'; then
+            echo "Chart version not published yet; packaging."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not determine whether ${NAME}:${VERSION} exists (not a clean not-found). Refusing to push. helm pull output follows."
+            echo "$PULL_OUT"
+            exit 1
+          fi
+
+      - name: Package and push
+        if: steps.existing.outputs.exists == 'false'
+        id: push
+        env:
+          REGISTRY: ${{ steps.chart.outputs.registry }}
+          CHART: ${{ steps.chart.outputs.chart }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          helm package "$CHART_DIR" --destination "$RUNNER_TEMP/dist"
+          PACKAGE="$RUNNER_TEMP/dist/${CHART}-${VERSION}.tgz"
+          test -f "$PACKAGE"
+          # set -e would end the step at a failed assignment before the echo,
+          # hiding helm's own error: print it on the failure path too.
+          PUSH_OUT=$(helm push "$PACKAGE" "$REGISTRY" 2>&1) || {
+            echo "$PUSH_OUT"
+            echo "::error::helm push failed."
+            exit 1
+          }
+          echo "$PUSH_OUT"
+          DIGEST=$(echo "$PUSH_OUT" | awk '$1 == "Digest:" {print $2}')
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::helm push printed no manifest digest."
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Select published digest
+        id: digest
+        env:
+          EXISTS: ${{ steps.existing.outputs.exists }}
+          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+          PUSHED_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "$EXISTS" = "true" ]; then
+            DIGEST="$EXISTING_DIGEST"
+          else
+            DIGEST="$PUSHED_DIGEST"
+          fi
+          if [ -z "$DIGEST" ]; then
+            echo "::error::No digest resolved."; exit 1
+          fi
+          echo "value=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # Fresh pushes only: this workflow never signs bytes it did not push.
+      - name: Attest chart provenance (fresh push)
+        id: attest_chart
+        if: steps.existing.outputs.exists == 'false'
+        # A network failure minting the attestation (Sigstore Fulcio/Rekor)
+        # gets one paused retry of the identical step below; the retry has no
+        # continue-on-error, so two failures fail the job. Pinned by
+        # test/test_workflow_attest_retry.py.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.chart.outputs.name }}
+          subject-digest: ${{ steps.digest.outputs.value }}
+          push-to-registry: true
+          # Same choice as publish-docker.yml: storage records need
+          # artifact-metadata: write, which this workflow does not grant.
+          create-storage-record: false
+
+      - name: Pause before retrying chart provenance
+        if: ${{ (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest chart provenance (fresh push) (retry)
+        if: ${{ (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.chart.outputs.name }}
+          subject-digest: ${{ steps.digest.outputs.value }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # Existing version: accept it only when this workflow attested it. A run
+      # that died between push and attest fails here; delete that version in
+      # the package settings and run again.
+      - name: Verify existing digest provenance (re-run)
+        if: steps.existing.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: ${{ steps.chart.outputs.name }}
+          DIGEST: ${{ steps.digest.outputs.value }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh attestation verify "oci://${NAME}@${DIGEST}" \
+              --repo "$REPOSITORY" \
+              --signer-workflow "${REPOSITORY}/.github/workflows/publish-helm.yml"; then
+            echo "::error::${NAME}@${DIGEST} has no provenance from this repo's publish-helm workflow. Delete that version in the ghcr.io package settings and run again."
+            exit 1
+          fi
+          echo "Existing digest carries provenance from this workflow."
+
+      # GHCR creates every new package private and never inherits visibility
+      # from the repository.
+      - name: Verify anonymous pull (package visibility)
+        if: github.repository_owner == 'kirodotdev' && env.REQUIRE_PUBLIC_ACCESS == 'true'
+        env:
+          NAME: ${{ steps.chart.outputs.name }}
+          VERSION: ${{ steps.chart.outputs.version }}
+          DIGEST: ${{ steps.digest.outputs.value }}
+        run: |
+          set -euo pipefail
+          helm registry logout ghcr.io || true
+          docker logout ghcr.io || true
+          ANON="$(mktemp -d)"
+          export HELM_REGISTRY_CONFIG="$ANON/registry.json" DOCKER_CONFIG="$ANON/docker"
+          if ! helm show chart "oci://${NAME}" --version "$VERSION" > "$ANON/chart.yaml" 2>&1; then
+            echo "::error::Anonymous pull of oci://${NAME} ${VERSION} FAILED: the GHCR package is not public. An org admin opens the package settings for 'charts/kiro-crew' (Danger Zone > Change visibility > Public) and runs this workflow again; nothing is pushed twice. The change is one-way: a public package cannot be made private again."
+            cat "$ANON/chart.yaml"
+            exit 1
+          fi
+          cat "$ANON/chart.yaml"
+          REPO_PATH="${NAME#ghcr.io/}"
+          TOKEN_JSON=$(curl -fsS "https://ghcr.io/token?scope=repository:${REPO_PATH}:pull")
+          TOKEN=$(jq -er '.token' <<< "$TOKEN_JSON")
+          echo "::add-mask::${TOKEN}"
+          HEADERS=$(curl -fsSI -H "Authorization: Bearer ${TOKEN}" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              "https://ghcr.io/v2/${REPO_PATH}/manifests/${VERSION}")
+          ANON_DIGEST=$(tr -d '\r' <<< "$HEADERS" | awk 'tolower($1) == "docker-content-digest:" {print $2}')
+          if [ "$ANON_DIGEST" != "$DIGEST" ]; then
+            echo "::error::Anonymous ${NAME}:${VERSION} resolves to '${ANON_DIGEST}', expected ${DIGEST}."
+            exit 1
+          fi
+          echo "Anonymous pull OK: ${NAME}:${VERSION}@${DIGEST}"
+
+      - name: Summary
+        env:
+          NAME: ${{ steps.chart.outputs.name }}
+          VERSION: ${{ steps.chart.outputs.version }}
+          DIGEST: ${{ steps.digest.outputs.value }}
+          EXISTS: ${{ steps.existing.outputs.exists }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          {
+            echo "## Publish Helm chart"
+            echo "- Chart: \`oci://${NAME}\` version \`${VERSION}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            if [ "$EXISTS" = "true" ]; then
+              echo "- Version already existed: nothing pushed, provenance verified."
+            fi
+            echo "- Verify: \`gh attestation verify oci://${NAME}@${DIGEST} --repo ${REPOSITORY}\`"
+            echo "- Install: \`helm install <release> oci://${NAME} --version ${VERSION} --namespace <ns>\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -406,7 +406,7 @@ def _schedule_spec(raw: Any, default_timezone: str) -> tuple[dict[str, Any] | No
         return {"kind": "interval", "minutes": minutes}, ""
     if kind in ("time_of_day", "cron_like"):
         clock_value = raw.get("time")
-        clock = _CLOCK_RE.match(clock_value) if isinstance(clock_value, str) else None
+        clock = _CLOCK_RE.fullmatch(clock_value) if isinstance(clock_value, str) else None
         if clock is None:
             return None, "unsupported_schedule_schema"
         days = "*"

@@ -58,6 +58,18 @@ describe('formatCommentsMessage', () => {
     expect(out).toContain('"' + 'x'.repeat(79) + '…": ')
   })
 
+  it('never puts a comment an app wrote into the message sent as the user', () => {
+    const out = formatArtifactCommentsMessage('s', 'n', [
+      { body: 'the user note' },
+      { body: 'from the app', from_app: true },
+      { body: 'from the agent', is_agent: true },
+    ])
+    expect(out).toContain('the user note')
+    expect(out).not.toContain('from the app')
+    expect(out).not.toContain('from the agent')
+    expect(out).toContain('1 comment]')
+  })
+
   it('includes a surrounding-context snippet when content is provided', () => {
     // Two 'is' on the same line: one at col 14, one at col 41. Snippet around
     // col 41 must include the later context so the agent picks the right one.

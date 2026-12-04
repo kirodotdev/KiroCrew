@@ -147,8 +147,9 @@ Three grill sources were read.
   silently; only decisions are asked (`:33`). If the plan is simple, it says so
   instead of inventing questions (`:38`).
 - **The Research Lab grill tree**
-  (`src/kiro_crew/apps/builtins/auto_research/campaign/grill.py`). A question
-  tree, at most depth 4 and 5 children per node (`:23-24`). Its prompt asks for
+  (`backend/campaign/grill.py` in Research Lab's own repository,
+  [kirocrew-app-auto-research](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)). A question
+  tree, at most depth 4 and 5 children per node (`:24-25`). Its prompt asks for
   distinct, non-overlapping angles, one focused question per node, a
   recommended answer, and never a question the agent could look up (`:47-67`).
 - **An external "grill me" interviewer agent** that the owner uses (not in this

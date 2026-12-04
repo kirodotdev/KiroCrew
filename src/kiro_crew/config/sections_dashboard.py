@@ -325,7 +325,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes); "
+            "writes a security log row (one per caller and path every 10 minutes; an "
+            "'unchecked' row means the check was skipped while busy, so that caller is "
+            "not yet shown clear); "
             "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
@@ -1102,6 +1104,18 @@ class DashboardConfig:
             "new chats are unfiled.",
         ),
     )
+    # Read at each create, so turning it on or off needs no restart.
+    new_chat_previous_project: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the Previous Chat's Working Directory for New Chats",
+            "Open a New dashboard chat in the working directory of the chat you last "
+            "had open. A folder you pick that is linked to a project keeps its "
+            "project. A chat with a Bot, or one an agent, an app, a schedule or a "
+            "messaging channel started, lends nothing. A directory that is gone or "
+            "cannot be used falls back to where new chats start, with a notice.",
+        ),
+    )
     theme_mode: str = field(
         default="",
         metadata=_meta(
@@ -1518,8 +1532,8 @@ class DashboardConfig:
             "Each listed host authenticates only from its own `gh auth login "
             "--hostname <host>` entry; the github.com token is never sent to it. "
             "A host that is also listed in gitlab_hosts or jira_hosts is refused. "
-            "The Code Review Sage app reads its own github_hosts list from its "
-            "app config, not this one; list a host in both to use it in both.",
+            "An app's own gh commands (permissions.githubCli) reach a GitHub "
+            "Enterprise host only when it is listed here as well.",
         ),
     )
     gitlab_hosts: list[str] = field(

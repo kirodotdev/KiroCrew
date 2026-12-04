@@ -8,13 +8,17 @@ composed and checked as boot does it, but only its policy slots are installed, o
 the public default for every other slot, so the app's process holds no edition
 credential provider and every credential lookup refuses; none of boot's
 registrations run; a composition boot refuses is refused before anything is
-prepared; an installed context is kept; and a later boot still boots in full.
+prepared; an installed context is kept; a policy file changed after the SDK installed
+its context binds the next call, and a recompose that fails keeps the policy in force;
+and a later boot still boots in full.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
+import logging
 import threading
 
 import pytest
@@ -267,7 +271,8 @@ def test_a_composition_boot_refuses_is_refused_before_anything_is_prepared(monke
     assert installed_context() is None
 
 
-def test_an_installed_context_is_kept(monkeypatch) -> None:
+def test_an_installed_context_is_kept(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
     installed = bootstrap.build_default_context(KiroCrewConfig())
     set_context(installed)
     monkeypatch.setattr(bootstrap, "discover_companion_context", _never)
@@ -275,8 +280,92 @@ def test_an_installed_context_is_kept(monkeypatch) -> None:
     monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
 
     sdk.sandboxed_argv(["true"])
+    # A context the SDK did not install is never recomposed, whatever file moves.
+    _write_home_policy(tmp_path, "standard")
+    sdk.sandboxed_argv(["true"])
 
-    assert seen == [installed]
+    assert seen == [installed, installed]
+
+
+def _write_home_policy(tmp_path, floor: str) -> None:
+    """A valid home ``security_policy.json`` setting the governed sandbox floor."""
+    from kiro_crew.platform import governance
+
+    path = governance._policy_home_path()
+    assert path.is_relative_to(tmp_path)
+    doc = {"version": 1, "boot": {"fail_closed": True}, "sandbox": {"min_level": floor}}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _governed_by_the_home_policy(composed: _Composed) -> object:
+    """Make the companion compose its governance from the policy files, as one does."""
+    from kiro_crew.platform.governance import load_security_policy
+
+    ceiling = load_security_policy()
+    composed.context = dataclasses.replace(composed.context, governance=ceiling)
+    return ceiling
+
+
+def test_a_policy_file_changed_after_the_sdk_composed_binds_the_next_call(
+    composed, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+    sdk.sandboxed_argv(["true"])
+    first = seen[0].governance
+
+    _write_home_policy(tmp_path, "standard")
+    tighter = _governed_by_the_home_policy(composed)
+    assert tighter is not None and tighter != first
+    sdk.sandboxed_argv(["true"])
+    sdk.sandboxed_argv(["true"])
+
+    assert seen[1].governance is tighter
+    assert seen[2] is seen[1]
+    assert _carries_only_the_policy_of(seen[1], composed.context)
+    assert composed.discovered == 2
+    assert composed.registered == []
+
+
+def test_a_recompose_that_fails_keeps_the_policy_in_force_and_warns_once(
+    composed, monkeypatch, tmp_path, caplog
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    seen: list[object] = []
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner(seen))
+    sdk.sandboxed_argv(["true"])
+
+    def _refused(*_args, **_kwargs):
+        raise PlatformCompositionError("source https://policy.invalid/doc?sig=hidden refused")
+
+    monkeypatch.setattr(bootstrap, "discover_companion_context", _refused)
+    _write_home_policy(tmp_path, "standard")
+    with caplog.at_level(logging.WARNING, logger=bootstrap.__name__):
+        sdk.sandboxed_argv(["true"])
+        sdk.sandboxed_argv(["true"])
+
+    assert seen[1] is seen[0] and seen[2] is seen[0]
+    warned = [r for r in caplog.records if r.name == bootstrap.__name__]
+    assert len(warned) == 1 and warned[0].levelno == logging.WARNING
+    assert "PlatformCompositionError" in warned[0].getMessage()
+    assert "policy.invalid" not in caplog.text and warned[0].exc_info is None
+
+
+def test_a_cache_metadata_rewrite_after_a_success_composes_nothing(
+    composed, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    from kiro_crew.platform import policy_distribution
+
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _recording_spawner([]))
+    sdk.sandboxed_argv(["true"])
+    meta = policy_distribution.cache_dir() / "policy.meta.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text("{}", encoding="utf-8")
+    sdk.sandboxed_argv(["true"])
+
+    assert composed.discovered == 1
 
 
 def test_a_later_boot_still_boots_in_full(composed, monkeypatch) -> None:

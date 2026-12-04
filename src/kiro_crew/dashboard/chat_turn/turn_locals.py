@@ -83,6 +83,14 @@ class _ChatTurn:
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
+    # The sender line this turn's first attempt stamped, when this turn retries a
+    # person's request (``queue_drain`` from ``_queue_recovery``'s entry); else "".
+    _recovery_sender: "str"
+    # The sender line this turn's prompt carries, taken out of any requeued text.
+    _sender_stamp: "str"
+    # Look-alike sender tags are scrubbed from text people wrote (a Shared Crew,
+    # or a turn with a sender line): read by every later prepend.
+    _sender_tags: "bool"
     _steer_possibly_delivered: "bool"
     _responsive_human: "bool"
     _responsive_protected: "bool"
@@ -269,6 +277,12 @@ class _ChatTurn:
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
     _refusal_reasons: "list[tuple[str, str]]"
+    # The deny cause of a ``_refusal_reasons`` entry that is not a policy verdict,
+    # keyed by that entry (``tool_approval._fold_host_refusals`` is the writer).
+    _refusal_causes: "dict[tuple[str, str], str]"
+    # The ``_refusal_reasons`` entries the transport made past the recovery cap:
+    # they mark the turn as refused, and no recovery is owed for them.
+    _unowed_refusals: "list[tuple[str, str]]"
     # The open segment a refusal hop dropped (``session_events._on_model_fallback``):
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
@@ -401,6 +415,7 @@ class _ChatTurn:
     slot_ctx_blocks: "dict[str, int]"
     slot_ctx_omitted: "dict[str, dict[str, Any]]"
     slot_ctx_receipts: "dict[str, dict[str, Any]]"
+    slot_ctx_uses: "dict[int, Any]"
     slot_ctx_phase: "str"
     user_typed_len: "int"
     user_typed_message: "str"
@@ -420,6 +435,7 @@ class _ChatTurn:
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
+        _recovery_sender: "str" = "",
         _steer_possibly_delivered: "bool",
         _responsive_human: "bool",
         _responsive_protected: "bool",
@@ -461,6 +477,9 @@ class _ChatTurn:
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion
+        self._recovery_sender = _recovery_sender
+        self._sender_stamp = ""
+        self._sender_tags = False
         self._steer_possibly_delivered = _steer_possibly_delivered
         self._responsive_human = _responsive_human
         self._responsive_protected = _responsive_protected

@@ -149,6 +149,13 @@ def _default_tree_globs(work_dir: str | Path | None) -> list[str]:
     return globs
 
 
+def default_tree_skill_names(work_dir: str | Path | None) -> set[str]:
+    """The names KAS gives the skills it loads by itself for a session no rule
+    narrows: the trees of :func:`_default_tree_globs`, read as :func:`skill_names`
+    reads them. Blocking."""
+    return skill_names(_default_tree_globs(work_dir))
+
+
 #: The census failure no new chat can cure; :func:`_skill_scope` says so.
 _NO_SAFE_WALK = "this platform cannot walk a project tree without following links"
 

@@ -69,6 +69,7 @@ class _ChatSlot:
         "title",
         "backend",
         "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
         "_model_withheld",
         "_model_withheld_for",
@@ -159,6 +160,7 @@ class _ChatSlot:
         "_channel_folder_filed",
         "_resumed_count",
         "_hook_continuation_depth",
+        "_refusal_recovery_depth",
         "_todo",
         "_todo_overrides",
         "_todo_sync_rendered",
@@ -166,6 +168,7 @@ class _ChatSlot:
         "_todo_rebuild_expected",
         "_mcp_report",
         "_mcp_report_session_id",
+        "_tool_row_sessions",
         "_mcp_banner_shown",
         "_hidden_scratch_notice_shown",
         "_mcp_sign_in_notice_shown",
@@ -231,6 +234,8 @@ class _ChatSlot:
         "_synthesis_completion_turns",
         "_synthesis_final_turn_ran",
         "_subagent_deliveries_inflight",
+        "_reports_held",
+        "_held_reports",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -305,6 +310,9 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "_fork_lock",
         "_model_pick_lock",
         "_tab_id",
@@ -453,6 +461,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     backend: str
     trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -500,6 +509,7 @@ class _ChatSlot:
     _revived_by: str
     _mcp_report: dict[str, Any] | None
     _mcp_report_session_id: str
+    _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
     # Whether this chat already showed the hidden-scratch-folder start notice in
     # this gateway run; in memory only, so a restart shows it once more.
@@ -541,6 +551,9 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_point_mid: str | None
+    fork_point_ts: str | None
+    fork_direction: str | None
     _fork_lock: asyncio.Lock
     _model_pick_lock: asyncio.Lock
     _tab_id: str
@@ -614,6 +627,7 @@ class _ChatSlot:
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
     _hook_continuation_depth: int
+    _refusal_recovery_depth: int
     _on_message: object | None
     _on_row: object | None
     _on_card_event: object | None
@@ -691,6 +705,8 @@ class _ChatSlot:
     _synthesis_completion_turns: int
     _synthesis_final_turn_ran: bool
     _subagent_deliveries_inflight: int
+    _reports_held: bool
+    _held_reports: list[dict[str, Any]]
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int

@@ -32,6 +32,7 @@ import { useSyncExternalStore } from 'react'
 
 import { api } from '../api/client'
 import { sendTurn } from '../chat-core/transport/sendTurn'
+import { announceSentIn } from './useTranscriptAnnouncement'
 import { keepInComposer } from '../utils/composerRestore'
 import { i18nT } from '../i18n/t'
 import type { BrowserHandbackSaid } from '../api/client/browserLive'
@@ -739,6 +740,8 @@ class BrowserLiveStore {
   private async sendNote(sessionKey: string, text: string): Promise<void> {
     let status = 'unknown'
     let reason = ''
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(sessionKey, text)
     try {
       const receipt = (await this.writes.chat(sessionKey, text)) as { status?: unknown; reason?: unknown } | null
       status = typeof receipt?.status === 'string' ? receipt.status : 'unknown'

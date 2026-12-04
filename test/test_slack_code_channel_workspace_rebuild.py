@@ -9,11 +9,13 @@ are not collected twice.
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels.workspace import git_ops, service
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceStore
@@ -201,7 +203,7 @@ def test_a_record_rebuilt_from_the_worktree_uses_the_remembered_checkout(
     assert first.worktree
     assert os.path.realpath(channel_store.get_binding("C1").repo_root) == os.path.realpath(repo)
     rebuilt = _rebuild(h, session_dir)
-    assert os.path.realpath(rebuilt.worktree) == os.path.realpath(first.worktree)
+    assert os.path.realpath(channel_tree(rebuilt)) == os.path.realpath(channel_tree(first))
     assert os.path.realpath(rebuilt.repo_root) == os.path.realpath(repo)
     assert rebuilt.base_sha == first.base_sha
     assert service._trusted_worktree(rebuilt) is True
@@ -237,7 +239,7 @@ def test_a_hostile_submodule_origin_never_puts_a_worktree_in_a_git_dir(
     rebuilt = _rebuild(h, session_dir)
     for rec in (first, rebuilt):
         if rec.worktree:
-            assert ".git" not in Path(os.path.realpath(rec.worktree)).parts
+            assert ".git" not in Path(os.path.realpath(channel_tree(rec))).parts
         assert ".git" not in Path(os.path.realpath(rec.repo_root)).parts
     assert os.path.realpath(rebuilt.repo_root) == os.path.realpath(first.repo_root)
 
@@ -278,9 +280,9 @@ def test_a_rebuild_after_the_agent_switched_branches_adopts_the_same_tree(
     """The agent ran ``git switch -c`` in its tree, then the record was lost:
     the confirmed tree is adopted as it stands, not refused as occupied."""
     h, first, session_dir = _production_bind(tmp_path, monkeypatch, channel_store, str(repo))
-    _git("switch", "-q", "-c", "agent-other", cwd=Path(first.worktree))
+    _git("switch", "-q", "-c", "agent-other", cwd=channel_tree(first))
     rebuilt = _rebuild(h, session_dir)
-    assert os.path.realpath(rebuilt.worktree) == os.path.realpath(first.worktree)
+    assert os.path.realpath(channel_tree(rebuilt)) == os.path.realpath(channel_tree(first))
     assert rebuilt.branch == first.branch and rebuilt.base_sha == first.base_sha
     assert service._trusted_worktree(rebuilt) is True
 
@@ -291,7 +293,9 @@ def test_a_remembered_root_that_still_confirms_the_tree_is_not_replaced(
     h, first, _session_dir = _production_bind(tmp_path, monkeypatch, channel_store, str(repo))
     kept = channel_store.get_binding("C1").repo_root
     branch = first.branch
-    service._remember_root("C1", str(tmp_path / "elsewhere"), first.worktree, branch, "T1")
+    service._remember_root(
+        "C1", str(tmp_path / "elsewhere"), str(channel_tree(first)), branch, "T1"
+    )
     assert channel_store.get_binding("C1").repo_root == kept
 
 
@@ -367,7 +371,7 @@ def test_a_rebind_to_another_repository_still_removes_the_old_diff_tab(tmp_path,
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_diff_view") and h.store.get("T1", "C1").view_id == "V1"
     other = FakeBinding("C1", session_key="chat-2", project_dir=str(_second_repo(tmp_path)))
@@ -394,7 +398,7 @@ def test_a_rebind_to_a_folder_with_no_repository_removes_the_old_diff_tab(tmp_pa
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     notes = tmp_path / "notes"
     notes.mkdir()
@@ -415,7 +419,7 @@ def test_a_rebind_landing_while_a_refresh_removes_the_tab_keeps_no_stale_id(
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     readme.write_text("hello\n", newline="\n")
@@ -440,7 +444,7 @@ def test_show_code_tab_publishes_the_diff_now_and_says_if_there_is_one(tmp_path,
     rec = h.run(h.svc.ensure(binding))
     assert h.run(h.svc.show_code_tab(binding)) is False  # a clean tree: nothing to show
     assert h.client.of("set_diff_view") == []
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     assert h.run(h.svc.show_code_tab(binding)) is True
     [sent] = h.client.of("set_diff_view")
     assert "+changed" in sent["content"]
@@ -453,7 +457,7 @@ def test_show_code_tab_joins_a_refresh_already_running(tmp_path, repo, audits, m
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     real_refresh = h.svc.refresh
     running: list[int] = []
     overlap: list[int] = []
@@ -490,7 +494,7 @@ def test_show_code_tab_answers_before_a_slow_pass_ends_and_the_pass_goes_on(
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     real_refresh = h.svc.refresh
 
     reads_done = asyncio.Event()
@@ -524,7 +528,7 @@ def test_show_code_tab_is_false_when_this_pass_did_not_send_over_an_older_tab(
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("first\n", newline="\n")
     assert h.run(h.svc.show_code_tab(binding)) is True  # V1, the first diff
     readme.write_text("second\n", newline="\n")
@@ -563,11 +567,11 @@ def test_a_channel_whose_worktree_was_removed_rebinds_to_it_on_the_next_turn(
     tmp_path, repo, audits, channel_store, monkeypatch
 ):
     h, first, session_dir = _production_bind(tmp_path, monkeypatch, channel_store, str(repo))
-    _git("worktree", "remove", "--force", first.worktree, cwd=repo)
+    _git("worktree", "remove", "--force", str(channel_tree(first)), cwd=repo)
     rebuilt = h.run(h.svc.ensure(FakeBinding("C1", project_dir=session_dir)))
     assert rebuilt is not None and rebuilt.worktree_skipped == ""
-    assert os.path.realpath(rebuilt.worktree) == os.path.realpath(first.worktree)
-    assert os.path.isdir(rebuilt.worktree) and rebuilt.branch == first.branch
+    assert os.path.realpath(channel_tree(rebuilt)) == os.path.realpath(channel_tree(first))
+    assert os.path.isdir(channel_tree(rebuilt)) and rebuilt.branch == first.branch
 
 
 # ── channels bound before the workspace existed ─────────────────────────────
@@ -607,7 +611,7 @@ def test_existing_bindings_are_prepared_once_at_gateway_start(
     assert h.store.get("T1", "C1") is None
     h.run(ws_core.prepare_existing(h.svc))
     record = h.store.get("T1", "C1")
-    assert record is not None and record.worktree and os.path.isdir(record.worktree)
+    assert record is not None and record.worktree and os.path.isdir(channel_tree(record))
     assert h.projects == [("chat-1", record.worktree)]
     assert h.store.get("T1", "C2") is None  # a finished channel gets no tree back
 
@@ -733,7 +737,7 @@ def test_a_kept_branch_is_never_checked_out_again_in_a_filter_repo(repo, audits,
     _git("worktree", "remove", made.path, cwd=repo)
     marker = tmp_path / "smudge-ran"
     (repo / ".gitattributes").write_text("*.md filter=evil\n", newline="\n")
-    _git("config", "filter.evil.smudge", f"touch {marker}; cat", cwd=repo)
+    _git("config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat", cwd=repo)
     result = git_ops.create_or_adopt_worktree(root, branch)
     assert not marker.exists() and not os.path.exists(made.path)
     assert isinstance(result, str) and "filter" in result
@@ -748,7 +752,7 @@ def test_an_archived_channel_publishes_again_once_it_is_unarchived(tmp_path, rep
     h = Harness(tmp_path)
     binding = FakeBinding("C1", project_dir=str(repo))
     rec = h.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     # A turn ending in the instant before the archive event lands.
     h.client.fail["set_context_bar"] = "is_archived"
     h.client.fail["set_diff_view"] = "is_archived"

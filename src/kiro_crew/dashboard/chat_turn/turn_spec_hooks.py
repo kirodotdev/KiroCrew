@@ -112,6 +112,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _credential_tool_hint_for,
+        _owed_refusal_reasons,
         _project_hook_files_notice,
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
@@ -628,7 +629,12 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
         label = _redact_display_text(hook.event)[:64]
         if hook.matcher:
             label += f" (matcher {_redact_display_text(hook.matcher)[:64]})"
-        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}")
+        windows = (
+            " (what cmd.exe's 8,191-character line leaves for a hook on Windows)"
+            if hook.windows
+            else ""
+        )
+        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}{windows}")
     text = "; ".join(shown)
     more = len(hooks) - _OVERLONG_NOTICE_ENTRIES
     if more > 0:
@@ -1193,7 +1199,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     _mirror_thread = turn._mirror_thread
     _refusal_notices = turn._refusal_notices
     _refusal_notices_settled = turn._refusal_notices_settled
-    _refusal_reasons = turn._refusal_reasons
     _stop_reason = turn._stop_reason
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _slash_withholds_mirror = turn._slash_withholds_mirror
@@ -1336,15 +1341,20 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # advertises is `cancel`, which aborts the turn with stopReason
     # "cancelled" -- the refusal's own consequence, not a Stop press, and
     # this continuation is the only channel that still reaches its model.
+    #
+    # Only the refusals still owed a recovery: a transport refusal past the
+    # recovery cap stays in ``_refusal_reasons`` so no other retry takes the turn
+    # for an empty one, and owes nothing here.
+    _owed_reasons = _owed_refusal_reasons(turn)
     if should_queue_refusal_recovery(
-        _refusal_reasons,
+        _owed_reasons,
         needs_session_reset,
         user_stopped=_stop_pressed(turn),
         notices_sent=len(_refusal_notices) + _refusal_notices_settled,
         notices_pending=len(_refusal_notices),
     ):
         _recovery_hint = ""
-        for _r_title, _r_reason in _refusal_reasons:
+        for _r_title, _r_reason in _owed_reasons:
             _recovery_hint = await _credential_tool_hint_for(_r_reason, DENY_CAUSE_POLICY, _r_title)
             if _recovery_hint:
                 break
@@ -1356,7 +1366,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             ""
             if _stop_pressed(turn)
             else build_refusal_recovery_prompt(
-                _refusal_reasons,
+                _owed_reasons,
                 credential_tool_hint=_recovery_hint,
                 answered=(
                     bool(_answer_text.strip())
@@ -1367,6 +1377,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 # tell the model the user interrupted, so the body must say
                 # otherwise.
                 turn_aborted=(_stop_reason == STOP_REASON_CANCELLED),
+                causes=turn._refusal_causes,
             )
         )
         if _recovery_body:

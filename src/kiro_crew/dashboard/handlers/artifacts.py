@@ -123,6 +123,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_record_event,
         api_artifact_relocate,
         api_artifact_settle_blank,
+        delete_artifact,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.library_reads import (  # noqa: F401
         _CONTENT_CACHE_MAX_ITEM_BYTES,
@@ -236,6 +237,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _run_off_loop,
         _session_key,
         _set_folder_and_reload,
+        creating_app,
         logger,
         sel,
     )
@@ -243,6 +245,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _collect_session_docs,
         _collision_report,
         _materialize_and_pin,
+        _PinnedSourcePaths,
         _recorded_doc_identities,
         _scan_session_docs,
         api_artifact_materialize,

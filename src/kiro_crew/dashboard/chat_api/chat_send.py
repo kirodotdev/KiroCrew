@@ -327,7 +327,7 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
 async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
-    from kiro_crew.dashboard import card_send, channel_prompt, redaction_audience
+    from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -419,6 +419,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     banner, banner_err = normalize_banner(body.get("banner"), absent_ok=True)
     if banner_err is not None:
         return web.json_response({"error": banner_err, "code": "invalid_banner"}, status=400)
+    if (hold_err := draft_hold.field_error(body)) is not None:  # before any slot is made
+        return hold_err
     if banner:
         user_meta = {**(user_meta or {}), CHAT_BANNER_META_KEY: banner}
     theme_consent = body.get("theme_consent") is True
@@ -669,12 +671,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             str(getattr(slot, "_created_by", "") or ""),
         )
 
-    # App ownership check (App Kit §5.2): deny-by-default for app tokens.
-    # Apps keep access to their own slots. The sessionApproval grant lets an
-    # enabled app send a turn into an existing user-owned slot. A response
-    # option click is one such turn. The grant never crosses into another
-    # app's slot. The grant verdict is the one this request already read.
+    # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
+    # sessionApproval grant (verdict already read) sends one turn, a response option click too, into
+    # a user-owned slot, never another app's. A chat a resumed create still owns takes no send.
+    from kiro_crew.dashboard import app_chat_launch_resume
+
     denied = await deny_app_session_control(request, request_app, slot, slot.key, "chat_send")
+    denied = denied if denied is not None else app_chat_launch_resume.send_refusal(state, slot)
     if denied is not None:
         return denied
     # The dashboard user and the slot's owning app may change the slot's settings
@@ -816,6 +819,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # here, so an app cannot forge attendance for its own worker, and an
         # agent-origin send proves no attendance either.
         slot._human_seen = True
+    if (_draft_held := draft_hold.hold_answer(state, slot.key, body, _person_send)) is not None:
+        return _draft_held  # waits on a person's draft; before any agent is bound
 
     if slot.agent not in (None, ""):
         # Slot already has an agent — only reject explicit mismatches (non-empty different agent).
@@ -1566,6 +1571,12 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
     finally:
         slot._turn_admission_reserved = _prior_reserved
+        if not _prior_reserved:
+            # The slot list reads a reservation as running
+            # (``slot_projection.turn_in_flight``), so a frame pushed across the
+            # awaits above said so. A refusal returns from here with nothing
+            # else published: the idle slot goes out now (coalesced).
+            state.push_slots_update()
     if turn_admission.rejected:
         slot._has_reader = False
         return turn_admission.refusal_response()
@@ -1672,9 +1683,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if crew_pause.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
+            from kiro_crew.bot_pause import paused_text
+
             return web.json_response(
-                {"error": "This crew is paused. Resume it from the Board.", "code": "crew_paused"},
-                status=409,
+                {"error": paused_text(slot, "send"), "code": "crew_paused"}, status=409
             )
 
         # A dashboard's busy snapshot can suppress its optimistic user bubble even
@@ -1923,7 +1935,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         finally:
             if _reserve_turn_admission:
                 slot._turn_admission_reserved = False
-    state.push_slots_update()
+            # Every exit publishes the slot the clear above leaves: the row read
+            # as running across the hold, and a Stop or a close that ended the
+            # turn inside it returns from the `try` with no task to publish it.
+            state.push_slots_update()
 
     if ws_mode:
         # Carry the server-minted user-row `mid` back (see the append above). A

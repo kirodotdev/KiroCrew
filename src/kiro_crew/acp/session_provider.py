@@ -22,6 +22,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
+from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
@@ -1279,6 +1280,10 @@ class AcpSessionProvider(LLMProvider):
         """The ACP session ID."""
         return self._handle.session_id
 
+    def kas_mcp_app_channel(self) -> Any:
+        """See LLMProvider. ``kas_mcp_apps.AppChannel`` for this session, or None."""
+        return kas_mcp_apps.app_channel(self._runtime, self._handle.session_id)
+
     @property
     def session_activity_at(self) -> float | None:
         """See AcpSessionHandle.session_activity_at."""
@@ -1908,6 +1913,16 @@ class AcpSessionProvider(LLMProvider):
         """
         err = getattr(self._handle, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
+
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The live handle's refusals of this turn that no steer delivered, read THROUGH.
+
+        A copy, so no consumer can add to or clear the handle's record. Anything but
+        the handle's list (a stand-in that auto-creates attributes) reads as none.
+        """
+        refusals = getattr(self._handle, "undelivered_host_refusals", None)
+        return tuple(refusals) if isinstance(refusals, list) else ()
 
     # ── Streaming (AcpClient-compatible method name) ──
 

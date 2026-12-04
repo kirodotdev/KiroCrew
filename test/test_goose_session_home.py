@@ -11,7 +11,7 @@ and ``spec-write-allowlist`` rows refuse what a spec does not cover, a scheduled
 job's ``AUTO_APPROVE`` included.
 
 The shell request is replayed from the committed live capture. The write and
-``delegate`` frames are goose 1.50.1's measured shapes: ``kind: "other"``,
+``delegate`` frames are goose 1.61.1's measured shapes: ``kind: "other"``,
 ``rawInput`` with ``path`` (or ``instructions``), and the tool's own extension in
 ``_meta.goose.toolCall``.
 """
@@ -266,7 +266,7 @@ def _live_shell_request(client: AcpClient) -> AcpEvent:
 def _measured_request(
     client: AcpClient, tool: str, extension: str, raw: dict[str, Any], title: str
 ) -> JsonRpcMessage:
-    """goose 1.50.1's tool_call frame for *tool*, then its permission request."""
+    """goose 1.61.1's tool_call frame for *tool*, then its permission request."""
     call_id = f"call-{tool}"
     update = {
         "sessionUpdate": "tool_call",

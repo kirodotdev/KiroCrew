@@ -707,7 +707,9 @@ from kiro_crew.mcp_dashboard_caller_scope import (  # noqa: E402, F401
     CREW_MODE_FOLDER_NOTE,
     SERVER_NAME,
     _caller_app_scope,
+    _caller_folder_id,
     _caller_in_crew_tree,
+    _inherited_caller_folder,
     _is_messaging_caller,
     _refuse_channel_board_write,
     _refuse_tree_shaping_if_unverifiable,
@@ -992,6 +994,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         lost_reply_error,
         possible_double,
     )
+    from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401
     from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool  # noqa: F401
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401

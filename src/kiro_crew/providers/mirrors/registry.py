@@ -308,9 +308,11 @@ PROJECTIONS: dict[str, McpProjection] = {
         "support looks like. Driven against opencode 1.18.30, the element "
         "acp.session_mcp.acp_server_element already emits is accepted, the child "
         "is spawned, its tools are listed and the element's env reaches it. Crew "
-        "writes no opencode "
-        "MCP config: OPENCODE_CONFIG_CONTENT (which Crew does seed, for the "
-        "permission routing alone) MERGES rather than replaces, and declaring one "
+        "declares no opencode MCP server there: OPENCODE_CONFIG_CONTENT (which Crew "
+        "seeds for the permission routing and, on a conductor's or a Bot's own chat "
+        "and a sub-agent, with a switch-off of the servers opencode's own config "
+        "mounts) MERGES rather "
+        "than replaces, and declaring one "
         "server in both that block and the array double-mounts it, so the array is "
         "this backend's whole MCP channel",
         # SETTINGS-FILE, where the "file" is the inline config block Crew already seeds
@@ -359,7 +361,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.50.1: the "
+        "than infer either way this was driven end to end against goose 1.61.1: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "

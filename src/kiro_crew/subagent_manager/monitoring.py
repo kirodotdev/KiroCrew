@@ -48,6 +48,7 @@ _ORPHAN_NOTICE_HOLD_SECS = 300.0
 
 if TYPE_CHECKING:
     from kiro_crew import taskq as _taskq
+    from kiro_crew.platform_compat import SubtreeSample
     from kiro_crew.taskq import dependency as _dependency
 
     from ..subagent import (
@@ -499,6 +500,12 @@ class OrphanStallMonitor(ManagerComponent):
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
+        # The runs the last planned restart (or a stop before an update) cut, taken
+        # once whether or not any is still an orphan. Imported here: an ``_impl``
+        # runs on the subagent module's globals.
+        from kiro_crew import subagent_restart_resume
+
+        resume_ids = await subagent_restart_resume.take_for_boot()
         try:
 
             orphans = list_orphans()
@@ -590,6 +597,12 @@ class OrphanStallMonitor(ManagerComponent):
                     write_tombstone(agent_id, **fields)
 
             for agent_id, state, has_result, tombstone in reconciled:
+                # A recorded run whose conversation survived continues instead of
+                # being announced lost; its parent chat gets one line saying so.
+                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
+                    self._manager, agent_id, state, tombstone
+                ):
+                    continue
                 # Notify user about the orphaned agent. Injection happens
                 # per-orphan (it rides the parent slot's batched pending-
                 # failures queue); DM fallback is deferred to the digest.
@@ -851,6 +864,10 @@ class OrphanStallMonitor(ManagerComponent):
                 if has_result
                 else ["It finished before the restart without writing any text."]
             )
+            # The live completion's watchdog warning, read back from the record.
+            stale = SubagentInfo.stale_turn_end_note_from_state(state)
+            if stale:
+                lines.append(f"Warning: Agent `{agent_id}` {stale}")
         elif has_result:
             # Interrupted, and the note has to carry it: the wording is all that
             # stops a parent from acting on an opening sentence as though it
@@ -960,6 +977,8 @@ class OrphanStallMonitor(ManagerComponent):
         msg: str,
         meta: dict | None = None,
         delivery: "SubagentDelivery | None" = None,
+        *,
+        visible: bool = True,
     ) -> bool | str:
         """Try to inject a message into the parent dashboard session.
 
@@ -968,7 +987,8 @@ class OrphanStallMonitor(ManagerComponent):
         and queues it into ``slot._pending_subagent_failures`` so the LLM
         learns about the orphan on its next turn. Returns True if delivered,
         and ``ORPHAN_NOTICE_OWED`` when the callback also took *delivery*, the
-        tombstone the queued notice owes.
+        tombstone the queued notice owes. ``visible=False`` queues it for the
+        LLM only, with no transcript row.
 
         ``meta`` carries the structured completion facts for the dashboard card
         so the orphan row renders without re-parsing its prose header.
@@ -976,7 +996,11 @@ class OrphanStallMonitor(ManagerComponent):
         if self._manager._on_orphan_notify is None:
             return False
         try:
-            if delivery is None:
+            if not visible:
+                verdict = await self._manager._on_orphan_notify(
+                    parent_session, msg, meta, visible=False
+                )
+            elif delivery is None:
                 verdict = await self._manager._on_orphan_notify(parent_session, msg, meta)
             else:
                 verdict = await self._manager._on_orphan_notify(
@@ -1046,8 +1070,9 @@ class OrphanStallMonitor(ManagerComponent):
         seeds the CPU baseline (no delta yet). Best-effort: a dead/unreadable
         pid is simply skipped.
 
-        BLOCKING, and therefore off-loop: every live agent costs ONE ``/proc``
-        subtree walk (:func:`_proc_subtree_sample`, which returns RSS, CPU
+        BLOCKING, and therefore off-loop: every dedicated run, and every runtime
+        its session-shared runs share, costs ONE ``/proc`` subtree walk
+        (:func:`_proc_subtree_sample`, which returns RSS, CPU
         jiffies and the process/stub counts from a single frontier), so the
         caller hands this to :func:`maintenance_executor` and the body must stay
         thread-safe. Concretely that means it takes ONE snapshot of the agent
@@ -1063,8 +1088,16 @@ class OrphanStallMonitor(ManagerComponent):
         # dedicated run that is one of these carries its children's sessions --
         # and their per-session MCP servers -- in its own process tree.
         hosting = {a.parent_session_key for a in agents if not a.done and a._session_sharing}
+        # Every session-shared run reports its runtime's pid, and so does the
+        # dedicated run hosting them, so one plain walk per pid per sweep answers
+        # for all of them. Only a PSS read, which neither of those takes, walks alone.
+        samples: dict[int, SubtreeSample] = {}
         for info in agents:
-            if info.done or not info._pid:
+            # Generation first, then pid: a respawn after this read moves the
+            # generation, so the recheck below drops a walk of the pid it replaced.
+            generation = info._rss_generation
+            pid = info._pid
+            if info.done or not pid:
                 continue
             # Session-shared subagents run inside the parent's AcpRuntime process;
             # every sharing subagent reports the SAME runtime PID, so naive
@@ -1076,10 +1109,7 @@ class OrphanStallMonitor(ManagerComponent):
             #
             # Sole tenant of its own process: the subtree reading IS this run's,
             # which is a share of one.
-            shared_n = (
-                self._manager._live_shared_count(info._pid, agents) if info._session_sharing else 1
-            )
-            generation = info._rss_generation
+            shared_n = self._manager._live_shared_count(pid, agents) if info._session_sharing else 1
             # Settled-runtime reading (docs/system-specs/modules/subagent.md
             # *Memory guard*, "The learned settled size"): the first
             # quiet sample of a DEDICATED process once its own session has
@@ -1108,7 +1138,12 @@ class OrphanStallMonitor(ManagerComponent):
                 and tool_before is None
                 and (info.conversation_key or f"subagent:{info.id}") not in hosting
             )
-            sample = _proc_subtree_sample(info._pid, **({"pss": True} if want_settled else {}))
+            if want_settled:
+                sample = _proc_subtree_sample(pid, pss=True)
+            elif pid in samples:
+                sample = samples[pid]
+            else:
+                sample = samples[pid] = _proc_subtree_sample(pid)
             if info._rss_generation != generation:
                 # The run was respawned while this off-loop read was in flight:
                 # the reading describes the dead process and must not settle

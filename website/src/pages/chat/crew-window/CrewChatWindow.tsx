@@ -614,8 +614,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           )}
           {!loadError && !detailQ.isPending && messages.length === 0 && <div className="text-muted">{i18nT('pages.chat.crewWindow.empty')}</div>}
         </div>
-        {/* Every code fence here is the peer's: copy only, never Edit or Run
-            in THIS machine's terminal. */}
+        {/* Every code fence here is the peer's: copy only, never Run in THIS
+            machine's terminal. */}
         <ReadOnlyCodeCtx.Provider value={true}>
         <JumpRevealContext.Provider value={quoteJump.reveal}>
           <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />

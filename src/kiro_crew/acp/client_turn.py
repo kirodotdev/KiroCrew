@@ -13,8 +13,8 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
 ``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
 ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
-``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_steers_awaiting_echo``,
-``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
+``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
+``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_params``,
 ``_tool_call_tool_name``, ``_tool_call_unclassified``, ``_tool_dispatched``, ``_turn_done``,
@@ -40,6 +40,7 @@ from kiro_crew.acp import (
     disposed_session,
     harness_notices,
     launch_tuning,
+    mcp_block_refresh,
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
@@ -73,6 +74,10 @@ from kiro_crew.acp.prompt_blocks import (
     StagedImages,
     build_prompt_blocks,
     command_drops_pictures,
+)
+from kiro_crew.acp.session_handle_native_children import (
+    NATIVE_CHILD_ROSTER_CAP,
+    closed_child_sid,
 )
 from kiro_crew.acp.transport_errors import (
     AcpError,
@@ -127,6 +132,7 @@ from kiro_crew.metrics.chat_runtime_share import record_turn_started
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -156,17 +162,19 @@ def _redact_native_child_events(self: AcpClient, events: list[AcpEvent]) -> list
 
     A child's text streams through that child's own ``StreamRedactor``, as the
     parent's answer does at its sink: a chunk redacted alone would let a credential
-    split across two chunks through. When a roster reports a child done or
-    failed, the tail its redactor held back is flushed into one more activity event
-    placed before that roster, so the card's text is whole when the card closes. A
-    tool title is redacted whole, as a kiro-cli child's is below.
+    split across two chunks through. When a roster closes a child's card
+    (``closed_child_sid``, a kiro-cli roster's too), the tail its redactor held back
+    is flushed into one more activity event placed before that roster, so the card's
+    text is whole when the card closes. A tool title is redacted whole, as a kiro-cli
+    child's is below.
     """
     out: list[AcpEvent] = []
     for event in events:
         if event.kind == EVENT_SUBAGENT_LIST:
-            for row in event.subagents or []:
-                sid = row.get("sessionId")
-                if sid not in self._native_child_redactors or row["status"]["type"] == "working":
+            rows = event.subagents
+            for row in rows if isinstance(rows, list) else []:
+                sid = closed_child_sid(row)
+                if not sid or sid not in self._native_child_redactors:
                     continue
                 tail = self._native_child_redactors.pop(sid).flush()
                 if tail:
@@ -406,6 +414,7 @@ async def _prompt_loop(
         self._steers_awaiting_echo = {}
         self._compaction_failed_at = None
         self._compaction_failed_turn = False
+        self._stale_idle_secs = None
         self._reset_harness_compaction()
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
@@ -604,6 +613,7 @@ async def _prompt_loop(
                                 verdict,
                                 evidence,
                             )
+                            self._stale_idle_secs = _idle_secs
                             return
                 # Tool-stall watchdog: a tool was dispatched but NOTHING has
                 # come back (no result, no progress, no permission) for the
@@ -1032,7 +1042,7 @@ async def stream_unsolicited(
         self._turn_done.clear()
         try:
             async with aclosing(
-                drop_end_token(self._dispatch_events(_AGENT_STARTED_REQUEST_ID, timeout))
+                drop_end_token(self._dispatch_turn_events(_AGENT_STARTED_REQUEST_ID, timeout))
             ) as events:
                 async for event in events:
                     yield event
@@ -1044,6 +1054,39 @@ async def stream_unsolicited(
                 pass
             # Also when the read ended before _prompt_loop's own finally was armed.
             self._turn_done.set()
+
+
+async def _dispatch_turn_events(
+    self: AcpClient,
+    req_id: int,
+    timeout: float,
+    *,
+    extract_agent_from_result: bool = False,
+) -> AsyncGenerator[AcpEvent, None]:
+    """:meth:`_dispatch_events` for a turn's consumer, its cards settled at the completion.
+
+    A completion closes every card, so before it the text a kiro-cli child's
+    redactor still holds goes onto its card and the redactor is dropped. A Claude
+    child (in ``_native_child_sids``) keeps its own: it outlives the turn.
+    """
+    # The keyword is passed only when set, so each consumer's call keeps its own shape.
+    kw = {"extract_agent_from_result": True} if extract_agent_from_result else {}
+    async with aclosing(self._dispatch_events(req_id, timeout, **kw)) as events:
+        async for event in events:
+            if event.kind == EVENT_COMPLETE:
+                for held in _flush_unrostered_child_text(self):
+                    yield held
+            yield event
+
+
+def _flush_unrostered_child_text(client: AcpClient) -> list[AcpEvent]:
+    """Flush and drop the redactor of every child not in ``_native_child_sids``."""
+    out: list[AcpEvent] = []
+    for sid in [s for s in client._native_child_redactors if s not in client._native_child_sids]:
+        tail = client._native_child_redactors.pop(sid).flush()
+        if tail:
+            out.append(AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=sid, text=tail))
+    return out
 
 
 async def _dispatch_events(
@@ -1460,8 +1503,12 @@ async def _dispatch_events(
                     self._prompt_or_tool_seen = True
                 # No runtime_global marking here: AcpClient owns a dedicated
                 # process with a single session, so an ownerless frame from
-                # it is this session's own roster, never a co-tenant's.
-                yield AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)
+                # it is this session's own roster, never a co-tenant's. A
+                # child it closes puts its held text on its card first.
+                for _roster_event in self._redact_native_child_events(
+                    [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)]
+                ):
+                    yield _roster_event
         elif action == "model_fallback":
             # The engine moved this turn onto another model, or could not.
             # AcpClient owns one session, so the notice is this session's.
@@ -1522,8 +1569,23 @@ async def _dispatch_events(
                 # window: a child whose tool frame was lost or differently
                 # spelled must not read as "did nothing".
                 self._prompt_or_tool_seen = True
-                _su_text, _ = redact_exfiltration_urls(_su_text)
-                _su_text, _ = redact_credentials(_su_text)
+                # Through the child's own redactor, as a Claude child's text: a
+                # chunk redacted alone lets a credential split across two through.
+                # The store bounds itself; a child it refuses is redacted per chunk.
+                _su_redactor = self._native_child_redactors.get(_ssid)
+                if (
+                    _su_redactor is None
+                    and len(_ssid) <= MAX_ACP_SESSION_ID_LEN
+                    and len(self._native_child_redactors) < NATIVE_CHILD_ROSTER_CAP
+                ):
+                    _su_redactor = self._native_child_redactors[_ssid] = StreamRedactor()
+                if _su_redactor is not None:
+                    _su_text = _su_redactor.feed(_su_text)
+                    if not _su_text:
+                        continue
+                else:
+                    _su_text, _ = redact_exfiltration_urls(_su_text)
+                    _su_text, _ = redact_credentials(_su_text)
                 yield AcpEvent(
                     kind=EVENT_SUBAGENT_ACTIVITY,
                     sub_session_id=_ssid,
@@ -1631,6 +1693,7 @@ async def _dispatch_events(
                 kind=EVENT_COMPLETE,
                 stop_reason=STOP_REASON_END_TURN,
                 synthetic_completion=True,
+                stale_idle_secs=self._stale_idle_secs,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
             return
@@ -1705,6 +1768,10 @@ async def _send_prompt(
     # What the model is told is seen by the batch guard (``acp.batch_guard``),
     # which reads its setting off the event loop first.
     await batch_guard.refresh_feeding(getattr(self, "_batch_window", None))
+    # The [MCP SERVERS] block was built with the turn's context: a server that
+    # connected since must not be named as still starting. Last, so the
+    # servers are read as close to the write as the build allows.
+    await mcp_block_refresh.refresh(self, blocks)
     batch_guard.note_prompt(getattr(self, "_batch_window", None), blocks)
     params = {
         "sessionId": self._session_id,
@@ -1733,6 +1800,7 @@ async def _send_prompt(
 
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
+    self._observed_tool_calls.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()

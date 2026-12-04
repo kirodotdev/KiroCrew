@@ -156,7 +156,7 @@ async def cron_creator_admission(
 
     A script cron opens a slot with ``POST /api/chat/slots``, seeds it with
     ``POST /api/chat`` and sets its approval mode with ``POST /api/chat/mode``.
-    The first two mint a fresh slot under any key that is not live, and all three
+    The first two mint a fresh slot under a key that is not live, and all three
     act on whatever live slot a key names. This mirrors
     session-control's ``_created_by_other`` fence, so a cron reaches only slots
     it created: a live slot is judged on its ``_created_by``, and a key with no
@@ -166,6 +166,11 @@ async def cron_creator_admission(
     to mint, as it is for any caller, and the new slot carries the cron as its
     creator. A transcript that cannot be read refuses. Like the switch check,
     this keys on the session key the caller presents.
+
+    A key with no live slot is never minted under the names the gateway gives
+    its own tabs (``cron-`` for a job, ``workflow-`` for a run): the binder of
+    that job or run would find the cron's slot by name, and every reader that
+    tells a scheduled run's tab by its key would take it for one.
 
     The persisted read runs off the loop. The live slot is judged again after
     that read, so a slot opened while it ran is judged as live. The caller
@@ -182,15 +187,18 @@ async def cron_creator_admission(
     if not key:
         return None, False, {}
     from kiro_crew import cron_slot_witness
-    from kiro_crew.dashboard.session_control import _created_by_other
+    from kiro_crew.dashboard.session_control import UNATTENDED_SLOT_PREFIXES, _created_by_other
 
     persisted = False
     persisted_meta: dict[str, Any] = {}
     refused = False
     live_before = state._slots.get(key)
+    # Judged on the folded key, as the app rule is (``app_reserved_key_reason``). A
+    # reserved name (``cron-``/``workflow-``) with no live slot is never minted here.
+    reserved = key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
     log = getattr(state, "conversation_log", None)
     history_key = None
-    if live_before is None and log is not None:
+    if live_before is None and not reserved and log is not None:
         from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
         history_key = slot_transcript_key(key)
@@ -214,7 +222,7 @@ async def cron_creator_admission(
         logger.debug("creator inputs for slot %s unreadable", key, exc_info=True)
         witnessed, refused = "", live_before is None
     else:
-        if live_before is None:
+        if live_before is None and not reserved:
             # The persisted line is writable from a sandbox, so a ``cron:`` claim on
             # it is corroborated against the gateway witness (prefetched above), never
             # the raw stamp. Without this a forged ``cron:<id>`` stamp on the owner's
@@ -245,7 +253,7 @@ async def cron_creator_admission(
 
         if lift_held_cron_fence(slot, cron_creator, witnessed):
             return None, persisted, persisted_meta
-    elif live_before is None and not refused:
+    elif live_before is None and not reserved and not refused:
         # A free key the persisted read judged mintable. Admitted ONLY when there was
         # no live slot at entry: a live slot that VANISHED during the witness await
         # was never judged against its persisted metadata, so it is NOT treated as a

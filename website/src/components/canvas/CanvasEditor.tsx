@@ -224,6 +224,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const [selectedConn, setSelectedConn] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
+  // True once the pointer was on the hovered shape or its dots: only then may its margin outrank a shape below.
+  const reachedHovered = useRef(false)
   const [drag, setDrag] = useState<Drag | null>(null)
   /** The open right-click menu: where (canvas px and canvas units) and which shapes it acts on. */
   const [menu, setMenu] = useState<{ x: number; y: number; at: Pt; ids: string[] } | null>(null)
@@ -861,14 +863,21 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const target = e.target as HTMLElement
     if (target.closest('[data-canvas-ui]')) return
     // The connect dots sit outside the shape: reaching for one must not unhover it.
-    if (target.closest('[data-connect]')) return
+    if (target.closest('[data-connect]')) { reachedHovered.current = true; return }
     const world = toWorld(e.clientX, e.clientY)
     const hit = shapeAt(canvas.shapes, world, { zoom: view.zoom })
-    if (!hit && hovered) {
-      const s = byId.get(hovered)
+    const s = hovered ? byId.get(hovered) : undefined
+    if (s && hit?.id === hovered) reachedHovered.current = true
+    else if (s) {
+      // In the margin the hovered shape keeps hover (so its dots stay reachable) when nothing is
+      // under the pointer, or only a shape below it, as long as the pointer came from the shape or its dots.
       const pad = HOVER_MARGIN / view.zoom
-      if (s && world.x >= s.x - pad && world.x <= s.x + s.w + pad && world.y >= s.y - pad && world.y <= s.y + s.h + pad) return
+      const inMargin = world.x >= s.x - pad && world.x <= s.x + s.w + pad && world.y >= s.y - pad && world.y <= s.y + s.h + pad
+      const order = zOrdered(canvas.shapes)
+      const below = !hit || order.findIndex(o => o.id === hit.id) < order.findIndex(o => o.id === s.id)
+      if (inMargin && below && (!hit || reachedHovered.current)) return
     }
+    reachedHovered.current = !!hit
     if ((hit?.id ?? null) !== hovered) setHovered(hit?.id ?? null)
   }
 

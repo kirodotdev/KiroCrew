@@ -545,7 +545,14 @@ async def created_session_status(
     # Zero when nothing was cut, so a reader distinguishes "no overflow" from a
     # cut whose size it must know to judge the roster it was handed.
     roster_omitted = max(0, len(roster) - MAX_SESSION_STATUS_ROWS)
-    retained = sorted(roster)[:MAX_SESSION_STATUS_ROWS]
+    # The cut keeps the sessions open now ahead of the gone ones, each group in key
+    # order: an open worker is the one a patrol waits on, a gone row the one it can
+    # spare. The kept rows are then listed in key order, as an uncut roster is.
+    # shortcut: a live slot the `resolvable_keys` fence below drops still takes a
+    # kept place, so such a reply can hold fewer rows than the bound (never a wrong
+    # one); rank by fence membership if callers report short over-bound replies.
+    open_first = sorted(roster, key=lambda key: (state.get_slot(key) is None, key))
+    retained = sorted(open_first[:MAX_SESSION_STATUS_ROWS])
     # A `gone` row -- the tree names it and the dashboard does not hold it -- splits
     # into `closed` and `lost`, and the two call for OPPOSITE actions: ignore a
     # worker that finished and closed its tab, re-dispatch one lost with its

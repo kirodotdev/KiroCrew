@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
-from kiro_crew.acp import kas_memory
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -141,8 +141,8 @@ def build_session_new_params(
     different backends, so they never both apply.
 
     ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
-    no memory setting. While ``agent.orchestrator_memory`` is on, local KAS
-    sessions pass ``disabled`` unless recall is granted
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {
@@ -670,6 +670,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _POWERSHELL_WRAPPER_FLAGS,
         _SPEC_OPTION_KINDS,
         _WORKSPACE_PATH_ARGUMENTS,
         CLAUDE_CREW_PLACED_MCP_SOURCE,
@@ -683,6 +684,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _anchored_in_workspace,
         _args_name_another_call,
         _envelope_mcp_owner,
+        _is_cached_command,
         _is_kas_remote_builtin,
         _pi_connection_identity,
         _shell_words,
@@ -756,6 +758,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _antigravity_named_paths,
         _antigravity_other_commands,
         _antigravity_stated_commands,
+        _bounded_harness_tool_name,
         _harness_identifier,
         _kiro_mcp_server_name,
         _kiro_tool_name,
@@ -840,6 +843,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
+    from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
 

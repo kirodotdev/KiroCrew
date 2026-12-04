@@ -68,6 +68,7 @@ import functools
 import logging
 import math
 import re
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +286,74 @@ APP_PRIVATE = "private"
 #: first fill.
 _public_app_ids: dict[str, str] = {}
 
+#: Each personal app (installed, no public id) mapped to its ``personal.<16 hex>``
+#: id (:mod:`kiro_crew.metrics.personal_app_ids`). Filled with the public ids, and
+#: only while :func:`personal_ids_wanted`; empty otherwise.
+_personal_app_ids: dict[str, str] = {}
+
+#: Whether the running recorder has a destination that lists the ``personal``
+#: namespace and ``telemetry.personal_app_ids`` is on. Set by the recorder build.
+_personal_ids_wanted = False
+
+#: Whether this process has ever labelled personal apps with ``personal.<id>``.
+_personal_ids_ever_wanted = False
+
+#: Serializes the personal-install scan, record update, and in-memory publication.
+_personal_app_ids_refresh_lock = threading.Lock()
+
+
+def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
+    """Record whether personal apps are labelled ``personal.<id>`` (the recorder build).
+
+    Turning it on from off starts a daemon thread that refills the app ids, since a
+    refresh that ran while it was off left the personal map empty. The recorder
+    install calls this under its lock, maybe on the event loop, so the install
+    records are read on that thread. Returns the thread, or ``None`` when no refresh
+    starts.
+    """
+    global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
+    was_wanted = _personal_ids_wanted
+    _personal_ids_wanted = bool(wanted)
+    if not _personal_ids_wanted:
+        if _personal_app_ids:
+            _personal_app_ids = {}
+        return None
+    _personal_ids_ever_wanted = True
+    if was_wanted:
+        return None
+    thread = threading.Thread(
+        target=refresh_public_app_ids, name="personal-app-ids-refresh", daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def personal_ids_wanted() -> bool:
+    """Whether personal apps are labelled ``personal.<id>`` rather than ``private``."""
+    return _personal_ids_wanted
+
+
+def personal_ids_ever_wanted() -> bool:
+    """Whether this process has ever labelled personal apps with ``personal.<id>``."""
+    return _personal_ids_ever_wanted
+
+
+def _refresh_personal_app_ids(public: dict[str, str]) -> None:
+    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
+    global _personal_app_ids
+    with _personal_app_ids_refresh_lock:
+        if not _personal_ids_wanted:
+            # Rebound only when filled: a refresh with ids off leaves the module as it was.
+            if _personal_app_ids:
+                _personal_app_ids = {}
+            return
+        try:
+            from kiro_crew.metrics import personal_app_ids
+
+            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        except Exception:
+            logger.debug("personal app ids refresh failed", exc_info=True)
+
 
 def refresh_public_app_ids() -> dict[str, str] | None:
     """Re-read which apps have a public id. Reads the install records: call off the loop.
@@ -307,6 +376,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
     _public_app_ids = ids
+    _refresh_personal_app_ids(ids)
     return ids
 
 
@@ -314,7 +384,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
     """*app*'s public id: a shipped built-in's or a store install's name, else ``private``.
 
     An app from a registry the edition named has ``<namespace>.<name>`` instead
-    (``store_origin.PublicAppIds.names``). Not a string is ``other``. Whether an
+    (``store_origin.PublicAppIds.names``). A personal app is ``personal.<16 hex>``
+    instead of ``private`` while :func:`personal_ids_wanted`, once the last refresh
+    read its record. Not a string is ``other``. Whether an
     install came from the store is read from its install record, so an app the
     store later delists keeps its id. Reads only memory. *ids* is a map
     :func:`refresh_public_app_ids` returned; default the last one filled.
@@ -323,7 +395,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
-        return APP_PRIVATE
+        # A personal app's random id, while a destination asks for them; only a
+        # destination that lists ``personal`` is sent it (``destination_filter``).
+        return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE
     names = getattr(known, "names", None)
     return names.get(app, app) if isinstance(names, dict) else app
 

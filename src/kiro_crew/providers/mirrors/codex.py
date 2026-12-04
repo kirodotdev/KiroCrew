@@ -19,10 +19,11 @@ inferred (``test/test_codex_session_mcp.py::test_real_codex_acp_accepts_the_crew
 1. **One element the adapter will not take costs the whole session, and
    which elements those are is measured.** ``codex-acp`` advertises
    ``agentCapabilities.mcpCapabilities`` as ``{"acp": false, "http": true,
-   "sse": false}`` (1.11.0 through 2.3.0). An ``sse`` element that parses as
-   its transport -- one carrying the schema-required ``headers`` array, which
-   is the shape Crew's translation emits -- is refused with ``-32600`` (``Codex
-   doesn't support MCP SSE transport protocol``), and the refusal fails the
+   "sse": false}`` (1.11.0 through 2.3.0; 2.12.1 answers ``"acp": true``). An
+   ``sse`` element that parses as its transport -- one carrying the
+   schema-required ``headers`` array, which is the shape Crew's translation
+   emits -- is refused (``Codex doesn't support MCP SSE transport protocol``,
+   ``-32600`` up to 2.3.0 and ``-32602`` on 2.12.1), and the refusal fails the
    WHOLE ``session/new``: every server in the array lost over one entry. Since
    2.3.0 the adapter validates the array against the ACP schema, so an element
    that parses as no variant -- the same ``sse`` element without ``headers``,
@@ -219,11 +220,11 @@ def drop_unadvertised_transports(
     Why this is not tidiness: codex-acp refuses an element whose transport it
     declares unsupported, and the refusal fails the WHOLE ``session/new``. A
     schema-complete element (an ``sse`` entry with its ``headers`` array, the
-    shape Crew emits) is refused with ``-32600``; since 2.3.0 a bare one, or an
-    unknown tag, is refused with ``-32602`` (up to 2.2.2 those were accepted and
-    never wired). This filter is therefore what keeps one unsupported entry from
-    costing the session -- and the array is the only channel Crew has onto that
-    session.
+    shape Crew emits) is refused with ``-32600`` (``-32602`` on 2.12.1); since
+    2.3.0 a bare one, or an unknown tag, is refused with ``-32602`` (up to 2.2.2
+    those were accepted and never wired). This filter is therefore what keeps one
+    unsupported entry from costing the session -- and the array is the only
+    channel Crew has onto that session.
 
     **An unknown advertisement keeps stdio only.** The fail-safe direction, and not
     an arbitrary one: ACP requires every agent to support stdio, so it is the one
@@ -384,7 +385,8 @@ def codex_elements(
 
     A folded name is still claimed only once, first writer keeping it: two spec
     entries CAN legitimately fold together (``"my server"`` and ``"my_server"``),
-    codex would let the second silently take the first's slot, and a session whose
+    codex-acp up to 2.3.0 let the second silently take the first's slot and 2.12.1
+    refuses the whole ``session/new`` over the pair, and a session whose
     roster does not match what registered is worth a warning either way. With no
     credential on a spec element this is an ordinary naming clash, not a privilege
     question.
@@ -412,8 +414,8 @@ def codex_elements(
         if folded in claimed:
             logger.warning(
                 "codex session MCP: dropping a second server that folds to the name %r "
-                "(raw name %r) -- codex registers by name, so keeping both would let one "
-                "silently take the other's slot",
+                "(raw name %r) -- codex registers by name, so keeping both would lose one "
+                "server or fail the whole session/new",
                 folded,
                 raw_name,
             )

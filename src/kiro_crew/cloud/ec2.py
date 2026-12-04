@@ -932,6 +932,7 @@ def deploy(
     ssm_kms_key_arn: str = "",
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
+    on_main_fallback: Optional[Callable[[str], None]] = None,
 ) -> DeployResult:
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
 
@@ -951,6 +952,8 @@ def deploy(
     boundary and no KMS grant, byte-identical to a launch before the flag existed.
     ``on_network_fallback`` is handed to :func:`discover_network`, so a caller can
     show which network a launch with no default VPC picked before the stack exists.
+    ``on_main_fallback`` gets one sentence when the public-repo clone keeps the
+    template's ``main`` because no release tag was confirmed.
     ``cancelled`` is asked before a capacity refusal is retried in another zone,
     and again after the refused stack is deleted: once it answers True, no new
     stack is created and the refusal is raised.
@@ -995,6 +998,12 @@ def deploy(
         ref = resolve_public_ref(repo)
         if ref:
             logger.info("the instance will install release tag %s", ref)
+        elif on_main_fallback is not None:
+            on_main_fallback(
+                f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
+                "installs the development build from main, which may not pair with this "
+                "Kiro Crew."
+            )
 
     if dry_run:
         # For the dry run we can't hit AWS for the VPC or account id, so show

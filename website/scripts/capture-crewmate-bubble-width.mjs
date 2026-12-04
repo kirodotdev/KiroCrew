@@ -1,14 +1,18 @@
 /** Real-browser evidence on the REAL Members page that a crewmate's bubbles
  * fit their content the way the user's bubble does, under Settings → Chat →
- * Content Width: a short reply hugs its text, a narrow table its table; a long
- * paragraph, a wide table and a long code block grow to the content column and
- * stop there; a reply holding a widget (alone or after text), a mermaid or an
- * excalidraw diagram, a streaming diagram placeholder or a discussion card,
- * and the change card, span the column; the
- * typing bubble stays three dots wide. The reply thread has no Content Width
- * clamp, so it keeps a 72ch
- * reading measure: a short reply hugs its text, a long one stops at 72ch, a
- * widget spans the 72ch.
+ * Content Width: a short reply hugs its text, a narrow table its table, a
+ * finished warm brief its card; a long paragraph, a wide table and a long code
+ * block grow to the content column and stop there; a reply holding a widget
+ * (alone or after text), a mermaid or an excalidraw diagram, a streaming
+ * diagram placeholder, a discussion card or a warm brief's waiting cards, and
+ * the change card, span the column; the typing bubble stays three dots wide.
+ * The reply thread has no Content Width clamp, so it keeps a 72ch reading
+ * measure: a short reply hugs its text, a long one stops at 72ch, a widget
+ * spans the 72ch. A second scene holds loads back: a PlantUML diagram and a
+ * link preview span the column before and after they load, and so does an
+ * inline SVG with no width of its own; a short KaTeX reply, a reply with a
+ * 16px-high icon and an SVG nested in one with its own width still fit their
+ * content.
  *
  * Mounts through capture/members-page.html with ?route=/members?member=Radar;
  * the API is route-intercepted, gateway-free. Serves the dev build itself
@@ -68,6 +72,8 @@ const GRILL = `Two ways to fix the lock.\n[GRILL: ${JSON.stringify({ q: 'Which l
 const WIDGET_PAGE = '<!doctype html><meta name="color-scheme" content="light dark"><body style="margin:0;padding:8px;background:transparent;color:CanvasText;font:13px sans-serif">'
   + [['Shard 1', 13, '#e5484d'], ['Shard 2', 14, '#30a46c'], ['Shard 3', 15, '#30a46c']].map(([l, m, c]) => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><span style="width:56px">${l}</span><span style="height:14px;width:${m * 16}px;background:${c};border-radius:3px"></span><span>${m}m</span></div>`).join('')
   + '</body>'
+const WAITING_BRIEF = { status: 'needs_you', headline: 'Two things wait on you.', waiting: [{ title: 'Review #4211', ask: 'Approve or ask for changes' }, { title: 'Pick the lock fix', ask: 'Thread it or drop it' }], waiting_total: 2 }
+const FINISHED_BRIEF = { status: 'done', headline: 'All three shards are green again.', lines: [{ text: 'Shard 1 passed twice in a row after the lock fix.', facts: [] }], done: ['Moved the lock off the event loop', 'Re-ran the nightly'], next: ['Watch tonight’s run'] }
 const row = (role, content, mid, sec, meta = {}) => ({ role, content, ts: `2026-10-05T07:${String(40 + sec).padStart(2, '0')}:00Z`, meta: { mid, ...meta } })
 const CARD = {
   id: 'card-bw-1', slot_key: 'member-radar', kind: 'setting.change', revision: 1, status: 'pending', risk: 'normal',
@@ -89,9 +95,11 @@ const THREAD = [
   row('assistant', GRILL, 'a-grill', 9),
   row('assistant', AUDIO, 'a-audio', 10),
   row('assistant', SKETCH, 'a-sketch', 11),
-  row('user', 'Keep them short from now on.', 'u2', 12),
-  row('card', '', 'c1', 13, { card: { surface: 'change', id: CARD.id, slot: 'member-radar', kind: CARD.kind, title: CARD.title, status: 'pending' } }),
-  row('assistant', 'Good. And the dispatcher?\n\n[OPTIONS: Check the dispatcher now | Leave it for tomorrow]', 'a-opts', 14),
+  row('assistant', WAITING_BRIEF.headline, 'a-brief-waiting', 12, { kind: 'warm_task_brief_result', brief: WAITING_BRIEF }),
+  row('assistant', FINISHED_BRIEF.headline, 'a-brief-finished', 13, { kind: 'warm_task_brief_result', brief: FINISHED_BRIEF }),
+  row('user', 'Keep them short from now on.', 'u2', 14),
+  row('card', '', 'c1', 15, { card: { surface: 'change', id: CARD.id, slot: 'member-radar', kind: CARD.kind, title: CARD.title, status: 'pending' } }),
+  row('assistant', 'Good. And the dispatcher?\n\n[OPTIONS: Check the dispatcher now | Leave it for tomorrow]', 'a-opts', 16),
 ]
 const DETAIL = {
   parent: { mid: 'a-long', role: 'assistant', content: LONG, ts: THREAD[2].ts },
@@ -104,6 +112,16 @@ const DETAIL = {
   in_flight: false,
 }
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+const LOADS = [
+  ['plantuml', '```plantuml\n@startuml\nA -> B: lock\n@enduml\n```'],
+  ['link', 'https://example.com/nightly-report'],
+  ['svg-viewbox', '<svg viewBox="0 0 600 120"><rect width="600" height="120" fill="currentColor" opacity="0.2"/><text x="12" y="64">Shard timeline</text></svg>'],
+  ['svg-percent', '<svg viewBox="0 0 600 120" width="100%"><rect width="600" height="120" fill="currentColor" opacity="0.2"/><text x="12" y="64">Run timeline</text></svg>'],
+  ['katex', 'Strike it: \\(\\cancel{x}\\)'],
+  ['svg-icon', 'Saved <svg height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/></svg> the report.'],
+  ['svg-nested', '<svg width="200" height="80" viewBox="0 0 200 80"><svg viewBox="0 0 100 40"><rect width="100" height="40" fill="currentColor" opacity="0.3"/></svg><text x="8" y="60">Nested chart</text></svg>'],
+].flatMap(([k, content], i) => [row('user', `Show me ${k}.`, `vu${i}`, 2 * i), row('assistant', content, `va-${k}`, 2 * i + 1)])
+const LOAD_ROW = ['plantuml', 'link', 'svg-viewbox', 'svg-percent', 'katex', 'svg-icon', 'svg-nested']
 
 async function open(theme, width) {
   const ctx = await browser.newContext({ viewport: { width: 2560, height: 2000 }, deviceScaleFactor: 1 })
@@ -174,6 +192,9 @@ const measure = (page) => page.evaluate(() => {
     sketchCentred: Math.abs(centreX(bubbleOf('Lock order sketch')?.querySelector('svg')) - centreX(bubbleOf('Lock order sketch'))) <= 1.5,
     sketchOwn: w(bubbleOf('Lock order sketch')?.querySelector('svg')) === Number(bubbleOf('Lock order sketch')?.querySelector('svg')?.getAttribute('width')),
     placeholder: w(document.querySelector('[data-testid="crewmate-message"] .animate-pulse')?.closest('.message-bubble')),
+    waitingBrief: w(bubbleOf('Two things wait on you.')),
+    waitingAsksOneLine: [...(bubbleOf('Two things wait on you.')?.querySelectorAll('.wb-wait-card-ask') || [])].map(a => a.getBoundingClientRect().height <= parseFloat(getComputedStyle(a).lineHeight) + 1).join(),
+    finishedBrief: w(bubbleOf('All three shards are green again.')), finishedBriefFit: w(bubbleOf('All three shards are green again.')?.querySelector('[data-testid="warm-brief-card"]')) + pad(bubbleOf('All three shards are green again.')),
     opts: w(bubbleOf('Good. And the dispatcher?')), card: w(card?.firstElementChild), typing: w(typing),
     codeScrolls: !!codeB && scrolls(codeB),
     tableBlock: w(bubbleOf('Last green')?.querySelector('.markdown-table')),
@@ -202,6 +223,8 @@ for (const theme of ['dark', 'light']) {
     check(`${L} a reply with a discussion card spans the column, the card with it`, near(m.grill, m.col) && m.grillCard > m.col - 60)
     check(`${L} an audio reply fits its player, at the player's own 28rem (${m.audioPlayer}px)`, near(m.audioPlayer, 448) && near(m.audio, m.audioFit))
     check(`${L} an excalidraw diagram reply spans the column, the diagram at its own width (${m.sketchSvg}px), centred`, near(m.sketch, m.col) && m.sketchOwn && m.sketchCentred)
+    check(`${L} a warm brief with two waiting cards spans the column, each card's ask on one line`, near(m.waitingBrief, m.col) && m.waitingAsksOneLine === 'true,true')
+    check(`${L} a finished warm brief fits its card (${m.finishedBrief}px)`, near(m.finishedBrief, m.finishedBriefFit) && m.finishedBrief < m.col - 40)
     check(`${L} the change card spans the column`, near(m.card, m.col))
     check(`${L} the option chips are drawn`, m.chips === 2)
     check(`${L} the typing bubble stays three dots wide (${m.typing}px)`, m.typing > 0 && m.typing < 120)
@@ -236,6 +259,66 @@ for (const theme of ['dark', 'light']) {
     check(`[${theme}/thread/${TAG}] the quoted crewmate message keeps the same 72ch measure`, near(t.parent.bubble, t.parent.measure) && t.parent.bubble < t.parent.row - 40)
     check(`[${theme}/thread/${TAG}] no page errors`, errors.length === 0)
     await page.locator('[data-testid="thread-panel"]').screenshot({ path: resolve(OUT, `thread-${theme}-${TAG}.png`) })
+    await ctx.close()
+  }
+  // Loads, at the default Content Width.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 2560, height: 2000 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const errors = []; page.on('pageerror', e => errors.push(String(e)))
+    const gate = () => { let open; const shut = new Promise(r => { open = r }); return { shut, open } }
+    const plantuml = gate(), linkMeta = gate()
+    await routeRadarDm(page, { thread: [...LOADS, row('user', 'Good. And the dispatcher?', 'vu-end', 17)] })
+    await page.route(u => new URL(u).pathname === '/api/dashboard/config', route => route.fulfill(json({ link_previews: true })))
+    await page.route(u => new URL(u).pathname === '/api/plantuml/svg', async route => { await plantuml.shut; route.fulfill(json({ svg: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#888"/></svg>' })) })
+    await page.route(u => new URL(u).pathname === '/api/link-meta', async route => { await linkMeta.shut; route.fulfill(json({ url: 'https://example.com/nightly-report', title: 'Nightly report: shard 1 red twice', description: 'The crew-log lock is taken on the event loop.', domain: 'example.com' })) })
+    await openRadarDm(page, BASE, theme).catch(() => {})
+    await page.locator('.katex svg').first().waitFor()
+    const rowAt = k => page.locator('[data-testid="crewmate-message"]').nth(LOAD_ROW.indexOf(k))
+    const views = () => page.evaluate(keys => {
+      const rows = [...document.querySelectorAll('[data-testid="crewmate-message"]')]
+      let col = rows[0]
+      while (col && !(col.style && /mc-content-width/.test(col.style.maxWidth))) col = col.parentElement
+      const cs = getComputedStyle(col)
+      const out = { col: col.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) }
+      keys.forEach((k, i) => {
+        const b = rows[i]?.querySelector('.message-bubble')
+        out[k] = b ? b.getBoundingClientRect().width : -1
+        out[`${k}Svg`] = b?.querySelector('svg:not(.lucide)') ? b.querySelector('svg:not(.lucide)').getBoundingClientRect().width : -1
+        const bs = b ? getComputedStyle(b) : null
+        const inset = bs ? parseFloat(bs.paddingLeft) + parseFloat(bs.paddingRight) + parseFloat(bs.borderLeftWidth) + parseFloat(bs.borderRightWidth) : 0
+        const p = b?.querySelector('p')
+        const text = p ? (() => { const r = document.createRange(); r.selectNodeContents(p); return r.getBoundingClientRect().width })() : -1
+        out[`${k}Fit`] = (p ? text : out[`${k}Svg`]) + inset
+      })
+      return out
+    }, LOAD_ROW)
+    // Read once the widths stop moving: a reply settles a frame or two after mount.
+    const settled = async () => {
+      let last = await views()
+      for (let i = 0; i < 20; i++) {
+        await page.waitForTimeout(150)
+        const next = await views()
+        if (JSON.stringify(next) === JSON.stringify(last)) return next
+        last = next
+      }
+      return last
+    }
+    const L = `[${theme}/loads/${TAG}]`
+    const before = await settled()
+    plantuml.open(); linkMeta.open()
+    await rowAt('plantuml').locator('[data-testid="plantuml-enlarge"]').waitFor()
+    await rowAt('link').locator('[data-unfurl-url]').waitFor()
+    const loaded = await views()
+    console.log(`${L} widths ${JSON.stringify({ before, loaded })}`)
+    check(`${L} a PlantUML reply spans the column before and after the picture lands`, near(before.plantuml, before.col) && near(loaded.plantuml, before.col))
+    check(`${L} a link reply spans the column while its preview loads and once the card lands`, near(before.link, before.col) && near(loaded.link, before.col))
+    check(`${L} an inline svg with only a viewBox spans the column, drawn across it`, near(before['svg-viewbox'], before.col) && before['svg-viewboxSvg'] > before.col / 2)
+    check(`${L} an inline svg with a percentage width spans the column, drawn across it`, near(before['svg-percent'], before.col) && before['svg-percentSvg'] > before.col / 2)
+    check(`${L} a short reply with a KaTeX cancel stroke fits its text (${before.katex}px)`, before.katexSvg > 0 && near(before.katex, before.katexFit) && before.katex < before.col - 40)
+    check(`${L} a short reply with a 16px-high viewBox icon fits its text (${before['svg-icon']}px)`, before['svg-iconSvg'] > 0 && near(before['svg-icon'], before['svg-iconFit']) && before['svg-icon'] < before.col - 40)
+    check(`${L} a nested svg reply fits the outer svg's own ${before['svg-nestedSvg']}px`, near(before['svg-nestedSvg'], 200) && near(before['svg-nested'], before['svg-nestedFit']))
+    check(`${L} no page errors`, errors.length === 0)
     await ctx.close()
   }
 }

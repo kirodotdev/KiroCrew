@@ -464,12 +464,14 @@ don't renew in step.
 While a tab is behind another, or the window is minimized or hidden, it renews
 once and then pauses until you show it again.
 
-- If the Crew's page answers 401, main gets a new token once and reloads. A second
-  401 soon after stops renewal for that Crew.
+- If the relay answers the Crew's page with 401 or 403, main gets a new token once
+  and reloads. A second refusal soon after stops renewal for that Crew, and the
+  tab says the Crew refused access, with **Check again**.
 - If access is refused (no longer granted, remote access off, or the Crew
-  offline), renewal stops. The tab stays open but
-  sends no token from then on. Opening that Crew from its row again tries a fresh
-  token and reloads.
+  offline), renewal stops and the tab shows a notice saying which, in place of
+  the Crew's page. The tab sends no token from then on. **Check again** (where
+  the notice has it), reloading, or opening that Crew from its row again tries a
+  fresh token and reloads.
 - If your Kiro sign-in has ended, main stops every renewal and closes every relay
   Crew tab when a renewal or opening a Crew from its row gets the signed-out
   answer. Sign out and Switch account in any desktop dashboard window close every

@@ -21,7 +21,6 @@ loop's own thread.
 
 from __future__ import annotations
 
-import json
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -29,8 +28,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import artifacts as art_mod
-from kiro_crew.apps.builtins.auto_research import handlers as research_handlers
-from kiro_crew.apps.builtins.auto_research.campaign import publication
 from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.dashboard.handlers.artifacts import (
     api_artifact_version_detail,
@@ -112,59 +109,6 @@ async def test_version_detail_reads_off_loop(store: ArtifactStore, threads) -> N
     resp = await api_artifact_version_detail(_request(match={"slug": art.slug, "version": "1"}))
 
     assert resp.status == 200
-    _assert_off_loop(threads, "get")
-
-
-@pytest.mark.asyncio
-async def test_the_report_export_store_phase_runs_off_loop(
-    tmp_path: Path, monkeypatch, threads
-) -> None:
-    """Not a dashboard handler: the research campaign's report export reaches the
-    same store from its own async code, and the report HTML is as large as the
-    campaign made it."""
-    monkeypatch.setattr(
-        publication, "ArtifactStore", lambda: ArtifactStore(root=tmp_path / "exported")
-    )
-    # The slug persist writes the campaigns DB and has its own off-loop tests;
-    # stubbing it keeps this one about the store phase.
-    monkeypatch.setattr(publication, "_persist_report_slug", lambda *a, **k: None)
-    threads.clear()
-
-    art, name, regenerated = await publication._publish_report_artifact(
-        "c-1", "Does it sync?", "<p>report</p>", None
-    )
-
-    assert art.slug and name.startswith("Research:") and not regenerated
-    _assert_off_loop(threads, "create")
-
-
-@pytest.mark.asyncio
-async def test_the_report_status_probe_runs_off_loop(tmp_path: Path, monkeypatch, threads) -> None:
-    """The subtle one: a read-only status GET. Its existence probe calls ``get``,
-    which persists a backfilled event history for an artifact saved before event
-    logs existed -- so the cheapest-looking endpoint on this path is a writer.
-
-    Driven through the handler, not the helper: calling the helper off-loop here
-    would pass whatever the handler does.
-    """
-    probe_store = ArtifactStore(root=tmp_path / "probed")
-    art = probe_store.create(name="Report", kind="html", content="<p>r</p>")
-    monkeypatch.setattr(publication, "ArtifactStore", lambda: probe_store)
-    # The campaigns DB read is already offloaded and has its own tests; stub it
-    # so this test needs no DB.
-    monkeypatch.setattr(
-        publication,
-        "_read_report_slug",
-        lambda cid: {"report_artifact_slug": art.slug},
-    )
-    req = _request(match={"id": "a1b2c3d4"})
-    # The handler trusts only the middleware-set user, never a raw token.
-    req.get = lambda key, default=None: {"user": "tester"}.get(key, default)
-    threads.clear()
-
-    resp = await research_handlers._handle_report_status(req)
-
-    assert json.loads(resp.text)["slug"] == art.slug
     _assert_off_loop(threads, "get")
 
 

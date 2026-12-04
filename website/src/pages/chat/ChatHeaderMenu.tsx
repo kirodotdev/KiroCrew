@@ -7,6 +7,7 @@ import { api } from '../../api/client'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
 import { sendFailureCopy } from '../../chat-core/transport/receiptCopy'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import SessionActionsMenu from '../../components/SessionActionsMenu'
 import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
 import {
@@ -22,9 +23,11 @@ import {
 import { i18nT } from '../../i18n/t'
 import { deriveLoadedMcpTools } from '../../lib/mcpLoadedTools'
 import { useAppSelector } from '../../store'
-import type { McpServer } from '../../types'
+import type { ChatMessage, McpServer } from '../../types'
 import InitialPromptSubmenu from './InitialPromptSubmenu'
 import McpToolsPanel from './McpToolsPanel'
+
+const NO_MESSAGES: ChatMessage[] = []
 
 /** The session header's dropdown: reveal, rename, auto-title, mode, the MCP
  *  servers and initial-prompt submenus and the rest of SessionActionsMenu. Header chrome, so it
@@ -116,7 +119,9 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
     () => Object.fromEntries(fullServers.map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
     [fullServers],
   )
-  const sessionMessages = useAppSelector(s => s.chat.messages)
+  // Only the open MCP submenu draws this set. Closed, the selection is a constant,
+  // so a streamed chunk neither re-renders this always-mounted menu nor rescans.
+  const sessionMessages = useAppSelector(s => (mcpOpen ? s.chat.messages : NO_MESSAGES))
   const loadedTools = useMemo(() => deriveLoadedMcpTools(sessionMessages), [sessionMessages])
   // What this slot's session actually reported about its MCP servers. Pushed by
   // the gateway onto the same `slots` array the snapshot rehydrates, so it needs
@@ -136,7 +141,10 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
     setSignInFailure('')
     // The gateway matches the server's name, not the words around it, so the
     // sentence is in the reader's language.
-    void sendTurn({ slot: activeSlot, message: i18nT('pages.chatPage.mcp_sign_in_message', { name }) }).then(receipt => {
+    const message = i18nT('pages.chatPage.mcp_sign_in_message', { name })
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(activeSlot, message)
+    void sendTurn({ slot: activeSlot, message }).then(receipt => {
       setSignInPending(false)
       // A failed send is named in place and the item stays; any other answer closes the menu.
       if (receipt.status === 'refused' || receipt.status === 'transport-error') {

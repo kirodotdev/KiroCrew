@@ -93,9 +93,9 @@ def _resource_noun(job: "LaunchJob") -> str:
 class LaunchCancelled(Exception):
     """Raised internally when a cancel is requested between steps, or inside the
     sign-in wait (the one step that polls the cancel flag). Provisioning does NOT
-    observe it mid-flight: the CloudFormation deploy blocks until the stack settles,
-    so a cancel during it is acted on when that returns — and the stack it created is
-    then rolled back rather than abandoned."""
+    observe it mid-flight: a cancel during it is acted on when ``provision`` returns
+    or raises (the EC2 engine ends its deploy on the cancel, so that is at once) —
+    and the stack it created is then rolled back rather than abandoned."""
 
 
 class RegistrationUnavailable(Exception):
@@ -1311,8 +1311,8 @@ def run_launch(
             if _accepts_keyword(engine.provision, "on_progress"):
                 extra["on_progress"] = show_progress
             if _accepts_keyword(engine.provision, "cancelled"):
-                # The engine may retry a refused launch in another zone; a cancel
-                # stops that retry instead of waiting out every zone.
+                # The engine may retry a refused launch in another zone, and wait
+                # on a deploy; a cancel stops that retry, and the EC2 engine's wait.
                 extra["cancelled"] = cancel.is_set
             try:
                 if resume is not None:
@@ -1470,8 +1470,8 @@ def run_launch(
         # event -- the route tears nothing down -- so without this check the launch
         # would fall straight through to DONE and the cancelled crew would keep
         # billing with its cancel silently dropped. Checked AFTER the step rather than
-        # inside the poll, which is how ``provision`` already treats a cancel during a
-        # long AWS call: acted on when the call returns. Raising here reaches the
+        # inside the poll, which is how ``run_launch`` treats a cancel during any
+        # engine call: acted on when the call returns. Raising here reaches the
         # handler below, which aborts the sign-in and rolls the task back.
         _check_cancel()
 

@@ -282,6 +282,24 @@ def test_a_relative_program_with_no_directory_to_resolve_it_is_refused_first(
     assert asked == [] and prepared == []
 
 
+@pytest.mark.parametrize("relative", ["bare-name", "path-with-absolute-cwd"])
+def test_a_program_that_needs_no_directory_is_not_refused_when_it_is_gone(
+    monkeypatch, granted, prepared, tmp_path, relative
+) -> None:
+    # A bare name is found on PATH, and a relative path is joined to an absolute cwd:
+    # neither needs this process's directory, so the start reaches the chokepoint.
+    import os
+
+    def gone() -> str:
+        raise FileNotFoundError("the working directory was removed")
+
+    monkeypatch.setattr(children, "os", _Rebound(os, getcwd=gone))
+    argv, cwd = (["tool"], None) if relative == "bare-name" else (["./x"], str(tmp_path))
+    with pytest.raises(_Prepared):
+        _run(children.start_child(APP, argv, source="app_context", cwd=cwd))
+    assert len(prepared) == 1
+
+
 def test_hiding_a_ceiling_is_refused_before_the_grant_is_read(monkeypatch, prepared) -> None:
     from kiro_crew.config.loader import config_dir
 

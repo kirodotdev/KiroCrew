@@ -1445,7 +1445,6 @@ describe('CrewChatWindow', () => {
     ] }
     renderWindow()
     await waitFor(() => expect(screen.getByTestId('crew-window-assistant')).toHaveTextContent('rm -f report.txt'), PEER_ROW_WAIT)
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
     expect(screen.queryByLabelText(/Run in terminal/)).toBeNull()
   })
 
@@ -1820,7 +1819,6 @@ describe('CrewChatWindow', () => {
     renderWindow()
     await screen.findByText('ok')
     await waitFor(() => expect(document.body.textContent).toContain('rm -f report.txt'), PEER_ROW_WAIT)
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
     expect(screen.queryByLabelText(/Run in terminal/)).toBeNull()
   })
 

@@ -20,6 +20,8 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -488,9 +490,10 @@ def schedule_eager_spawn(
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
     instead of skipping, with the ``resumed=True`` observation armed for the
-    first real turn and a TTL teardown if no turn ever claims it. The other
-    intent signals keep the refusal — slot create has no mapping, and the
-    agent/project switch handlers reset the session themselves.
+    first real turn and a TTL teardown if no turn ever claims it. The agent
+    switch passes it too, since its reset keeps the resume sid of a chat with
+    history. The other intent signals keep the refusal — slot create has no
+    mapping, and the project switch handler resets the session itself.
 
     ``start_priority`` is FOREGROUND only from a handler serving the dashboard
     owner's own slot action (create, agent or project switch, the tab menu's
@@ -575,13 +578,21 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
     either side is not a copy of this contract, it is a silent inversion of it —
     a field present here and missing there makes the comparison unequal on every
     call, so the guard removes the session it is supposed to keep.
+
+    The store is compared by the store it names, not by its spelling: the agent
+    switch commits the global store as ``"default"`` and the first turn's
+    admission rewrites it as ``""`` (``MemoryStoreRef.legacy_name``). Both name
+    the same store, so a send landing during the handshake of a switched chat
+    must not read as a binding change and discard the session it is about to use.
     """
+    from kiro_crew.memory_stores import named_store_or_empty
+
     return (
         slot.agent,
         slot.model,
         slot.project,
         slot.reasoning_effort,
-        slot.memory_store,
+        named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
     )
@@ -1062,6 +1073,7 @@ async def _spawn_admitted_prefetch(
                     **_overlay_mark,
                     **_app_allocation_kwargs(slot),
                     **_slot_backend_allocation_kwargs(slot),
+                    **_context_scope_allocation_kwargs(slot),
                 )
         except (SpeculativeResumeRefused, SessionClosingError, SessionEndingError):
             # A refusal, a gateway shutdown, or a key being ended: no agent
@@ -1130,7 +1142,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete

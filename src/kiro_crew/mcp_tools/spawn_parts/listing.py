@@ -249,6 +249,9 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             )
             if d.get(flag) is True
         ]
+        stale = d.get("stale_turn_end")
+        if isinstance(stale, str) and stale:
+            notes.append(f"This agent {stale}")
         withheld = d.get("crew_tools_withheld")
         if isinstance(withheld, str) and withheld:
             notes.append(f"This agent {withheld}")

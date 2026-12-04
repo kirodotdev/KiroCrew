@@ -149,10 +149,11 @@ export function setSharedCrewSender(next: Sender | null): void {
  * Report this tab's activity in one session. The frame names no principal and
  * carries no text: the server stamps the connection's verified actor.
  */
-export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false }: { draftEmpty?: boolean } = {}): boolean {
+export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false, draftOpen = false }: { draftEmpty?: boolean; draftOpen?: boolean } = {}): boolean {
   if (!sender || !sessionKey) return false
   const frame: SharedCrewActivityFrame = { type: 'shared_crew.activity', session_key: sessionKey, activity }
   if (draftEmpty) frame.draft = 'empty'
+  else if (draftOpen) frame.draft = 'open'
   sender(frame)
   return true
 }

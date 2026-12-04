@@ -120,7 +120,7 @@ DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
 #: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
 #: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
 #: form; it applies the SAME inert-line carve-out as the substring tier
-#: (``deny_gate._file_body_narrows``), so on POSIX an inert search this prose says
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
 #: passes passes both tiers. On Windows that narrower returns False, so the regex
 #: tier stays fail-closed there.
 DENY_CLASS_FILE_BODY_TEXT = "file_body_text"
@@ -569,8 +569,9 @@ AWS_HANDOUT_LINE = (
     "profile name the owner gave you or with nothing for the default setup. A "
     "person confirms the account and role, and the tool's answer gives the words "
     "to put in front of each `aws` command in this chat. If the tool refuses, or "
-    "nobody confirms, say once which command you ran and what the tool said. "
-    "Where its answer names no next step, this chat has no AWS access."
+    "nobody confirms, say once which command you ran and what the tool said. A "
+    "refusal gives no AWS access through that call; it does not mean the host has "
+    "no AWS access."
 )
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to
@@ -1048,8 +1049,8 @@ def credential_tool_hint(rows: Iterable[Mapping[str, Any]]) -> str:
     return (
         "This host is set up in a way that commonly hides the owner's AWS files "
         "from a chat, so expect a plain `aws` to find no credentials at first. "
-        "That is not a missing capability: for AWS, Kiro Crew's `aws_access` tool "
-        "is the route."
+        "That is not a missing capability: for AWS, call Kiro Crew's `aws_access` "
+        "tool once."
     )
 
 

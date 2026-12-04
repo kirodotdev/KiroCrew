@@ -316,7 +316,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
-    _fresh_dev_fleet_service_reads,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
@@ -326,10 +325,12 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _history_cleanup_throttle_closed,
     _inline_taskq_pump,
     _isolate_advertised_model_cache,
+    _isolate_builtin_manifest_listing,
     _isolate_context_store_caches,
     _isolate_display_verdicts,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,
+    _isolate_member_records_seal,
     _ledger_create_ignores_live_memory,
     _no_boot_heap_freeze,
     _no_boot_sandbox_sweep,
@@ -378,6 +379,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
     _end_skill_projections_a_test_left,
+    _forget_acp_plain_caches,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
@@ -385,9 +387,19 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
+    _reset_live_requested_auto_clients,
+    _reset_seed_provenance,
     _reset_user_rate_limit_pause,
 )
+from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_agent_turn_pool_bounds,
+    _fresh_app_agent_bindings,
+)
+from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_third_party_agent_tools,
+)
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -412,6 +424,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_log_tracing_caches,
+)
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
@@ -419,6 +434,14 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
+    _reset_roster_goal_facts,
+)
+from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_dashboard_plain_caches,
+    _forget_seen_notifications_file,
+    _isolate_builtin_template_scan,
+    _no_full_chat_lapse_timers,
+    _reset_creator_titles,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_decision_provider_error_warnings,
@@ -430,6 +453,19 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
+)
+from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cutover_spawns_through_dev_fleet_seam,
+    _fresh_dev_fleet_service_reads,
+)
+from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_gh_pr_run_workflows,
+)
+from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_history_archive_segment_memo,
+)
+from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_frozen_host_grants_warning,
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
@@ -444,6 +480,8 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_backend_sandbox,
     _no_first_sight_measure,
     _no_mcp_auto_share,
+    _project_mcp_walk_stays_in_basetemp,
+    _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
@@ -453,8 +491,17 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
 from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_memory_edit_caches,
 )
+from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_memory_graph_redactions,
+    _forget_memory_graphs,
+)
+from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
+)
+from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unsaved_relay_instance_ids,
@@ -464,6 +511,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
+    _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
@@ -479,6 +527,7 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
     _reset_session_control_replays,
 )
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_mcp_listing_logs,
     _forget_session_listing_memo,
     _forget_session_vector_legs,
 )
@@ -496,6 +545,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_would_refuse_session_key_log,
+    _reset_crew_api_grant_sessions,
 )
 from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_unreadable_file_warnings,
@@ -511,6 +561,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_sender_trust_grants,
     _clean_slack_thread_state,
     _enterprise_bypass,
+    _no_board_host_name_lookup,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
@@ -785,6 +836,9 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
+        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
 
 
 @per_test_guard
@@ -1076,6 +1130,23 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(platform_compat, "restrict_to_owner", lambda p: None)
     _floor_monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", lambda p: None)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _windows_harness_mask_absent(request, _floor_monkeypatch):
+    """On Windows, start every test on a host the Windows harness mask says nothing about.
+
+    The enforced-harness floor tests pin "no sandbox backend" and expect a refusal.
+    On a Windows runner the harness mask (``kiro_crew.sandbox_windows``) would answer
+    for the real machine and admit three of those harnesses, so their verdict would
+    depend on the runner. ``test_sandbox_windows_mask`` owns the mask's coverage and
+    sets the verdict itself. Inert off Windows, where the verdict is ``None`` already.
+    """
+    if platform_compat.IS_WINDOWS and request.module.__name__ != "test_sandbox_windows_mask":
+        from kiro_crew import sandbox_windows
+
+        _floor_monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: None)
     yield
 
 
@@ -1383,31 +1454,6 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
-
-
-@per_test_guard
-def _reset_creator_titles():
-    """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
-
-    Every lineage join remembers the titles of the live rows it sees, process-wide, and
-    a remembered title rides any later ``parent`` that cites that slot as closed. Left
-    over, one test's titles would add a ``title`` key to another test's exact-payload
-    assertion -- and the module that writes them is not the one that misreads them.
-    Read from ``sys.modules`` rather than imported, so a test that pins what a code
-    path imports never sees this fixture load the module for it.
-    """
-    import sys as _sys
-
-    def _reset() -> None:
-        mod = _sys.modules.get("kiro_crew.dashboard.creator_titles")
-        if mod is not None:
-            mod._reset_for_tests()
-
-    _reset()
-    try:
-        yield
-    finally:
-        _reset()
 
 
 @per_test_guard
@@ -1829,15 +1875,18 @@ def _no_leaked_interleave_hook():
         )
 
 
-#: Markers Kiro Crew sets on the processes it spawns for an agent, which
-#: ``cloud.aws._in_agent_session`` reads to refuse cloud mutations. When an agent
-#: session runs the suite they are inherited from it, so the guard would read
-#: every "human terminal" test as an agent. CI never has them; hiding them here
-#: makes a local agent-run suite see what CI sees.
+#: Markers Kiro Crew sets on the processes it spawns for an agent or a cron job's
+#: script. ``cloud.aws._in_agent_session`` reads the session key, runtime agent and
+#: host pid to refuse cloud mutations, and the MCP identity checks read the session
+#: token as an identity channel the gateway wired. A suite run from such a process
+#: inherits them, so the cloud guard would read every "human terminal" test as an
+#: agent and the identity checks would find a channel in every "no channel" test.
+#: CI never has them; hiding them here makes a local agent-run suite see what CI sees.
 _INHERITED_AGENT_MARKERS = (
     "KIROCREW_SESSION_KEY",
     "KIROCREW_RUNTIME_AGENT",
     "KIROCREW_HOST_PID",
+    "KIROCREW_STUB_SESSION_TOKEN",
 )
 
 

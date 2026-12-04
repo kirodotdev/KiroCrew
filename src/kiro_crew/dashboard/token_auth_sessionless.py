@@ -20,9 +20,13 @@ checked.
 ``dashboard.sessionless_internal_calls`` decides what happens to a caller the check
 does not place on the host:
 
-* ``"log"`` (the default) admits the call. Every caller is checked; a caller and
-  path pair not placed on the host writes at most one security-log row every
-  :data:`LOG_WINDOW_SECS`, so the rows show which callers would be refused;
+* ``"log"`` (the default) admits the call. Every caller is checked while fewer than
+  :data:`_MAX_LOG_LOOKUPS_IN_FLIGHT` checks are running; a call that arrives with
+  that many in flight is admitted unchecked, because its verdict could not change
+  the response; it is counted in :data:`_SESSIONLESS_UNCHECKED` and writes an
+  ``unchecked`` row at most once per caller and path per window. A caller and path pair not placed on the host writes at most one
+  security-log row every :data:`LOG_WINDOW_SECS`, so the rows show which callers
+  would be refused;
 * ``"enforce"`` looks at every such call and refuses one not placed on the host with
   403 ``session_required``.
 
@@ -49,7 +53,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.origin import is_proxied_request
 from kiro_crew.dashboard.token_auth_callers import KNOWN_INTERNAL_CALLERS, live_dashboard_mode
-from kiro_crew.executors import local_auth_executor
+from kiro_crew.internal_caller_pool import MAX_INTERNAL_CALLER_WORKERS, internal_caller_executor
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
@@ -69,6 +73,17 @@ _NO_SESSION_KEYS = frozenset({"", "dashboard:ui"})
 #: Host verdicts are never cached: a pid may be reused by a sandboxed process.
 _SESSIONLESS_COUNTS: Counter[tuple[str, str]] = Counter()
 _sessionless_log_last: dict[tuple[str, str], float] = {}
+
+#: Log-mode host checks running at once. Past this a log-mode call is admitted
+#: unchecked: on a host with thousands of processes one loopback TCP peer lookup
+#: walks every process's descriptors and can take seconds, and a request waiting
+#: for a verdict that cannot change its response is the only cost of waiting.
+_MAX_LOG_LOOKUPS_IN_FLIGHT = MAX_INTERNAL_CALLER_WORKERS
+_log_lookups_in_flight = 0
+#: Log-mode calls admitted without a host check, and their last ``unchecked`` row, per
+#: caller/path pair, bounded like the counts above.
+_SESSIONLESS_UNCHECKED: Counter[tuple[str, str]] = Counter()
+_sessionless_unchecked_last: dict[tuple[str, str], float] = {}
 
 
 def sessionless_internal_call_mode() -> str:
@@ -101,43 +116,86 @@ async def sessionless_internal_call_refused(
     admitted on a capability (that binds a session of its own). ``False`` for every
     other call, for a caller on the host, and on Windows.
 
-    The process-table lookup runs on the pool the owner-token mint uses. Every
-    caller is checked, including a host caller whose pid may have been reused.
-    Log-mode counts and timestamps change only after a not-on-host verdict, in
-    one synchronous block on the dashboard event loop.
+    The process-table lookup runs on :func:`internal_caller_executor`, not on the
+    owner-token mint's pool, so a burst of internal calls cannot starve the mint.
+    Every caller is checked, including a host caller whose pid may have been
+    reused, except a log-mode call that arrives while
+    :data:`_MAX_LOG_LOOKUPS_IN_FLIGHT` checks are running. Log-mode counts and
+    timestamps change only after a not-on-host verdict, in one synchronous block on
+    the dashboard event loop.
     """
+    global _log_lookups_in_flight
     if capability_granted or not _names_no_session(request) or not _platform_has_sandbox():
         return False
     enforce = sessionless_internal_call_mode() == "enforce"
     caller = request.headers.get("X-Internal-Caller", "")
     caller = caller if caller in KNOWN_INTERNAL_CALLERS else "other"
     loop = asyncio.get_running_loop()
-    on_host = await loop.run_in_executor(local_auth_executor(), _caller_on_host, request)
+    if enforce:
+        on_host = await loop.run_in_executor(internal_caller_executor(), _caller_on_host, request)
+    else:
+        if _log_lookups_in_flight >= _MAX_LOG_LOOKUPS_IN_FLIGHT:
+            if _row_due(_SESSIONLESS_UNCHECKED, _sessionless_unchecked_last, (caller, path), clock):
+                _audit(
+                    request, caller, path, "unchecked", "names no session; host check skipped, busy"
+                )
+            return False
+        _log_lookups_in_flight += 1
+        try:
+            on_host = await loop.run_in_executor(
+                internal_caller_executor(), _caller_on_host, request
+            )
+        finally:
+            _log_lookups_in_flight -= 1
     if on_host:
         return False
-    if not enforce:
-        # No await here: requests on the event loop cannot interleave this update.
-        bucket = (caller, path)
-        if bucket not in _SESSIONLESS_COUNTS and len(_SESSIONLESS_COUNTS) >= _MAX_TRACKED:
-            oldest = next(iter(_SESSIONLESS_COUNTS))
-            _SESSIONLESS_COUNTS.pop(oldest)
-            _sessionless_log_last.pop(oldest)
-        _SESSIONLESS_COUNTS[bucket] += 1
-        now = clock()
-        last = _sessionless_log_last.get(bucket)
-        if last is not None and now - last < LOG_WINDOW_SECS:
-            return False
-        _sessionless_log_last[bucket] = now
+    if not enforce and not _row_due(
+        _SESSIONLESS_COUNTS, _sessionless_log_last, (caller, path), clock
+    ):
+        return False
+    _audit(
+        request,
+        caller,
+        path,
+        "denied" if enforce else "would_deny",
+        "names no session; caller not verified as a host process",
+    )
+    return enforce
+
+
+def _row_due(
+    counts: Counter[tuple[str, str]],
+    last_row: dict[tuple[str, str], float],
+    bucket: tuple[str, str],
+    clock: Any,
+) -> bool:
+    """Count *bucket*; ``True`` when its last row is older than :data:`LOG_WINDOW_SECS`.
+
+    No await here: requests on the event loop cannot interleave this update.
+    """
+    if bucket not in counts and len(counts) >= _MAX_TRACKED:
+        oldest = next(iter(counts))
+        counts.pop(oldest)
+        last_row.pop(oldest, None)
+    counts[bucket] += 1
+    now = clock()
+    last = last_row.get(bucket)
+    if last is not None and now - last < LOG_WINDOW_SECS:
+        return False
+    last_row[bucket] = now
+    return True
+
+
+def _audit(request: web.Request, caller: str, path: str, outcome: str, error: str) -> None:
     try:
         _sel_fn().log_api_access(
             caller=caller,
             forwarded=is_proxied_request(request),
             operation="internal_auth.sessionless_caller",
-            outcome="denied" if enforce else "would_deny",
+            outcome=outcome,
             source="token_auth",
             resources=path,
-            error="names no session; caller not verified as a host process",
+            error=error,
         )
     except Exception:  # noqa: BLE001 - auditing never decides the request
         logger.debug("sessionless internal call audit failed", exc_info=True)
-    return enforce

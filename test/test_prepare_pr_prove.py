@@ -968,3 +968,57 @@ def test_a_report_that_cannot_name_what_was_opened_is_an_environment_error(
         with pytest.raises(EnvironmentError):
             prove.read_opened(report)
     assert prove.read_opened(readable) == ["NOTES.md"]
+
+
+def _a_glob_named_module_and_its_test(repo: Path, also: dict[str, str]) -> None:
+    """``te[s]t_mod.py`` is added and a new test reads it, with the files in *also*.
+    Read as a glob, that name also matches ``test_mod.py``."""
+    _commit_files(
+        repo,
+        {
+            "te[s]t_mod.py": "fixed\n",
+            "test_reader.py": _a_test_that_reads("te[s]t_mod.py", "fixed"),
+            **also,
+        },
+    )
+
+
+@pytest.mark.parametrize("mode", [(), ("--per-hunk",)], ids=["whole-diff", "per-hunk"])
+def test_a_production_path_holding_glob_characters_reverts_that_file_alone(
+    tmp_path: Path, mode
+) -> None:
+    """The change edits the test ``test_mod.py`` too; its hunk is no production revert."""
+    repo = _repo(tmp_path)
+    touched = (repo / "test_mod.py").read_text(encoding="utf-8") + "\n# touched\n"
+    _a_glob_named_module_and_its_test(repo, {"test_mod.py": touched})
+
+    r = _run(repo, *mode)
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+    assert "test_mod.py:" not in r.stdout
+
+
+@pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+def test_a_callers_pathspec_mode_does_not_break_the_literal_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """git refuses `--literal-pathspecs` beside another global mode; the proof drops it."""
+    repo = _repo(tmp_path)
+    _a_glob_named_module_and_its_test(repo, {})
+    monkeypatch.setenv(mode, "1")
+
+    r = _run(repo, "--per-hunk")
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+
+
+def test_an_edit_a_glob_would_match_does_not_block_the_proof(tmp_path: Path) -> None:
+    """An uncommitted edit to ``test_mod.py``, which this change leaves alone, is not an
+    edit to a file under proof."""
+    repo = _repo(tmp_path)
+    _a_glob_named_module_and_its_test(repo, {})
+    (repo / "test_mod.py").write_text("# an edit not under proof\n", encoding="utf-8")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr

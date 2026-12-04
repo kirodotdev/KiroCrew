@@ -92,6 +92,9 @@ export interface MemberRosterRow {
    *  the newest event is not a stop, and absent again once a newer
    *  conversational row lands. */
   last_message_stopped?: boolean
+  /** The Bot is paused from its Profile card: its thread is a paused root
+   *  (the conductor mode pause record). Omitted (not `false`) otherwise. */
+  paused?: boolean
   /** The agent file this bot runs on is gone (its package was uninstalled, or
    *  the file was deleted), so its chats and schedules fail until the file is
    *  back. The row is kept, because the bot still holds its memory and chats;
@@ -146,6 +149,9 @@ export interface MemberRosterRow {
    *  Sessions list while `dashboard.show_bot_sessions_in_list` is off (which lists
    *  every Bot's). Off by default; absent reads as off. */
   show_sessions_in_list?: boolean
+  /** The prompts the Bot's empty chat offers as buttons: up to four lines of at most
+   *  120 characters, already checked by the gateway. Absent on an older gateway. */
+  starters?: string[]
   /** The person created this crewmate (the Crewmates page's create, or an
    *  approved `crewmate.create` / `crewmate.import` card): `source` is
    *  `kirocrew` AND the record carries a member id. Never true for the reserved
@@ -327,6 +333,34 @@ export interface MemberGoals {
     key_result_value_max_chars: number
     key_result_reading_max_chars: number
   }
+}
+
+/** The periods the Usage card offers, in days (1 is today). */
+export type UsagePeriod = 1 | 7 | 30
+
+/** What the Bot's chat and the sessions doing its tasks used over a period. A
+ *  `null` figure was not reported by any harness that ran; `partial` means some
+ *  worker sessions may be missing, so each figure is a lower bound. `last_used`
+ *  is the newest counted row's time (UTC ISO), `null` when none counts. */
+export type MemberUsage =
+  | {
+    status: 'reported'
+    partial: boolean
+    credits: number | null
+    cost: number | null
+    model_calls: number | null
+    input_tokens: number | null
+    output_tokens: number | null
+    last_used: string | null
+  }
+  | { status: 'pending' }
+
+/** GET /api/members/{slug}/usage: `usage` is `null` when there is nothing to show. */
+export interface MemberUsageAnswer {
+  slug: string
+  member: string
+  days: UsagePeriod
+  usage: MemberUsage | null
 }
 
 export interface CrewTeam {
@@ -667,6 +701,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           post(base(slug) + '/key-results/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
         setSchedules: (slug: string, member: string, changes: Partial<GoalSchedules>) =>
           put(base(slug) + '/schedules', { member, ...changes }).then(j) as Promise<MemberGoals>,
+        /** The Usage section's period sums (a read beside the goals GET, not under it). */
+        usage: (slug: string, member: string, days: UsagePeriod) =>
+          fetch('/api/members/' + encodeURIComponent(slug) + '/usage' + q(member) + '&days=' + days).then(j) as Promise<MemberUsageAnswer>,
       }
     })(),
     // Crewmate teams: a name plus an ordered member list, stored by the gateway

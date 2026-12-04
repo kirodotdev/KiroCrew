@@ -17,14 +17,13 @@ import { paneLog } from '../../lib/paneLog'
  */
 
 export type ComposerLockReason =
-  | 'disabled' | 'optimizing' | 'typing_locked' | 'streaming_dictation'
+  | 'disabled' | 'optimizing' | 'typing_locked'
   | 'voice_recording' | 'voice_transcribing' | 'none'
 
 export interface ComposerLockState {
   disabled: boolean
   optimizing: boolean
   typingLocked: boolean
-  streamingDictation: boolean
   voiceRecording: boolean
   voiceTranscribing: boolean
 }
@@ -32,14 +31,13 @@ export interface ComposerLockState {
 export const COMPOSER_LOG_LINES_PER_MINUTE = 20
 const MINUTE_MS = 60_000
 
-/** The first state that holds, in this order. The first four make the editor
+/** The first state that holds, in this order. The first three make the editor
  *  read-only (ChatInput's `readOnly` and Lexical's `editable`); voice capture and
  *  transcription hold sending but leave the box typeable. */
 export function composerLockReason(s: ComposerLockState): { editable: boolean; reason: ComposerLockReason } {
   if (s.disabled) return { editable: false, reason: 'disabled' }
   if (s.optimizing) return { editable: false, reason: 'optimizing' }
   if (s.typingLocked) return { editable: false, reason: 'typing_locked' }
-  if (s.streamingDictation) return { editable: false, reason: 'streaming_dictation' }
   if (s.voiceRecording) return { editable: true, reason: 'voice_recording' }
   if (s.voiceTranscribing) return { editable: true, reason: 'voice_transcribing' }
   return { editable: true, reason: 'none' }

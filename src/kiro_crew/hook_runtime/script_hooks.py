@@ -94,6 +94,29 @@ def _script_hook_enabled_from(data: dict) -> bool:
     return True
 
 
+def _hook_path(inherited: str) -> str:
+    """The PATH a hook runs with: *inherited* plus the user tool dirs.
+
+    The user tool dirs are the ones the kiro-cli and MCP spawns get
+    (``augmented_path("")``: ``~/.local/bin``, Homebrew, ...), so a hook finds
+    its CLI under a desktop-app or service gateway's bare PATH. They go AFTER the
+    inherited PATH, which keeps its own order: an added dir never shadows an
+    inherited one, and a guard that must run a specific system binary names it
+    by absolute path. ``run_script_hook`` calls this on the hook hop pool because
+    the probe stats the filesystem. ``run_script_hook`` calls it only when the
+    gateway has a PATH: an unset one stays unset, as on main, so the shell uses
+    its own default. A set but empty PATH is kept: the shell reads it as the cwd.
+    """
+    from kiro_crew.env import augmented_path, dedup_path
+
+    # The inherited value is kept verbatim (an empty entry still means the cwd);
+    # only the appended dirs are deduplicated against it.
+    added = dedup_path(inherited + os.pathsep + augmented_path(""))
+    seen = set(dedup_path(inherited).split(os.pathsep))
+    extra = [d for d in added.split(os.pathsep) if d and d not in seen]
+    return os.pathsep.join([inherited, *extra])
+
+
 def _hook_subprocess_env(
     hook: "ScriptHook",
     context: str,
@@ -231,7 +254,15 @@ async def run_script_hook(
     # The command the checks below vet and the subprocess runs, read once before
     # any await for the same reason: a dashboard edit rewrites ``hook.command``.
     command = hook.command
-    from kiro_crew.hook_fire_timing import CURRENT_FIRE_TIMING, HookFireTiming
+    # Imported here: ``kiro_crew.hooks`` runs this body on its own globals.
+    import functools
+    from contextvars import copy_context
+
+    from kiro_crew.hook_fire_timing import (
+        CURRENT_FIRE_TIMING,
+        HookFireTiming,
+        hook_prepare_executor,
+    )
 
     # The fire that awaits this run logs these phases; a direct call discards them.
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
@@ -359,6 +390,10 @@ async def run_script_hook(
         # copy of the whole gateway environment, which would expose the gateway's
         # AWS/model/OAuth/connection-string credentials to every hook command.
         env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        # The allowlist snapshot above is taken on the loop; only the PATH probe,
+        # which stats the filesystem, runs on the hook hop pool.
+        if "PATH" in env:
+            env["PATH"] = await timing.hop("hook_path", _hook_path, env["PATH"])
         # Shell per platform: POSIX /bin/sh -c, Windows cmd /c (no /bin/sh there).
         # The argv is what the sandbox/cgroup chokepoints below vet, on BOTH
         # platforms — only the eventual spawn form differs (see the Windows
@@ -374,9 +409,16 @@ async def run_script_hook(
         # Calling wrap_argv + cgroup_scope_argv directly would give the wrapper
         # the child-safe allowlist and make it fail before a PreToolUse policy
         # hook could run.
+        # The prepare reads the caller's platform scope and governed sandbox
+        # floor, so its own pool runs it in a copy of this task's context.
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
-            argv, env=env, _prepare=prepare_phase.worker(sandboxed_spawn_argv)
+            argv,
+            env=env,
+            executor=hook_prepare_executor(),
+            _prepare=functools.partial(
+                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+            ),
         )
         timing.end(prepare_phase)
         spawn_phase = timing.begin("spawn")

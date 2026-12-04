@@ -143,6 +143,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -575,7 +576,9 @@ async def _host_codex_version(
     home = ctx.environ.get("HOME") or str(ctx.home)
     startup_env = _windows_startup_env(ctx.environ)
     cwd = str(ctx.work_dir) if ctx.work_dir else None
-    version_argv, cleanup = await wrap_argv_async(
+    version_argv, cleanup = await launch_mod.wrap_harness_child(
+        wrap_argv_async,
+        ACP_BACKEND_CODEX,
         [host_codex, "--version"],
         mode=ctx.sandbox_mode,
         strip_python_env=True,
@@ -857,6 +860,7 @@ class CodexHarness(MembershipHarness):
             extra_expose_files=expose,
             private_state_env=None if sqlite_home_set else _SQLITE_HOME_ENV,
             private_state_seed=seed_private_state,
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, ACP_BACKEND_CODEX),
         )
 
     async def _decide_host_codex(
@@ -1043,7 +1047,7 @@ class CodexHarness(MembershipHarness):
         are measured (``test_real_codex_acp_accepts_the_crew_stdio_element``). An
         element that parses as its transport -- an sse element carrying the
         schema-required ``headers`` array, which is the shape Crew's translation
-        emits -- is named and refused with ``-32600``, and the refusal fails the
+        emits -- is named and refused (``-32602`` on 2.12.1), and the refusal fails the
         WHOLE ``session/new``: every server in the array lost over one entry. An
         element that does not parse as its transport (the same sse without
         ``headers``) falls to the untagged variant and is accepted with no error at

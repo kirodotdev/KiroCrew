@@ -79,6 +79,7 @@ from kiro_crew.platform.update_governance import (
     manual_check_operator_transport,
     min_version,
     repo_exec_config_reason,
+    update_required,
     upstream_remote_and_branch,
 )
 from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases
@@ -243,6 +244,15 @@ def status_update_fields(next_start: dict[str, object] | None = None) -> dict[st
         # in-memory (boot-frozen governance + the cached check result).
         "update_required": _effective_update_required(),
         "update_min_version": _effective_min_version(),
+        # The administrator's floor (``updates.min_version``) binds this install,
+        # whatever the feed floor says. A prompt it requires is never closable.
+        "update_required_by_policy": update_required(_local_version),
+        # A container only: the newer image the last check confirmed can be
+        # pulled, and the command that pulls it. A container reports no update
+        # of its own, so below the minimum version these are what the forced
+        # prompt offers. Empty everywhere else.
+        "update_image_version": str(_update_info.get("image_available_version") or ""),
+        "update_image_command": str(_update_info.get("image_pull_command") or ""),
         # Whether the in-app arm+approve path applies to this install. The SPA
         # gates its Update button on this, never on managed_by alone — that
         # value also covers bare source installs whose arm would 409.
@@ -501,7 +511,8 @@ async def _run_update_check(*, manual: bool = False) -> dict[str, object]:
 
     * **defers** — a desktop bundle or a container. This gateway is NOT the
       update surface, so it reports which surface is, as a DEFERRAL rather than a
-      failure.
+      failure. The release feed's forced-update floor is still read for it
+      (:func:`_desktop_floor_fields`, :func:`_container_image_fields`).
     * **git checkout** — fetch the remote, then report an update when the
       checkout can be FAST-FORWARDED (behind its upstream and not ahead of it) OR
       when the remote ``src/kiro_crew/__init__.py`` ``__version__`` outranks the
@@ -557,15 +568,19 @@ async def _run_update_check(*, manual: bool = False) -> dict[str, object]:
             )
             if capability.defers:
                 reason = capability.unavailable_reason or ""
-                image: dict[str, str] = {}
+                extra: dict[str, str] = {}
                 if capability.managed_by == MANAGED_BY_CONTAINER:
                     # A container has no channel file and refuses a switch, so
                     # its lane is the one its own build was cut from.
-                    image = await _container_image_fields(release_channel.channel(_local_version))
+                    extra = await _container_image_fields(release_channel.channel(_local_version))
+                elif capability.managed_by == MANAGED_BY_ELECTRON:
+                    # What the app's own feed offers is unknown here; the
+                    # dashboard holds that offer and checks it against the floor.
+                    extra = await _desktop_floor_fields()
                 _set_update_info(
                     **_capability_fields(capability),
                     check_status=CHECK_DEFERRED,
-                    **image,
+                    **extra,
                 )
                 logger.debug(
                     "Update check deferred: %s", EXTERNALLY_MANAGED_MESSAGES.get(reason, "")
@@ -1001,6 +1016,130 @@ async def _read_feed_manifest(url: str, channel: str) -> tuple[dict[str, object]
     return manifest, ""
 
 
+async def _verified_feed_floor(manifest: dict[str, object], url: str, channel: str) -> str:
+    """The forced-update floor *manifest* carries, or ``""`` when it has none to honor.
+
+    Unlike every other field this one COERCES the UI (a non-dismissible prompt),
+    so it is honored only when the manifest's RSA signature verifies against the
+    same offline key cli.sh pins — a tampered feed must not be able to hold the
+    dashboard hostage while the signed installer (correctly) refuses the tampered
+    bytes. Malformed, inconsistent, or UNVERIFIED values are DROPPED, never
+    fatal: every failure degrades to the ordinary dismissible prompt.
+    """
+    floor = manifest.get("min_version")
+    if floor is None:
+        return ""
+    if not isinstance(floor, str) or not _MIN_VERSION_RE.match(floor):
+        logger.warning("Release feed %s carries an unusable min_version", url)
+        return ""
+    if _is_newer(floor, _display_version(str(manifest["version"]), channel)) is True:
+        # A floor above the very version the feed offers demands an update
+        # the feed cannot satisfy — inconsistent, so ignore it. The offered
+        # version is folded per channel first: a promoted stable build's
+        # manifest says ``0.3.0rc13`` while meaning the ``0.3.0`` release.
+        logger.warning("Release feed %s min_version %s exceeds its version", url, floor)
+        return ""
+    # Offloaded — verification shells out to openssl.
+    if not await asyncio.to_thread(feed_trust.verify_manifest_signature, manifest):
+        logger.warning(
+            "Release feed %s carries min_version %s but its signature does "
+            "not verify — ignoring the forced-update floor",
+            url,
+            floor,
+        )
+        return ""
+    # The enforcement surface is the dashboard modal, which a headless
+    # install never opens — leave evidence in the log so an operator
+    # tailing a below-floor gateway learns the update is mandatory.
+    if _is_newer(floor, _display_version(_local_version, channel)) is True:
+        logger.warning(
+            "This install (%s) is below the release feed's minimum "
+            "supported version %s — the update is mandatory",
+            _local_version,
+            floor,
+        )
+    return floor
+
+
+async def _floor_above_this_install(manifest: dict[str, object], url: str, channel: str) -> str:
+    """*manifest*'s verified floor when this install is below it, else ``""``.
+
+    For an install whose check defers (a desktop bundle, a container): its cache
+    entry names no channel, so the floor is compared here, with the running
+    version folded for *channel*, and kept only when it binds. A promoted
+    stable build's ``0.3.0rc13`` stamp is then never held below ``0.3.0``.
+    """
+    floor = await _verified_feed_floor(manifest, url, channel)
+    if floor and _is_newer(floor, _display_version(_local_version, channel)) is True:
+        return floor
+    return ""
+
+
+async def _build_lane_manifest(channel: str) -> tuple[str, str, dict[str, object]] | None:
+    """The lane a build stamped for *channel* belongs to, and that lane's CLI manifest.
+
+    ``(lane, url, manifest)``, for an install with no channel file to read: a
+    container, a desktop bundle. Promotion republishes an insider candidate's
+    bytes as stable, so a stable build can still run an rc stamp, and stable
+    never moves back past a release it shipped. So an rc build whose release is
+    NOT ahead of stable's is treated as stable, now and after stable advances;
+    only a candidate for a release stable has not reached reads insider.
+    ``None`` on a failed or unordered read.
+    """
+    feed_base, _artifact_base = _cdn_bases()
+    if channel == "insider":
+        stable_url = f"{feed_base}/feed/stable/latest-cli.json"
+        stable, _error = await _read_feed_manifest(stable_url, "stable")
+        if stable is None:
+            return None
+        ahead = _is_newer(base_version(_local_version), base_version(str(stable["version"])))
+        if ahead is None:
+            return None
+        if not ahead:
+            return "stable", stable_url, stable
+    url = f"{feed_base}/feed/{channel}/latest-cli.json"
+    manifest, _error = await _read_feed_manifest(url, channel)
+    return None if manifest is None else (channel, url, manifest)
+
+
+async def _desktop_floor_fields(offered: str | None = None) -> dict[str, str]:
+    """``feed_min_version`` for a desktop install below its lane's floor, or ``{}``.
+
+    The CLI manifest is the one signed place a release declares its floor, and
+    the bundled gateway is built from that same release, so the floor is read
+    from the lane the running build was cut from: ``lts`` for an LTS build,
+    else the one its version stamp names. Nothing else is: the version
+    on offer and its bytes stay the desktop app's own feed's. That feed is
+    published apart from the CLI's, so when this gateway knows what it offers
+    (*offered*), an offer still below the floor drops the floor: it would
+    demand an update the offer cannot be. Every failure returns ``{}``: an
+    unread floor forces nothing.
+    """
+    try:
+        from kiro_crew.edition import is_lts
+
+        channel = "lts" if is_lts() else release_channel.channel(_local_version)
+        lane = await _build_lane_manifest(channel)
+        if lane is None:
+            return {}
+        channel, url, manifest = lane
+        floor = await _floor_above_this_install(manifest, url, channel)
+    except Exception:
+        logger.debug("Forced-update floor read failed", exc_info=True)
+        return {}
+    if not floor:
+        return {}
+    if offered is not None and _is_newer(floor, _display_version(offered, channel)) is True:
+        logger.warning(
+            "Desktop feed offers %s, below the release feed's minimum supported "
+            "version %s — ignoring the forced-update floor",
+            offered,
+            floor,
+        )
+        return {}
+    return {"feed_min_version": floor}
+
+
 async def _container_image_fields(channel: str) -> dict[str, str]:
     """The newer release a container can pull, as panel fields, or ``{}``.
 
@@ -1008,43 +1147,32 @@ async def _container_image_fields(channel: str) -> dict[str, str]:
     nothing here offers to apply anything. The release feed is the only version
     source; the version is named only when its image answers 200 on GHCR, since
     the feed lists a release before its image is published. Every failure
-    returns ``{}``, which leaves the panel on its existing deferral line.
+    returns ``{}``, which leaves the panel on its existing deferral line. A
+    failed or unordered lane read names nothing, never a newer RC.
+
+    The feed's forced-update floor rides along (``feed_min_version``) when this
+    container is below it. Only beside a pullable image: a floor with nothing
+    to pull would demand an update nobody can take.
     """
-    feed_base, _artifact_base = _cdn_bases()
-    manifest: dict[str, object] | None = None
-    if channel == "insider":
-        # Promotion republishes an insider candidate's bytes as stable, so a
-        # stable image can still run an rc stamp, and stable never moves back
-        # past a release it shipped. So an rc build whose release is NOT ahead
-        # of stable's is treated as stable, now and after stable advances; only
-        # a candidate for a release stable has not reached reads insider. A
-        # failed or unordered read names nothing, never a newer RC.
-        stable, _error = await _read_feed_manifest(
-            f"{feed_base}/feed/stable/latest-cli.json", "stable"
-        )
-        if stable is None:
-            return {}
-        ahead = _is_newer(base_version(_local_version), base_version(str(stable["version"])))
-        if ahead is None:
-            return {}
-        if not ahead:
-            channel, manifest = "stable", stable
-    if manifest is None:
-        manifest, _error = await _read_feed_manifest(
-            f"{feed_base}/feed/{channel}/latest-cli.json", channel
-        )
-    if manifest is None:
+    lane = await _build_lane_manifest(channel)
+    if lane is None:
         return {}
+    channel, url, manifest = lane
     remote_version = str(manifest["version"])
     if _is_newer(remote_version, _local_version) is not True:
         return {}
     ref = _update_image.image_ref(_display_version(remote_version, channel))
     if ref is None or not await _update_image.image_is_pullable(ref):
         return {}
-    return {
+    fields = {
         "image_available_version": ref[1:],
         "image_release_notes_url": _update_image.release_notes_url(ref),
+        "image_pull_command": _update_image.pull_command(ref),
     }
+    floor = await _floor_above_this_install(manifest, url, channel)
+    if floor:
+        fields["feed_min_version"] = floor
+    return fields
 
 
 def _already_noted(version: str) -> bool:
@@ -1225,6 +1353,7 @@ async def _check_desktop_feed(capability: UpdateCapability) -> None:
         latest_version=release.version,
         version_newer=available,
         check_status=CHECK_SUCCEEDED,
+        **await _desktop_floor_fields(release.version),
     )
 
 
@@ -1299,43 +1428,9 @@ async def _check_release_feed(capability: UpdateCapability) -> None:
     pub_date = manifest.get("pub_date")
     if isinstance(pub_date, str) and _PUB_DATE_RE.match(pub_date):
         extra["latest_pub_date"] = pub_date
-    # Optional forced-update floor. Unlike every other field this one COERCES
-    # the UI (a non-dismissible prompt), so it is honored only when the
-    # manifest's RSA signature verifies against the same offline key cli.sh
-    # pins — a tampered feed must not be able to hold the dashboard hostage
-    # while the signed installer (correctly) refuses the tampered bytes.
-    # Malformed, inconsistent, or UNVERIFIED values are DROPPED, never fatal:
-    # every failure degrades to the ordinary dismissible prompt. Offloaded —
-    # verification shells out to openssl.
-    floor = manifest.get("min_version")
-    if isinstance(floor, str) and _MIN_VERSION_RE.match(floor):
-        if _is_newer(floor, _display_version(remote_version, channel)) is True:
-            # A floor above the very version the feed offers demands an update
-            # the feed cannot satisfy — inconsistent, so ignore it. The offered
-            # version is folded per channel first: a promoted stable build's
-            # manifest says ``0.3.0rc13`` while meaning the ``0.3.0`` release.
-            logger.warning("Release feed %s min_version %s exceeds its version", url, floor)
-        elif not await asyncio.to_thread(feed_trust.verify_manifest_signature, manifest):
-            logger.warning(
-                "Release feed %s carries min_version %s but its signature does "
-                "not verify — ignoring the forced-update floor",
-                url,
-                floor,
-            )
-        else:
-            extra["feed_min_version"] = floor
-            # The enforcement surface is the dashboard modal, which a headless
-            # install never opens — leave evidence in the log so an operator
-            # tailing a below-floor gateway learns the update is mandatory.
-            if _is_newer(floor, _display_version(_local_version, channel)) is True:
-                logger.warning(
-                    "This install (%s) is below the release feed's minimum "
-                    "supported version %s — the update is mandatory",
-                    _local_version,
-                    floor,
-                )
-    elif floor is not None:
-        logger.warning("Release feed %s carries an unusable min_version", url)
+    floor = await _verified_feed_floor(manifest, url, channel)
+    if floor:
+        extra["feed_min_version"] = floor
     extra["upcoming"] = await _upcoming_for_feed(
         f"{feed_base}/feed/{channel}/announce.json",
         channel=channel,

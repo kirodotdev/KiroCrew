@@ -520,7 +520,7 @@ def test_truncated_config_keeps_the_last_readonly_layer(caplog: pytest.LogCaptur
     with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.sandbox"]) == 1
     assert f"SECURITY: {path} could not be read" in caplog.text
     assert "keeping the last agent.sandbox_readonly_paths this process read" in caplog.text
 

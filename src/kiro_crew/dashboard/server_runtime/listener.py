@@ -406,9 +406,15 @@ def _holds_every_loopback_family(state: DashboardState) -> bool:
     same answer. Fails closed before publication, when no claim is recorded yet:
     the gateway has nothing to prove coverage with, and a redirect suppressed
     during boot costs one un-canonicalized document.
+
+    A ``0.0.0.0`` primary never counts. Its ``::1`` is the loopback of its own
+    network namespace, and a container that publishes only its IPv4 port leaves
+    the browser's ``[::1]`` free for anyone, so its redirect stays withheld.
     """
     sidecars = getattr(state, "_listener_sidecars", None) or {}
     if "primary" not in sidecars or "secondary" not in sidecars:
+        return False
+    if sidecars["primary"][1] == "0.0.0.0":
         return False
     for attr in ("_listener_guard", "_secondary_listener_guard"):
         guard = getattr(state, attr, None)
@@ -465,10 +471,10 @@ async def _start_secondary_loopback_site(
     and waiting for it would delay boot for a port the gateway does not need.
     One attempt, then degrade.
 
-    Only the two loopback literals have a counterpart. A wildcard or an
-    interface-specific bind is not a loopback family pair, and
-    ``KIROCREW_BIND=<something else>`` is an operator naming one listener on
-    purpose, so neither gets a second socket.
+    The two loopback literals have a counterpart, and so does ``0.0.0.0``: it
+    already serves ``127.0.0.1``, so ``::1`` completes the pair the name reaches.
+    Any other ``KIROCREW_BIND`` (``::``, an interface address) is one listener the
+    operator named, and gets no second socket.
 
     Returns the address actually bound together with its live site, or ``None``
     when there is no second listener -- which the caller treats as "publish one

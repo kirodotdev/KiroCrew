@@ -1068,7 +1068,7 @@ class TestAppendAttachmentContext:
         assert [b["type"] for b in blocks].count("image") == 1
         texts = "".join(b.get("text", "") for b in blocks)
         assert f"saved in the folder {tmp_path}{os.sep} " in texts
-        assert str(image) not in texts
+        assert f"[image: shot.png] {image}\n" in texts
 
     def test_files_get_no_image_note(self):
         out = append_attachment_context("msg", IngestResult(file_paths=["/tmp/a.zip"]))

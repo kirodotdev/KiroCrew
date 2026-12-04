@@ -42,6 +42,7 @@ import json
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -76,6 +77,8 @@ from kiro_crew.testing.wait import await_until, finished
 
 #: A GitHub token with a valid checksum, retained as a monitor target.
 _NOTICE_TOKEN = github_classic(seed=167)
+#: The English dashboard copy a gateway note names (``i18n``) must say what the note stores.
+_EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
 
 def _make_orchestrator(**kwargs: Any) -> Any:
@@ -852,8 +855,15 @@ class TestDashboardPortSelection:
         await await_until(noted, what="the set-aside note")
         kind, title, body = ds.notify.call_args.args
         assert kind == "skills"
-        assert '"widgets"' in title
-        assert str(backup) in body
+        params = {"name": "widgets", "path": str(backup)}
+        assert ds.notify.call_args.kwargs == {"i18n": {"id": "skill_set_aside", "params": params}}
+        copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+        assert title == copy["systemNote"]["skill_set_aside_title"].replace("{{name}}", "widgets")
+        assert body == (
+            copy["systemNote"]["skill_set_aside_body"]
+            .replace("{{name}}", "widgets")
+            .replace("{{path}}", str(backup))
+        )
 
     @pytest.mark.asyncio
     async def test_api_server_ephemeral_port_is_read_back(self):
@@ -1098,10 +1108,10 @@ class TestNotifyNudgeExpired:
             created_ts=time.time() - 600,
         )
         orch._notify_nudge_expired(loop)
-        ds.notify.assert_called_once()
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop spent its time budget"
+        # Its goal may be unmet, so it keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert (
             "60s runtime budget (awake time while the gateway runs; a restart counts "
             "the time since created_ts on the wall clock)"
@@ -1506,9 +1516,13 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "time budget" not in title, "a finished subject is not a spent budget"
         assert title == "Monitoring loop finished — it reported done"
+        # A goal that reported done needs nothing from the user now: it keeps the
+        # channel's priority (badge, banner) but plays no sound.
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     def test_a_terminal_subject_outranks_the_cycle_cap(self):
         """A merge that lands ON the capping delivery must not read as an unmet goal.
@@ -1534,9 +1548,11 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "cycle cap" not in title, "a finished subject is terminal, cap or no cap"
         assert title == "Monitoring loop finished — it reported done"
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     @pytest.mark.parametrize(
         ("pending", "delivered", "expected_title", "expected_body"),
@@ -1673,9 +1689,10 @@ class TestNotifyNudgeExpired:
             stopped_reason=APPROVAL_STALL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop stopped — it could not get tool approval"
+        # A loop that stopped short of its goal keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert "cycle cap" not in body
         assert "auto-approve" in body
         # Both causes get their own remedy. The evidence is slot-level, so this

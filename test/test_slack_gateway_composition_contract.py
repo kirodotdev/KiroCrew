@@ -642,7 +642,14 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_deliver_script_result",
             "async method",
             "(self, job: 'CronJob', message: 'str', *, remove: 'bool' = False,"
-            " pin: 'tuple[str, str] | None' = None, to_session: 'bool' = True) -> 'None'",
+            " pin: 'tuple[str, str] | None' = None, channel: 'tuple[str, str] | None' = None,"
+            " to_session: 'bool' = True) -> 'None'",
+        ),
+        (
+            "_post_to_launch_channel",
+            "async method",
+            "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
+            " launch_thread: 'str') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),
@@ -712,7 +719,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_single_failure",
             "async method",
-            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False) -> 'None'",
+            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False, _rerun_exc: 'Exception | None' = None) -> 'None'",
         ),
     ),
     "orchestrator_init": (
@@ -1357,7 +1364,7 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     "_delivery_queued": frozenset({"subagent_injection"}),
     "_digest_held": frozenset({"subagent_report"}),
     "_deliver_failure_alert": frozenset({"cron_failure", "gateway"}),
-    "render_for_slack(": frozenset({"cron_delivery", "result_egress"}),
+    "render_for_slack(": frozenset({"cron_delivery", "cron_exec", "result_egress"}),
 }
 
 

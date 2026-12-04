@@ -22,6 +22,7 @@ from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
 from .dedup import dedup_document
+from .folder_extraction_backfill import backfill_for_scan, backfill_last, backfill_refused, put_back
 from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
@@ -592,9 +593,12 @@ class FolderWatcher:
             and (existing[fp].get("status") == "scanning"
                  or not existing[fp].get("content_hash"))}
         reread.update(fp for fp in gone if existing[fp].get("status") not in ("failed", "skipped"))
+        selected, repairs = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, walked, discovered)
+        reread.update(repairs)
         if reread:
             discovered = ([f for f in walked if f[0] in reread]
                           + [f for f in discovered if f[0] not in reread])
+        discovered = backfill_last(discovered, repairs)
         for file_path in removed:
             await self._handle_deleted(source_id, file_path, existing[file_path])
             stats["deleted"] += 1
@@ -752,10 +756,12 @@ class FolderWatcher:
                 file_path, source_id, namespace, props, old_ids, root=uri,
                 embed_priority=embed_priority,
                 include_paths=include_paths, included=included,
-                on_progress=_count_extracted,
+                on_progress=_count_extracted, read_stamps=selected.get(file_path),
                 on_duplicate=lambda text_hash: self._record_deduped_state(
                     source_id, file_path, content_hash, mtime, now, text_hash, included))
-            if item_ids is None:
+            if outcome == "refused":
+                await put_back(self, source_id, file_path, existing[file_path], now, stats, reread, selected)
+            elif item_ids is None:
                 # Ingestion failed. The 'scanning' marker above is only a crash hint,
                 # so it has to be replaced with a terminal status here rather than
                 # left to whichever branch inside _ingest_file returned: a row that
@@ -1366,6 +1372,7 @@ class FolderWatcher:
                            include_paths: frozenset[str] | None = None,
                            included: set[str] | None = None,
                            on_progress: Callable[[str, int, int], None] | None = None,
+                           read_stamps: dict[str, str] | None = None,
                            ) -> tuple[list[str] | None, str]:
         """Ingest one file.
 
@@ -1376,6 +1383,7 @@ class FolderWatcher:
 
         *on_progress* is forwarded to the pipeline, so the caller can charge a
         failed ingest for the chunks it reached.
+        *read_stamps* is a backfill re-read's edit baseline; a pool refusal then returns ``"refused"``.
 
         Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``,
         ``"failed"`` (``item_ids`` is ``None``), or ``"deduped"`` -- the
@@ -1546,7 +1554,7 @@ class FolderWatcher:
                 count_toward_import_budget=False,
                 on_progress=on_progress,
                 include_paths=include_paths, included=included,
-                keep_edited_group=True)
+                keep_edited_group=True, read_stamps=read_stamps)
 
             if refused:
                 return [], "deduped"
@@ -1567,6 +1575,8 @@ class FolderWatcher:
                 # Gateway exit, not a defect in the file: the 'scanning' marker
                 # stays, and the next start retries it.
                 raise
+            if backfill_refused(e, read_stamps):
+                return None, "refused"
             # The pipeline already logged an oversized file as a WARNING. The row
             # reads 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
             if not isinstance(e, FileTooLargeError):

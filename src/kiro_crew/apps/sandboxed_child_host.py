@@ -122,6 +122,17 @@ def refusal(app_name: str, reason: str, *, source: str) -> SandboxedChildRefused
     return SandboxedChildRefused(app_name, reason)
 
 
+def launch_refusal(app_name: str, reason: str, *, source: str) -> SandboxedChildRefused:
+    """The refusal for a start that was admitted but that the host could not hold.
+
+    Its ``allowed`` row is already written, so the row this writes says the launch
+    ``failed`` and why, rather than a ``denied`` admission that would contradict it: a
+    Windows child that cannot join its Job, which is ended before it ever ran.
+    """
+    _audit(app_name, "failed", source=source, error=_REASON_TEXT[reason])
+    return SandboxedChildRefused(app_name, reason)
+
+
 def admitted(app_name: str, *, source: str) -> None:
     """Write the one allowed row for a start that passed every check, before it runs."""
     _audit(app_name, "allowed", source=source)

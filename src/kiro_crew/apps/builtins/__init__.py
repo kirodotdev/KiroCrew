@@ -2,10 +2,7 @@
 
 BUILTIN_NAMES: list[str] = [
     "auto_improvement",
-    "auto_research",
     "aws_control",
-    "code_review_sage",
-    "crew_companion",
     # Spawned backend AND in-gateway routes: the live-target cutover must run in the
     # gateway process (gateway_routes.py), so the package exports register_routes.
     "dev_fleet",

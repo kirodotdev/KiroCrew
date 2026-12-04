@@ -844,6 +844,25 @@ async def test_begin_idc_sends_the_canonical_start_url(tmp_path, monkeypatch, ty
 
 
 @pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com",
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/#/",
+        "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/",
+    ],
+)
+@pytest.mark.asyncio
+async def test_begin_idc_sends_an_instance_named_portal_with_no_path(tmp_path, monkeypatch, typed):
+    """SSO-OIDC answers "Invalid start url provided" to this host with ``/start``
+    added, so a portal URL pasted with no path reaches AWS with no path."""
+    service, _ = _service(tmp_path)
+    result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed)
+    canonical = "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
+    assert result["_seen"]["start_url"] == canonical
+    assert service._pending[result["login_id"]].start_url == canonical
+
+
+@pytest.mark.parametrize(
     "typed, reason",
     [
         ("http://acme.awsapps.com/start", "not_https"),

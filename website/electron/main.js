@@ -47,7 +47,7 @@ const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
 const { identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
-const { describeSingletonLock } = require("./singleton-lock");
+const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
 const { describeChromiumSandboxOff, showChromiumSandboxNotice } = require("./chromium-sandbox-notice");
 const { findKirocrewBin } = require("./find-bin");
@@ -442,12 +442,7 @@ onQuitForUpdate(electron.autoUpdater, () => {
 // Only the lock winner may arm native logging. A rejected second instance must
 // not rotate chromium.log out from under the primary process.
 if (!app.requestSingleInstanceLock()) {
-  const userDataDir = app.getPath("userData");
-  glog(
-    "single-instance lock held by another process; exiting. If no Kiro Crew window is open, "
-      + "a crash may have left a stale SingletonLock in " + userDataDir + ". "
-      + describeSingletonLock({ userDataDir }),
-  );
+  glog(describeLostLock({ userDataDir: app.getPath("userData") }));
   app.exit(0);
 } else {
   // Record the moment this build became able to collect crashes, BEFORE the
@@ -957,6 +952,8 @@ app.whenReady().then(async () => {
     log: glog,
   });
   if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
+  // After the cache clear, so a restored window does not load from the cache it drops.
+  windows.connectionWindows.restore();
 
   // Each app's shortcut bindings, apart from the shell's own settings. A store that
   // cannot open leaves the host on an in-memory one.
@@ -1045,6 +1042,13 @@ app.on("before-quit", () => {
   }
   try {
     appWindowHost?.stop();
+  } catch {
+    // Best effort during quit.
+  }
+  // Every window is still open here on a relaunch's quit, so the connection
+  // windows are kept for the next launch to reopen; a user's Quit forgets them.
+  try {
+    windows.connectionWindows.rememberOnQuit(isRelaunching());
   } catch {
     // Best effort during quit.
   }

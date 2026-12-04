@@ -13,11 +13,18 @@ its source distribution from
 for byte, and that text is written into the notices file. Any other
 distribution with no license text fails the build, so a new dependency cannot
 ship without one.
+
+The runtime also links native libraries into its own extension modules and
+ships no license file for them. Each one whose module ships in the bundle is
+listed with its license text from ``packaging/python-licenses/runtime/<folder>/``,
+copied from the license files of the python-build-standalone release, or from
+the library's own source release when that release ships none for it.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import platform
 import sys
 import sysconfig
@@ -31,6 +38,55 @@ _LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING")
 # Subdirectories of ``.dist-info`` that hold only license files, compared in lower
 # case (``licenses`` is the core-metadata 2.4 location, ``LICENSES`` the REUSE one).
 _LICENSE_DIRS = ("licenses", "license_files")
+
+# The native libraries the runtime's extension modules link, per platform, by
+# module: (the library's name, its folder under ``runtime/``). A library whose
+# text the platform's own ``LICENSE.txt`` carries (bzip2, Tcl and Tk on Windows)
+# and an OS library (zlib, libedit and ncurses on macOS) have no entry.
+_RUNTIME_LIBRARIES: dict[str, dict[str, tuple[str, str]]] = {
+    "linux": {
+        "_bz2": ("bzip2", "bzip2"),
+        "_ctypes": ("libffi", "libffi"),
+        "_curses": ("ncurses and its terminfo database", "ncurses"),
+        "_curses_panel": ("ncurses and its terminfo database", "ncurses"),
+        "_dbm": ("Berkeley DB", "berkeley-db"),
+        "_decimal": ("mpdecimal", "mpdecimal"),
+        "_hashlib": ("OpenSSL", "openssl"),
+        "_lzma": ("XZ Utils", "xz"),
+        "_sqlite3": ("SQLite", "sqlite"),
+        "_ssl": ("OpenSSL", "openssl"),
+        "_tkinter": ("Tcl/Tk, Itcl, Thread, libX11, libXau, libxcb and zlib", "tcl-tk-x11"),
+        "_uuid": ("libuuid", "libuuid"),
+        "binascii": ("zlib", "zlib"),
+        "pyexpat": ("Expat", "expat"),
+        "readline": ("libedit and ncurses", "libedit-ncurses"),
+        "zlib": ("zlib", "zlib"),
+    },
+    "darwin": {
+        "_bz2": ("bzip2", "bzip2"),
+        "_ctypes": ("libffi", "libffi"),
+        "_decimal": ("mpdecimal", "mpdecimal"),
+        "_hashlib": ("OpenSSL", "openssl"),
+        "_lzma": ("XZ Utils", "xz"),
+        "_sqlite3": ("SQLite", "sqlite"),
+        "_ssl": ("OpenSSL", "openssl"),
+        "_tkinter": ("Tcl/Tk, Itcl, Thread and zlib", "tcl-tk"),
+        "_uuid": ("libuuid", "libuuid"),
+        "pyexpat": ("Expat", "expat"),
+    },
+    "win32": {
+        "_ctypes": ("libffi", "libffi"),
+        "_decimal": ("mpdecimal", "mpdecimal"),
+        "_elementtree": ("Expat", "expat"),
+        "_hashlib": ("OpenSSL", "openssl"),
+        "_lzma": ("XZ Utils", "xz"),
+        "_sqlite3": ("SQLite", "sqlite"),
+        "_ssl": ("OpenSSL", "openssl"),
+        "_tkinter": ("zlib", "zlib"),
+        "pyexpat": ("Expat", "expat"),
+        "zlib": ("zlib", "zlib"),
+    },
+}
 
 _HEADER = """\
 THIRD-PARTY SOFTWARE NOTICES: BUNDLED PYTHON ENVIRONMENT
@@ -72,10 +128,13 @@ def render(
     root: Path,
     extra_licenses: Path,
     runtime: tuple[str, Path | None],
+    libraries: dict[str, tuple[str, str]],
 ) -> tuple[str, list[str]]:
     """The notices text, and a line for each component that has no license text.
 
-    ``runtime`` is the interpreter's name and version and its license file.
+    ``runtime`` is the interpreter's name and version and its license file;
+    ``libraries`` maps each of its extension modules that ships to the native
+    library it links (see ``_RUNTIME_LIBRARIES``).
     """
     root = root.resolve()
     sections = [_HEADER]
@@ -85,6 +144,17 @@ def render(
         missing.append(f"{name}: no LICENSE.txt in its standard library or its prefix")
     else:
         sections.append(f"{name}\n  {runtime_license.resolve().relative_to(root).as_posix()}\n")
+
+    modules_of: dict[tuple[str, str], list[str]] = {}
+    for module, library in sorted(libraries.items()):
+        modules_of.setdefault(library, []).append(module)
+    for (library, folder), modules in sorted(modules_of.items()):
+        texts = sorted((extra_licenses / "runtime" / folder).iterdir())
+        sections.append(
+            f"{library}, linked into the Python runtime ({', '.join(modules)})\n"
+            "  The runtime ships no license file for it; its license text follows.\n\n"
+            + "\n".join(p.read_text(encoding="utf-8") for p in texts)
+        )
 
     by_name: dict[str, Distribution] = {}
     for dist in dists:
@@ -128,7 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         "--extra-licenses",
         type=Path,
         required=True,
-        help="license texts for distributions whose wheel has none",
+        help="license texts for distributions whose wheel has none, and under runtime/"
+        " for the runtime's native libraries",
     )
     args = parser.parse_args(argv)
     text, missing = render(
@@ -136,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         args.output.parent,
         args.extra_licenses,
         (f"Python {platform.python_version()}", _runtime_license()),
+        {
+            module: library
+            for module, library in _RUNTIME_LIBRARIES[sys.platform].items()
+            if importlib.util.find_spec(module) is not None
+        },
     )
     if missing:
         print("ERROR: no license text for:", *missing, sep="\n  ", file=sys.stderr)

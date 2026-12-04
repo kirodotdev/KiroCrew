@@ -227,27 +227,6 @@ export default [
       // False-negative class: copy added here would not be checked. Keep this
       // exact module parser-only, with all host text in its translated consumer.
       'src/pages/chat/command-center/dashboardDocument.ts',
-      // Per-app scoped CSS, injected as `<style>{APP_CSS}</style>`. Each module is
-      // ONE template literal of stylesheet text handed to the CSS parser -- selectors,
-      // lengths and `var(--…)` references. None of it is read as words, and the
-      // diff-scoped `added-lines` check reports the whole template against whoever
-      // touches a rule inside it, so any narrow-viewport or theming edit to an app's
-      // stylesheet trips a zero-tolerance gate it can never satisfy.
-      //
-      // Stated as a false-negative class, per this file's convention: user-visible
-      // copy added to one of these modules will not be reported -- keep them
-      // stylesheet-only, and put anything a person reads in the component with
-      // `i18nT`. Verified copy-free rather than assumed: none of these three
-      // imports `i18nT` or `useTranslation`.
-      //
-      // Listed as EXACT PATHS, not a `src/apps/*/styles.ts` glob, for the reason
-      // stated above for the srcdoc pair: the false-negative note is only true of
-      // files that exist today. A glob would put every future app's stylesheet
-      // outside this gate sight-unseen, including one where someone later writes
-      // `content: "…"` copy or misfiles a string. One config line per new app is
-      // the cost of keeping the ratchet's shape.
-      'src/apps/crew-companion/styles.ts',
-      'src/apps/file-explorer/styles.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal
       // and executed, so translating a `curl` invocation, an `openssl` flag or a
       // header name would produce a snippet that fails. Exempted by exact path;
@@ -1407,26 +1386,6 @@ export default [
   // here later belongs in the catalog, not under this exemption.
   {
     files: ['src/lib/dashboardTiming.ts'],
-    rules: {
-      'i18next/no-literal-string': 'off',
-    },
-  },
-
-  // A pure-CSS module: one template literal of scoped style rules (hover/focus
-  // states inline styles cannot express) injected via a <style> tag. It contains
-  // selectors and declarations, never user-visible copy. The Tailwind/CSS shape
-  // exemption cannot cover it — full CSS rules carry `{`/`}`/`;`, and widening
-  // that character class would also exempt comma-joined prose like
-  // `'no results, try again'`. Scoped to this one file for the same reason as
-  // `commitProfiler.tsx` above: a shape rule cannot express "CSS, but only in
-  // this module", and any copy later added to this file belongs in the catalog,
-  // not here — keep this module CSS-only.
-  {
-    files: [
-      // Editing a selector inside CC_CSS otherwise fails [added-lines] because the
-      // whole template sits under an ALL-CAPS declarator.
-      'src/apps/crew-companion/styles.ts',
-    ],
     rules: {
       'i18next/no-literal-string': 'off',
     },

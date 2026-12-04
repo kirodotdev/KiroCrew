@@ -44,6 +44,8 @@ const execCut: ThrottleView = {
   exec: { cap: 2, configured: 8, cut: true },
   gate: { cap: 4, configured: 4, cut: false, paused: false },
   queued: 5,
+  running: 3,
+  recent_cut: true,
 }
 const gateOnly: ThrottleView = {
   cut: true,
@@ -82,19 +84,46 @@ describe('throttleChipKey', () => {
 
   it('names the reduced execution cap and its queue', () => {
     expect(throttleChipKey(execCut)).toEqual({
-      key: 'components.concurrencyCutChip.exec_reduced_queued', values: { cap: '2', configured: '8', queued: '5' },
+      key: 'components.concurrencyCutChip.exec_reduced_queued', values: { cap: '2', configured: '8', running: '3', queued: '5' },
     })
-    expect(throttleChipKey({ ...execCut, queued: 0 })?.key).toBe('components.concurrencyCutChip.exec_reduced')
+    expect(throttleChipKey({ ...execCut, queued: 0 })).toEqual({
+      key: 'components.concurrencyCutChip.exec_reduced_running', values: { cap: '2', configured: '8', running: '3' },
+    })
     expect(throttleChipKey(execCut, { withQueue: false })?.key).toBe('components.concurrencyCutChip.exec_reduced')
-    expect(throttleChipLabel(execCut)).toBe(plain('exec_reduced_queued', { ...EXEC, queued: 5 }))
-    expect(throttleShortCap(execCut)).toBe('2/8')
+    // An older gateway sends the queue but no running count: the queue still shows.
+    const older = { ...execCut, running: undefined, recent_cut: undefined }
+    expect(throttleChipKey(older)?.key).toBe('components.concurrencyCutChip.exec_reduced_queue_only')
+    expect(throttleChipLabel(older)).toBe('Under load: up to 2 agents at once per lane, down from 8 · 5 queued')
+    expect(throttleChipKey({ ...older, queued: 0 })?.key).toBe('components.concurrencyCutChip.exec_reduced')
+    expect(throttleChipKey(older, { withQueue: false })?.key).toBe('components.concurrencyCutChip.exec_reduced')
+    expect(throttleChipLabel(execCut)).toBe(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 }))
+    expect(throttleShortCap(execCut)).toBe(plain('short_exec', { cap: 2 }))
+  })
+
+  it('names the cap as a limit beside the running count, never as occupancy', () => {
+    const label = throttleChipLabel({ ...execCut, exec: { cap: 30, configured: 32, cut: true }, running: 8, queued: 0 })
+    expect(label).toBe('Under load: up to 30 agents at once per lane, down from 32 · 8 running in all')
+  })
+
+  it('drops the load lead once the last pressure cut is outside the recent window', () => {
+    const stale = { ...execCut, recent_cut: false }
+    expect(throttleChipKey(stale)?.key).toBe('components.concurrencyCutChip.exec_lowered_queued')
+    expect(throttleChipKey({ ...stale, queued: 0 })?.key).toBe('components.concurrencyCutChip.exec_lowered_running')
+    expect(throttleChipKey(stale, { withQueue: false })?.key).toBe('components.concurrencyCutChip.exec_lowered')
+    expect(part('exec_lowered', 'lead', EXEC)).not.toBe(part('exec_reduced', 'lead', EXEC))
+    expect(throttleChipLabel({ ...stale, exec: { cap: 30, configured: 32, cut: true }, running: 8, queued: 0 }))
+      .toBe('Lowered limit: up to 30 agents at once per lane, down from 32 · 8 running in all')
+    // The narrow form names the same limit.
+    expect(throttleShortCap(stale)).toBe(plain('short_exec', { cap: 2 }))
+    // An older gateway that sends no recency keeps naming the load.
+    expect(throttleChipKey({ ...execCut, recent_cut: undefined })?.key).toBe('components.concurrencyCutChip.exec_reduced_queued')
   })
 
   it('names new agents starting when only the spawn gate is cut', () => {
     expect(throttleChipKey(gateOnly)).toEqual({
       key: 'components.concurrencyCutChip.gate_reduced', values: { cap: '1', configured: '4' },
     })
-    expect(throttleShortCap(gateOnly)).toBe('1/4')
+    expect(throttleShortCap(gateOnly)).toBe(plain('short_gate', { cap: 1 }))
     const paused = { ...gateOnly, gate: { ...gateOnly.gate!, paused: true } }
     expect(throttleChipKey(paused)?.key).toBe('components.concurrencyCutChip.gate_paused')
     // A paused gate has no pair of numbers to shorten to.
@@ -106,8 +135,11 @@ describe('throttleChipKey', () => {
   })
 
   it('leads every sentence with the outcome', () => {
-    for (const key of ['exec_reduced', 'exec_reduced_queued', 'gate_reduced', 'gate_paused']) {
-      expect(part(key, 'lead', { ...EXEC, queued: 1 })).toBe(part('exec_reduced', 'lead', EXEC))
+    for (const key of ['exec_reduced', 'exec_reduced_running', 'exec_reduced_queued', 'exec_reduced_queue_only', 'gate_reduced', 'gate_paused']) {
+      expect(part(key, 'lead', { ...EXEC, running: 1, queued: 1 })).toBe(part('exec_reduced', 'lead', EXEC))
+    }
+    for (const key of ['exec_lowered_running', 'exec_lowered_queued']) {
+      expect(part(key, 'lead', { ...EXEC, running: 1, queued: 1 })).toBe(part('exec_lowered', 'lead', EXEC))
     }
   })
 
@@ -188,11 +220,11 @@ describe('ConcurrencyCutChip', () => {
     expect(link.getAttribute('title')).toBe(hint)
     expect(link.querySelector('[data-chip-part="lead"]')?.textContent).toBe(part('exec_reduced', 'lead', EXEC))
     expect(link.querySelector('[data-chip-part="detail"]')?.textContent)
-      .toBe(part('exec_reduced_queued', 'detail', { ...EXEC, queued: 5 }))
+      .toBe(part('exec_reduced_queued', 'detail', { ...EXEC, running: 3, queued: 5 }))
     // The sentence stays the link's name; the hint is a visually hidden
     // description, not an aria-label that would replace the name.
     expect(link.getAttribute('aria-label')).toBeNull()
-    expect(link).toHaveAccessibleName(expect.stringContaining(plain('exec_reduced_queued', { ...EXEC, queued: 5 })))
+    expect(link).toHaveAccessibleName(expect.stringContaining(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 })))
     expect([...link.querySelectorAll('.sr-only')].map(n => n.textContent)).toContain(hint)
     // A visible cue that the chip opens something.
     expect(link.querySelector('svg.lucide-chevron-right')).not.toBeNull()
@@ -201,31 +233,81 @@ describe('ConcurrencyCutChip', () => {
     expect(screen.getByRole('status').textContent).toBe(plain('exec_reduced', EXEC))
   })
 
+  it('describes a lowered limit without naming current load', async () => {
+    answer({ ...execCut, recent_cut: false })
+    renderWithProviders(<ConcurrencyCutChip />)
+    const hint = i18nT('components.concurrencyCutChip.hint_lowered')
+    const link = await findChip()
+    expect(link.querySelector('[data-chip-part="lead"]')?.textContent).toBe(part('exec_lowered', 'lead', EXEC))
+    expect(link.getAttribute('title')).toBe(hint)
+    const described = [...link.querySelectorAll('.sr-only')].map(n => n.textContent)
+    expect(described).toContain(hint)
+    expect(described).not.toContain(i18nT('components.concurrencyCutChip.hint'))
+  })
+
   it('steps down to the lead and the cap, then the cap alone, as the header row narrows', async () => {
     answer(execCut)
     renderWithProviders(<ConcurrencyCutChip />)
     const link = await findChip()
     const sentence = link.querySelector('[data-chip-part="sentence"]')!
     const short = link.querySelector('[data-chip-part="short"]')!
-    expect(sentence.className).toContain('hidden @[36rem]/chathead:inline')
-    expect(short.className).toContain('@[36rem]/chathead:hidden')
-    expect(link.querySelector('[data-chip-part="short-lead"]')?.className).toContain('hidden @[28rem]/chathead:inline')
-    expect(link.querySelector('[data-chip-part="short-cap"]')?.textContent).toBe('2/8')
+    expect(sentence.className).toContain('hidden @[48rem]/chathead:inline')
+    expect(short.className).toContain('@[48rem]/chathead:hidden')
+    expect(link.querySelector('[data-chip-part="short-lead"]')?.className).toContain('hidden @[40rem]/chathead:inline')
+    expect(link.querySelector('[data-chip-part="short-cap"]')?.textContent).toBe(plain('short_exec', { cap: 2 }))
+    // Below the sentence step the chip keeps its width and the title truncates,
+    // so the limit is never cut mid-word; narrowest, the gauge alone.
+    expect(link.className).toContain('shrink-0 @[48rem]/chathead:shrink')
+    expect(link.querySelector('[data-chip-part="short-cap"]')?.className).toContain('hidden @[28rem]/chathead:inline')
+    expect(link.querySelector('svg.lucide-chevron-right')?.getAttribute('class')).toContain('hidden @[28rem]/chathead:inline')
     // The narrow forms are drawn for the eye only; the sentence stays readable.
     expect(short.querySelector('[aria-hidden]')).not.toBeNull()
-    expect(short.querySelector('.sr-only')?.textContent).toBe(plain('exec_reduced_queued', { ...EXEC, queued: 5 }))
+    expect(short.querySelector('.sr-only')?.textContent).toBe(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 }))
   })
 
   it('steps down sooner on a row the channel-link chip also holds', async () => {
     answer(execCut)
     renderWithProviders(<ConcurrencyCutChip crowded />)
     const link = await findChip()
-    expect(link.querySelector('[data-chip-part="sentence"]')?.className).toContain('hidden @[48rem]/chathead:inline')
+    expect(link.querySelector('[data-chip-part="sentence"]')?.className).toContain('hidden @[76rem]/chathead:inline')
     expect(link.querySelector('[data-chip-part="short-lead"]')?.className).toContain('hidden @[40rem]/chathead:inline')
-    // Narrowest of all, the gauge alone: the sentence stays the link's name.
-    expect(link.querySelector('[data-chip-part="short-cap"]')?.className).toContain('hidden @[32rem]/chathead:inline')
-    expect(link.querySelector('svg.lucide-chevron-right')?.getAttribute('class')).toContain('hidden @[32rem]/chathead:inline')
-    expect(link).toHaveAccessibleName(expect.stringContaining(plain('exec_reduced_queued', { ...EXEC, queued: 5 })))
+    // The limit shows only where the lead does; below that, the gauge alone,
+    // so the longer limit never squeezes the title. The sentence stays the
+    // link's name.
+    expect(link.querySelector('[data-chip-part="short-cap"]')?.className).toContain('hidden @[40rem]/chathead:inline')
+    expect(link.querySelector('svg.lucide-chevron-right')?.getAttribute('class')).toContain('hidden @[40rem]/chathead:inline')
+    expect(link.className).toContain('shrink-0 @[76rem]/chathead:shrink')
+    expect(link).toHaveAccessibleName(expect.stringContaining(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 })))
+  })
+
+  it('names a limit in the narrow form, never the bare cap/configured pair', async () => {
+    // A bare "2/8" reads as "2 of 8 in use"; the narrow form says what the number is.
+    expect(plain('short_exec', { cap: 2 })).toBe('up to 2 at once')
+    expect(plain('short_gate', { cap: 1 })).toBe('starting 1 at a time')
+    answer(execCut)
+    const { unmount } = renderWithProviders(<ConcurrencyCutChip />)
+    const exec = (await findChip()).querySelector('[data-chip-part="short-cap"]')!.textContent!
+    expect(exec).toBe(i18nT('components.concurrencyCutChip.short_exec', { cap: '2' }))
+    expect(exec).not.toContain('2/8')
+    unmount()
+    answer(gateOnly)
+    renderWithProviders(<ConcurrencyCutChip />)
+    const gate = (await findChip()).querySelector('[data-chip-part="short-cap"]')!.textContent!
+    expect(gate).toBe(i18nT('components.concurrencyCutChip.short_gate', { cap: '1' }))
+    expect(gate).not.toContain('1/4')
+  })
+
+  it('keeps the shorter steps for a spawn-gate sentence, which runs shorter', async () => {
+    answer(gateOnly)
+    const { unmount } = renderWithProviders(<ConcurrencyCutChip />)
+    const roomy = await findChip()
+    expect(roomy.querySelector('[data-chip-part="sentence"]')?.className).toContain('hidden @[36rem]/chathead:inline')
+    expect(roomy.className).toContain('shrink-0 @[36rem]/chathead:shrink')
+    unmount()
+    renderWithProviders(<ConcurrencyCutChip crowded />)
+    const crowded = await findChip()
+    expect(crowded.querySelector('[data-chip-part="sentence"]')?.className).toContain('hidden @[48rem]/chathead:inline')
+    expect(crowded.className).toContain('shrink-0 @[48rem]/chathead:shrink')
   })
 
   it('keeps the whole sentence at every width when there is no cap to shorten to', async () => {
@@ -234,6 +316,8 @@ describe('ConcurrencyCutChip', () => {
     const link = await findChip()
     expect(link.querySelector('[data-chip-part="short"]')).toBeNull()
     expect(link.querySelector('[data-chip-part="sentence"]')?.className).not.toContain('hidden')
+    // The sentence truncates at every width, so the chip shrinks with the row.
+    expect(link.className).not.toContain('shrink-0')
   })
 
   describe('a failed read', () => {
@@ -360,7 +444,7 @@ describe('ChatHeaderChips', () => {
     store.dispatch(sseSubagentQueued({ slot: 's1', queued: 2 }))
     renderWithProviders(<ChatHeaderChips slotKey="s1" />, { store })
     const link = await findChip()
-    expect(link.querySelector('[data-chip-part="sentence"]')?.className).toContain('@[48rem]/chathead:inline')
+    expect(link.querySelector('[data-chip-part="sentence"]')?.className).toContain('@[76rem]/chathead:inline')
     expect((await screen.findByTestId('session-queued-marker')).className).toContain('@[64rem]/chathead:inline-flex')
   })
 
@@ -369,7 +453,7 @@ describe('ChatHeaderChips', () => {
     const store = createTestStore()
     store.dispatch(sseSlots([linked('out')]))
     renderWithProviders(<ChatHeaderChips slotKey="s1" />, { store })
-    expect((await findChip()).querySelector('[data-chip-part="sentence"]')?.className).toContain('@[36rem]/chathead:inline')
+    expect((await findChip()).querySelector('[data-chip-part="sentence"]')?.className).toContain('@[48rem]/chathead:inline')
   })
 })
 
@@ -388,7 +472,7 @@ describe('phone top bar', () => {
     answer(execCut)
     renderWithProviders(<><ConcurrencyCutMenuItem Item={Item} /><Where /></>, { route: '/chat' })
     const row = await screen.findByTestId('concurrency-cut-menu-item')
-    expect(screen.getByTestId('concurrency-cut-menu-label').textContent).toBe(plain('exec_reduced_queued', { ...EXEC, queued: 5 }))
+    expect(screen.getByTestId('concurrency-cut-menu-label').textContent).toBe(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 }))
     fireEvent.click(row.closest('button')!)
     expect(screen.getByTestId('where').textContent).toBe(CAPACITY_CARD_PATH)
   })

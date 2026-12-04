@@ -183,6 +183,7 @@
       "runtime/window/session-security.js",
       "runtime/window/linux-captions.js",
       "runtime/window/browser-panels.js",
+      "runtime/window/relaunch-windows.js",
       "ipc-registrar.js",
       "app-window-error-latch.js",
       "app-menu.js",
@@ -373,6 +374,11 @@
       "icon": "icon.png",
       "target": [
         "nsis"
+      ],
+      "signExts": [
+        ".dll",
+        ".pyd",
+        ".node"
       ],
       "signtoolOptions": {
         "sign": "./scripts/sign-windows.js",

@@ -10,7 +10,6 @@ Placeholders only — no real start URL, account or device code appears here.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import threading
 from types import SimpleNamespace
@@ -41,6 +40,8 @@ IDC_WHOAMI = json.dumps(
     }
 )
 BUILDER_WHOAMI = json.dumps({"email": "user@example.com", "accountType": "BuilderId"})
+# An instance-named access portal: SSO-OIDC takes this host with no path.
+PORTAL_HOST = "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
 
 
 # ── shared model ─────────────────────────────────────────────────────────────
@@ -50,7 +51,7 @@ class TestLoginTargetValidation:
     def test_default_target_is_builder_id_and_backward_compatible(self):
         t = KiroLoginTarget.from_fields()
         assert t.is_default and not t.is_identity_center
-        assert t.login_kwargs() == {"identity_provider": "", "license_": "", "idp_region": ""}
+        assert t.login_kwargs() == {"identity_provider": "", "idp_region": ""}
         assert KiroLoginTarget.from_dict(None) == t
         assert KiroLoginTarget.from_dict({}) == t
 
@@ -136,6 +137,48 @@ class TestLoginTargetValidation:
         otherwise the organization's own portal URL, whatever partition or
         domain it lives on."""
         assert normalize_start_url(raw) == canonical
+
+    @pytest.mark.parametrize(
+        "raw, canonical",
+        [
+            # SSO-OIDC refuses these hosts once /start is added.
+            (f"https://{PORTAL_HOST}", f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST}/", f"https://{PORTAL_HOST}"),
+            (PORTAL_HOST, f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST.upper()}", f"https://{PORTAL_HOST}"),
+            (
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+            ),
+            ("https://sso.example.com", "https://sso.example.com"),
+            ("https://awsapps.com.example.com", "https://awsapps.com.example.com"),
+            ("https://notawsapps.com", "https://notawsapps.com"),
+            # SSO-OIDC refuses these hosts without /start.
+            ("https://example.awsapps.com/", "https://example.awsapps.com/start"),
+            ("EXAMPLE.awsapps.com", "https://example.awsapps.com/start"),
+            ("https://d-0123456789.awsapps.com", "https://d-0123456789.awsapps.com/start"),
+            # A China-partition awsapps.cn host is sent with /start too.
+            ("https://example.awsapps.cn", "https://example.awsapps.cn/start"),
+            ("d-0123456789.awsapps.cn/", "https://d-0123456789.awsapps.cn/start"),
+            # A path the user typed is sent as typed.
+            (f"https://{PORTAL_HOST}/start", f"https://{PORTAL_HOST}/start"),
+        ],
+    )
+    def test_a_missing_path_becomes_start_only_on_an_awsapps_host(self, raw, canonical):
+        """SSO-OIDC takes ``<org>.awsapps.com`` only with ``/start`` and an
+        instance-named portal only with no path, so each is sent in its own form."""
+        assert normalize_start_url(raw) == canonical
+
+    def test_an_instance_portal_from_whoami_is_the_target_and_matches_it(self):
+        """The start URL ``whoami`` reports for an instance-named portal has no
+        path; the launch target keeps it that way and the same identity matches."""
+        identity = {
+            "account_type": ACCOUNT_TYPE_IDENTITY_CENTER,
+            "start_url": f"https://{PORTAL_HOST}",
+        }
+        target = target_from_whoami(identity, region="us-west-2")
+        assert target is not None and target.start_url == f"https://{PORTAL_HOST}"
+        assert identity_matches_target(identity, target)
 
     @pytest.mark.parametrize(
         "raw, reason",
@@ -370,7 +413,7 @@ class TestLoginModule:
         assert len(login_cmds) == 2
         for cmd in login_cmds:
             assert "--identity-provider https://example.awsapps.com/start" in cmd
-            assert "--license pro" in cmd
+            assert "--license" not in cmd
             assert "--region us-east-1" in cmd
 
     def test_default_target_emits_exactly_the_old_command(self, monkeypatch):
@@ -424,40 +467,6 @@ class TestLoginModule:
         login.start_device_login("i-1", "p", "r", open_browser=False)
         assert fell_back
 
-    def test_pinned_identity_login_runs_under_a_pty_driver(self):
-        """kiro-cli prompts for the Identity Center start URL and region (the
-        flags only prefill them) and reads the answers from a TTY; a pinned
-        login therefore runs under the pty driver. The driver is staged in a
-        FRESH private directory (``mktemp -d``, 0700, unpredictable name) -- never
-        a fixed /tmp path a second local user could pre-create or symlink -- and a
-        failure to stage it aborts the launch with a sentinel instead of running
-        whatever sits at the path. Builder ID keeps the plain background process."""
-        pinned = login._device_login_command(replace_existing=False, **IDC.login_kwargs())
-        assert 'mktemp -d "${TMPDIR:-/tmp}/kirocrew-login-pty.XXXXXXXX"' in pinned
-        assert "python3" in pinned and "--use-device-flow --identity-provider" in pinned
-        assert "stdbuf" not in pinned
-        assert "/tmp/kirocrew-kiro-login-pty.py" not in pinned
-        # Staging failures (no directory, write failed) print the sentinel and stop.
-        assert pinned.count(login._DRIVER_SETUP_FAILED_SENTINEL) == 2
-        assert pinned.index("umask 077") < pinned.index("mktemp -d")
-        # The directory is reaped once the login process exits.
-        assert 'rm -rf "$(dirname "$0")"' in pinned
-        plain = login._device_login_command(replace_existing=False)
-        # No driver staging for Builder ID: no python3, no pty directory. (The route
-        # prelude's own one-line `mktemp` for the probe's stderr is not that.)
-        assert "python3" not in plain and "nohup stdbuf" in plain
-        assert "kirocrew-login-pty" not in plain and "mktemp -d" not in plain
-
-    def test_driver_staging_failure_is_reported_by_name(self, monkeypatch):
-        _ssm_script(
-            monkeypatch,
-            whoami_ok=False,
-            whoami_json="",
-            login_out=login._DRIVER_SETUP_FAILED_SENTINEL,
-        )
-        prompt = login.start_device_login("i-1", "p", "r", open_browser=False, target=IDC)
-        assert not prompt.actionable and "private temporary directory" in prompt.error
-
     def test_parse_login_output_ignores_the_pinned_start_url(self):
         echoed = (
             f"Enter Start URL {IDC.start_url}\n"
@@ -472,117 +481,6 @@ class TestLoginModule:
         assert not p.url and not p.already_logged_in
         # Without the hint the echo would have been taken as the URL — the guard matters.
         assert login.parse_login_output(only_echo).url == IDC.start_url
-
-    # How each kiro-cli generation draws a prefilled prompt before it reads the
-    # answer, and how it repaints the line once the answer is in. 2.21 ends the
-    # prompt with a caret and a newline; 3.0 leaves the cursor on the prompt
-    # line with no caret.
-    _PROMPT_SHAPES = {
-        "caret-2.21": (
-            "    sys.stdout.write('? ' + label + ' \\u203a ' + default + '\\n'); sys.stdout.flush()\n",
-            "    sys.stdout.write('\\u2714 ' + label + ' \\u00b7 ' + ans + '\\n'); sys.stdout.flush()\n",
-        ),
-        "no-caret-3.0": (
-            "    sys.stdout.write(' ' + label + '  ' + default); sys.stdout.flush()\n",
-            "    sys.stdout.write('\\r\\x1b[2K\\u2714 ' + label + ' \\u00b7 ' + ans + '\\n')\n"
-            "    sys.stdout.flush()\n",
-        ),
-    }
-    # The fake's answer read: it gives the driver five seconds, then exits
-    # non-zero naming the prompt nobody answered. A driver that never presses
-    # Enter therefore fails the test's exit-status assertion instead of
-    # hanging it to the subprocess timeout.
-    _READ_ANSWER = (
-        "    if not select.select([sys.stdin], [], [], 5.0)[0]:\n"
-        "        sys.exit('error: no answer reached the ' + label + ' prompt')\n"
-        "    ans = sys.stdin.readline().strip() or default\n"
-    )
-
-    @pytest.mark.skipif(
-        importlib.util.find_spec("termios") is None,
-        reason="the driver runs on the Linux instance; the host's stdlib has no pty",
-    )
-    @pytest.mark.parametrize("shape", sorted(_PROMPT_SHAPES))
-    def test_pty_driver_answers_prefilled_prompts_and_filters_their_echo(self, tmp_path, shape):
-        """Real pty run: a fake kiro-cli that prompts for the start URL and the
-        region the way one generation of kiro-cli draws them, reads each answer
-        from the tty, then prints the device code. The driver must answer on the
-        prompt's label, so the caret-less 3.0 shape signs in too."""
-        import subprocess
-        import sys
-
-        driver = tmp_path / "driver.py"
-        driver.write_text(login._LOGIN_PTY_DRIVER, encoding="utf-8")
-        draw, confirm = self._PROMPT_SHAPES[shape]
-        fake = tmp_path / "fake-kiro"
-        fake.write_text(
-            "import select, sys\n"
-            "def ask(label, default):\n" + draw + self._READ_ANSWER + confirm + "    return ans\n"
-            "url = ask('Enter Start URL', sys.argv[sys.argv.index('--identity-provider') + 1])\n"
-            "reg = ask('Enter Region', sys.argv[sys.argv.index('--region') + 1])\n"
-            "if not reg: sys.exit('error: region must be a valid host label')\n"
-            "print('\\x1b[2mConfirm the following code in the browser\\x1b[0m')\n"
-            "print('Code: WXYZ-1234')\n"
-            "print('Open this URL: https://device.example/start/#/device?user_code=WXYZ-1234')\n",
-            encoding="utf-8",
-        )
-        res = subprocess.run(
-            [sys.executable, str(driver), sys.executable, str(fake), "login", "--use-device-flow"]
-            + ["--identity-provider", IDC.start_url, "--license", "pro", "--region", "us-east-1"],
-            capture_output=True,
-            timeout=30,
-        )
-        out = res.stdout.decode()
-        assert res.returncode == 0, out + res.stderr.decode()
-        assert "Enter Start URL" not in out and "Enter Region" not in out
-        assert IDC.start_url not in out
-        assert "\x1b[" not in out
-        prompt = login.parse_login_output(out, ignore_url=IDC.start_url)
-        assert prompt.code == "WXYZ-1234" and prompt.url.endswith("user_code=WXYZ-1234")
-
-    @pytest.mark.skipif(
-        importlib.util.find_spec("termios") is None,
-        reason="the driver runs on the Linux instance; the host's stdlib has no pty",
-    )
-    def test_pty_driver_answers_a_label_split_across_two_reads(self, tmp_path):
-        """A prompt label written in two pieces, with a pause between them, is
-        still one prompt: the driver answers it once, and does not answer the
-        same prompt again when its confirmation line repeats the label."""
-        import subprocess
-        import sys
-
-        driver = tmp_path / "driver.py"
-        driver.write_text(login._LOGIN_PTY_DRIVER, encoding="utf-8")
-        fake = tmp_path / "fake-kiro"
-        fake.write_text(
-            "import select, sys, time\n"
-            "def ask(label, default):\n"
-            "    sys.stdout.write(' ' + label[:7]); sys.stdout.flush(); time.sleep(0.3)\n"
-            "    sys.stdout.write(label[7:] + '  ' + default); sys.stdout.flush()\n"
-            + self._READ_ANSWER
-            + "    sys.stdout.write('\\r\\x1b[2K\\u2714 ' + label + ' \\u00b7 ' + ans + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "    return ans\n"
-            "ask('Enter Start URL', sys.argv[sys.argv.index('--identity-provider') + 1])\n"
-            "ask('Enter Region', sys.argv[sys.argv.index('--region') + 1])\n"
-            "print('Open this URL: https://device.example/start/#/device?user_code=WXYZ-1234')\n"
-            # Nothing else is asked, so any further keypress is one the driver
-            # sent to a prompt that was not there.
-            "if select.select([sys.stdin], [], [], 1.0)[0]:\n"
-            "    sys.exit('error: an unasked Enter reached the login')\n",
-            encoding="utf-8",
-        )
-        res = subprocess.run(
-            [sys.executable, str(driver), sys.executable, str(fake), "login", "--use-device-flow"]
-            + ["--identity-provider", IDC.start_url, "--license", "pro", "--region", "us-east-1"],
-            capture_output=True,
-            timeout=30,
-        )
-        out = res.stdout.decode()
-        assert res.returncode == 0, out + res.stderr.decode()
-        assert "Enter Start URL" not in out and "Enter Region" not in out
-        prompt = login.parse_login_output(out, ignore_url=IDC.start_url)
-        assert prompt.url.endswith("user_code=WXYZ-1234")
 
 
 # ── launch job durability ────────────────────────────────────────────────────

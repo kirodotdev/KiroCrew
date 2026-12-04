@@ -42,12 +42,13 @@ def schemas() -> list[dict[str, Any]]:
             "name": "memory_recall",
             "description": (
                 "Retrieve relevant facts, experiences and corrections from the memory "
-                "bound to this session: Global V1 for an unowned session, or this Crew "
-                "Member's private V2. Search is on demand, not run automatically for "
+                "store this session is bound to: Global memory for a session with no bot or "
+                "a bot on the default store, otherwise its bot's store, never both. "
+                "Search is on demand, not run automatically for "
                 "every message. Ask a specific question when earlier decisions or "
                 "events are needed; skip it if the current conversation suffices. "
                 "Returns bounded context and sources. The caller cannot choose another "
-                "store; private members cannot access Global V1 or sibling memories. "
+                "store. "
                 "It returns distilled facts, not transcript text: for a past "
                 "conversation's exact words, follow up with search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "
@@ -55,12 +56,18 @@ def schemas() -> list[dict[str, Any]]:
                 "half-open range, a fact by when its current value was set, so October "
                 "is since 2026-10-01, until 2026-11-01); as_of (keeps what was valid at "
                 "that moment, including facts whose validity window has since closed). "
-                "Time filters apply to facts and episodes, not lessons."
+                "Time filters apply to facts and episodes, not lessons. "
+                "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
+                "latest=newest; browse=key prefix."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse"],
+                    },
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},

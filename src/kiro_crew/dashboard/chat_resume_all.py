@@ -85,7 +85,7 @@ from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only, is_relay_archive
-from kiro_crew.dashboard.slot_projection import summary_rows
+from kiro_crew.dashboard.slot_projection import summary_rows, turn_in_flight
 from kiro_crew.dashboard.state import (
     _log_task_exception,
     is_interruption_stale,
@@ -163,7 +163,8 @@ def collect_interrupted_idle(
     """The ``(name, slot)`` pairs the button acts on, in registration order.
 
     The same facts the slots projection serializes for the row: a slot under
-    construction is not in the payload at all, ``running`` (``turn_running``)
+    construction is not in the payload at all, ``running`` (``turn_in_flight``:
+    the slot's ``running``, reservation included, or the linked session's lease)
     and ``subagents_running`` must both be false, ``interrupted`` is
     ``is_turn_interrupted`` on the transcript and ``interrupted_stale`` is
     ``is_interruption_stale``. Relay archives and read-only cron run
@@ -209,9 +210,10 @@ def collect_interrupted_idle(
         root = crew_roots.get(slot.key, "")
         if root and root in listed:
             continue
-        # A channel-path turn on the linked session is in flight too: the
-        # projection reports that row as running, not interrupted.
-        if slot.turn_running or getattr(slot, "linked_turn_running", False) is True:
+        # The projection's own in-flight rule: a running task, a send's
+        # reservation before its task lands, or a channel-path turn on the
+        # linked session. Each reports the row as running, not interrupted.
+        if turn_in_flight(slot):
             continue
         if subs and subs.running_agents_for(effective_session_key(slot)):
             continue

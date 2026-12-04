@@ -62,7 +62,7 @@ const FAILURE_STOP_KEYS: Readonly<Record<string, string>> = {
 }
 
 /**
- * One row under the Schedules tab's "On its own" header: the patrol, in the
+ * One row under the Schedules tab's "Proactive" header: the patrol, in the
  * schedule row's grammar (name, state pill, what it does, last/next). Unlike a
  * schedule it does not open a detail page: its one control is here, Pause while
  * it runs and Resume once it stopped, because there is nothing else to edit.

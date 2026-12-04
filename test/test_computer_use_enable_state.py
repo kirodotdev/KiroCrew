@@ -160,7 +160,11 @@ class TestByteOrderMarkAndVisibleFailure:
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
             assert enable_state.load_state() == {}
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1
         assert STATE_FILE_NAME in warnings[0] and "JSONDecodeError" in warnings[0]
         assert '"enabled"' not in warnings[0]
@@ -168,7 +172,11 @@ class TestByteOrderMarkAndVisibleFailure:
         _write_raw(state_dir, "[1]")
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             enable_state.load_state()
-        assert any("not a JSON object" in r.getMessage() for r in caplog.records)
+        assert any(
+            "not a JSON object" in r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name
+        )
 
     def test_a_usable_read_lets_the_same_breakage_warn_again(self, state_dir, caplog):
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
@@ -178,7 +186,11 @@ class TestByteOrderMarkAndVisibleFailure:
             enable_state.load_state()
             _write_raw(state_dir, '{"enabled": tr')
             enable_state.load_state()
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 2
 
     def test_an_unreadable_file_is_named_and_stays_disabled(self, state_dir, caplog, monkeypatch):
@@ -189,7 +201,11 @@ class TestByteOrderMarkAndVisibleFailure:
         expected = f"{STATE_FILE_NAME} could not be read (PermissionError)"
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
-        [warning] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        [warning] = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert warning.startswith(expected)
         state, problem = enable_state.load_state_for_report()
         assert state == {} and problem == warning
@@ -199,7 +215,11 @@ class TestByteOrderMarkAndVisibleFailure:
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
         assert enable_state.load_state_for_report() == ({}, None)
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
 
 
 # ──────────────────────────────────────────────────────────────────────────

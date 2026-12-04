@@ -279,7 +279,8 @@ class CdpRelay:
         self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
         #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
-        #: session): the guard's browser-wide block of sign-in hosts. Never forwarded.
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
         self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
@@ -442,6 +443,10 @@ class CdpRelay:
             reply = await asyncio.wait_for(fut, SEND_TIMEOUT_SECS)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                # A hang-up or close() can fail the request while its send is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                fut.exception()
         if "error" in reply:
             if quiet:
                 return {}
@@ -722,7 +727,12 @@ class CdpRelay:
             raw = json.dumps(msg)
         if self._up is None or self._closed:
             return
-        await self._send_upstream(raw)
+        try:
+            await self._send_upstream(raw)
+        except RelayClosed:
+            # The browser hung up mid-send or the relay is closing; either way the reader
+            # or close() closes every client.
+            return
         self.forwarded_up += 1
 
     # ── the browser side ──
@@ -731,6 +741,12 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
+            if self._closed or self._up is None:
+                # A send queued on the lock can outlast the relay: close() marks it closed,
+                # fails the waiting replies and only later clears the upstream, all without
+                # the lock. A send that went out now would run in a browser its caller was
+                # told never got it.
+                raise RelayClosed("relay is not connected")
             try:
                 await self._up.send(raw)
             except OSError as exc:
@@ -857,6 +873,14 @@ class CdpRelay:
             tid = params.get("targetId")
             if isinstance(tid, str):
                 self.forget_target(tid)
+            return
+        if method == "Target.detachedFromTarget":
+            # The browser detaches a relay-owned session when its tab closes; the
+            # session's callback and its children leave the table with it.
+            sid = params.get("sessionId")
+            if isinstance(sid, str) and sid in self._own_sessions:
+                self._own_sessions.pop(sid, None)
+                self._drop_children(sid)
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})

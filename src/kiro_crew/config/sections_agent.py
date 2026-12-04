@@ -434,8 +434,9 @@ class AgentConfig:
             "KAS: company SSO start URL",
             "The IAM Identity Center access portal URL the Company SSO sign-in form "
             "starts filled in with, such as https://your-company.awsapps.com/start. "
-            "The form stays editable, and the URL this browser last submitted still "
-            "comes first. Empty uses the edition's default; the public build has "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
             "none, so the field starts empty. A URL sign-in would refuse is ignored.",
         ),
     )
@@ -1585,7 +1586,9 @@ class AgentConfig:
             "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
             "threads, app-owned and scheduled sessions, Temporary chats, and from "
             "every session once anyone else can reach this Crew, because the "
-            "memories are yours alone. Off by default.",
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
         ),
     )
     session_manager_chain: bool = field(

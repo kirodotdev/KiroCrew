@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.apps.aws_cli_operations import aws_cli_errors
 from kiro_crew.apps.browser_recipes import recipe_errors
 from kiro_crew.apps.browser_sites import browser_site_errors
+from kiro_crew.apps.host_data_grants import host_data_errors
 from kiro_crew.apps.kiro_operations import kiro_operation_errors
 
 
@@ -28,6 +30,16 @@ def list_grant_errors(permissions: Any) -> list[str]:
             [bad.format("kiroOperations")]
             if permissions.bad_kiro_operations
             else kiro_operation_errors(permissions.kiroOperations)
+        ),
+        *(
+            [bad.format("awsCli")]
+            if permissions.bad_aws_cli
+            else aws_cli_errors(permissions.awsCli)
+        ),
+        *(
+            [bad.format("hostData")]
+            if permissions.bad_host_data
+            else host_data_errors(permissions.hostData)
         ),
         *(
             ["permissions.browserRecipes must be an array of recipes"]

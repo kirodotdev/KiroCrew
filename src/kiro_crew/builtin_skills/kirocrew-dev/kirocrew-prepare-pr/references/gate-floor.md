@@ -105,6 +105,11 @@ the npm script fails every fresh worktree with `Cannot find module 'electron'`.
 developer's own install there is something they rely on (constraint 2), so it is
 left alone.
 
+A gate run without `setup[]` (by hand, or by a runner that reads only `gates[]`) does
+not install anything either, since gates are pure checks. Instead the suite's
+preload, `website/electron/test/_preload.cjs`, exits 2 before any spec loads when a
+package `website/electron/package.json` declares is missing, and names the install.
+
 ## For a pinned external tool, run it ephemerally rather than installing it
 
 `uv tool run --from "cfn-lint==1.22.3" cfn-lint …` fetches CI's exact version,
@@ -121,7 +126,8 @@ Both obvious alternatives fail one of the three constraints:
 They are not always the same check, and the difference is usually invisible from
 the script name. The `Bundle Size Gate` is the live example: `npm run build`
 deliberately writes no `dist/bundle-report.json`, so CI runs
-`vite build --mode analyze` FIRST and only then `scripts/check-bundle-size.mjs`.
+`npm run gen:ui:auto` (the auto stamp manifest the build reads), then
+`vite build --mode analyze`, and only then `scripts/check-bundle-size.mjs`.
 Reproduce the gate with `npm run build` alone and the checker exits 2 on a missing
 report — a floor entry built from the convenience script would be enforced in
 appearance only, which is strictly worse than a missing gate because nobody goes
@@ -198,8 +204,9 @@ so with one xdist worker per core, starving every other session on a shared box.
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
-each changed module; test files that textually reference a changed file; backend
-test files that reference a facade offering names from a changed module (an import
+each changed module; test files that textually reference a changed file (a vitest
+spec reaches a changed Python file only through its path, never its bare name);
+backend test files that reference a facade offering names from a changed module (an import
 flake8 keeps although unused or one listed in `__all__`, an owner-keyed name table
 such as `_EXPORTS_BY_OWNER`, or a mirror or compose facade over it) and name one of
 them; and,

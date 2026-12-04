@@ -594,21 +594,33 @@ def _checked_cwd(cwd: Any) -> str | None:
     return work_dir
 
 
-def _checked_resolvable(program: str, cwd: str | None) -> None:
-    """Refuse a relative program or ``cwd`` when this process's directory is gone.
+def _has_separator(program: str) -> bool:
+    return os.sep in program or bool(os.altsep and os.altsep in program)
 
-    Either is resolved against that directory (``_supervised_program``), so the start
-    could only fail later, and the supervisor's way to fail is exit 127 with no output.
-    """
-    relative_cwd = cwd is not None and not os.path.isabs(cwd)
-    if os.path.isabs(program) and not relative_cwd:
-        return
+
+def _this_directory(program: str) -> str:
+    """This process's working directory, or the refusal of the *program* it resolves."""
     try:
-        os.getcwd()
+        return os.getcwd()
     except OSError as exc:
         raise FileNotFoundError(
-            f"{program!r} or cwd is relative and this process's working directory is gone"
+            f"{program!r} is relative and this process's working directory is gone"
         ) from exc
+
+
+def _checked_resolvable(program: str, cwd: str | None) -> None:
+    """Refuse, before the grant, a relative path no directory is left to resolve.
+
+    A path with a separator (``./build.sh``) is joined to an absolute ``cwd``, else to
+    this process's directory (``_supervised_program``); when that is gone the start
+    could only fail later, where the supervisor's way to fail is exit 127 with no
+    output. A bare name needs no directory unless its ``PATH`` hit is relative, which
+    only the lookup at launch can tell; that raises the same error there.
+    """
+    if os.path.isabs(program) or not _has_separator(program):
+        return
+    if cwd is None or not os.path.isabs(cwd):
+        _this_directory(program)
 
 
 def _can_stop_a_tree() -> bool:
@@ -637,17 +649,17 @@ def _supervised_program(argv: list[str], env: dict[str, str], cwd: str | None) -
     relative to this process's directory; a path with a separator (``./build.sh``) is
     exec's to resolve against the child's working directory, so it is joined to that.
     Joined, never normalized, so a ``..`` after a symlink means what it means to exec.
-    A directory that cannot be read raises ``FileNotFoundError``, as the spawn would.
+    A directory that is gone raises ``FileNotFoundError``, as the spawn would.
     """
     name = argv[0]
     if os.path.isabs(name):
         return name
-    if os.sep not in name and not (os.altsep and os.altsep in name):
+    if not _has_separator(name):
         found = sandbox._resolve_spawn_target(argv, env, cwd)
-        return found if os.path.isabs(found) else os.path.join(os.getcwd(), found)
+        return found if os.path.isabs(found) else os.path.join(_this_directory(found), found)
     if cwd is not None and os.path.isabs(cwd):
         return os.path.join(cwd, name)
-    return os.path.join(os.getcwd(), cwd or "", name)
+    return os.path.join(_this_directory(name), cwd or "", name)
 
 
 async def _launch(
@@ -744,7 +756,7 @@ async def _hold_in_job(app_name: str, proc: asyncio.subprocess.Process, source: 
         proc.kill()  # the suspended child's own process handle, never a pid
     with contextlib.suppress(Exception):
         await asyncio.wait_for(platform_compat._discard_output_until_exit(proc), _STOP_MARGIN_SECS)
-    raise host.refusal(app_name, host.UNSUPPORTED_HOST, source=source)
+    raise host.launch_refusal(app_name, host.UNSUPPORTED_HOST, source=source)
 
 
 class _PendingStart:

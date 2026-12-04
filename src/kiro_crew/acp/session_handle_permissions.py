@@ -10,7 +10,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_audit_tasks``, ``_permission_gate_events``,
+Instance fields written: ``_audit_tasks``, ``_host_refusals_dropped``, ``_permission_gate_events``,
 ``_permission_options``, ``_permission_state_issue``.
 
 Instance fields read: ``_config_options``, ``_runtime``,
@@ -22,7 +22,8 @@ Instance fields read: ``_config_options``, ``_runtime``,
 ``kas_hook_held``, ``kas_parent_limits``, ``kas_spec_denies``, ``kas_spec_shell_allowlist``,
 ``kas_spec_write_allowlist``,
 ``kas_spec_shell_readonly``, ``kas_spec_unjudged_denies``, ``kas_crew_answered_paths``,
-``kas_crew_answered_read_paths``, ``_bound_cwd``, ``mirror_used``, ``spec_denied_tools``, ``spec_zero_tools``.
+``kas_crew_answered_read_paths``, ``_bound_cwd``, ``mirror_used``, ``spec_denied_tools``, ``spec_zero_tools``,
+``undelivered_host_refusals``, ``kas_bundle_engine_version``, ``kas_relay_engine_version``.
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ from kiro_crew.acp.client_permissions import (
     _is_child_permission_frame,
     once_for_always,
 )
+from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
+from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
@@ -79,6 +82,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_PROVENANCE_UNRETAINED,
     DENY_CAUSE_REUSED_CALL_ID,
+    DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
 from kiro_crew.deny_notice import unreadable_identity_clause
@@ -423,7 +427,11 @@ async def _deny_zero_tools(self: AcpSessionHandle, event: AcpEvent) -> bool:
         "spec_zero_tools",
         sub_session_id=event.sub_session_id or "",
     )
-    await self.reject_tool(event.request_id)
+    await self._reject_with_host_notice(
+        event,
+        'the agent spec declares "tools": [], so no tool can run in this session',
+        cause=DENY_CAUSE_SURFACE_POLICY,
+    )
     return True
 
 
@@ -471,7 +479,11 @@ async def _deny_spec_disabled_tool(self: AcpSessionHandle, event: AcpEvent) -> b
         "spec_disabled_tool",
         sub_session_id=event.sub_session_id or "",
     )
-    await self.reject_tool(event.request_id)
+    await self._reject_with_host_notice(
+        event,
+        "the agent spec switches this tool off in this session",
+        cause=DENY_CAUSE_SURFACE_POLICY,
+    )
     return True
 
 
@@ -565,7 +577,12 @@ async def _refuse_unidentifiable_mcp_approval(
         "spec_disabled_tool_unidentified_call",
         sub_session_id=event.sub_session_id or "",
     )
-    await self.reject_tool(event.request_id)
+    await self._reject_with_host_notice(
+        event,
+        "the agent spec switches tools off here, and this MCP call cannot be identified "
+        "to check it against them",
+        cause=DENY_CAUSE_UNREADABLE_IDENTITY,
+    )
     return True
 
 
@@ -623,7 +640,31 @@ async def _reject_with_host_notice(
     # circular import: llm_helpers_parts.tool_approval imports kiro_crew.acp as it loads.
     from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
-    await _steer_host_deny(self, event, reason, cause=cause)
+    delivered = await _steer_host_deny(self, event, reason, cause=cause)
+    if not delivered and not event.sub_session_id:
+        # No steer reached the turn (codex has none), and the reject reads to the
+        # model as a user's. The consumer, which never saw the request, reads this
+        # at the turn's end and owes the reason to the model and the person. Held
+        # to the floor store's bounds: the kept-refusal count, a redacted and
+        # clipped reason.
+        # The last slot is the overflow count, said once however many are dropped.
+        refusals = self.undelivered_host_refusals
+        cap = batch_guard.MAX_KEPT_REFUSALS
+        if len(refusals) < cap - 1:
+            refusals.append(
+                (str(event.title or "")[:4096], permission_floor.loggable_reason(reason), cause)
+            )
+        else:
+            self._host_refusals_dropped += 1
+            summary = (
+                "further tool calls",
+                f"{self._host_refusals_dropped} more refused calls in this turn are not listed",
+                cause,
+            )
+            if len(refusals) < cap:
+                refusals.append(summary)
+            else:
+                refusals[-1] = summary
     await self.reject_tool(event.request_id)
 
 
@@ -1058,6 +1099,11 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
         event.requesting_subagent = kas_requesting_subagent(_perm_params)
+        # The engine's own shell tool only: an MCP server's command runs elsewhere.
+        event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
+            getattr(self, "kas_bundle_engine_version", "")
+            or getattr(self, "kas_relay_engine_version", "")
+        )
     if frame_sid and frame_sid != self._session_id:
         event.sub_session_id = frame_sid
         if self._runtime.acp_backend == ACP_BACKEND_CLAUDE:
@@ -1111,6 +1157,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             event.spec_denied_grant = denies
             event.spec_granted_paths = tuple(getattr(self, "kas_crew_answered_paths", ()))
             event.spec_granted_read_paths = tuple(getattr(self, "kas_crew_answered_read_paths", ()))
+        # KAS's own verdict on this one request, which a scoped shell ask's grant
+        # waits on (``kas_spec_denies.with_kas_verdict``).
+        event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, _perm_params)
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write
         # allowlists its own setup stamped on this handle
@@ -1165,7 +1214,11 @@ async def _refuse_by_harness(self: AcpSessionHandle, event: AcpEvent) -> bool:
     self._audit_handle_reject(
         event.request_id, tool_name, reason, sub_session_id=event.sub_session_id or ""
     )
-    await self.reject_tool(event.request_id)
+    await self._reject_with_host_notice(
+        event,
+        "the harness's identity channel cannot vouch for this tool call",
+        cause=DENY_CAUSE_UNREADABLE_IDENTITY,
+    )
     return True
 
 

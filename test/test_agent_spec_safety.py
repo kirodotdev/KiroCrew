@@ -305,8 +305,8 @@ class _ResolvesExtendedLength:
     def __init__(self, real: Path) -> None:
         self._real = real
 
-    def is_symlink(self) -> bool:
-        return False
+    def __fspath__(self) -> str:
+        return str(self._real)
 
     def resolve(self) -> Path:
         return Path("\\\\?\\" + str(self._real))

@@ -14,14 +14,13 @@ the wheel copies".
 from __future__ import annotations
 
 import pytest
-import test_code_review_sage_permission_parity as code_review_sage
 import test_dev_fleet_permission_parity as dev_fleet
 
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import manager
 from kiro_crew.dashboard import token_auth_app_scope as scope
 
-APPS = [code_review_sage, dev_fleet]
+APPS = [dev_fleet]
 
 
 @pytest.fixture(params=APPS, ids=lambda app: app.NAME)

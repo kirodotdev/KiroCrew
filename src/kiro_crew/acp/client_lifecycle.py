@@ -366,11 +366,12 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
     Merges with any early snapshot taken in _spawn().  MCP servers
     (the internal MCP server, node) may not exist until after _initialize_session().
 
-    A no-op where the walk cannot see a descendant
-    (``runtime_process_tree.walk_observes_descendants``): there is nothing to
-    record.
+    On Windows, where the POSIX walk cannot see a descendant
+    (``runtime_process_tree.walk_observes_descendants``), this is the guarded
+    pass :meth:`refresh_process_tree` runs, with no retry.
     """
     if not runtime_process_tree.walk_observes_descendants():
+        await self.refresh_process_tree()
         return
     _loop = asyncio.get_running_loop()
     descendants = await _loop.run_in_executor(
@@ -431,7 +432,7 @@ async def refresh_process_tree(self: AcpClient) -> None:
 
     The walk is :func:`runtime_process_tree.guarded_tree_pass` in add-only
     mode, the same pass ``AcpRuntime._snapshot_descendants`` runs in replace
-    mode. It stays add-only: the teardown checks each recorded child's
+    mode, with the same Windows walk. It stays add-only: the teardown checks each recorded child's
     identity before it signals one (``_kill_escaped_children``), so a pid
     that left is skipped there rather than dropped here.
     """
@@ -449,11 +450,19 @@ async def refresh_process_tree(self: AcpClient) -> None:
     def _leader_holds() -> bool:
         return self._process is process and platform_compat.get_process_start_id(pid) == start
 
+    # On Windows the walk is the runtime's own: ``attributed_descendants`` from
+    # the leader's spawn identity, every parent-child edge attributed by creation
+    # order, so the rows name the exact processes the dead-parent sweep may end.
+    walk: Callable[[int], list[int]] = (
+        runtime_process_tree._get_child_pids
+        if runtime_process_tree.walk_observes_descendants()
+        else functools.partial(platform_compat.attributed_descendants, root_token=start)
+    )
     result = await runtime_process_tree.guarded_tree_pass(
         pid,
         self._child_pids,
         probes=runtime_process_tree.TreeProbes(
-            walk=runtime_process_tree._get_child_pids,
+            walk=walk,
             capture=runtime_process_tree._capture_child_records,
             start_id=platform_compat.get_process_start_id,
             write=_replace_child_pids,
@@ -481,7 +490,15 @@ async def refresh_process_tree(self: AcpClient) -> None:
     )
 
 
-async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: float = 0.0) -> None:
+async def _kill_process(
+    self: AcpClient,
+    *,
+    force: bool = False,
+    exit_grace: float = 0.0,
+    process: Any = None,
+    start_time: str | None = None,
+    child_pids: dict[int, ChildRecord] | None = None,
+) -> None:
     """Kill the subprocess and wait for it to exit.
 
     Uses process groups (killpg) for clean tree kill, then sweeps
@@ -495,26 +512,40 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             removes its session lock); a SIGKILL sent at once skips that. Zero,
             the default, kills without waiting: for a child that stopped
             reading stdin, and for one that must not run a moment longer.
+        process: A process captured before the caller awaited, with its
+            ``start_time`` identity and ``child_pids`` snapshot. The kill then
+            targets only that process and reads none of ``_process``,
+            ``_pid``, ``_start_time`` or ``_child_pids``; it writes
+            ``_kill_sent`` and ``_windows_tree_cleanup_failed`` only while that
+            process is still this client's, so a replacement spawned meanwhile
+            is never signalled, waited on or marked. ``None`` kills the
+            current process.
     """
-    if self._process and platform_compat.IS_WINDOWS:
-        self._windows_tree_cleanup_failed = True
-        await platform_compat.terminate_windows_asyncio_tree(self._process)
-        self._windows_tree_cleanup_failed = False
+    captured = process is not None
+    proc = process if captured else self._process
+
+    def owns() -> bool:
+        # Re-read at each write, with no await between the check and the write.
+        return not captured or proc is self._process
+
+    if proc and platform_compat.IS_WINDOWS:
+        if owns():
+            self._windows_tree_cleanup_failed = True
+        await platform_compat.terminate_windows_asyncio_tree(proc)
+        if owns():
+            self._windows_tree_cleanup_failed = False
         return
-    if not self._process or self._process.returncode is not None:
+    if not proc or proc.returncode is not None:
         return
-    pid = self._pid
+    pid = proc.pid if captured else self._pid
     if pid is None:  # narrow for mypy — set at _spawn time under the process guard
         return
+    root_start = start_time if captured else getattr(self, "_start_time", None)
     # Read while the leader is alive: the only group id a signal may use once
     # the leader has exited, when its number is free for another process.
-    group = (
-        process_identity.isolated_group_of(pid, getattr(self, "_start_time", None))
-        if exit_grace > 0
-        else None
-    )
+    group = process_identity.isolated_group_of(pid, root_start) if exit_grace > 0 else None
     # Close pipes first to unblock any pending reads/writes
-    for pipe in (self._process.stdin, self._process.stdout, self._process.stderr):
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
         if pipe:
             try:
                 pipe.close()  # type: ignore[union-attr]
@@ -530,7 +561,7 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
     fresh = await _loop.run_in_executor(
         subprocess_executor(), runtime_process_tree._get_child_pids, pid
     )
-    stored = self._child_pids
+    stored = (child_pids or {}) if captured else self._child_pids
     # Build merged dict: pid → (start_time, basename) (stored has both, fresh needs capture)
     merged: dict[int, ChildRecord] = dict(stored)
     new_pids = [p for p in fresh if p not in merged]
@@ -555,7 +586,7 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             await process_identity._finish_gone_leader(
                 process_identity.ProcessHandle(
                     pid=pid,
-                    start_id=getattr(self, "_start_time", None),
+                    start_id=root_start,
                     pgid=group,
                     child_pids=merged,
                 ),
@@ -567,7 +598,7 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             )
 
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=exit_grace)
+            await asyncio.wait_for(proc.wait(), timeout=exit_grace)
         except asyncio.TimeoutError:
             pass  # still running: killed below, the same way as without a wait
         except asyncio.CancelledError:
@@ -576,7 +607,7 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             # with the children recorded before the wait: one whose parent
             # exited since is in no later walk. The cancel goes on after it.
             cancelled = True
-        if self._process.returncode is not None:
+        if proc.returncode is not None:
             await _finish_exited()
             if cancelled:
                 raise asyncio.CancelledError
@@ -590,13 +621,14 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             # variant offloads the Windows taskkill spawn to
             # subprocess_executor so the event loop keeps ticking while
             # taskkill.exe runs.
-            self._kill_sent = (int(platform_compat.SIGTERM), "stop requested")
+            if owns():
+                self._kill_sent = (int(platform_compat.SIGTERM), "stop requested")
             logger.info("Sending SIGTERM to ACP PID %s (reason: stop requested)", pid)
             await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)
         except (ProcessLookupError, OSError):
             pass
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=3.0)
+            await asyncio.wait_for(proc.wait(), timeout=3.0)
             # _kill_escaped_children -> _is_our_child -> _get_start_time/
             # _read_basename spawn `ps` on macOS; run it off the loop.
             await _loop.run_in_executor(
@@ -607,20 +639,21 @@ async def _kill_process(self: AcpClient, *, force: bool = False, exit_grace: flo
             pass
     # Force kill (async variant offloads Windows taskkill).
     reason = "forced stop" if force else "SIGTERM timed out"
-    self._kill_sent = (int(platform_compat.SIGKILL), reason)
+    if owns():
+        self._kill_sent = (int(platform_compat.SIGKILL), reason)
     logger.info("Sending SIGKILL to ACP PID %s (reason: %s)", pid, reason)
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGKILL)
     except (ProcessLookupError, OSError):
         try:
-            self._process.kill()
+            proc.kill()
         except (ProcessLookupError, OSError):
             pass
     await _loop.run_in_executor(
         subprocess_executor(), runtime_process_tree._kill_escaped_children, merged
     )
     try:
-        await asyncio.wait_for(self._process.wait(), timeout=1.0)
+        await asyncio.wait_for(proc.wait(), timeout=1.0)
     except asyncio.TimeoutError:
         logger.warning("PID %s did not exit after force kill", pid)
     if cancelled:
@@ -1014,12 +1047,34 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
     ``kill_ending_session_leftovers`` ends it once the root is gone. The keywords pass
     through unchanged, because the claude idle reader wraps ``_kill_process`` in a
     function that takes only ``force``.
+
+    A stop that awaits before it kills passes ``process`` (with its ``start_time`` and
+    ``child_pids``), captured before that await: the session read and the kill then
+    target that process alone, through the class's ``_kill_process``, and the idle
+    reader is cancelled only while that process is still this client's.
     """
-    process = getattr(self, "_process", None)
+    captured = kill_kwargs.get("process")
+    kill: Callable[[], Awaitable[None]]
+    if captured is None:
+        for key in ("process", "start_time", "child_pids"):
+            kill_kwargs.pop(key, None)
+        process = getattr(self, "_process", None)
+        start_id = getattr(self, "_start_time", None)
+        kill = functools.partial(self._kill_process, **kill_kwargs)
+    else:
+        process = captured
+        start_id = kill_kwargs.get("start_time")
+
+        async def kill_captured() -> None:
+            if captured is getattr(self, "_process", None):
+                self._cancel_idle_reader()
+            await type(self)._kill_process(self, **kill_kwargs)
+
+        kill = kill_captured
     await kill_ending_session_leftovers(
         process.pid if process is not None and process.returncode is None else None,
-        getattr(self, "_start_time", None),
-        functools.partial(self._kill_process, **kill_kwargs),
+        start_id,
+        kill,
     )
 
 

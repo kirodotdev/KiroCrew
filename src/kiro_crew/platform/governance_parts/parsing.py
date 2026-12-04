@@ -261,6 +261,7 @@ _STRUCTURAL_KEYS = frozenset(
         "fallback",
         "yolo_max_seconds",
         "mcp_registry_local_control_plane",
+        "mcp_registry_mode",
     }
 )
 
@@ -604,9 +605,10 @@ def parse_policy(
     if raw_updates is not None and not isinstance(raw_updates, dict):
         raise PlatformCompositionError("security policy 'updates' must be an object")
     yolo_max_seconds = _parse_yolo_max_seconds(data.get("yolo_max_seconds"))
-    registry_local_control_plane = _parse_registry_local_control_plane(
-        data.get("mcp_registry_local_control_plane")
+    registry_local_control_plane = _parse_policy_flag(
+        "mcp_registry_local_control_plane", data.get("mcp_registry_local_control_plane")
     )
+    registry_mode = _parse_policy_flag("mcp_registry_mode", data.get("mcp_registry_mode"))
     raw_distribution = data.get("distribution")
     if raw_distribution is not None and not isinstance(raw_distribution, dict):
         raise PlatformCompositionError("security policy 'distribution' must be an object")
@@ -654,23 +656,23 @@ def parse_policy(
         telemetry_otlp_endpoint=telemetry_otlp_endpoint,
         yolo_max_seconds=yolo_max_seconds,
         mcp_registry_local_control_plane=registry_local_control_plane,
+        mcp_registry_mode=registry_mode,
         retired_rows=tuple(retired),
     )
 
 
-def _parse_registry_local_control_plane(raw: object) -> bool:
-    """The policy's ``mcp_registry_local_control_plane``: a JSON boolean, or absent (off).
+def _parse_policy_flag(field: str, raw: object) -> bool:
+    """A policy-only top-level switch (*field*): a JSON boolean, or absent (off).
 
     Fails closed on any other value: a string ``"true"`` or a ``1`` is not an
-    admin's unambiguous opt-in to widening a registry-governed host, and a load
-    that guessed either way would decide the ceiling for them.
+    admin's unambiguous choice, and a load that guessed either way would decide
+    the ceiling for them.
     """
     if raw is None:
         return False
     if not isinstance(raw, bool):
         raise PlatformCompositionError(
-            "security policy 'mcp_registry_local_control_plane' must be true or false, "
-            f"got {raw!r}"
+            f"security policy '{field}' must be true or false, got {raw!r}"
         )
     return raw
 
@@ -746,6 +748,12 @@ def parse_profile(data: Mapping[str, object]) -> Profile:
         raise PlatformCompositionError(
             "profiles may not set 'mcp_registry_local_control_plane' — the registry "
             "opt-in is policy-only (a profile can only narrow the ceiling)"
+        )
+    # ``mcp_registry_mode`` is POLICY-ONLY for the same mechanical reason: it
+    # turns a whole host's mode, not one surface's.
+    if "mcp_registry_mode" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'mcp_registry_mode' — the fleet's registry mode is policy-only"
         )
     if "fallback" in data:
         raise PlatformCompositionError(

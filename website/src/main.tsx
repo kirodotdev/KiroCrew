@@ -349,6 +349,9 @@ function boot(startSync: boolean): void {
   // definition for how the language is reconciled first).
   void catalogReady.then(() => {
     announceBoot('render')
+    // The first render reads the display keys; index.html's early theme boot
+    // stops seeding them from here on (see its head script).
+    ;(window as Window & { __mcAppRendering?: boolean }).__mcAppRendering = true
     const rootEl = document.getElementById('root')!
     const root = createRoot(rootEl)
     // The first render of the whole app is one long task when it runs

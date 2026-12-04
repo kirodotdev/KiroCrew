@@ -195,6 +195,7 @@ from kiro_crew.dashboard.cron_inject import (
     inject_cron_result_to_dashboard,
     prefetch_cron_history,
 )
+from kiro_crew.dashboard.cron_run_ending import inject_cron_run_ending_to_dashboard
 from kiro_crew.dashboard.handlers import MAX_PROMPT_BYTES
 from kiro_crew.dashboard.handlers.autonudge import (
     _redact_monitor_value,
@@ -203,7 +204,7 @@ from kiro_crew.dashboard.handlers.autonudge import (
     compose_nudge_body,
     render_nudge_message,
 )
-from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target
+from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target, _vet_app_messaging
 from kiro_crew.dashboard.handlers.updates import _update_info, record_auto_update_effect
 from kiro_crew.dashboard.handlers.updates import remediation_command as _remediation_command
 from kiro_crew.dashboard.handlers.usage import (
@@ -296,6 +297,7 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    RefusalHopText,
     ToolApprovalPolicy,
     acp_error_after_tool_activity,
     acp_error_is_session_not_found,
@@ -534,16 +536,20 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
 from kiro_crew.slack.gateway_runtime.cron_failure import (
     _failure_alert_due,
     _log_held_alert,
+    _no_sound_bell,
     _scrubbed,
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
     _annotate_model_downgrade,
+    _app_job_lacks_agent,
     _app_job_names_bot,
     _app_job_runs_as_bot,
     _cron_extra_env,
     _CronCapture,
     _job_is_an_apps,
+    _job_owning_app,
+    _skips_for_paused_bot,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,
@@ -1031,6 +1037,7 @@ class GatewayOrchestrator:
     # gateway_runtime/cron_exec.py
     _cron_run_command = _cron_exec._cron_run_command
     _deliver_script_result = _cron_exec._deliver_script_result
+    _post_to_launch_channel = _cron_exec._post_to_launch_channel
     _cron_run_script = _cron_exec._cron_run_script
     _live_internal_secret = _cron_exec._live_internal_secret
     # gateway_runtime/cron_turn.py

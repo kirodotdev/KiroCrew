@@ -588,7 +588,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_cap_unclaimed_result": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_check_agent_off_loop": (
         "async method",
-        "(self, agent: 'str', cwd: 'str', *, app: 'str' = '', execution_context: \"'Mapping[str, Any] | None'\" = None, prevalidated: 'bool' = False) -> \"'AgentCheck | None'\"",
+        "(self, agent: 'str', cwd: 'str', *, app: 'str' = '', execution_context: \"'Mapping[str, Any] | None'\" = None, prevalidated: 'bool' = False, conversation_key: 'str' = '') -> \"'AgentCheck | None'\"",
     ),
     "_claim_continuation": (
         "method",
@@ -602,7 +602,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_clear_tool_dispatch": ("staticmethod", "(info: 'SubagentInfo') -> 'None'"),
     "_continue_prelude": (
         "method",
-        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, _execution_context=None, _captured_state=Ellipsis) -> \"'SubagentInfo | dict[str, Any] | None'\"",
+        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, _execution_context=None, _captured_state=Ellipsis, _settings_from: 'str' = '') -> \"'SubagentInfo | dict[str, Any] | None'\"",
     ),
     "_conversation_busy": ("method", "(self, conv_key: 'str') -> 'SubagentInfo | None'"),
     "_create_shared_session": (
@@ -835,7 +835,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_touch_activity": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_try_inject_orphan_notification": (
         "async method",
-        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None) -> 'bool | str'",
+        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None, *, visible: 'bool' = True) -> 'bool | str'",
     ),
     "_unqueue": ("method", "(self, agent_id: 'str', **kwargs: 'Any') -> 'dict | None'"),
     "_write_finished_result_off_loop": (
@@ -895,7 +895,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     ),
     "continue_conversation_async": (
         "async method",
-        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, approval_mode: 'str | None' = None, silent: 'bool' = False) -> 'SubagentInfo | None'",
+        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, approval_mode: 'str | None' = None, silent: 'bool' = False, _settings_from: 'str' = '') -> 'SubagentInfo | None'",
     ),
     "count": ("property", ""),
     "dependency_coordinator": ("method", "(self) -> 'Any'"),

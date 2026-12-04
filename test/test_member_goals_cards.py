@@ -462,7 +462,8 @@ def test_every_surface_writes_the_interval_one_way() -> None:
         assert "15" not in text
     # The card has no timing control, so the tool points at where timing lives,
     # as a path the user can follow from the crewmate's profile.
-    assert "open my profile, then Goals, then Check-ins" in tool["description"]
+    assert "open my profile, then Schedules" in tool["description"]
+    assert "Check-ins" not in tool["description"]
 
 
 @pytest.mark.parametrize("interval", [0, 15, 45, True, "30"])

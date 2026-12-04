@@ -17,7 +17,7 @@ Three parts, each in its own module, wired here:
 * :mod:`.actions` -- the context bar's Create PR and Stop buttons
   (``code_channel_action``), each running the path its command or button runs.
 * :mod:`.comments` -- plan-canvas comments read back into the session.
-* :mod:`.views` -- the view tabs at Slack's five-tab cap.
+* :mod:`.views` -- the view tabs at Slack's view limits.
 * :mod:`.tabs` -- the channel's own tabs: native pull-request tabs and the
   interactive Workers tab; :mod:`.worker_stop` answers its Stop button.
 
