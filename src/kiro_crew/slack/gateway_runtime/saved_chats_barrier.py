@@ -103,7 +103,7 @@ def _start_behind_saved_chats(self: GatewayOrchestrator) -> None:
     from kiro_crew import boot_image
 
     boot_image.start_is_serving()
-    # Opt-in (KIROCREW_GC_WARM_FREEZE, off by default): a higher gen-2 threshold
+    # On unless KIROCREW_GC_WARM_FREEZE=0 turns it off: a higher gen-2 threshold
     # now, and one more freeze once the restored tabs are in (kiro_crew.gc_tuning).
     from kiro_crew import gc_tuning
 

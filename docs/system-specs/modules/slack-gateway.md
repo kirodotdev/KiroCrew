@@ -1905,7 +1905,7 @@ The gateway's memory is the same. The desktop trees gain more: Windows ships no 
 
 A full (generation 2) collection stops every thread, the loop included, for as long as it takes to walk every long-lived tracked object. `kirocrew gateway` imports with GC off (`_bootstrap.prepare_gateway_imports`), and so does `python -m kiro_crew gateway` (`kiro_crew/__main__.py`), the entry the desktop app's launcher and the Windows `kirocrew.cmd` use; once the saved chats are back, or the API socket is bound in a gateway without a dashboard, the start calls `gc.freeze()` on the boot heap and turns GC back on (`slack/gateway_runtime/saved_chats_barrier.py`).
 
-`KIROCREW_GC_WARM_FREEZE` (off by default; `1`, `true`, `yes` or `on` turns it on; read by `kiro_crew/gc_tuning.py`) adds two changes after that:
+`KIROCREW_GC_WARM_FREEZE` (on by default; `0`, `false`, `no` or `off` turns it off; read by `kiro_crew/gc_tuning.py`) adds two changes after that:
 
 | Change | When | Effect |
 |---|---|---|

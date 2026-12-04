@@ -1,4 +1,4 @@
-"""Opt-in cyclic-GC tuning for the gateway, behind ``KIROCREW_GC_WARM_FREEZE``.
+"""Cyclic-GC tuning for the gateway, on unless ``KIROCREW_GC_WARM_FREEZE`` turns it off.
 
 The gateway's full (generation 2) collections stop every thread, the event loop
 included, for as long as it takes to walk every long-lived tracked object. Two
@@ -12,7 +12,7 @@ things make them frequent and long on a busy gateway:
   a quarter of the long-lived total, so objects that live for seconds or minutes
   keep triggering passes over the whole heap.
 
-With the switch on, the gateway does two things:
+With the tuning on, the gateway does two things:
 
 * :func:`apply_threshold` raises the generation-2 threshold to
   :data:`GEN2_THRESHOLD` once, at boot, so a full pass needs 100 generation-1
@@ -27,7 +27,8 @@ memory for the life of the process, and finalizers on such a cycle never run.
 Freezing once bounds that to whatever was alive at that moment, which is why
 :func:`freeze_after_warm_up` freezes at most once per process.
 
-Off by default. With the switch off nothing here touches the collector.
+On by default. ``KIROCREW_GC_WARM_FREEZE`` set to ``0``, ``false``, ``no`` or ``off``
+turns it off, and then nothing here touches the collector.
 """
 
 from __future__ import annotations
@@ -40,23 +41,24 @@ from typing import Final
 
 logger = logging.getLogger(__name__)
 
-#: Turns the tuning on when set to ``1``, ``true``, ``yes`` or ``on``.
+#: Turns the tuning off when set to ``0``, ``false``, ``no`` or ``off``; any other value,
+#: or none, leaves it on.
 SWITCH_ENV: Final[str] = "KIROCREW_GC_WARM_FREEZE"
-#: Generation-1 collections between two full collections while the switch is on
+#: Generation-1 collections between two full collections while the tuning is on
 #: (CPython's default is 10).
 GEN2_THRESHOLD: Final[int] = 100
 
-_TRUTHY_ON: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
+_FALSY_OFF: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"})
 _state: dict[str, bool] = {"frozen": False}
 
 
 def enabled() -> bool:
-    """Whether ``KIROCREW_GC_WARM_FREEZE`` turns the tuning on."""
-    return os.environ.get(SWITCH_ENV, "").strip().lower() in _TRUTHY_ON
+    """Whether the tuning is on: unless ``KIROCREW_GC_WARM_FREEZE`` turns it off."""
+    return os.environ.get(SWITCH_ENV, "").strip().lower() not in _FALSY_OFF
 
 
 def apply_threshold() -> bool:
-    """Set the generation-2 threshold to :data:`GEN2_THRESHOLD` when the switch is on."""
+    """Set the generation-2 threshold to :data:`GEN2_THRESHOLD` when the tuning is on."""
     if not enabled():
         return False
     gen0, gen1, _gen2 = gc.get_threshold()
@@ -65,7 +67,7 @@ def apply_threshold() -> bool:
 
 
 def freeze_after_warm_up() -> bool:
-    """``gc.freeze()`` once per process, when the switch is on. ``True`` if it froze."""
+    """``gc.freeze()`` once per process, when the tuning is on. ``True`` if it froze."""
     if not enabled() or _state["frozen"]:
         return False
     _state["frozen"] = True
