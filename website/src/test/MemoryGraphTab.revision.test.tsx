@@ -119,6 +119,7 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+import { i18nT } from '../i18n/t'
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NodeCache, gridStep, tilesFor } from '../pages/overview/memoryGraph/nodeCache'
@@ -463,7 +464,8 @@ describe('the memory graph reads its memories again only when the store changed'
       await waitFor(() => expect(calls).toBe(before + 1), LAZY_INIT)
       // The retried tile's page has arrived (its reader resumes before this await does).
       await act(async () => { await retried })
-      expect(screen.getByTestId('memory-graph-read-error')).toBeTruthy()
+      if (searchFailed) expect(screen.getByTestId('memory-graph-read-error')).toBeTruthy()
+      else expect(screen.queryByTestId('memory-graph-read-error')).toBeNull() // the held lane never failed
       await act(async () => { release(page); await lane })
       if (searchFailed) expect(screen.getByText('search down')).toBeTruthy()
       else await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull())
@@ -471,6 +473,55 @@ describe('the memory graph reads its memories again only when the store changed'
       tab.unmount()
       client.clear()
     }
+  })
+
+  it('keeps drawn dots and their failed refresh notice until Retry reads the tile', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), revision: 'R1' } as never)
+    renderTab()
+    const g = await drawn()
+    const before = g.positions.slice()
+    const reads = vi.mocked(api.memoryGraphNodes)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    reads.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async () => {
+      await held
+      return { status: 'ready', layout: 'L1', nodes: NODES.slice(1), cursor: null } as never
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.refresh') }))
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(g.positions).toEqual(before)
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }))
+    expect(reads.mock.calls.map(c => c[1])).toEqual(Array(3).fill(reads.mock.calls[0][1]))
+    expect(screen.getByTestId('memory-graph-read-error')).toBe(notice)
+    expect(g.positions).toEqual(before)
+    await act(async () => { release() })
+    await drawn(NODES.length - 1)
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+  })
+
+  it('does not show an off-screen refresh failure while a drawn tile in view awaits its read', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(3000), revision: 'R1' } as never)
+    renderTab()
+    await drawn()
+    await zoomIn(graph(), 4)
+    const page = { status: 'ready', layout: 'L1', nodes: NODES, cursor: null }
+    let release!: () => void, reject!: (e: Error) => void
+    const visible = new Promise<void>(resolve => { release = resolve })
+    const outside = new Promise<void>((_, fail) => { reject = fail })
+    const reads = vi.mocked(api.memoryGraphNodes)
+    reads.mockClear().mockImplementation(async (_s, box) => {
+      if (box[0] === 0 && box[1] === 0) await visible
+      if (box[0] === 60) await outside
+      return page as never
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.refresh') }))
+    await waitFor(() => expect(reads.mock.calls.some(([, b]) => b[0] === 60)).toBe(true), LAZY_INIT)
+    expect(reads.mock.calls.some(([, b]) => b[0] === 0 && b[1] === 0)).toBe(true)
+    await act(async () => { reject(new Error('offline')) })
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    await act(async () => { release() })
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
   })
 
   it('reads the nodes again on Refresh at an unchanged revision', async () => {
