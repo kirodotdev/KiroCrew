@@ -19,6 +19,7 @@ const stamp = '2026-12-03T07:00:00Z'
 const board = JSON.stringify({ nodes: [
   { id: 'a', type: 'text', text: 'Quarterly plan', x: 0, y: 0, width: 240, height: 120, color: '5', shape: 'rect', swatch: 'blue' },
   { id: 'b', type: 'text', text: 'Open questions', x: 320, y: 0, width: 240, height: 120, color: '5', shape: 'rect', swatch: 'blue' },
+  { id: 'c', type: 'group', label: 'Roadmap', x: 0, y: 260, width: 560, height: 220 },
 ], edges: [] })
 const art = { slug: 'board', name: 'Board', kind: 'canvas', source: 'chat', description: '', tags: [], version: 1, pinned: false, created_at: stamp, updated_at: stamp, content: board, content_token: 'tok1' }
 const extra = async (path, route) => {
@@ -64,6 +65,16 @@ try {
     await menu.waitFor()
     console.log(form, 'menu rows =', JSON.stringify((await menu.getByRole('menuitem').allInnerTexts()).map(r => r.replace(/\n/g, ' '))))
     await page.screenshot({ path: `${output}/menu-${form}.png` })
+    // A section title has no text to style: its four style rows must read as disabled.
+    await page.keyboard.press('Escape')
+    const title = page.getByText('Roadmap', { exact: true })
+    const tb = await title.boundingBox()
+    await page.mouse.click(tb.x + tb.width / 2, tb.y + tb.height / 2, { button: 'right' })
+    await menu.waitFor()
+    for (const n of ['Bold', 'Italic', 'Underline', 'Strikethrough']) {
+      console.log(form, 'section title row', n, 'disabled =', await menu.getByRole('menuitem', { name: new RegExp(`^${n}`) }).isDisabled())
+    }
+    await page.screenshot({ path: `${output}/menu-section-title-${form}.png` })
     await context.close()
   }
 } finally {
