@@ -727,8 +727,10 @@ later cycle reads it.
 
 A gated tick reads the whole pull request (`probes/gh_pr.py`): its state, head,
 mergeability, review decision, every check, and the newest comments and reviews by a
-digest of each whole body. A tick whose reading matches the last one starts no turn.
-Any change starts one turn, and only one: a pull-request reading never raises the
+digest of each whole body. A tick whose reading matches the last one starts no turn,
+and neither does one that differs only by checks starting, passing or being
+superseded while another check is still pending. Any other change (a check failing,
+a comment or review, the last pending check finishing) starts one turn, and only one: a pull-request reading never raises the
 kernel wake that buys a follow-up tick. `judge=False` keeps that rule exact, since no
 judge call can hold a change back or time out into a turn.
 

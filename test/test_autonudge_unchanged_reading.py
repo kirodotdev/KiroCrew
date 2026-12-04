@@ -466,3 +466,82 @@ async def test_a_draft_review_being_submitted_is_a_change(tmp_path, monkeypatch)
         assert await harness.tick() is False, "the submitted review wakes"
     finally:
         harness.stop()
+
+
+def _check(name: str, bucket: str) -> gh_pr.CheckRow:
+    return gh_pr.CheckRow(f"CI / {name}", name, bucket, "2026-09-25T01:00:00Z")
+
+
+def _running(**buckets: str) -> gh_pr.PrObservation:
+    """A whole settled reading whose checks sit in the given buckets."""
+    return _settled(checks=tuple(_check(name, bucket) for name, bucket in buckets.items()))
+
+
+@pytest.mark.asyncio
+async def test_checks_finishing_while_another_is_pending_start_no_turn_without_a_judge(
+    tmp_path, monkeypatch
+):
+    """A CI run finishing lane by lane has nothing to act on until the last one lands."""
+    readings = [
+        _running(Lint="pending", Unit="pending"),
+        _running(Lint="passing", Unit="pending"),
+        _running(Lint="passing", Unit="pending", Docs="pending"),
+        _running(Lint="passing", Unit="pending", Docs="noise"),
+        _running(Lint="passing", Unit="passing", Docs="noise"),
+    ]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    try:
+        assert await harness.tick() is False, "the first reading has nothing to compare against"
+        assert await harness.tick() is True, "a check passing is progress"
+        assert await harness.tick() is True, "a check starting is progress"
+        assert await harness.tick() is True, "a check superseded is progress"
+        assert await harness.tick() is False, "the last pending check finishing wakes"
+        assert len(harness.delivered) == 2
+        assert harness.monitor.quiet_ticks == 3, "the quiet floor counts the progress ticks"
+    finally:
+        harness.stop()
+
+
+_DURING_A_RUN = {
+    "a-lane-turns-red": {"checks": (_check("Lint", "failing"), _check("Unit", "pending"))},
+    "a-reviewer-comments": {
+        "remarks": _CHANGES["a-reviewer-comments"]["remarks"],
+        "remarks_total": 1,
+    },
+    "the-head-moves": {"head": "b" * 40},
+    "the-base-conflicts": {"mergeability": "CONFLICTING"},
+    "the-board-reads-short": {"checks_complete": False},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", sorted(_DURING_A_RUN))
+async def test_anything_but_check_progress_during_a_run_still_wakes(tmp_path, monkeypatch, change):
+    running = {"checks": (_check("Lint", "pending"), _check("Unit", "pending"))}
+    readings = [_settled(**running), _settled(**{**running, **_DURING_A_RUN[change]})]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    try:
+        await harness.tick()
+        assert await harness.tick() is False, "the tick that sees the change wakes the chat"
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+async def test_check_progress_still_goes_to_a_judge(tmp_path, monkeypatch):
+    """A judge's criterion may name a check, so only a judge-less loop holds progress quiet."""
+    readings = [_running(Lint="pending", Unit="pending"), _running(Lint="passing", Unit="pending")]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=False)
+    try:
+        await harness.tick()
+        assert await harness.tick() is False
+        assert harness.judge_calls == 2
+    finally:
+        harness.stop()
+
+
+def test_the_stored_progress_digest_is_bounded_on_load():
+    seen = _an._bounded_judge_pr_seen({"progress": " " + "p" * 100})
+    assert seen["progress"] == "p" * _an._JUDGE_PR_SEEN_DIGEST_CHARS
+    assert "progress" not in _an._bounded_judge_pr_seen({"progress": 7})

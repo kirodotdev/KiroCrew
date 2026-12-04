@@ -8,7 +8,7 @@ the real gate and the real fire cycle and count the turns delivered:
 - an unchanged reading starts no turn, and no judge is consulted even on a host whose
   judge lane would answer, because ``judge=False`` turns it off at the loop;
 - each change the recipes act on -- a new review, a new comment, an edited comment, a
-  review lane's check finishing, a red check, a conflict, a new head -- starts exactly
+  review lane's check finishing last, a red check, a conflict, a new head -- starts exactly
   one turn, and the unchanged tick after it starts none;
 - a merge or a close ends the loop without a turn.
 
@@ -82,7 +82,11 @@ _RECIPES = {"prepare-pr": _prepare_pr_recipe, "babysit": _babysit_recipe}
 
 
 def _reading(**fields: Any) -> gh_pr.PrObservation:
-    """One whole reading of acme/widgets#42 while CI runs, unless *fields* say otherwise."""
+    """One whole reading of acme/widgets#42 while CI runs, unless *fields* say otherwise.
+
+    The review lane is the last check still pending: a check passing while another is
+    pending is progress, which a judge-less loop holds quiet.
+    """
     base: dict[str, Any] = {
         "repo": "acme/widgets",
         "pr": 42,
@@ -96,7 +100,7 @@ def _reading(**fields: Any) -> gh_pr.PrObservation:
         "checks": (
             gh_pr.CheckRow("CI / Lint", "Lint", "passing", "2026-10-20T01:00:00Z"),
             gh_pr.CheckRow(
-                "CI / Backend Tests", "Backend Tests", "pending", "2026-10-20T01:00:00Z"
+                "CI / Backend Tests", "Backend Tests", "passing", "2026-10-20T01:00:00Z"
             ),
             gh_pr.CheckRow(
                 "Codex Review / codex-review", "codex-review", "pending", "2026-10-20T01:00:00Z"
