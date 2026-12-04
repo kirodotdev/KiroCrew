@@ -396,9 +396,11 @@ class NotificationCoordinator:
     ) -> None:
         _remove_keyed_notes(state, note.get("source"), note.get("key"))
 
+        # Matched by identity: the snapshot keeps these rows alive, so their ids are unique.
+        snapshot_ids = {id(snapshot_row) for snapshot_row in held_snapshot}
         insert_at = 0
         for index, held in enumerate(state._notification_log):
-            if any(held is snapshot_row for snapshot_row in held_snapshot):
+            if id(held) in snapshot_ids:
                 insert_at = index + 1
         state._notification_log.insert(insert_at, note)
 
