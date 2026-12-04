@@ -290,6 +290,10 @@ owner configured under ``slack.channels``, and replies only under a thread it st
 each call checked against the grant and governance and audited; and the backend
 SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
 classes it raises.
+
+Level 51 adds the dashboard SDK's ``ChatEmbed`` ``onCloseOffer`` prop, which hands a
+reply's close offer to the app, and its ``closeChip`` prop, the app's own verb and tone
+for that chip; the backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 50
+APP_SDK_LEVEL = 51

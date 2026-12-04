@@ -180,5 +180,9 @@
  * prompt shows and the app's page holds when an update adds it: the app's own messages in
  * a Slack channel the owner configured, and replies under a thread it started; a page
  * gains nothing at that level.
+ *
+ * Level 51 adds `ChatEmbed`'s `onCloseOffer` prop: with it set, a reply's close offer
+ * shows its chip in the embed and a click hands the label to the app. Its `closeChip`
+ * prop names that chip's verb and tone.
  */
-export const APP_SDK_LEVEL = 50
+export const APP_SDK_LEVEL = 51

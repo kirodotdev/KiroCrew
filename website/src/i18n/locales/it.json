@@ -5621,6 +5621,7 @@
       "send_now_2": "Invia ora: {{option}}",
       "action_closes_this_session": "Chiudi la sessione — {{label}}",
       "action_click_again_to_close": "Fai di nuovo clic per chiudere — {{label}}",
+      "action_close_offer": "Chiudi — {{label}}",
       "action_note": "Aggiungi alla chat come nota: {{label}}",
       "action_note_failed": "La nota non è stata salvata. Riprova."
     },

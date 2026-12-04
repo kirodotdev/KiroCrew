@@ -16,6 +16,11 @@ import { MAX_NOTE_OFFERS, type OfferedAction } from '../app-sdk/protocol/optionA
 
 export type FollowUpLayout = 'multiline' | 'scroll'
 
+export interface NamedActionChip {
+  text: string
+  tone: 'neutral' | 'danger'
+}
+
 interface FollowUpBarProps {
   options: readonly string[]
   picked: ReadonlySet<string>
@@ -93,6 +98,9 @@ interface FollowUpBarProps {
   /** The session the action acts on. Part of the chip's reset identity, so an armed chip
    *  never carries over to another session whose reply has the same `sourceKey` (a fork). */
   actionScope?: string | null
+  /** A host-named action chip: its visible text and paint. Such a chip runs on one click
+   *  and never arms. Omitted, the chip reads "Close session — <label>" in danger. */
+  actionChip?: NamedActionChip | null
   /** The labels the reply's `<!-- option-action:note=… -->` tags offer. Rendered after the
    *  content chips and before the close; like the close, never part of `picked`. */
   notes?: readonly string[]
@@ -748,6 +756,44 @@ function ActionChip({ action, onAction, needsSecondClick, className, index, anim
   )
 }
 
+/** The action chip a host named (`actionChip`): one click runs it, with no arming, and
+ *  only a `danger` tone wears the danger paint; `neutral` is the note chip's glass. */
+function HostNamedActionChip({ action, onAction, named, shrink0, index, animating }: {
+  action: OfferedAction
+  onAction?: (action: OfferedAction) => void
+  named: NamedActionChip
+  shrink0: boolean
+  index: number
+  animating: boolean
+}) {
+  const entrance = chipEntrance(index, animating)
+  const danger = named.tone === 'danger'
+  const chipProps = {
+    type: 'button' as const,
+    'data-option-action': 'close',
+    'data-tone': named.tone,
+    // Keep keyboard focus in the textarea, as every chip does.
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+    onClick: () => onAction?.(action),
+    style: entrance.style,
+    'aria-label': named.text,
+  }
+  const body = (
+    <span className="flex items-center gap-1.5 min-w-0">
+      <X size={13} aria-hidden="true" className="shrink-0" />
+      <span aria-hidden="true" className="block min-w-0 break-words">{named.text}</span>
+    </span>
+  )
+  if (danger) {
+    return <button {...chipProps} className={`${actionChipClassName(false, { shrink0 })} ${entrance.className}`}>{body}</button>
+  }
+  return (
+    <Glass as="button" variant="chip" radius={CHIP_RADIUS} {...chipProps} className={`${noteChipClassName({ shrink0 })} cursor-pointer ${entrance.className}`}>
+      {body}
+    </Glass>
+  )
+}
+
 /**
  * A chip that writes its label into the session as the person's note, starting no turn.
  *
@@ -849,11 +895,12 @@ function NoteChips({ notes, onNote, animating, firstIndex, shrink0 }: {
  * is not a peer of a content option: one sends text, the other closes the tab.
  */
 function ActionGroup({
-  action, onAction, needsSecondClick, scope, animating, sourceKey, optionCount, shrink0 = false, notes, onNote,
+  action, onAction, needsSecondClick, named, scope, animating, sourceKey, optionCount, shrink0 = false, notes, onNote,
 }: {
   action: OfferedAction | null
   onAction?: (action: OfferedAction, armInstead?: () => void) => void
   needsSecondClick?: () => boolean
+  named?: NamedActionChip | null
   scope?: string | null
   animating: boolean
   sourceKey?: string | null
@@ -882,7 +929,18 @@ function ActionGroup({
           shrink0={shrink0}
         />
       )}
-      {action && (
+      {action && named && (
+        <HostNamedActionChip
+          key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000close=${action.label}`}
+          action={action}
+          onAction={onAction}
+          named={named}
+          shrink0={shrink0}
+          index={optionCount + noteLabels.length}
+          animating={animating}
+        />
+      )}
+      {action && !named && (
         <ActionChip
           // A new offer or another session starts unarmed: a first click never carries over.
           key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000close=${action.label}`}
@@ -902,7 +960,7 @@ function ActionGroup({
  *  layout switch cannot restart an entrance that already played. */
 type LayoutProps = Omit<FollowUpBarProps, 'layout' | 'multi'> & { animating: boolean, multi: boolean }
 
-function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: LayoutProps) {
+function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, actionChip, notes, onNote }: LayoutProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
   // Whether the CHIPS overflow, measured without the gutters: the gutters are
@@ -1077,6 +1135,7 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
         action={action ?? null}
         onAction={onAction}
         needsSecondClick={actionNeedsSecondClick}
+        named={actionChip}
         scope={actionScope}
         animating={animating}
         sourceKey={sourceKey}
@@ -1091,7 +1150,7 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
   )
 }
 
-function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: LayoutProps) {
+function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, actionChip, notes, onNote }: LayoutProps) {
   return (
     // Bottom-aligned for the same reason as the scroll layout: with the
     // one-line clamp every chip is already the same height, so this only
@@ -1129,6 +1188,7 @@ function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, 
         action={action ?? null}
         onAction={onAction}
         needsSecondClick={actionNeedsSecondClick}
+        named={actionChip}
         scope={actionScope}
         animating={animating}
         sourceKey={sourceKey}
@@ -1142,7 +1202,7 @@ function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, 
   )
 }
 
-function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: FollowUpBarProps) {
+function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, actionChip, notes, onNote }: FollowUpBarProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Content-keyed, not identity-keyed: the caller rebuilds the array on every
   // render, so an identity comparison would restart the entrance constantly.
@@ -1160,9 +1220,9 @@ function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = tru
     [...options, ...(action ? ['', action.label] : []), ...(noteLabels.length ? ['', 'note', ...noteLabels] : [])].join('\u0000'),
   )
   if (layout === 'scroll') {
-    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} notes={noteLabels} onNote={onNote} />
+    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} actionChip={actionChip} notes={noteLabels} onNote={onNote} />
   }
-  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} notes={noteLabels} onNote={onNote} />
+  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} actionChip={actionChip} notes={noteLabels} onNote={onNote} />
 }
 
 export default memo(FollowUpBar)

@@ -374,6 +374,8 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `proseFences` | `readonly string[]` | none | Fence tags the transcript draws wrapped, as it draws `markdown` and `text` fences. The tag is the first word of the info string, matched without regard to case. Use it for a fence your app defines for prose or a record, such as a proposed reply. Other fences keep their horizontal scroll. |
 | `onRead` | `(read: ChatEmbedRead) => void` | none | Called once for each read of the session that lands, from a push signal or a poll, and never for a failed read (see [Knowing a read landed](#knowing-a-read-landed)). |
 | `onStatus` | `(status: ChatPanelStatus) => void` | none | Told what the embed's chat shows, with the same states as [`ChatPanel`'s `onStatus`](#native-chat-panel): `opening` until a page for the slot has loaded, `shown` with the `meta.mid` of each row handed to the transcript, `failed` with the load error the embed shows, `gone` when a first read answers 404 or a held page's active query, including a wider history read, has answered 404 for the embed's stall window (`EMBED_STALL_MS`). `failed` and `gone` hold while the next read is out, until one succeeds. Reported from an effect, so the rows have committed. A host before `APP_SDK_LEVEL` 47 never calls it (level 47). |
+| `onCloseOffer` | `(label: string) => void` | none | Handles a reply's close offer (`<!-- option-action:close=<label> -->`). With it set, the embed shows a close chip after the other chips, by default a neutral "Close — <label>" (see `closeChip`), and one click calls it with the label. The embed never closes the session, sends no text and never calls `onSend`: your app decides what close means (end the session, archive it, hide the panel), and asks first if that cannot be undone. The embed shows no feedback of its own after the click, so your app shows its own: close the panel, or show a toast. A note chip's pick spends the offer, and no chip shows while a turn runs. Without it the embed shows no close chip. A host before `APP_SDK_LEVEL` 51 never calls it (level 51). |
+| `closeChip` | `{ label: string; tone?: 'neutral' \| 'danger' }` | none | How the close chip reads. `label` is your app's verb, shown before the reply's reason, as in "Hide chat — Release is tagged", and is not translated; name what your `onCloseOffer` does. `tone: 'danger'` paints the chip red, for a close that ends or deletes something; any other tone is neutral. Without it the chip is a neutral "Close — <label>". Ignored without `onCloseOffer` (level 51). |
 
 ### Knowing a read landed
 
@@ -468,7 +470,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `stop` | The Stop button and its hints. Send stays in its place: it is disabled while the draft is empty and queues a typed draft. The user then has no way to halt a running turn from the embed, so hide it only where the host offers its own stop or turns are short. |
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
-| `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
+| `followUps` | The follow-up suggestion chips above the composer, the note chip and the close chip included. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -3932,7 +3934,8 @@ the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 a
 state (`build`) to `pod status --json` and the service unit and home to each `pod ls --json`
 row, and level 50 adds
 `permissions.slack` with [Slack](#slack-ctxslack) and the backend SDK's `AppSlackRefused`,
-`AppSlackUnavailable` and `AppSlackUnrecorded`;
+`AppSlackUnavailable` and `AppSlackUnrecorded`, and level 51 adds
+`ChatEmbed`'s `onCloseOffer` and `closeChip`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

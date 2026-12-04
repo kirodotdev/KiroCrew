@@ -5347,6 +5347,7 @@
       "send_now_2": "지금 전송: {{option}}",
       "action_closes_this_session": "세션 종료 — {{label}}",
       "action_click_again_to_close": "다시 클릭하여 종료 — {{label}}",
+      "action_close_offer": "닫기 — {{label}}",
       "action_note": "채팅에 메모로 추가: {{label}}",
       "action_note_failed": "메모를 저장하지 못했습니다. 다시 시도하세요."
     },

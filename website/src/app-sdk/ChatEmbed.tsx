@@ -248,6 +248,19 @@ export interface ChatEmbedProps {
   onRead?: (read: ChatEmbedRead) => void
   /** Called once the embed is on screen and again whenever what it shows changes (`ChatPanelStatus`). */
   onStatus?: (status: ChatPanelStatus) => void
+  /**
+   * Handles a reply's `<!-- option-action:close=<label> -->` offer: set, the embed shows
+   * its close chip and one click calls this with the label. The embed closes nothing,
+   * never calls `onSend` and shows no feedback after the click; what close means, asking
+   * first, and saying what happened are the app's. Omitted, no close chip shows.
+   */
+  onCloseOffer?: (label: string) => void
+  /**
+   * How the close chip reads: `label` is the verb shown before the reply's reason, as in
+   * "Hide chat — Release is tagged", and only `tone: 'danger'` paints it red. Omitted, the
+   * chip is a neutral "Close — <reason>". Ignored without `onCloseOffer`.
+   */
+  closeChip?: { label: string; tone?: 'neutral' | 'danger' }
 }
 
 /** What `onRead` reports about one landed read. */
@@ -480,6 +493,8 @@ function ChatEmbed({
   proseFences,
   onRead,
   onStatus,
+  onCloseOffer,
+  closeChip,
 }: ChatEmbedProps) {
   const api = useAppApi()
   const hidden = (key: ChatEmbedHideKey) => hide?.includes(key) === true
@@ -821,7 +836,7 @@ function ChatEmbed({
    *  route (see EmbedQuestionCard). While one is up the follow-up chips stand
    *  down, as on every other surface. */
   const { pending: pendingQuestion, loadFailed: questionLoadFailed } = useEmbedPendingQuestion(api, slotKey, running)
-  const { followUpOptions: offeredOptions, followUpMulti, followUpSourceKey, followUpNotes: offeredNotes } = useMemo(
+  const { followUpOptions: offeredOptions, followUpMulti, followUpSourceKey, followUpNotes: offeredNotes, followUpAction: offeredAction } = useMemo(
     () => deriveFollowUpOptions(messages, running, !!pendingQuestion),
     [messages, running, pendingQuestion]
   )
@@ -829,6 +844,14 @@ function ChatEmbed({
   const noteChips = useEmbedNoteChips(api, slotKey, followUpSourceKey)
   const followUpOptions = noteChips.spent ? NO_FOLLOW_UPS : offeredOptions
   const followUpNotes = noteChips.spent ? NO_FOLLOW_UPS : offeredNotes
+  // The host owns the session's lifetime, so the close is offered only to a host that handles it.
+  const followUpAction = onCloseOffer && !noteChips.spent ? offeredAction : null
+  const followUpActionChip = followUpAction && {
+    text: closeChip
+      ? `${closeChip.label} — ${followUpAction.label}`
+      : i18nT('components.followUpBar.action_close_offer', { label: followUpAction.label }),
+    tone: closeChip?.tone === 'danger' ? 'danger' as const : 'neutral' as const,
+  }
 
   /** The composer's draft behaviour, owned by the chat SDK rather than by this file —
    *  see useComposerDraft's own docs. Picking a follow-up option edits the draft
@@ -1716,7 +1739,7 @@ function ChatEmbed({
         </div>
       )}
 
-      {!hidden('followUps') && (followUpOptions.length > 0 || followUpNotes.length > 0) && (
+      {!hidden('followUps') && (followUpOptions.length > 0 || followUpNotes.length > 0 || followUpAction !== null) && (
         <div className={`shrink-0 px-3 ${frameless ? '' : 'bg-bg-accent'}`}>
           <FollowUpBar
             options={followUpOptions}
@@ -1727,6 +1750,9 @@ function ChatEmbed({
             actionScope={slotKey}
             notes={followUpNotes}
             onNote={noteChips.postNote}
+            action={followUpAction}
+            actionChip={followUpActionChip}
+            onAction={onCloseOffer ? a => onCloseOffer(a.label) : undefined}
           />
         </div>
       )}
