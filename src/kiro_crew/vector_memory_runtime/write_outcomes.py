@@ -152,6 +152,11 @@ class LessonWriteResult:
     #: ``ENRICHED``. The chat row for a saved lesson carries it so the dashboard
     #: can open that row. ``None`` on every outcome that wrote nothing.
     key: str | None = None
+    #: On ``UNCHANGED`` and ``DEDUPED``, the semantic key of the stored row that
+    #: already holds this lesson, so a caller can act on the lesson as stored (pinned
+    #: memory pins it). ``None`` on every other outcome; ``key`` keeps meaning "the
+    #: row this call wrote".
+    match_key: str | None = None
 
     def __bool__(self) -> bool:
         """``wrote`` -- the exact predicate the old ``bool`` return answered.

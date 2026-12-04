@@ -267,6 +267,21 @@ class TestLessonsRouteDrawsTheRow:
         assert resp.status == 200
         assert len(_lesson_rows(slot)) == 1
 
+    @pytest.mark.parametrize("pin, rows", [("pinned", 0), ("already_pinned", 1), ("", 1)])
+    async def test_a_lesson_a_person_taught_draws_one_row(self, monkeypatch, pin, rows) -> None:
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin
+
+        async def _maybe(*a, **k):
+            return pin
+
+        monkeypatch.setattr(cron_lesson_autopin, "maybe_pin", _maybe)
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(
+            LessonWriteOutcome.INSERTED, slot=slot, key="lesson.0123456789ab"
+        )
+        assert resp.status == 200
+        assert len(_lesson_rows(slot)) == rows
+
     async def test_the_memory_tab_add_draws_nothing(self) -> None:
         slot = _ChatSlot(SLOT)
         resp, _ = await self._post(
