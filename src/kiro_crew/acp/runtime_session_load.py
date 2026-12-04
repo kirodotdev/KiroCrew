@@ -1109,13 +1109,18 @@ async def _park_in_start_agent(
 
 
 def _declared_governed() -> bool:
-    """Whether the operator declared registry mode; an unreadable answer is ``False``.
+    """Whether the operator or the security policy declared registry mode; an
+    unreadable answer is ``False``.
 
     Deliberately NOT ``session_mcp._registry_mode``, which reads an unreadable
     config as governed: that is the safe direction for WITHHOLDING spec servers,
     but here governed LOOSENS readiness (the session starts without waiting for
     Crew's servers), so the safe direction is the opposite one.
     """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return True
     try:
         # Function-local: the loader closes an import cycle through the config plane.
         from kiro_crew.config.loader import KiroCrewConfig

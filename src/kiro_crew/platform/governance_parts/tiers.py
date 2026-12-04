@@ -230,8 +230,11 @@ def _intersect_ceilings(
     * **Absence means the fail-closed floor** -- ``fallback_profile``, ``tier``,
       identity, signature state, ``mcp_registry_local_control_plane`` (an admin
       opt-in that widens a registry-governed host, so a lower tier supplying it is
-      an escalation), ``telemetry_otlp_endpoint`` (a collector metrics go to, so a
-      lower tier supplying one adds egress), and the update *commands* (``check_command``,
+      an escalation), ``mcp_registry_mode`` (registry mode also binds the loopback
+      launch site and loosens session readiness, so it is not a pure narrowing; a
+      host's own config can turn it on anyway), ``telemetry_otlp_endpoint`` (a
+      collector metrics go to, so a lower tier supplying one adds egress), and the
+      update *commands* (``check_command``,
       ``apply_command``, ``platform_commands``: a command runs unsandboxed as the
       gateway, so a lower tier supplying one is an escalation, not a restriction).
       Authority-only, never ``authority.x or subordinate.x``.  For
