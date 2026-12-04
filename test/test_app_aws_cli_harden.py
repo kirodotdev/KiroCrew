@@ -101,13 +101,26 @@ def granted(monkeypatch) -> dict[str, Any]:
     return state
 
 
+#: How the CLI answers ``head-bucket`` on a name no bucket has.
+ABSENT = (254, "", "An error occurred (404) when calling the HeadBucket operation: Not Found")
+
+
 class _Cli(list):
-    """Every call that reaches the deploy engine's chokepoint, but the identity probes."""
+    """Every call that reaches the deploy engine's chokepoint, but the gateway's probes.
+
+    The identity probes are counted in ``probes`` and the newness probes a create runs
+    first are kept in ``heads``, so each test reads the calls it made.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.account: str | None = ACCOUNT
         self.probes = 0
+        #: Called with the identity probe's ordinal before it answers.
+        self.on_probe: Any = None
+        self.heads: list[list[str]] = []
+        #: The newness probe's answer, or an exception to raise.
+        self.head_answer: Any = ABSENT
         #: ``operation -> (returncode, stdout, stderr)`` or an exception to raise.
         self.answers: dict[str, Any] = {}
         #: Called with each argv before it answers.
@@ -124,9 +137,16 @@ def calls(monkeypatch) -> _Cli:
     def _run_aws(args, profile, timeout=30, **extra):
         if list(args[:2]) == ["sts", "get-caller-identity"] and timeout == cli.PROBE_TIMEOUT_SECS:
             seen.probes += 1
+            if seen.on_probe is not None:
+                seen.on_probe(seen.probes)
             if seen.account is None:
                 return 255, "", "Unable to locate credentials"
             return 0, '{"Account": "%s"}' % seen.account, ""
+        if list(args[:2]) == ["s3api", "head-bucket"] and timeout == cli.PROBE_TIMEOUT_SECS:
+            seen.heads.append(list(args))
+            if isinstance(seen.head_answer, BaseException):
+                raise seen.head_answer
+            return seen.head_answer
         seen.append((list(args), profile, timeout, dict(extra)))
         if seen.on_call is not None:
             seen.on_call(list(args))
@@ -280,6 +300,39 @@ def test_a_create_inside_the_window_is_hardened(granted, calls, consent, monkeyp
     sdk, _ticket_ = _created()
     clock.advance(cli.HARDEN_WINDOW_SECS - 1)
     assert sdk.harden_bucket(BUCKET) == STEPS
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param((0, "", ""), id="the-accounts-own"),
+        pytest.param(
+            (254, "", "An error occurred (403) when calling the HeadBucket operation: Forbidden"),
+            id="another-accounts",
+        ),
+        pytest.param((254, "", "An error occurred (SlowDown): Please reduce"), id="throttled"),
+        pytest.param(OSError("aws could not start"), id="probe-failed"),
+    ],
+)
+def test_a_bucket_that_existed_before_its_create_is_refused(
+    granted, calls, consent, rows, answer
+) -> None:
+    """In us-east-1 a create of a bucket the account already owns answers success."""
+    calls.head_answer = answer
+    sdk, _ticket_ = _created()
+    assert calls.verbs() == ["create-bucket"], "the create itself still ran"
+    with pytest.raises(cli.AwsCliRefused) as raised:
+        sdk.harden_bucket(BUCKET)
+    assert raised.value.reason == cli.NOT_JUST_CREATED
+    assert calls.verbs() == ["create-bucket"]
+    _refused(rows, cli.NOT_JUST_CREATED)
+
+
+def test_only_a_create_asks_whether_its_bucket_is_new(granted, calls, consent) -> None:
+    sdk, ticket = _created()
+    assert calls.heads == [["s3api", "head-bucket", "--bucket", BUCKET, "--region", REGION]]
+    sdk.run(["s3api", "list-objects-v2", "--bucket", BUCKET], PROFILE, consent=ticket)
+    assert len(calls.heads) == 1
 
 
 @pytest.mark.parametrize("bucket", [None, "", 7, [BUCKET]])
@@ -438,6 +491,38 @@ def test_a_consent_changed_mid_run_stops_it_at_the_next_step(granted, calls, con
     last = _harden_rows(rows)[-1]
     assert last["outcome"] == "denied" and last["error"] == cli.CONSENT_CHANGED
     assert last["resources"].startswith(f"step={OWNERSHIP} ")
+
+
+def test_an_owner_disable_mid_run_stops_it_at_the_next_step(granted, calls, consent, rows):
+    sdk, _ticket_ = _created()
+
+    def _disable(args: list[str]) -> None:
+        if args[1] == "put-public-access-block":
+            granted["enabled"] = False
+
+    calls.on_call = _disable
+    with pytest.raises(sdk.HardeningFailed) as raised:
+        sdk.harden_bucket(BUCKET)
+    assert raised.value.step == OWNERSHIP and raised.value.reason == cli.NOT_ENABLED
+    assert raised.value.completed == STEPS[:2]
+    assert calls.verbs()[1:] == ["put-bucket-versioning", "put-public-access-block"]
+    last = _harden_rows(rows)[-1]
+    assert last["outcome"] == "denied" and last["error"] == cli.NOT_ENABLED
+
+
+def test_a_disable_during_a_steps_identity_probe_stops_that_step(granted, calls, consent):
+    sdk, _ticket_ = _created()
+    third_step = calls.probes + 3
+
+    def _disable(ordinal: int) -> None:
+        if ordinal == third_step:
+            granted["enabled"] = False
+
+    calls.on_probe = _disable
+    with pytest.raises(sdk.HardeningFailed) as raised:
+        sdk.harden_bucket(BUCKET)
+    assert raised.value.step == OWNERSHIP and raised.value.reason == cli.NOT_ENABLED
+    assert "put-bucket-ownership-controls" not in calls.verbs()
 
 
 def test_an_account_that_moved_hardens_nothing(granted, calls, consent, rows, monkeypatch):

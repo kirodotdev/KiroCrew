@@ -34,9 +34,10 @@ install. So this seam (App Kit level 33):
   ``aws_consent.refuse_and_log``: the operator's recorded grant on the keystone
   consent store and a live account check), still unexpired. Right before each paid
   call the gateway re-reads the grant, checks the live account the profile resolves
-  to (the free ``sts:GetCallerIdentity``), and reads the ticket and the grant once
-  more with nothing between that read and the dispatch, so a withdrawal during the
-  probe refuses. An account that moved withdraws the grant, as
+  to (the free ``sts:GetCallerIdentity``), and reads the app's own grant, the ticket
+  and the consent grant once more with nothing between those reads and the dispatch,
+  so a disable or a withdrawal during the probe refuses. An account that moved
+  withdraws the grant, as
   ``aws_consent.authorize`` does. The grant itself is written only by the owner-gated
   consent handler.
 * hardens a bucket only right after creating it (App Kit level 51, ruling D18 A). The
@@ -44,7 +45,9 @@ install. So this seam (App Kit level 33):
   them, and versioning before them, with parameters the gateway sets itself
   (:mod:`kiro_crew.apps.aws_cli_harden`, ``deploy.engine._harden_bucket`` by
   reference), and only on a bucket a ``create-bucket`` call through this same SDK
-  made within :data:`HARDEN_WINDOW_SECS`, once. The steps run under that create's
+  made within :data:`HARDEN_WINDOW_SECS`, once, and that the gateway's own
+  ``head-bucket`` found absent right before that create (in us-east-1 a create of a
+  bucket the account already owns answers success). The steps run under that create's
   grant and consent ticket, each checked as a paid call is, each writing its own row,
   and the first that fails stops the run and names itself.
 
@@ -111,6 +114,8 @@ CREATE_BUCKET_ENTRY = "s3api create-bucket"
 HARDEN_WINDOW_SECS = 300.0
 #: The longest bucket name S3 creates.
 MAX_BUCKET_CHARS = 63
+#: How the CLI reports ``head-bucket`` on a name no bucket has: a 404, no body.
+BUCKET_ABSENT_MARKS: tuple[str, ...] = ("(404)", "NoSuchBucket")
 
 #: Bounds on what one call may pass.
 MAX_ARGS = 256
@@ -461,6 +466,13 @@ def _grant_record(service: str) -> dict[str, Any] | None:
     return grant.to_dict() if grant is not None else None
 
 
+def _bucket_of(args: Sequence[str]) -> str:
+    """The ``--bucket`` value of an admitted argv, or ``""``."""
+    flags, _positionals = _split_argv(args)
+    bucket = next((v for name, v in flags if name == "--bucket"), None)
+    return bucket if isinstance(bucket, str) else ""
+
+
 def _region_bound(args: Sequence[str], region: str) -> str:
     """:data:`REGION_MISMATCH` when ``create-bucket`` names a region other than *region*."""
     if (args[0], args[1]) != ("s3api", "create-bucket"):
@@ -720,16 +732,20 @@ class AwsCliSDK:
         if refused:
             raise self._refuse(operation, refused, resources=resources)
         argv = list(args) + (["--region", call_region] if call_region and scoped else [])
+        absent = False
         if service is not None and consent is not None:
             refused = self._account_refusal(service, consent)
-            # The probe took up to its timeout, so the ticket and the grant are read
-            # once more with nothing between that read and the dispatch: a withdrawal
-            # during the probe refuses.
+            if not refused and entry == CREATE_BUCKET_ENTRY:
+                absent = self._bucket_absent(args, profile, call_region)
+            # The probes took up to their timeouts, so the app's grant, the ticket and
+            # the consent grant are read once more with nothing between those reads
+            # and the dispatch: a disable or a withdrawal during a probe refuses.
+            refused = refused or grant_refusal(self._app, entry)
             refused = refused or self._consent_refusal(service, profile, region, consent)
             if refused:
                 raise self._refuse(operation, refused, resources=resources)
         rc, out, err = self._dispatch(engine, argv, profile, timeout, windows, resources)
-        if rc == 0 and entry == CREATE_BUCKET_ENTRY and isinstance(consent, ConsentTicket):
+        if rc == 0 and absent and isinstance(consent, ConsentTicket):
             self._note_created(args, profile, call_region, consent)
         return rc, out, err
 
@@ -795,13 +811,35 @@ class AwsCliSDK:
 
     # -- hardening a bucket just created --
 
+    def _bucket_absent(self, args: Sequence[str], profile: str, region: str) -> bool:
+        """Whether no bucket by the create's name exists now, as S3 answers it. Blocking.
+
+        A create's exit 0 does not prove its bucket is new: in us-east-1 S3 answers a
+        create of a bucket the account already owns with success. So right before the
+        create the gateway asks ``head-bucket`` itself, and only its 404 (no such
+        bucket) counts; 200 (the account's own), 403 (another account's), any other
+        error and a probe that fails are all ``False``, and the create records nothing.
+        """
+        from kiro_crew.deploy import engine
+
+        bucket = _bucket_of(args)
+        if not bucket:
+            return False
+        probe = ["s3api", "head-bucket", "--bucket", bucket]
+        if region:
+            probe += ["--region", region]
+        try:
+            rc, _out, err = engine.run_aws(probe, profile, PROBE_TIMEOUT_SECS)
+        except Exception:  # noqa: BLE001 - a bucket that cannot be checked is not new
+            return False
+        return rc != 0 and any(mark in (err or "") for mark in BUCKET_ABSENT_MARKS)
+
     def _note_created(
         self, args: Sequence[str], profile: str, region: str, consent: ConsentTicket
     ) -> None:
-        """Record the bucket a successful ``create-bucket`` made, for one hardening."""
-        flags, _positionals = _split_argv(args)
-        bucket = next((v for name, v in flags if name == "--bucket"), None)
-        if not isinstance(bucket, str) or not bucket:
+        """Record the bucket a ``create-bucket`` made new, for one hardening."""
+        bucket = _bucket_of(args)
+        if not bucket:
             return
         with self._lock:
             now = time.monotonic()
@@ -814,18 +852,22 @@ class AwsCliSDK:
                 _expires=now + HARDEN_WINDOW_SECS,
             )
 
-    def _paid_refusal(self, created: CreatedBucket) -> str:
-        """Why the create's ticket does not cover one more paid call now, or ``""``.
+    def _step_refusal(self, created: CreatedBucket) -> str:
+        """Why one more hardening step may not run now, or ``""``. Blocking.
 
-        The checks :meth:`run` makes before a paid call, in its order: the ticket and the
-        grant, the live account, then the ticket and the grant once more. Blocking.
+        The checks :meth:`run` makes before a paid call, in its order: the app's grant
+        for the create, the ticket and the consent grant, the live account, then the
+        app's grant, the ticket and the consent grant once more, so an owner's disable
+        or withdrawal between two steps, or during a step's identity probe, stops the
+        run there.
         """
         service = PAID_SERVICES["s3api"]
-        refused = self._consent_refusal(service, created.profile, created.region, created.consent)
-        refused = refused or self._account_refusal(service, created.consent)
-        return refused or self._consent_refusal(
-            service, created.profile, created.region, created.consent
-        )
+        ticket = created.consent
+        refused = grant_refusal(self._app, CREATE_BUCKET_ENTRY)
+        refused = refused or self._consent_refusal(service, created.profile, created.region, ticket)
+        refused = refused or self._account_refusal(service, ticket)
+        refused = refused or grant_refusal(self._app, CREATE_BUCKET_ENTRY)
+        return refused or self._consent_refusal(service, created.profile, created.region, ticket)
 
     def harden_bucket(self, bucket: str) -> tuple[str, ...]:
         """Lock down *bucket*, which a ``create-bucket`` call through this SDK just made.
@@ -838,8 +880,9 @@ class AwsCliSDK:
         call it through ``asyncio.to_thread``.
 
         Raises :class:`AwsCliRefused`, having run nothing, for a bucket this SDK did not
-        create within :data:`HARDEN_WINDOW_SECS` or has already hardened
-        (:data:`NOT_JUST_CREATED`; the record is taken by the first attempt either way),
+        create within :data:`HARDEN_WINDOW_SECS`, one that existed before its create, or
+        one it has already hardened (:data:`NOT_JUST_CREATED`; the record is taken by
+        the first attempt either way),
         and when the create's grant does not stand now. Each step writes one row; the
         first that fails raises :attr:`HardeningFailed` naming it, and none after it runs.
         """
@@ -864,7 +907,7 @@ class AwsCliSDK:
             taken.bucket,
             taken.profile,
             taken.region,
-            refusal=lambda: self._paid_refusal(taken),
+            refusal=lambda: self._step_refusal(taken),
             audit=audit,
         )
 

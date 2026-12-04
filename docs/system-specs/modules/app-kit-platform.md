@@ -14398,9 +14398,10 @@ before each paid call the gateway reads the grant record (it must still equal th
 ticket's, `consent_changed`), checks the live account with `sts get-caller-identity`
 through the same chokepoint (`account_changed` when it moved, which also withdraws the
 grant compare-and-delete and voids the ticket, as `authorize` withdraws a drifted one;
-`account_unverified` when the probe fails), and then reads the ticket and the grant once
-more, with nothing between that read and the dispatch, so a withdrawal that lands during
-the probe refuses the call. The probe and the call are two processes, so a repoint landing
+`account_unverified` when the probe fails), and then reads the app's own grant for that
+operation, the ticket and the consent grant once more, with nothing between those reads
+and the dispatch, so a disable or a withdrawal that lands during the probe refuses the
+call (`not_enabled`, `consent_changed`). The probe and the call are two processes, so a repoint landing
 between them is one call wide, the residual the built-in copy documented too, and each paid
 call costs one extra free STS call. The grant is still written only by the owner-gated
 consent handler. `probe_identity(profile, region, *, refresh)` is
@@ -14412,12 +14413,20 @@ on the drive's hardening (D18, option A, "the gateway offers a fixed harden-this
 call"): the app may ask only to harden the bucket it just created, the gateway runs the
 steps core runs today in today's order with every parameter its own, each step is
 audited, and a failure stops the run and names its step. `harden_bucket(bucket)` is that
-call, and the bucket name is all it takes. A `create-bucket` call through the same SDK
-that exits 0 records its bucket with the profile, region and consent ticket it ran under
-(`aws_cli_sdk.CreatedBucket`). `harden_bucket` takes that record once, within
+call, and the bucket name is all it takes. A create's exit 0 alone does not prove its
+bucket is new: in us-east-1 S3 answers a create of a bucket the account already owns
+with success. So right before a paid `create-bucket` (after its account probe, before
+the last re-reads) the gateway runs its own `head-bucket` on that name
+(`AwsCliSDK._bucket_absent`), and only its 404 counts as absent; 200 (the account's
+own), 403 (another account's), any other error and a probe that fails count as present.
+A `create-bucket` that exits 0 after an absent answer records its bucket with the
+profile, region and consent ticket it ran under (`aws_cli_sdk.CreatedBucket`); the
+create itself runs either way. `harden_bucket` takes that record once, within
 `HARDEN_WINDOW_SECS` (five minutes) of the create; a name with no live record (any bucket
-this SDK did not create, another app's included, a create that failed, a second
-hardening, a stale record) is `not_just_created`, and nothing runs. The first attempt
+this SDK did not create, another app's included, a bucket that existed before its create,
+a create that failed, a second hardening, a stale record) is `not_just_created`, and
+nothing runs. A bucket made under the same name by someone else in the account between
+the `head-bucket` and the create is the one residual, a window of one CLI spawn. The first attempt
 takes the record whatever happens next. The create's own entry must still be declared,
 approved and enabled (`s3api create-bucket`, read again). The steps
 (`apps/aws_cli_harden.run_steps`) are versioning on (`put-bucket-versioning` with
@@ -14428,9 +14437,10 @@ approved and enabled (`s3api create-bucket`, read again). The steps
 `kirocrew:managed=true` and `kirocrew:drive=default`, which make the bucket
 discoverable. Every value in every argv is the gateway's, and the bucket name is the one
 the create ran with. Each step runs through `deploy.engine.run_aws` in the standard
-sandbox under the create's profile and region, and is a paid call: before it the ticket
-and the grant are checked, the live account is probed, and both are checked once more,
-as before every `run`. Each step writes one row (`ok`; `failed` with `step_failed` when
+sandbox under the create's profile and region, and is a paid call: before it the app's
+grant for `create-bucket`, the ticket and the consent grant are checked, the live account
+is probed, and all three reads are made once more, as before every `run`, so a disable or
+a withdrawal between two steps, or during a step's probe, stops the run at that step. Each step writes one row (`ok`; `failed` with `step_failed` when
 the CLI failed it; `denied` with the refusal code). The first step that does not
 complete raises `BucketHardeningFailed`, an `AWSError` (`ctx.aws_cli.HardeningFailed`),
 with its `step` (the IAM action), its `reason` and the steps `completed` before it; no
