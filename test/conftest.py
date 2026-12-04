@@ -435,6 +435,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
