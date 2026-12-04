@@ -54,12 +54,13 @@ Which entry types hand over, by the folds :func:`folds_fed_by` reads off the reg
   ``session/released`` and ``session/spawned`` append where their writer named, and a
   ``superseded`` unit that holds one is kept (``store_retention._still_expired``), since
   the tree, the created-session roster and the ownership checks read it.
-* Never carried, and never handed over: ``radar/recorded``, and an app's own
-  ``app:<name>/<action>`` guest entry (``emit_surfaces.on_app_recorded``). The owner-served
-  fold that reads the first is not carried, and no fold reads the second, which the app
-  reads back itself; each writer appends where it named. So a unit holding one is never
-  closed ``superseded`` and the sweep keeps one that gains one after its close
-  (``store_retention.uncarried_entry_types``).
+* Never carried, and never handed over: a retired type's entry
+  (``entry_types.RETIRED_SESSION_ENTRY_TYPES``), which no writer appends now and the app
+  that owned it reads back through the legacy read, and an app's own
+  ``app:<name>/<action>`` guest entry (``emit_surfaces.on_app_recorded``), which the app
+  reads back itself and its writer appends where it named. No fold reads either. So a
+  unit holding one is never closed ``superseded`` and the sweep keeps one that gains a
+  guest entry after its close (``store_retention.uncarried_entry_types``).
 * Stay in their own unit by design: ``turn/*``, ``message/*``, ``tool/*``, the rest of
   ``session/*`` and the rest of a turn's record are the session's own transcript, written
   into its own unit by the live session, and a live turn of an older unit stands the

@@ -47,8 +47,6 @@ CREW_LOG_DIR = Path(projection.__file__).resolve().parent
 #: so a scanner that stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS = frozenset(
     {
-        "RADAR_ITEM_LIMIT",
-        "RADAR_SKIP_LIMIT",
         "open_session_log",
         "units_in_succession",
         "session_units_for_slot",
@@ -401,7 +399,7 @@ def _home_manifest() -> dict[str, tuple[str, str]]:
 
 def test_every_name_served_from_outside_the_family_is_visible_to_type_checkers() -> None:
     """At BASE the facade re-bound these by import, so ``from kiro_crew.crew_log.projection
-    import RADAR_PHASES`` type-checked. Now an owner holds them, so the facade names each one
+    import WORK_ENTRY_TYPE`` type-checked. Now an owner holds them, so the facade names each one
     from its home module under ``TYPE_CHECKING``, and exactly those."""
     served = set(_index().exports)
     expected = {name: home for name, home in _home_imports().items() if name in served}

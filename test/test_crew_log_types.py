@@ -241,20 +241,6 @@ CANONICAL: dict[str, dict] = {
         "facts_omitted": [],
         "observed_at": 1789000002.5,
     },
-    "radar/recorded": {
-        "crew_id": "c_0a1b2c3d",
-        "owner": "kirodotdev",
-        "repo": "KiroCrew",  # brand-ok: the repository name
-        "number": 2251,
-        "phase": "implementing",
-        "next": "add the Windows branch to _safe_chmod",
-        "tried": {"approach": "hasattr guard", "rejected_because": "loses the ACL"},
-        "branch": "fix/safe-chmod-2251",
-        "pr_number": 2271,
-        "ci_state": {"state": "running", "round": 3},
-        "event": "entered implementing: the test already fails",
-        "event_kind": "implement",
-    },
     "work/recorded": {
         "slot": "dashboard:3",
         "actor": "worker",
@@ -440,6 +426,19 @@ def test_the_canonical_examples_cover_exactly_the_declared_types():
     assert set(CANONICAL) == set(SESSION_ENTRY_TYPES)
 
 
+def test_a_retired_type_stays_known_to_the_folds_and_is_refused_to_writers():
+    # A log an earlier build wrote holds the retired types, so a folding reader must pass
+    # them by; nothing may append one, so each is undeclared and its domain unowned.
+    from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES
+    from kiro_crew.crew_log.schema import KIND_SESSION, TYPE_OWNERSHIP
+
+    assert reg.RETIRED_SESSION_ENTRY_TYPES == {"radar/recorded"}
+    for entry_type in reg.RETIRED_SESSION_ENTRY_TYPES:
+        assert entry_type in KNOWN_TYPES
+        assert entry_type not in SESSION_ENTRY_TYPES
+        assert entry_type.split("/", 1)[0] not in TYPE_OWNERSHIP[KIND_SESSION]
+
+
 def test_the_actor_enum_is_the_emitters_own_set():
     # Enforced BECAUSE the emitter clamps to this set: declaring a different one
     # would refuse a value the emitter is willing to write.
@@ -451,12 +450,10 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
     # vocabulary that arrives from a provider, the gateway's teardown reasons or a
     # subagent runtime would turn "the upstream set grew" into a lost entry.
     #
-    # The two actor sets, the ledger's event_kind, the observation's producer, a plan
-    # row's state and the radar ledger's three vocabularies are the only ones a producing
-    # site clamps: a plan row's state is computed as done-or-open from one boolean, so a
-    # third value has no path to the entry, and the crew store refuses an unknown phase
-    # or event kind before anything is appended, and coerces an unknown skip scope to
-    # ``other``, so no value outside these sets ever reaches an entry. A type with no
+    # The two actor sets, the ledger's event_kind, the observation's producer and a plan
+    # row's state are among the ones a producing site clamps: a plan row's state is
+    # computed as done-or-open from one boolean, so a third value has no path to the
+    # entry, and no value outside these sets ever reaches an entry. A type with no
     # producing site cannot qualify, however small its spec vocabulary looks: there
     # is no code enforcing the set, so the first resolver to report a value outside
     # it would have the entry refused rather than recorded.
@@ -472,9 +469,6 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
         ("ledger/recorded", "event_kind"),
         ("object/observed", "producer"),
         ("plan/updated", "state"),
-        ("radar/recorded", "phase"),
-        ("radar/recorded", "scope"),
-        ("radar/recorded", "event_kind"),
         # The relay sets ``source`` from its own closer-type table, so no other value
         # can reach the entry.
         ("work/charged", "source"),

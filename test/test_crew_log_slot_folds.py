@@ -27,7 +27,6 @@ from kiro_crew.crew_log import store as crew_log_store
 SLOT = "chat-slotfold"
 FIRST = "acp-first"
 SECOND = "acp-second"
-CREW = "crew-77"
 
 
 @pytest.fixture(autouse=True)
@@ -59,21 +58,6 @@ def _ledger(unit_id: str, **fields: Any) -> None:
     payload: dict[str, Any] = {"slot": SLOT}
     payload.update(fields)
     crew_log_emit.on_ledger_recorded(unit_id, payload)
-    assert_drained()
-
-
-def _radar(unit_id: str, *, number: int, event: str, kind: str = "investigate") -> None:
-    crew_log_emit.on_radar_recorded(
-        unit_id,
-        {
-            "crew_id": CREW,
-            "owner": "kirodotdev",
-            "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-            "number": number,
-            "event": event,
-            "event_kind": kind,
-        },
-    )
     assert_drained()
 
 
@@ -115,7 +99,7 @@ def _warm(name: str, units: tuple[str, ...]) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("name", ["ledger", "radar", "work"])
+@pytest.mark.parametrize("name", ["ledger", "work"])
 def test_a_warm_read_equals_a_cold_fold(name):
     """After N appends across two units, the continued value IS the from-empty value.
 
@@ -127,12 +111,10 @@ def test_a_warm_read_equals_a_cold_fold(name):
     units = (FIRST, SECOND)
     appended = {
         "ledger": lambda unit, n: _ledger(unit, goal=f"goal {n}", event=f"e{n}", event_kind="note"),
-        "radar": lambda unit, n: _radar(unit, number=n, event=f"e{n}"),
         "work": lambda unit, n: _work(unit, item_id=f"it_{n:08x}", event=f"e{n}"),
     }[name]
     moved = {
         "ledger": lambda value: bool(value["events"]),
-        "radar": lambda value: bool(value["events"]),
         "work": lambda value: bool(value["conductor"]["entries"]),
     }[name]
 
@@ -322,7 +304,7 @@ def _read_starts(monkeypatch, read):
     return value, reads
 
 
-@pytest.mark.parametrize("name", ["ledger", "radar", "work"])
+@pytest.mark.parametrize("name", ["ledger", "work"])
 def test_a_new_unit_appended_continues_the_warm_cell(name, monkeypatch):
     """A session rollover folds only what is new, and reaches the cold fold's value.
 
@@ -333,7 +315,6 @@ def test_a_new_unit_appended_continues_the_warm_cell(name, monkeypatch):
     """
     appended = {
         "ledger": lambda unit, n: _ledger(unit, goal=f"goal {n}", event=f"e{n}", event_kind="note"),
-        "radar": lambda unit, n: _radar(unit, number=n, event=f"e{n}"),
         "work": lambda unit, n: _work(unit, item_id=f"it_{n:08x}", event=f"e{n}"),
     }[name]
     _unit(FIRST)
@@ -858,13 +839,13 @@ def test_the_revision_never_repeats_across_two_folds_and_two_slots():
     """
     _unit(FIRST)
     _ledger(FIRST, goal="g", event="a", event_kind="progress")
-    _radar(FIRST, number=1, event="looked")
+    _work(FIRST, item_id="it_00000001", event="looked")
 
     seen = [
         crew_log.fold_slot_warm_revised("ledger", (FIRST,), slot=SLOT)[1],
-        crew_log.fold_slot_warm_revised("radar", (FIRST,), slot=SLOT)[1],
+        crew_log.fold_slot_warm_revised("work", (FIRST,), slot=SLOT)[1],
         crew_log.fold_slot_warm_revised("ledger", (FIRST,), slot="chat-other")[1],
-        crew_log.fold_slot_warm_revised("radar", (FIRST,), slot="chat-other")[1],
+        crew_log.fold_slot_warm_revised("work", (FIRST,), slot="chat-other")[1],
     ]
 
     assert len(set(seen)) == len(seen), f"two cells share a revision: {seen}"
