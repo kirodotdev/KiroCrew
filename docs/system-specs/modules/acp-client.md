@@ -4144,7 +4144,8 @@ because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66
 read the mark); this gateway holds the loopback listener (`set_listening`, so a port
 another process holds is never handed the calls); and the route is not the kiro-cli
 relay on Windows, where the engine below kiro-cli is not looked for. The listener is
-bound only where `agent.mcp_registry_mode` is declared, so a host that does not
+bound only where `agent.mcp_registry_mode` is declared, or the security policy's
+`mcp_registry_mode` declares it ([governance](governance.md)), so a host that does not
 declare it sends what it sent before the mark existed. Read from the pinned engine
 (`resolveRegistryEntries`, `clientPointerOutsideRegistryMode`): in registry access
 mode it runs the catalog entry of that name and strips the client's `env` and
