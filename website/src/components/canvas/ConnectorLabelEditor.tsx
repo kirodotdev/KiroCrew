@@ -5,13 +5,13 @@
  * it was, and an empty field removes the label.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useImeGuard } from '../../hooks/useImeGuard'
 
 import type { Pt } from './canvasModel'
-import { LABEL_SIZE } from './ConnectorLabel'
+import { LABEL_SIZE, labelSize } from './ConnectorLabel'
 
 interface Props {
   /** The label as it is now ('' for none). */
@@ -47,6 +47,16 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
     ref.current?.focus()
     ref.current?.select()
   }, [])
+  // Kept inside the canvas: the field never grows past it, and slides back in when
+  // the line's middle is near an edge. Longer text scrolls within the field.
+  const [left, setLeft] = useState(at.x)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const room = el?.offsetParent?.clientWidth
+    if (!el || !room) { setLeft(at.x); return }
+    const half = el.offsetWidth / 2 + 8
+    setLeft(Math.min(Math.max(at.x, half), Math.max(half, room - half)))
+  }, [at.x, text, zoom])
   return (
     <input ref={ref} data-canvas-ui data-testid="canvas-connector-label-input" aria-label={t('components.canvas.line_label')}
       value={text} onChange={e => setText(e.target.value)} {...ime.bindComposition<HTMLInputElement>({ onBlur: () => finish(text) })}
@@ -58,9 +68,9 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
       }}
       className="focus-ring absolute rounded-md border-2 border-accent bg-bg-elevated text-center text-text outline-none"
       style={{
-        left: at.x, top: at.y, transform: 'translate(-50%, -50%)', zIndex: 8,
+        left, top: at.y, maxWidth: 'calc(100% - 16px)', transform: 'translate(-50%, -50%)', zIndex: 8,
         fontSize: LABEL_SIZE * zoom, height: 20 * zoom + 4, padding: `0 ${6 * zoom}px`,
-        width: `calc(${Math.max(6, text.length + 2)}ch + ${12 * zoom + 4}px)`,
+        width: Math.max(labelSize('xxxxxx').w, labelSize(text).w) * zoom + 4,
       }} />
   )
 }

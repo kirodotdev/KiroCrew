@@ -26,6 +26,8 @@ describe('line label geometry', () => {
     expect(labelSize('yes').h).toBe(18)
     expect(labelSize('yes, always').w).toBeGreaterThan(labelSize('yes').w)
     expect(labelSize('a\nb').h).toBeGreaterThan(18)
+    // Full-width glyphs take about one em each, so the pill holds them.
+    expect(labelSize('条件を満たす').w).toBeGreaterThan(labelSize('abcdef').w)
   })
 
   it('a handle sits mid-segment unless the label is on it, then clear of the label, along the segment and inside it', () => {

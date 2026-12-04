@@ -33,10 +33,20 @@ export function routeMidpoint(points: Pt[], curve = false): Pt {
   return points[points.length - 1]
 }
 
+/** Full-width glyphs (CJK, Hangul, kana, emoji) take about one em; other text about 0.6 em. */
+const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}]/u
+
+/** The width of one line of text, in canvas units. */
+function lineWidth(line: string): number {
+  let w = 0
+  for (const ch of line) w += WIDE.test(ch) ? LABEL_SIZE : LABEL_SIZE * 0.6
+  return w
+}
+
 /** A label's pill size, in canvas units. */
 export function labelSize(text: string): { w: number; h: number } {
   const lines = text.split('\n')
-  return { w: lines.reduce((m, l) => Math.max(m, l.length), 0) * LABEL_SIZE * 0.6 + PAD_X * 2, h: LABEL_H + (lines.length - 1) * LABEL_SIZE * 1.3 }
+  return { w: lines.reduce((m, l) => Math.max(m, lineWidth(l)), 0) + PAD_X * 2, h: LABEL_H + (lines.length - 1) * LABEL_SIZE * 1.3 }
 }
 
 /**
