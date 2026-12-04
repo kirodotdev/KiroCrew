@@ -173,6 +173,17 @@ class RunHandle:
     _persist_generation: int = field(default=0, init=False, repr=False, compare=False)
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
+    # :meth:`_progress` last walked them.
+    _progress_memo: Optional[
+        tuple[
+            list[WorkflowEvent],
+            int,
+            Optional[WorkflowEvent],
+            str,
+            tuple[str, str, Optional[str]],
+        ]
+    ] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Bound the retained fallback-slot fields at the one point every
@@ -217,6 +228,7 @@ class RunHandle:
         injection (``on_done``) and the single-run endpoints keep the default
         and still see the full result.
         """
+        phase, last_log, ended_at = self._progress()
         snap: dict[str, Any] = {
             "run_id": self.run_id,
             "name": self.name,
@@ -253,11 +265,11 @@ class RunHandle:
             # Live progress for the compact list view (sidebar + chat indicator):
             # the current phase title and most recent narrator line, derived from
             # the event stream so no extra plumbing is needed.
-            "phase": self._current_phase(),
-            "last_log": self._last_log(),
+            "phase": phase,
+            "last_log": last_log,
             # When the run reached its terminal state, so a reader can tell a
             # failure from minutes ago from one weeks old. None while active.
-            "ended_at": self._ended_at(),
+            "ended_at": ended_at,
         }
         if self._persistence_error and not self.error:
             snap["error_code"] = "workflow_checkpoint_failed"
@@ -271,8 +283,11 @@ class RunHandle:
         # A failed call keeps its agent_results slot (the resume cache) but its
         # reason is under agent_errors, so partials cover only calls with no
         # recorded failure and never double-count one.
-        preserved = {k: v for k, v in self.agent_results.items() if k not in self.agent_errors}
-        partials = preserved if ended_without_result else {}
+        partials = (
+            {k: v for k, v in self.agent_results.items() if k not in self.agent_errors}
+            if ended_without_result
+            else {}
+        )
         if partials:
             snap["partial_result_count"] = len(partials)
         if self.agent_errors:
@@ -297,6 +312,32 @@ class RunHandle:
             if finished_results:
                 snap["agent_results"] = _str_keyed(finished_results)
         return snap
+
+    def _progress(self) -> tuple[str, str, Optional[str]]:
+        """``(phase, last_log, ended_at)``, walked from the events once per change.
+
+        The run list rebuilds every retained run's compact view on each poll, and
+        the walk visits every event past the latest phase and log. Events are only
+        appended (or a reopened host run's terminal event popped), so a walk is
+        reused while the list, its length, its last event and the status are the
+        ones it read. Identity, not equality: comparing lists by value walks them.
+        """
+        events = self.events
+        length = len(events)
+        last = events[-1] if events else None
+        status = self.status
+        memo = self._progress_memo
+        if (
+            memo is not None
+            and memo[0] is events
+            and memo[1] == length
+            and memo[2] is last
+            and memo[3] == status
+        ):
+            return memo[4]
+        progress = (self._current_phase(), self._last_log(), self._ended_at())
+        self._progress_memo = (events, length, last, status, progress)
+        return progress
 
     def _latest(self, event_type: str, key: str) -> str:
         """``data[key]`` of the most recent event of ``event_type``, else ``""``."""
