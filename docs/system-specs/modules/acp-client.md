@@ -3581,10 +3581,11 @@ spec the same way kiro-cli v2 does where the wire allows it:
   and names the file the session's own agent was read from
   (`acp/kas_shell_refused.py` `shell_refused_notice`, called where
   `KasHarness.session_extras` resolves that file), with what to change when the
-  file carries the upgrade's `kiroUpgrade` stamp. The file is found by name
-  after the spec was read, so it is read again and named only when its
-  document is the one the session's reader returns for that agent and its own
-  block holds the rule; a spec that is a link gets no line. A block the projection refuses
+  file carries the upgrade's `kiroUpgrade` stamp. The spec read hands back the
+  path it took (`kas_agents.load_agent_spec` *read_from*, through
+  `resolve_projected_spec`), and the line names that path, so no lookup made
+  after the read can name another file of the agent's name; a path that is a
+  link, or is gone by then, gets no line. A block the projection refuses
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
   refused" and "such a command runs without a refusal" (`shell_refused_mark` on
