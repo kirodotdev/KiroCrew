@@ -169,12 +169,18 @@ export function isCancellable(status: string | null | undefined): boolean {
  * final write sets or clears just after the status flips; the list row carries that
  * error, so a row that disagrees is read again. A host run (a TaskRunner project)
  * keeps polling: its host can retry it or edit its plan under the same id after it
- * ends. A run gone from the list is no longer served, so reading it again would only
- * fail.
+ * ends. Until the list has loaded, and while its read is failing (its last row may
+ * then be stale), the poll goes on. A run gone from a loaded list is polled until a
+ * read fails, so a deleted run's 404 is shown rather than its last snapshot.
  */
-export function pollsRunDetail(detail: RunDetail | undefined, listed: RunSummary | undefined): boolean {
-  if (!listed) return false
-  return !(detail?.driver === 'workflow' && isTerminalRunStatus(detail.status) && detail.error === listed.error)
+function pollsRunDetail(
+  detail: RunDetail | undefined,
+  readFailed: boolean,
+  list: { loaded: boolean; row: RunSummary | undefined },
+): boolean {
+  if (!list.loaded) return true
+  if (!list.row) return !readFailed
+  return !(detail?.driver === 'workflow' && isTerminalRunStatus(detail.status) && detail.error === list.row.error)
 }
 
 export interface RunRow {
@@ -284,7 +290,7 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
   const queryClient = useQueryClient()
 
   // Run list — react-query polling (dedup + caching + self-managed cleanup).
-  const { data: runs = [], error: listErrorObj } = useQuery({
+  const { data: runs = [], error: listErrorObj, isSuccess: listLoaded } = useQuery({
     queryKey: ['workflow-runs'],
     queryFn: () => coreGet<RunsListResponse>('/runs').then(r => r.runs ?? []),
     refetchInterval: POLL_MS,
@@ -297,7 +303,7 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
   // not pay for it. The flag is part of the cache key, or switching modes would read a
   // cached planless snapshot back.
   const wantPlan = viewMode === 'graph'
-  const listed = runs.find(r => r.run_id === selectedId)
+  const list = { loaded: listLoaded, row: runs.find(r => r.run_id === selectedId) }
   const { data: detail = null, error: detailErrorObj } = useQuery({
     queryKey: ['workflow-run-detail', selectedId, wantPlan],
     queryFn: () =>
@@ -305,7 +311,8 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
         `/runs/${encodeURIComponent(selectedId!)}${wantPlan ? '?plan=1' : ''}`,
       ),
     enabled: !!selectedId,
-    refetchInterval: query => (pollsRunDetail(query.state.data, listed) ? POLL_MS : false),
+    refetchInterval: query =>
+      pollsRunDetail(query.state.data, query.state.status === 'error', list) ? POLL_MS : false,
   })
 
   // Cancel — mutation that invalidates both queries so the list + detail refresh.

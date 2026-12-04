@@ -2,7 +2,8 @@
  * How often the Runs view reads the open run's detail. A workflow run that has
  * ended cannot change, so the read that opened it answers it; a running or paused
  * run, and a host run (its host can retry it or edit its plan under the same id),
- * keep the 2 s poll; a run that leaves the list is not read again. Counted on the
+ * keep the 2 s poll, and so does any run while the list cannot be read; a run that
+ * leaves the list is read until its 404 is shown, then not again. Counted on the
  * real component, with fake timers and the dashboard's own query client.
  */
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -104,20 +105,22 @@ function answer200(body: unknown): Promise<Response> {
 }
 
 /** The gateway's two run routes, counting the detail reads and the bytes they carry. */
-const server = { run: null as ServedRun | null, reads: 0, planReads: 0, failedReads: 0, bytes: 0 }
+const server = { run: null as ServedRun | null, listFails: false, unlisted: false, reads: 0, planReads: 0, bytes: 0 }
 
 function serve(run: ServedRun) {
-  Object.assign(server, { run, reads: 0, planReads: 0, failedReads: 0, bytes: 0 })
+  Object.assign(server, { run, listFails: false, unlisted: false, reads: 0, planReads: 0, bytes: 0 })
   vi.stubGlobal(
     'fetch',
     vi.fn((input: RequestInfo | URL) => {
       const url = String(input)
-      if (url === '/api/workflows/runs') return answer200({ runs: server.run ? [listRow(server.run)] : [] })
+      if (url === '/api/workflows/runs') {
+        if (server.listFails) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) } as Response)
+        return answer200({ runs: server.run && !server.unlisted ? [listRow(server.run)] : [] })
+      }
       if (url !== DETAIL_URL && url !== PLAN_URL) throw new Error(`Unexpected request: ${url}`)
       server.reads += 1
       if (url === PLAN_URL) server.planReads += 1
       if (!server.run) {
-        server.failedReads += 1
         return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'no such run' }) } as Response)
       }
       const text = JSON.stringify(server.run)
@@ -205,19 +208,34 @@ describe.each([20, 100, 300])('the Runs view with a run of %i steps open', steps
     },
   )
 
-  it('stops reading a run once it leaves the list, instead of polling its 404', async () => {
+  it('shows the 404 of a running run deleted while open, though the list drops it first, then stops reading it', async () => {
     serve(runDetail(steps, 'running', 'workflow'))
     await openRun()
     await advance(10_000)
+    server.unlisted = true
+    await advance(4_000)
     server.run = null
-    await advance(5_000)
-    const failedWhileLeaving = server.failedReads
+    await advance(10_000)
+    expect(screen.getByText(`GET /runs/${RUN_ID} → 404`)).toBeInTheDocument()
+    const readsWhenShown = server.reads
     await advance(MINUTE_MS)
     expect(
-      server.failedReads - failedWhileLeaving,
-      `${server.failedReads - failedWhileLeaving} GET ${DETAIL_URL} answered 404 in the minute after the run ` +
-        'left the list; a deleted run cannot be read again',
+      server.reads - readsWhenShown,
+      `${server.reads - readsWhenShown} GET ${DETAIL_URL} in the minute after its 404 was shown; ` +
+        'a deleted run cannot be read again',
     ).toBe(0)
+  })
+
+  it('keeps polling an ended workflow run while the run list cannot be read', async () => {
+    serve(runDetail(steps, 'finished', 'workflow'))
+    await openRun()
+    server.listFails = true
+    await advance(MINUTE_MS)
+    expect(
+      server.reads,
+      `${server.reads} GET ${DETAIL_URL} in 60 s with the list failing; the open run is polled every 2 s ` +
+        'once the list read (at 2 s) and its one retry (at 3 s) have failed, so the two polls before that are skipped',
+    ).toBe(POLLED_READS - 2)
   })
 
   it('reads an ended workflow run again when its list row reports another checkpoint error', async () => {
