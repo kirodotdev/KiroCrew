@@ -111,8 +111,35 @@ def clock(monkeypatch):
     return fake
 
 
+@pytest.fixture
+def gate_clock(monkeypatch):
+    """The gate's own clock, set by the test: no real time passes between its reads.
+
+    The time left that a provider is told is the budget less what the gate's clock
+    says was spent. With this clock a test asserts that number exactly, however
+    long the run itself takes.
+    """
+    fake = _Clock()
+    monkeypatch.setattr(gate_mod, "time", SimpleNamespace(monotonic=fake))
+    return fake
+
+
 def _config(model: str = ACME_MODEL, endpoint: str = ACME):
     return t._config(endpoint, model)
+
+
+#: A budget written into the config by another writer: twelve times the most a
+#: pick writes for an entry.
+LONG_BUDGET_MS = decision_models.MAX_TIMEOUT_MS * 12
+
+
+def _long_budget_config():
+    """The entry's config with :data:`LONG_BUDGET_MS` as its ``timeout_ms``."""
+    from kiro_crew.config.sections import DecisionProviderConfig, DecisionsConfig
+
+    fields = {"endpoint": ACME, "model": ACME_MODEL, "timeout_ms": LONG_BUDGET_MS}
+    provider = DecisionProviderConfig(**fields)
+    return SimpleNamespace(decisions=DecisionsConfig(bucket=100, provider=provider))
 
 
 async def _picked(monkeypatch, keystone, **entry_fields):
@@ -267,24 +294,26 @@ class TestTheProviderCall:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("point", ["skills.select", "model.route"])
     async def test_the_provider_is_told_the_decision_point_and_the_time_left(
-        self, monkeypatch, keystone, point
+        self, monkeypatch, keystone, gate_clock, point
     ):
         _, oracle = await _picked(monkeypatch, keystone)
         answers = await gate_mod.decide(point, "hi", t.QUESTIONS, config=_config())
         assert answers is not None
         (call,) = oracle.asked
         assert call.point == point
-        # The config's budget is one second; some of it is already spent.
-        assert 0 < call.time_left_s <= 1.0
+        # The gate's clock stands still, so none of the config's budget is spent.
+        assert call.time_left_s == _config().decisions.provider.timeout_ms / 1000
 
     @pytest.mark.asyncio
-    async def test_a_callers_shorter_wait_is_the_time_left(self, monkeypatch, keystone):
+    async def test_a_callers_shorter_wait_is_the_time_left(self, monkeypatch, keystone, gate_clock):
+        """The caller's wait is half of the config's budget, so it is the shorter one."""
         _, oracle = await _picked(monkeypatch, keystone)
+        wait = LONG_BUDGET_MS / 1000 / 2
         answers = await gate_mod.decide(
-            t.POINT, "hi", t.QUESTIONS, config=_config(), max_wait_s=0.25
+            t.POINT, "hi", t.QUESTIONS, config=_long_budget_config(), max_wait_s=wait
         )
         assert answers is not None
-        assert 0 < oracle.asked[0].time_left_s <= 0.25
+        assert oracle.asked[0].time_left_s == wait
 
     @pytest.mark.asyncio
     async def test_a_built_in_provider_gets_no_such_keyword(self, monkeypatch, hosted_oracle):
@@ -1252,37 +1281,33 @@ class TestHowTheCallEnds:
 
     @pytest.mark.asyncio
     async def test_the_time_left_is_what_the_config_file_says_not_the_entrys_limit(
-        self, monkeypatch, keystone
+        self, monkeypatch, keystone, gate_clock
     ):
         """The pick writes ``entry.timeout_ms``. Another writer of the file can set
         more, as it can for a built-in model, and the provider is told that."""
-        from kiro_crew.config.sections import DecisionProviderConfig, DecisionsConfig
-
         _, oracle = await _picked(monkeypatch, keystone)
-        written = decision_models.MAX_TIMEOUT_MS * 12
-        fields = {"endpoint": ACME, "model": ACME_MODEL, "timeout_ms": written}
-        provider = DecisionProviderConfig(**fields)
-        config = SimpleNamespace(decisions=DecisionsConfig(bucket=100, provider=provider))
-        assert await t._decide(config) is not None
-        limit = written / 1000
-        assert limit - 1 < oracle.asked[0].time_left_s <= limit
+        assert LONG_BUDGET_MS > decision_models.MAX_TIMEOUT_MS
+        assert await t._decide(_long_budget_config()) is not None
+        assert oracle.asked[0].time_left_s == LONG_BUDGET_MS / 1000
 
     @pytest.mark.asyncio
-    async def test_the_time_a_slow_build_took_is_off_the_time_left(self, monkeypatch, keystone):
-        import time
-
+    async def test_the_time_a_slow_build_took_is_off_the_time_left(
+        self, monkeypatch, keystone, gate_clock
+    ):
+        """The build moves the gate's clock by a quarter of a second, and no real
+        time is waited for."""
         oracle = t._Oracle()
-        build = 0.05
+        build = 0.25
 
         def factory(provider_config, model):
-            time.sleep(build)
+            gate_clock.now += build
             return oracle
 
         t._install(monkeypatch, t._entry(provider=factory))
         keystone(True, endpoint=ACME)
         assert await t._decide(_config()) is not None
         limit = _config().decisions.provider.timeout_ms / 1000
-        assert oracle.asked[0].time_left_s <= limit - build
+        assert oracle.asked[0].time_left_s == limit - build
 
     @pytest.mark.asyncio
     async def test_a_refusal_raised_while_the_provider_is_built_is_a_refusal(
