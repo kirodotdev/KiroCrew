@@ -763,6 +763,14 @@ class TestPastedThenEditedNote:
         with pytest.raises(MaskedMergeError):
             restore_masked_values(self.PAIR, _edit(_redact_text(self.PAIR), b=b))
 
+    def test_a_short_own_run_does_not_match_scattered_letters(self) -> None:
+        # "key " is not a contiguous part of "k e y ": its letters only occur in order.
+        stored = _doc(_node("a", f"key {ONE}"), _node("b", f"staging {TWO}"))
+        save = _edit(_redact_text(stored), a=f"k e y {TAG}")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(stored, save)
+        assert err.value.code == "masked_merge_copied"
+
     def test_a_paste_over_a_bare_note_is_accepted_known_limit(self) -> None:
         # A bare note has no words of its own to keep, so Alice's text pasted over it
         # restores the bare note's own value under Alice's words. Reported to the

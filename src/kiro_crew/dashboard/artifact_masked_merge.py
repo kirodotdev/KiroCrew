@@ -11,7 +11,7 @@ A value goes back only where the pairing of placeholder and value is certain.
 Identical placeholders carry no identity, so a text that still carries
 placeholders must carry exactly as many as it did, with the text between each
 two of them unchanged; only the text before the first and after the last may
-change, and only while the text still holds the note's own outer words in order
+change, and only while the text still holds the note's own outer words whole
 (adding to them is typing around the placeholder). Anything else (one of several deleted, a placeholder moved,
 copied or pasted into another shape, an undo of a deletion an earlier save
 already stored) is refused rather than guessed. Plain placeholder text the store
@@ -212,7 +212,7 @@ def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]
 
     Placeholders carry no identity, so a note's value goes back only where the edit
     is plainly the same note: the words before its first placeholder and after its
-    last, as they were stored, still occur in order in the edit (typing around the
+    last, as they were stored, still occur whole in the edit (typing around the
     placeholder adds to them). A paste of another note's words, edited or not, drops
     some of them, so it is refused whatever it scores against other notes. With no
     other hidden note there is no value to land under the wrong words, so any edit
@@ -224,13 +224,7 @@ def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]
     runs, now = _TAG_RE.split(hidden[path][0]), _TAG_RE.split(text)
     if len(hidden) < 2 or len(runs) != len(now):
         return False  # the pairing check in _restore_leaf decides these
-    return not (_in_order(runs[0], now[0]) and _in_order(runs[-1], now[-1]))
-
-
-def _in_order(part: str, whole: str) -> bool:
-    """Whether every character of *part* occurs in *whole*, in order."""
-    chars = iter(whole)
-    return all(c in chars for c in part)
+    return not (runs[0] in now[0] and runs[-1] in now[-1])
 
 
 #: How close a new note must be to a hidden one to read as a copy of it.
