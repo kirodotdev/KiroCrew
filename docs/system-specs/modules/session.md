@@ -671,7 +671,11 @@ advances only when every live root is on the target. A configured name that is n
 `template` namespace (a typo, or a name that is only a Bot's; a Bot sharing an
 installed template's name does not make the template unusable) moves nothing: it is logged as an error, named in one notice, and
 `crew_mode.crew_mode_agent()` keeps answering the conductor last applied, so new
-conductor mode chats still turn on. A migration move counts no `turned_on`. The start pass
+conductor mode chats still turn on. The error, its `crew_mode.migrate` audit line and
+the notice go out once while the same name stays unusable, not on each idle-loop re-check
+(`crew_mode_migration._reported_unusable`), the shipped default included: with no
+conductor applied yet it is its own fallback, so `crew_mode.set_unusable` records
+nothing for it. A migration move counts no `turned_on`. The start pass
 learns closed roots from saved metadata (`crew_mode_migration.learn_closed_roots`,
 `crew_mode.note_roots`), off the boot path, and pushes a slot frame when a newly
 learned root holds a live slot, so a worker whose root's tab was closed before this
