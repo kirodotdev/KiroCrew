@@ -2543,11 +2543,14 @@ Both facts ride `GET /api/members`: `has_goal` and `heartbeat_on`, read off each
 member's own goal record (`member_goals.read_goals`) in one thread hop for the
 roster (`dashboard/members_roster_goals.goal_facts_for_rows`); an unreadable record
 reads as neither, so the row still renders and the Goals tab is where that fault
-is reported. A goal record changes rarely and nothing else announced those writes
+is reported. The two facts change rarely and nothing else announced those writes
 to the dashboard, so `members_roster_goals.start_roster_refresh` (started beside
 `crewmate_feed.start`) registers one `member_goals.add_change_listener` that pushes
-an `agents` refresh frame on the serving loop after every write -- the frame the
-roster query already re-reads on, its key sitting under `kirocrew-agents`.
+an `agents` refresh frame on the serving loop -- the frame the roster query already
+re-reads on, its key sitting under `kirocrew-agents` -- after a write that moves
+either fact from what the last push announced for that member, and after the first
+write since the gateway started. A write that leaves both as they were, such as a
+key-result reading, pushes nothing.
 The closed chip shows a small `warn` needs-you dot over the face stack, and adds
 that label to its accessible name, only while a Bot OTHER than the open one
 needs you: the open Bot's parked turn is already on screen in its thread.
