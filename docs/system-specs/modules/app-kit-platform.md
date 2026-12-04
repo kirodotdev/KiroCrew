@@ -3371,7 +3371,9 @@ flag they get is only the value decoded from the file: `builtin_owns_installed`
 stat fails, never changes its ownership answer) and the frame-sources scan's
 first read of each record (it skips a disabled app, which costs no manifest
 read). The scan reads an enabled app's record again as `list_apps` does, with a
-reader of the manifest. The owner's disable still applies.
+reader of the manifest. A third, the app-loop disabled check
+(`_slot_app_disabled`), reads only `enabled` and passes it too. The owner's
+disable still applies.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
