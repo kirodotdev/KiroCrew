@@ -654,7 +654,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         return web.json_response({"error": str(exc)}, status=409)
     # Stamp the cron creator and reconcile its witness, in the synchronous window
     # after the mint (admission admitted the cron above); a helper, for the cap (R6-2).
-    from kiro_crew.dashboard.chat_api.cron_send_attribution import attribute_cron_send
+    from kiro_crew.dashboard.cron_send_attribution import attribute_cron_send
 
     await attribute_cron_send(slot, cron_creator, created_in_send)
 

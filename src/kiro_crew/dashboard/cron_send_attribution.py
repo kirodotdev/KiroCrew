@@ -1,9 +1,10 @@
 """Attribute a cron-sent slot and reconcile its gateway witness.
 
-``chat_api.chat_send`` calls this in the synchronous window after it mints or
+The chat-send handler calls this in the synchronous window after it mints or
 resolves the slot for a ``cron:`` caller, once ``cron_creator_admission`` has
-admitted the cron. Split out of ``chat_send`` only to keep that module under the
-file-size cap; the behaviour is identical to the two inline blocks it replaces.
+admitted the cron. A plain sibling module (not a facade owner): split out of the
+send handler only to keep that module under the file-size cap; the behaviour is
+identical to the two inline blocks it replaces.
 """
 
 from __future__ import annotations
