@@ -6994,16 +6994,18 @@ frame. Below the bound the frame is never a counted drop and reaches no session
 queue. The set is process-wide because every runtime reads the same directory and a
 runtime starts for most sessions.
 
-**A session-start notice Crew does not read is not a drop.** kiro-cli sends
-`_kiro/governance/state`, `_kiro/powers/items_changed`,
+**A session-start notice no session reads is not a drop.** kiro-cli sends
+`_kiro/governance/state`, `_kiro/sandbox/status`, `_kiro/powers/items_changed`,
 `_kiro/steering/documents_changed`, `_kiro/sessions/changed` and
-`_kiro/memory/syncStatus` at every `session/new` and `session/load`, and Crew reads
-none of them (`classify_notification` skips them; Crew acts on none of the feature
-flags in `_kiro/governance/state`). The three that name a session arrive before it
-is registered. The two that name none arrive while a fresh runtime has no
-registered session (measured on kiro-cli 3.5.0). The reader drops such a frame
-without `_note_dropped_frame`, so `dropped_frames{method_class=other}` counts
-frames Crew lost, not session starts.
+`_kiro/memory/syncStatus` at every `session/new` and `session/load`, and no session
+reads them (`classify_notification` skips them; Crew acts on none of the feature
+flags in `_kiro/governance/state`). The reader itself keeps what
+`_kiro/governance/state` and `_kiro/sandbox/status` say of the sandbox rule
+(`note_sandbox_frame`, above) before it drops them. The four that name a session
+arrive before it is registered. The two that name none arrive while a fresh runtime
+has no registered session (measured on kiro-cli 3.5.0, and `_kiro/sandbox/status`
+on 3.7.1 and 3.8.1). The reader drops such a frame without `_note_dropped_frame`, so
+`dropped_frames{method_class=other}` counts frames Crew lost, not session starts.
 The set is `KAS_UNREAD_SESSION_START_NOTICES` in `acp/runtime_frame_accounting.py`.
 A registered session still receives these notices, and any other unroutable
 `_kiro/*` notice is still counted.
