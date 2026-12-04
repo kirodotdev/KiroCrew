@@ -122,8 +122,14 @@ async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
     return {c for c in (goal_reminder.cadence_of(j) for j in jobs) if c}
 
 
+def _read_public_view(slug: str, member: str) -> dict[str, Any]:
+    """*member*'s goal record as :func:`member_goals.public_view` answers it. File IO."""
+    return member_goals.public_view(member_goals.read_goals(slug, member))
+
+
 async def _view(request: web.Request, slug: str, rec: dict[str, Any]) -> dict[str, Any]:
-    view = member_goals.public_view(rec)
+    # Off the loop: the view scrubs every reading the record holds.
+    view = await asyncio.to_thread(member_goals.public_view, rec)
     # Each switch shows what will actually run: a schedule removed from the
     # Schedule page reads as off, not as a promise nothing keeps.
     live = await _scheduled_cadences(request, slug)
@@ -681,11 +687,11 @@ async def api_member_self_goals_read(request: web.Request) -> web.Response:
         return who
     sk, slug, member = who
     try:
-        rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
+        view = await asyncio.to_thread(_read_public_view, slug, member)
     except member_goals.GoalsUnreadable:
         return _unreadable()
     _audit(sk, OP_GOAL_READ, "ok", "")
-    return web.json_response({"ok": True, **member_goals.public_view(rec)})
+    return web.json_response({"ok": True, **view})
 
 
 async def api_member_self_key_result(request: web.Request) -> web.Response:
