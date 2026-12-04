@@ -365,13 +365,23 @@ a cross-process wait stall the event loop indirectly: a writer thread holding th
 thread lock while it waits leaves a loop-side critical audit blocking on that
 lock, which has no bound of its own.
 
+The threads and instances of one process share ONE hold per sidecar path
+(`_CHAIN_HOLDS`), and a same-process caller joins it instead of contending,
+because `flock` reads a second descriptor of the same process as a foreign
+holder. Every acquire takes the flock and publishes its hold in one step under
+`_CHAIN_HOLDS_MUTEX` (`_take_or_join_chain_hold`), the mutex every registry
+reader takes. So a loop-side caller that finds the flock held and the registry
+empty is facing another process, never a thread of its own. Off the loop that
+step is retried with `file_lock`'s backoff and ceiling, and the sleep happens
+outside the mutex (`_wait_for_chain_hold`).
+
 On the event-loop thread neither potentially-slow step may wait:
 
 - **Acquire** — a SINGLE nonblocking `try_acquire_lock` attempt, then a
   fail-closed refusal. No retry and no sleep: a poll spin would sleep the
   gateway's event loop, stalling every session it serves, so contention is
   refused here and absorbed off-loop (the background writer and `prune` in an
-  executor take the blocking lock).
+  executor wait for the lock).
 - **Chain-tip read** — capped at a single tail chunk. A healthy log yields the
   tip from one read; only an already-corrupt multi-kilobyte tail would walk
   further, and exhausting the cap raises rather than returning a genesis tip.
