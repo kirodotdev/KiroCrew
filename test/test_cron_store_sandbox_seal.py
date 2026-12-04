@@ -364,7 +364,7 @@ def test_the_legacy_top_level_store_stays_in_the_read_gate_and_the_child_mask(
     assert f"{prefix}/{_LEGACY_LEAF}" in sensitive_home_dirs()
     assert f"{prefix}/{_LEAF}" in sensitive_home_dirs()
     assert _LEGACY_LEAF in sandbox._CREW_CHILD_WITHHELD_LEAVES
-    target = _crew_path(prefix, _LEGACY_LEAF)
+    target = os.path.join(os.path.expanduser("~"), *f"{prefix}/{_LEGACY_LEAF}".split("/"))
     enforced = [b for b, r in ACP_BACKEND_ROUTING.items() if r in gate.ENFORCED_ROUTINGS]
     assert enforced
     for backend in enforced:
