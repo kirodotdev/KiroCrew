@@ -3734,6 +3734,52 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   string is split by the lesson codec (`_lesson_fields_for_row`), and its edit
   rewrites it as a mapping under the same key, the upgrade `write_lesson` makes.
   `learn_remove` (substring) and `learn_update` (tier) are unchanged.
+- the **`memory.send` card** (`propose_change`, `change_card_memory_send.py`): how a
+  chat proposes a set of its memories for another bot ("send what you learned about X
+  to Writer"). The agent passes `to` (the bot) and `items` (up to 100, each a fact or
+  lesson by its key or an experience by its id, with an optional one-line reason).
+  A bot's chat finds them with `memory_list`; an ordinary chat with `memory_recall`
+  (facts carry `key`, experiences `id`) and `learn_list` (each lesson ends with
+  `(id lesson.<hash>)`). The gateway adds `source`, `sender` and `nonce`
+  (`dashboard/memory_send_caller.py`) and refuses a caller that names one: a bot's own
+  chat sends from that bot's store while its configuration binds it, an ordinary
+  chat on Global memory sends from Global, and a worker, an incognito or temporary
+  chat, or a chat on another store is refused. `cards.propose` already admits only a
+  turn the person sent. The target is the store `to`'s configuration binds
+  (`member_memory_records.own_store`), so Global is never a target, and the source
+  never is. Every row is shown ticked, grouped by kind, its text clipped to 240
+  characters as the Memory page shows it (redacted); `skip` is the only editable
+  field. The snapshot (`memory_send_records.memory_send_state`) holds each row's
+  revision and the target's copy epoch, so a row edited or a store restored since the
+  card was shown refuses Send (`changed_since_preview`). Send is one step,
+  `POST /api/memory/copy-jobs/start` with the ticked rows as hand picks and an
+  `action_id` from the card's nonce and ticks; only the host owner may press it (a
+  Shared Crew teammate passes the owner gate, not this one). The hook marks the
+  admitted step (`memory_copy_jobs.REQ_CARD_MEMORY_SEND`), and Start writes
+  `(card, to, sender)` to `memory_copy_job_notes` in the job's own transaction. When
+  the job ends (`done` or `ended`), the scheduler takes that note once and
+  `dashboard/memory_send_notice.py` appends one `memory_received` notice row to the
+  receiving bot's own chat and queues a `[MEMORY RECEIVED]` block for its next turn
+  (`context_blocks.render_memory_received`): the sender's display name and counts,
+  no memory text, no wake. The copies themselves are recalled as every memory is.
+  Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run
+  and epoch the Send returned), so a copy the receiver edited since is kept. Undo reads
+  nothing of the source or the sender, so it works after the sender is rebound or
+  deleted; an Undo the job answers `stale` (it did not start) is a failed step, so the
+  card keeps its Undo. The card's Undo follows the job as it is now (its current run
+  and epoch, `REQ_CARD_MEMORY_SEND_UNDO`), and a job already undone from the Memory
+  page settles it as undone. The receiver is found by its persisted identity (`member_slug`),
+  and at most 12 unheard sets wait per chat. Limits:
+  a card over the 64 KiB record cap is refused (`card_too_large`) and the agent splits
+  the set; a gateway restart between the copy's end and the bot's next turn drops the
+  block (the row stays); a copy ended by the scheduler's tries tells no one; a
+  bot whose chat was never opened gets neither the row nor the block (it has no
+  chat binding yet); in a Shared Crew a
+  teammate can see the card but only the host owner can press Send; an edit to an
+  unticked row also refuses Send until the card is shown again. A copied lesson
+  stays a lesson in the receiving bot's memory, which is the point of sending
+  pitfalls; its row shows the rule with its NOT clause and scope. The target must
+  be a bot on its own V2 store, checked from configuration before any store opens.
 - the **`crewmate.dashboard_page` card** (`offer_dashboard_page`): the one way a
   Bot on a TEMPLATE page -- one the person adopted, or the page named for it
   -- comes to replace it. `goal_reminder.dashboard_line` gives such a Bot, in

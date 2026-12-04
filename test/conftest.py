@@ -522,6 +522,9 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
     _forget_memory_graphs,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
+from conftest_resets_memory_send import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_memory_send_notices,
+)
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
 )

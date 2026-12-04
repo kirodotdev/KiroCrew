@@ -65,6 +65,8 @@ SYSTEM_NOTICE_KINDS: frozenset[str] = frozenset(
         SESSION_SWITCH_KIND,
         MEMORY_CHANGE_KIND,
         TASKRUNNER_NOTICE_KIND,
+        # ``memory_send_notice.NOTICE_KIND``: memories a memory.send card put here.
+        "memory_received",
     }
 )
 

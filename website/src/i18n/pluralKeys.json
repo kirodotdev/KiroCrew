@@ -503,5 +503,9 @@
   "pages.overview.memoryGraphTab.build_title",
   "memoryPage.copy_to_title",
   "memoryPage.copy_failed_rows",
-  "memoryPage.copy_unchecked_rows"
+  "memoryPage.copy_unchecked_rows",
+  "components.changeCards.title_memory_send",
+  "components.changeCards.memory_received_from",
+  "components.changeCards.memory_received_global",
+  "components.changeCards.memory_received_existing"
 ]
