@@ -64,7 +64,7 @@ REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "perf": ("py-spy>=0.3,<1",),
     "memory-index": ("usearch>=2.26.6,<3",),
     "teams": ("PyJWT[crypto]==2.15.0",),
-    "whatsapp": ("neonize==0.4.3.post0",),
+    "whatsapp": ("neonize==0.12.4",),
     "feishu": ("lark-oapi>=1.4,<2",),
     "bedrock": ("boto3>=1.34,<2",),
     "voice-aws": ("boto3>=1.34,<2", "amazon-transcribe>=0.6.3,<1"),
