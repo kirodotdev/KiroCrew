@@ -79,7 +79,9 @@ def ensure_gateway_site_on_path() -> Path:
     """
     prefix = gateway_site_dir()
     try:
-        prefix.mkdir(parents=True, exist_ok=True)
+        # Owner-only, like every other directory the data home holds.
+        prefix.parent.mkdir(mode=0o700, exist_ok=True)
+        prefix.mkdir(mode=0o700, exist_ok=True)
     except OSError:
         if not prefix.is_dir():
             return prefix

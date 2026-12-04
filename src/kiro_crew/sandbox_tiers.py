@@ -447,7 +447,7 @@ def _resolved_gateway_site_targets() -> tuple[str, ...]:
     try:
         # The gateway owns this root; create it so the rule covers it from the first
         # spawn even if the start-up hook could not.
-        os.makedirs(prefix, exist_ok=True)
+        os.makedirs(prefix, mode=0o700, exist_ok=True)
     except OSError:
         pass
     try:

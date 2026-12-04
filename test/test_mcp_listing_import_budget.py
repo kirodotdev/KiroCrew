@@ -187,11 +187,14 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
 #: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
 #: them back; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for each server: ``config.paths.ensure_data_home`` puts the gateway's
+#: provisioned-accelerator prefix on ``sys.path`` through ``kiro_crew.sandbox_site_prefix``
+#: (stdlib-only imports); that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 519,
-    "mcp-cron": 383,
-    "mcp-guide": 377,
-    "mcp-mate": 380,
+    "mcp-core": 520,
+    "mcp-cron": 384,
+    "mcp-guide": 378,
+    "mcp-mate": 381,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

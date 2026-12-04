@@ -31,6 +31,7 @@ from kiro_crew.sandbox_plan import (
     SandboxRequest,
     plan_confinement,
 )
+from kiro_crew.testing.links import make_dir_link
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
 
@@ -62,7 +63,7 @@ def _host(**overrides: object) -> PlanHost:
 
 def test_the_resolver_normalizes_and_dedupes_site_dirs() -> None:
     out = sandbox_tiers.site_package_dir_targets_for((SITE_A, SITE_A + "/", "", SITE_B))
-    assert out == [SITE_A, SITE_B]
+    assert out == [os.path.normpath(SITE_A), os.path.normpath(SITE_B)]
 
 
 @pytest.mark.parametrize("enabled", [True, False, None])
@@ -76,21 +77,20 @@ def test_the_user_site_is_listed_only_when_the_interpreter_enables_it(
     monkeypatch.setattr(site, "getusersitepackages", lambda: user_site)
     monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
     out = sandbox_tiers._gateway_site_dirs()
-    assert out == ([SITE_A, user_site] if enabled is True else [SITE_A])
+    expected = [SITE_A, user_site] if enabled is True else [SITE_A]
+    assert out == [os.path.normpath(p) for p in expected]
 
 
 def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import os
-
     from kiro_crew.config import paths
 
     home = tmp_path / "home"
     (home / "gateway-site").mkdir(parents=True)
     # A symlinked data home: the resolver keeps both the spelling and the canonical target.
     linked = tmp_path / "link"
-    os.symlink(home, linked)
+    make_dir_link(linked, home)
     monkeypatch.setattr(paths, "data_home", lambda: linked)
     sandbox_tiers._resolved_gateway_site_targets.cache_clear()
     try:
@@ -303,7 +303,6 @@ def test_a_wheel_with_a_different_hash_is_refused(
     assert not dest.exists() or not any(dest.iterdir())
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
 def test_a_staged_link_is_refused_without_being_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -311,17 +310,17 @@ def test_a_staged_link_is_refused_without_being_read(
 
     staging = tmp_path / "staging"
     staging.mkdir()
-    real = tmp_path / "elsewhere.whl"
-    data = _make_wheel(real)
+    # A directory link named like a pinned wheel (a junction on Windows).
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
     fn = "fakepkg-1.0-py3-none-any.whl"
-    _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
-    (staging / fn).symlink_to(real)
+    _pin(monkeypatch, fn, "0" * 64)
+    make_dir_link(staging / fn, elsewhere)
 
     with pytest.raises(pw.PromoteError, match="link"):
         pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="fakepkg")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
 @pytest.mark.parametrize("linked", ["root", "leaf"])
 def test_a_linked_staging_directory_is_refused_and_its_target_untouched(
     tmp_path: Path, linked: str
@@ -333,10 +332,10 @@ def test_a_linked_staging_directory_is_refused_and_its_target_untouched(
     (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
     root = tmp_path / "provisioning-staging"
     if linked == "root":
-        root.symlink_to(elsewhere)
+        make_dir_link(root, elsewhere)
     else:
         root.mkdir()
-        (root / "usearch").symlink_to(elsewhere)
+        make_dir_link(root / "usearch", elsewhere)
     staging = root / "usearch"
 
     with pytest.raises(OSError):
