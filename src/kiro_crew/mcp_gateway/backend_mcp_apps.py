@@ -133,26 +133,34 @@ def _mcp_apps_enabled() -> bool:
 def _inject_client_extensions(msg: dict[str, Any]) -> dict[str, Any]:
     """Return ``msg`` with ``capabilities.extensions["io.modelcontextprotocol/ui"]``
     deep-merged into an ``initialize`` frame — or ``msg`` unchanged when the
-    MCP Apps flag is off or the frame is not a well-formed initialize.
+    frame is not a well-formed initialize.
+
+    With the MCP Apps gate off, a ui-extension entry the client declared (a
+    KAS engine declaring its own MCP Apps host) is removed instead, so the
+    gate alone decides whether a stubbed server sees the extension; a frame
+    without one is returned unchanged.
 
     Copy discipline mirrors :func:`_strip_caller_meta`: every dict on the
     mutated path (``params`` → ``capabilities`` → ``extensions``) is shallow-
     copied before mutation so the stub's captured frame is never aliased.
-    Pre-existing extension entries are preserved; an existing ui-extension
-    entry is left untouched (the caller declared it deliberately).
+    Pre-existing extension entries are preserved; with the gate on, an existing
+    ui-extension entry is left untouched (the caller declared it deliberately).
     """
-    if not _mcp_apps_enabled():
-        return msg
+    enabled = _mcp_apps_enabled()
     params = msg.get("params")
     if not isinstance(params, dict):
         return msg
+    caps_raw = params.get("capabilities")
+    ext_raw = caps_raw.get("extensions") if isinstance(caps_raw, dict) else None
+    if not enabled and not (isinstance(ext_raw, dict) and MCP_APPS_EXTENSION_KEY in ext_raw):
+        return msg
     out = dict(msg)
     params = dict(params)
-    caps_raw = params.get("capabilities")
     caps = dict(caps_raw) if isinstance(caps_raw, dict) else {}
-    ext_raw = caps.get("extensions")
     extensions = dict(ext_raw) if isinstance(ext_raw, dict) else {}
-    if MCP_APPS_EXTENSION_KEY not in extensions:
+    if not enabled:
+        del extensions[MCP_APPS_EXTENSION_KEY]
+    elif MCP_APPS_EXTENSION_KEY not in extensions:
         extensions[MCP_APPS_EXTENSION_KEY] = {"mimeTypes": [MCP_APPS_MIME_TYPE]}
     caps["extensions"] = extensions
     params["capabilities"] = caps

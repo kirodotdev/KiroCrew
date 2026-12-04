@@ -69,6 +69,8 @@ no setting for it; the two off switches below (`KIROCREW_MCP_APPS` and a stored
 `mcp_gateway.apps_enabled = false`) turn it off too, and take effect for agents
 started after the change. A server you share through the gateway keeps rendering
 through the gateway, exactly as above, and the same tool call never renders twice.
+With an off switch set, a shared server is not told about apps when it next
+starts, even by an agent that was already running.
 
 An app's own calls back to its server go through the engine, with no permission
 prompt, like a web page calling its own backend: the server decides which tools
