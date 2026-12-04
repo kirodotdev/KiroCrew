@@ -5,7 +5,7 @@ author: buluoray, with kirocrew-worker
 created: 2026-12-04
 last-audited: 2026-12-04
 audited-at: 9eb15e0ec67
-doc-pr:
+doc-pr: 47319
 implementation-prs: [46364, 46450, 47044, 47068]
 tracking-issues: [46328]
 supersedes: []
