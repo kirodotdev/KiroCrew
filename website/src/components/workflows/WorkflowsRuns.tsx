@@ -33,7 +33,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn, Input } from '../../components/ui'
 // Import shared view-model helpers from runModel directly (NOT from WorkflowsPage)
 // so this module and WorkflowsPage do not form an import cycle.
-import { latestBudget, type WfEvent } from './runModel'
+import { isTerminalRunStatus, latestBudget, type WfEvent } from './runModel'
 import type { RunPlan } from './planModel'
 import WorkflowRunTree from './WorkflowRunTree'
 import WorkflowRunGraph from './WorkflowRunGraph'
@@ -163,6 +163,20 @@ export function isCancellable(status: string | null | undefined): boolean {
   return statusBadge(status).active
 }
 
+/**
+ * Whether the open run's detail is still polled. A workflow run cannot change once
+ * it has ended (a rerun gets a new id), except for its checkpoint error, which the
+ * final write sets or clears just after the status flips; the list row carries that
+ * error, so a row that disagrees is read again. A host run (a TaskRunner project)
+ * keeps polling: its host can retry it or edit its plan under the same id after it
+ * ends. A run gone from the list is no longer served, so reading it again would only
+ * fail.
+ */
+export function pollsRunDetail(detail: RunDetail | undefined, listed: RunSummary | undefined): boolean {
+  if (!listed) return false
+  return !(detail?.driver === 'workflow' && isTerminalRunStatus(detail.status) && detail.error === listed.error)
+}
+
 export interface RunRow {
   run_id: string
   /** Display name, falling back to the run id when no name is set. */
@@ -277,11 +291,13 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
   })
   const listError = listErrorObj instanceof Error ? listErrorObj.message : listErrorObj ? String(listErrorObj) : null
 
-  // Selected-run detail — fetched + polled only while a run is selected. The plan is
-  // asked for ONLY in graph mode: deriving it parses the script on the server, and the
-  // tree never draws it, so tree polling must not pay for it. The flag is part of the
-  // cache key, or switching modes would read a cached planless snapshot back.
+  // Selected-run detail — fetched while a run is selected, and polled while it can still
+  // change (`pollsRunDetail`). The plan is asked for ONLY in graph mode: deriving it
+  // parses the script on the server, and the tree never draws it, so tree polling must
+  // not pay for it. The flag is part of the cache key, or switching modes would read a
+  // cached planless snapshot back.
   const wantPlan = viewMode === 'graph'
+  const listed = runs.find(r => r.run_id === selectedId)
   const { data: detail = null, error: detailErrorObj } = useQuery({
     queryKey: ['workflow-run-detail', selectedId, wantPlan],
     queryFn: () =>
@@ -289,7 +305,7 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
         `/runs/${encodeURIComponent(selectedId!)}${wantPlan ? '?plan=1' : ''}`,
       ),
     enabled: !!selectedId,
-    refetchInterval: POLL_MS,
+    refetchInterval: query => (pollsRunDetail(query.state.data, listed) ? POLL_MS : false),
   })
 
   // Cancel — mutation that invalidates both queries so the list + detail refresh.
