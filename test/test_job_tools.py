@@ -57,9 +57,9 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # a ``pending`` verdict names, ``pending_wake_at`` on ``work_ledger_record`` (73
     # measured: 7,978 -> 8,051, the next 50 up); then +50 for a session's context
     # scope, ``include_lessons`` and ``include_memory`` on ``session_create`` (95
-    # measured: 8,051 -> 8,146, the next 50 up).
-    "kirocrew-pipeline-conductor": 8_150,
-    "kirocrew-security-conductor": 8_150,
+    # measured, 8,158 with it on the current base, the next 50 up).
+    "kirocrew-pipeline-conductor": 8_200,
+    "kirocrew-security-conductor": 8_200,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
