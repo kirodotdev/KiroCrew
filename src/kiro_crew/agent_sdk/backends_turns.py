@@ -793,10 +793,26 @@ ACP_BACKENDS_COMPACTION_SUMMARY = frozenset({ACP_BACKEND_CLAUDE})
 # shows a leading-slash prompt run as a command inside ``session/prompt``.
 #
 # kiro and KAS are not members: kiro-cli runs only its own command names over
-# ``_kiro.dev/commands/execute``, and KAS answers its commands through the
-# dashboard. Every other harness stays out until its adapter is shown to run an
-# arbitrary slash name, because a word forwarded raw loses the turn's context.
+# ``_kiro.dev/commands/execute``, and the dashboard answers KAS's commands itself,
+# except a prompt the session advertised (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``).
+# Every other harness stays out until its adapter is shown to run an arbitrary
+# slash name, because a word forwarded raw loses the turn's context.
 ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS = frozenset({ACP_BACKEND_CLAUDE})
+
+# Backends that run a message which is only ``/<name>`` as the prompt ``<name>``
+# its ``available_commands_update`` listed with ``_meta.kiro.type: "prompt"``, so
+# the dashboard keeps that list and forwards such a message raw. KAS is the member:
+# its ``session/prompt`` looks a prompt up only when the text starts with ``/``,
+# kebab-casing the first word, among file prompts (``.kiro/prompts``), each
+# connected MCP server's prompts (an agent SOP among them) and bundled prompts; a
+# row keeps the name as written in ``_meta.kiro.originalName``. A prompt's
+# expansion is text in the user's own turn: it changes no tool trust, approval,
+# model, agent or session setting, and every tool call it leads to still meets
+# Crew's gate. The same list's ``skill``, ``steering`` and ``custom-agent`` rows are
+# never forwarded: a custom agent runs on its own prompt, tools and model.
+ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS = frozenset({ACP_BACKEND_KAS})
+#: The ``_meta.kiro.type`` of such a row; the only type forwarded.
+ADVERTISED_PROMPT_TYPE = "prompt"
 
 # Backends where the dashboard answers ``/clear`` itself, by dropping the
 # conversation the way ``reset_conversation`` does, instead of sending it on.

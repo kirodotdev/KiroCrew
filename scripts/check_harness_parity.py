@@ -513,6 +513,10 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "Crew-side: which servers Crew puts in the standard session/new array"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "standard ACP: available_commands_update and a /name session/prompt; "
+        "_meta.kiro.type only narrows the rows forwarded, and the corpus holds no command lists"
+    ),
     "ACP_BACKENDS_REMOTE_MCP_OAUTH": "off the wire: the agent file's remote-server oauth block",
     "ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION": "standard ACP: session/set_config_option",
     "ACP_BACKENDS_MODEL_AT_LAUNCH": "off the wire: the model is a launch argument",
