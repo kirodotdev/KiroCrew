@@ -489,6 +489,35 @@ fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; 
    gives up, the diagnosis ladder runs automatically. The slow SSH I/O runs
    *without* the manager lock so self-heal cannot stall a concurrent
    connect/disconnect/shutdown.
+   A plain `connect()` landing mid-recovery (the dashboard's auto-connect, a
+   Connect) moves the tunnel generation and the recovery stands down: the connect
+   owns the crew, and self-heal never supersedes a connect (`_rebuild` checks the
+   generation under the lock before it stops anything). A connect that then FAILS
+   pops its tunnel and arms nothing, so the recovery is scheduled again with its
+   normal backoff (`_resume_if_superseding_connect_failed`), counted against the
+   same attempt cap and outage window, and runs from the registry row (no tunnel
+   is tracked) on the row's recorded port, unless another row records that port or a
+   hop lease covers it (a port `connect()` would not prefer either); with no
+   dialled instance to validate against, an `asg:`/`param:` target is resolved from the row and the crew is
+   minted for on the instance the resolver names now, as `connect()` does, and
+   then rebuilt there. That resume happens only while the
+   manager's outage window for the crew is still open, and the row is read again
+   under the lock when the backoff ends: `was_connected` must still hold and the
+   crew must be neither `disabled` nor `cloud_stopped` (the startup revive's own
+   skip), so a Disconnect in between stops it, and a newer connect that is live
+   wins. The outage window opens at the child's exit, so a connect that fails
+   during the first backoff is covered the same way. A disconnect and `shutdown()`
+   close the window (`shutdown()` also marks the manager shut down before its
+   first stop, which the exit seam, `_retry_recovery` and a recovery's phase 1
+   read, and ends the generation of every instance with a recovery in flight, not
+   only of the tracked tunnels, so a recovery running from the row cannot install
+   after cleanup). A CHAINED crew is never run from the row: `connect()` refuses
+   a chained forward on its cycle guard and its far-end identity check, which
+   self-heal does not run, so a rebuild from the row would store the carried token
+   on an unverified hop; such a crew is left to the next connect, and the
+   exit-seam self-heal of a tracked chained tunnel is unchanged. Out of this: the
+   pane's rebuild Retry (`?rebuild=1`) tears a tracked tunnel down and closes the
+   window with it, and the startup revive is unchanged.
 5. **Proactive token refresh.** A per-instance loop re-mints the token at
    `DEFAULT_TOKEN_REFRESH_FRACTION` (0.8) of its TTL, ahead of the 20h cap. The
    frontend mirrors the same 0.8 threshold, comparing `token_ttl_remaining` with
@@ -1065,7 +1094,9 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   changes the src of a pane that is already loaded. The pane uses the hint once,
   for its first automatic pick, and only if that chat is still in its own slot
   list. It is not a `?sid=` deep link: a gone chat falls back to the stored chat,
-  then the first chat, with no error banner. Its one other writer is an accepted
+  then the first chat, with no error banner. On a Shared Crew that first chat is
+  the first one no other person started, or a new chat when there is none
+  (`pages/chat/sharedCrewLanding.ts`). Its one other writer is an accepted
   crew deep link whose select is about to (re)load the pane (below).
 - **Crew deep link.** `kirocrew://chat?crew=<crew id>&sid=<key>` opens a session
   on a remote crew (`website/src/lib/crewDeepLink.ts`; the desktop grammar is
@@ -1671,7 +1702,12 @@ the inherited `PATH` keeps first claim on every name and an `ssh` found only in
 those dirs is never exec'd. Before building that env, each spawn re-runs the
 provenance walk for `session-manager-plugin` and `aws`, so a dir holding a
 refused copy stays off the child's `PATH` whether or not an SSM check ran first,
-and a repaired copy is back at the next spawn without a restart. The SSM
+and a repaired copy is back at the next spawn without a restart. Each spawn starts
+with the env that call returned with its argv; the supervised ssh tunnel takes
+both from one worker-thread step (`_SshTunnel._spawn_argv_env`) and builds no
+second env on the event loop. That holds for one start of a tunnel object at a
+time; every connection attempt builds its own object. The SSM tunnel's env is
+built after its argv, in that same step. The SSM
 transport's `aws` child also drops the
 gateway's Python interpreter settings (`sandbox.without_python_env`), because
 aws-cli v1 is Python; the ssh children keep them, since a `ProxyCommand` can run
@@ -2149,7 +2185,16 @@ that.
 **Publication lifecycle.** Marker reads and writes for one port serialise on a
 per-port lock, `run/gateway-<port>.lock` (`marker_lock_path`), because a pid-record
 check and the write it authorises must not be separable. `write_marker` declines
-when the pid record names another live gateway. A gateway that loses one bound
+when the pid record names another live gateway. The pid record and its `.start`
+token are first written by `write_identity_record`, under the same lock and check,
+at the start of the credential publication (`_write_instance_credentials`), so
+they are on disk before any credential, before `/api/ready` answers 200 and before
+`KIROCREW_READY`: every CLI command that sends the owner secret checks its peer
+against that record. Taking the lock there can hold READY back by at most
+`_MARKER_LOCK_TIMEOUT_SECS` (5 s). The write is best-effort, as `write_marker`'s
+is: an unavailable lock, a record naming another live gateway or a failed write
+skips it and boot goes on. `write_marker` still runs after READY, for the launcher
+marker, the pointer and the prune, and rewrites the same record. A gateway that loses one bound
 address while it keeps serving the others retracts that address's listener
 credential and its in-memory record together (`withdraw_published_listener`, via
 `listener_claims._withdraw_listener_sidecar`) before it rebinds, and publishes it
@@ -2782,7 +2827,7 @@ existing session, on either side. Consequences worth stating:
 | **`project`** | **no** | The headline decision. The source's checkout path almost never exists on the target (a Mac worktree path on a Linux dev desk), and a slot pointing at a missing directory scopes file search and steering to nothing. The session arrives **unscoped** and the user re-picks a project. |
 | `model` | no | Accounts differ in entitlement, so an id the source is served can fail at runtime on the target. The target resolves its own default ([model-selection](../common/model-selection.md)). |
 | `workspace` | no | Workspaces are per-instance memory scopes; a matching name still means a different memory. |
-| `folder_id`, `tags`, `tags_revision`, `pinned`, `artifact`, `app`, `linked_session_key`, `forked_from`, `forked_from_created_at` | no | Local-graph references that would dangle (`tags_revision` is the per-instance change identity of `tags`; it travels with them). |
+| `folder_id`, `tags`, `tags_revision`, `pinned`, `artifact`, `app`, `linked_session_key`, `forked_from`, `forked_from_created_at`, `fork_point_mid`, `fork_point_ts`, `fork_direction` | no | Local-graph references that would dangle (`tags_revision` is the per-instance change identity of `tags`; it travels with them). |
 
 `bundle_version` is refused when **outside the supported set** (`{1, 2}`) rather
 than best-effort parsed: the two ends are independently-updated installs, and a
@@ -4355,7 +4400,13 @@ child is re-pointed after its parent reconnects on a new port.
 
 **Cycle guard.** A stable `gateway_id` (one random id per `KIROCREW_HOME`, minted on
 first read, exposed on `/api/health` behind the same direct-local gate as `version`)
-is what tells two dashboard ports apart. After a chained forward comes up, the hub
+is what tells two dashboard ports apart. People see it too, as its first 8
+characters: `kirocrew token` prints the prefix of the minting gateway's id on stderr
+beside its sign-in URL, and the sign-in banner names the serving gateway's prefix
+when it refuses a pasted URL whose signature it cannot verify (only when
+`/api/health` sees the browser as direct-local), so a person can tell which Kiro
+Crew a URL is for ([cli](cli.md), [dashboard-token-auth](dashboard-token-auth.md)).
+After a chained forward comes up, the hub
 reads the far end's id: equal to its own, or to any ancestor's, and the forward is
 torn down and the connect refused. Ids are compared, never `ssh_host` strings -- one
 machine answers to many spellings, so a string comparison would refuse unrelated

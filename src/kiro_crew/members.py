@@ -29,6 +29,7 @@ from kiro_crew import context_omissions, member_records, platform_compat  # noqa
 from kiro_crew.artifacts import slugify  # noqa: F401
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry  # noqa: F401
 from kiro_crew.config.paths import data_home  # noqa: F401
+from kiro_crew.control_chars import _strip_controls  # noqa: F401
 from kiro_crew.external_text import external_text_requires_redaction  # noqa: F401
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
 from kiro_crew.path_component import is_single_path_component  # noqa: F401
@@ -182,7 +183,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SelfUpdateError,
         _copy_value,
         _self_target,
-        _strip_controls,
         _write_self_fields,
         clean_description,
         clean_display_name,

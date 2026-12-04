@@ -99,7 +99,9 @@ def _lost_then(reply: dict[str, Any], *, lost: int = 1, echo: bool = True):
 
 
 def _call(tool: str, args: dict[str, Any], routes: dict[str, Any]):
-    dash = InMemoryDashboardClient(routes)
+    # session_create reads the caller's row for its folder; an unfiled caller
+    # inherits none, so the create under test is the only write.
+    dash = InMemoryDashboardClient({"GET /api/chat/slots": [], **routes})
     out = TABLE.call(tool, args, ToolContext(dash, Caller.strict(_CALLER)))
     return out, dash
 
@@ -205,7 +207,7 @@ def _reply(response) -> tuple[int, dict[str, Any]]:
 def turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
-    async def _fake_run_chat(_state, slot, _prompt):
+    async def _fake_run_chat(_state, slot, _prompt, **_kwargs):
         started.append(slot.key)
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)

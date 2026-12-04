@@ -39,14 +39,14 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
-| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Planned | preview |
-| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Planned | preview |
-| [`PATCH /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#patch-v1crewartifactsartifact_id) | Update an artifact | Planned | preview |
-| [`DELETE /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#delete-v1crewartifactsartifact_id) | Delete an artifact this grant created | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}/versions`](public-artifacts.md#get-v1crewartifactsartifact_idversions) | List versions | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Planned | preview |
-| [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Planned | preview |
+| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
+| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
+| [`PATCH /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#patch-v1crewartifactsartifact_id) | Update an artifact | Available now: owner and apps | preview |
+| [`DELETE /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#delete-v1crewartifactsartifact_id) | Delete an artifact this grant created | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}/versions`](public-artifacts.md#get-v1crewartifactsartifact_idversions) | List versions | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Available now: owner and apps | preview |
+| [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Planned | preview |
 | [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
 | [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |

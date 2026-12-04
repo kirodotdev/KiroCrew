@@ -529,6 +529,11 @@ export interface ChatInputProps {
   onFollowUpAction?: (action: OfferedAction, armInstead?: () => void) => void
   /** Asked on the first click: true when that click only arms the chip, so a second click runs it. */
   followUpActionNeedsSecondClick?: () => boolean
+  /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
+  followUpNotes?: readonly string[]
+  /** Writes a note chip's label into the session as the person's note. Without it no note
+   *  chip renders. */
+  onFollowUpNote?: (label: string) => Promise<unknown>
   /** Collapsed paste blocks backing `⌜🗒 Pasted …⌟` tokens in `value`. */
   pasteBlocks?: PasteBlock[]
   /** Replace the current list of paste blocks (add/remove). */
@@ -582,6 +587,12 @@ export interface ChatInputProps {
    * switch silently discards the draft it produced.
    */
   promptOptimizer?: boolean
+  /**
+   * Closes the chat side panel. Passed by the main chat only while the panel
+   * is open: a bare Escape no other owner takes then closes it
+   * (optimizeEscape.ts).
+   */
+  onCloseSidePanel?: () => void
   /**
    * One row while the draft fits on one line. The attach button, the text and
    * the mic / send cluster share a single line until the text wraps (or holds

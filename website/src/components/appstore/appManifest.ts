@@ -96,20 +96,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.awsControl.manifest.use_case_1'],
     configuration: ['apps.awsControl.manifest.configuration_1'],
   },
-  'code-review-sage': {
-    displayName: 'apps.codeReviewSage.manifest.display_name',
-    description: 'apps.codeReviewSage.manifest.description',
-    pageLabel: 'apps.codeReviewSage.manifest.page_label',
-    highlights: [
-      'apps.codeReviewSage.manifest.highlight_1',
-      'apps.codeReviewSage.manifest.highlight_2',
-      'apps.codeReviewSage.manifest.highlight_3',
-      'apps.codeReviewSage.manifest.highlight_4',
-      'apps.codeReviewSage.manifest.highlight_5',
-    ],
-    useCases: ['apps.codeReviewSage.manifest.use_case_1'],
-    configuration: ['apps.codeReviewSage.manifest.configuration_1'],
-  },
   'dev-fleet': {
     displayName: 'apps.devFleet.manifest.display_name',
     description: 'apps.devFleet.manifest.description',
@@ -125,21 +111,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     ],
     useCases: ['apps.devFleet.manifest.use_case_1'],
     configuration: ['apps.devFleet.manifest.configuration_1'],
-  },
-  'file-explorer': {
-    displayName: 'apps.fileExplorer.manifest.display_name',
-    description: 'apps.fileExplorer.manifest.description',
-    pageLabel: 'apps.fileExplorer.manifest.page_label',
-    highlights: [
-      'apps.fileExplorer.manifest.highlight_1',
-      'apps.fileExplorer.manifest.highlight_2',
-      'apps.fileExplorer.manifest.highlight_3',
-      'apps.fileExplorer.manifest.highlight_4',
-      'apps.fileExplorer.manifest.highlight_5',
-      'apps.fileExplorer.manifest.highlight_6',
-    ],
-    useCases: ['apps.fileExplorer.manifest.use_case_1'],
-    configuration: ['apps.fileExplorer.manifest.configuration_1'],
   },
   'issue-radar': {
     displayName: 'apps.issueRadar.manifest.display_name',

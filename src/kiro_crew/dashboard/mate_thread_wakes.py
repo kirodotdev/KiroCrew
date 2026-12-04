@@ -614,6 +614,16 @@ def stop_held(state: Any, key: str) -> bool:
     return key in _stop_holds(state)
 
 
+def wake_held(state: Any, key: str, slot: Any) -> bool:
+    """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it.
+
+    What is pending stays: the thread's next turn end, or Resume, schedules it again.
+    """
+    from kiro_crew import crew_pause
+
+    return stop_held(state, key) or (slot is not None and crew_pause.holds_slot(slot))
+
+
 def _idle(slot: Any) -> bool:
     return not slot.running and not getattr(slot, "_queue", None)
 
@@ -642,9 +652,9 @@ async def _flush(state: Any, key: str) -> None:
             # started now would be cut too and leave the crewmate's thread
             # reading as interrupted. Nothing is popped.
             return
-        if stop_held(state, key):
+        if wake_held(state, key, slot):
             # A person stopped this thread: all of it waits for the end of the
-            # next turn that starts in it.
+            # next turn that starts in it. A paused Bot's waits for Resume.
             return
         if _idle(slot) and key in _notices(state):
             # The upgrade notice goes first, as its own turn; the loop then
@@ -653,11 +663,17 @@ async def _flush(state: Any, key: str) -> None:
 
             _notices(state).discard(key)
             prompt = _notice_prompts(state).pop(key, NOTICE_PROMPT)
-            dispatch_hidden_turn(state, slot, prompt, human_seen=False)
+            dispatch_hidden_turn(state, slot, prompt, human_seen=False, sound_automation=True)
             logger.info("upgrade notice started on %s", key)
             continue
         if _idle(slot) and key in _kept_notices(state):
-            dispatch_hidden_turn(state, slot, _kept_notices(state).pop(key), human_seen=False)
+            dispatch_hidden_turn(
+                state,
+                slot,
+                _kept_notices(state).pop(key),
+                human_seen=False,
+                sound_automation=True,
+            )
             logger.info("kept notice started on %s", key)
             continue
         if _idle(slot) and key in _rebind_notices(state):
@@ -693,7 +709,7 @@ async def _flush(state: Any, key: str) -> None:
                 state.get_slot(key) is not slot
                 or not is_crewmate_thread(slot)
                 or getattr(slot, "is_closing", False)
-                or stop_held(state, key)
+                or wake_held(state, key, slot)
             ):
                 # The same fence as the report turn below: the thread was closed,
                 # replaced or stopped during the read, so nothing starts and the refs stay.
@@ -708,7 +724,10 @@ async def _flush(state: Any, key: str) -> None:
                 _put_back_app_refs(state, key, granted)
                 continue
             apps = granted
-            dispatch_hidden_turn(state, slot, wake_prompt(apps), human_seen=False, actor="app")
+            # The app's Bot wake is its own automation: quiet, though app turns chime.
+            dispatch_hidden_turn(
+                state, slot, wake_prompt(apps), human_seen=False, actor="app", sound_automation=True
+            )
             logger.info("app wake started on %s (%s)", key, ", ".join(sorted(apps)))
             continue
         # The Dashboard line reads the page store: off the loop, before the idle check.
@@ -753,7 +772,7 @@ async def _flush(state: Any, key: str) -> None:
             state.get_slot(key) is not slot
             or not is_crewmate_thread(slot)
             or getattr(slot, "is_closing", False)
-            or stop_held(state, key)
+            or wake_held(state, key, slot)
         ):
             # The thread was closed, replaced or stopped during the read: no wake on
             # it, and what is pending stays for the thread's next turn end.
@@ -783,6 +802,7 @@ async def _flush(state: Any, key: str) -> None:
                     page,
                 ),
                 human_seen=False,
+                sound_automation=True,
             )
             for names in sign_in_names.values():
                 _sign_in_told(state).setdefault(key, set()).update(names)

@@ -214,6 +214,13 @@ METRIC_OUTCOMES = frozenset(
 )
 
 
+#: The recorded-run outcomes in which the agent ran: these count ``webhook`` in
+#: ``kirocrew.feature.used``.
+FEATURE_DAY_OUTCOMES = frozenset(
+    {OUTCOME_COMPLETED, OUTCOME_DEGRADED, OUTCOME_TIMEOUT, OUTCOME_ERROR}
+)
+
+
 def metric_outcome(outcome: object) -> str:
     """Fold *outcome* onto :data:`METRIC_OUTCOMES`; never raises.
 
@@ -235,11 +242,18 @@ def count_request(outcome: str) -> None:
 
     An in-memory add behind the ``telemetry.enabled`` consent gate: no disk
     write, no network call and no log line, which is what makes it safe on a
-    refusal path whose whole purpose is to stop doing work.
+    refusal path whose whole purpose is to stop doing work. A run that reached
+    the agent (:data:`FEATURE_DAY_OUTCOMES`) also counts ``webhook`` in
+    ``kirocrew.feature.used``, at most one queued write a day; a refusal never does.
     """
     from kiro_crew.metrics.events import WEBHOOK_REQUESTS, emit_counter
 
-    emit_counter(WEBHOOK_REQUESTS, {"outcome": metric_outcome(outcome)})
+    label = metric_outcome(outcome)
+    emit_counter(WEBHOOK_REQUESTS, {"outcome": label})
+    if label in FEATURE_DAY_OUTCOMES:
+        from kiro_crew.feature_days import record_feature
+
+        record_feature("webhook")
 
 
 # ── Context registrations (hooks.json) ──

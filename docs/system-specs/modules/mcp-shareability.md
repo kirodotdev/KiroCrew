@@ -80,7 +80,12 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   (`folder_use.SOURCE_LAUNCH`, from `FolderDeclarations.launch_free`): every read
   declaration has a command that is not a path relative to the folder
   (`./scripts/server`), and no arg or env value is `.`, a relative path or a
-  folder placeholder (`change_card_mcp_server.detects_chat_folder`). An answer of
+  folder placeholder (`change_card_mcp_server.detects_chat_folder`). Only a flag
+  whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
+  `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
+  roots and folder placeholders still win. Values with whitespace, positional
+  arguments, other flags' values and all env values keep the usual path rule.
+  An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own
   reading says the server uses the folder.
@@ -492,11 +497,13 @@ review dialog or folder question for such a server.
   spawned), a never-pooled one (`rewriter_spec.is_unpoolable`), Kiro Crew's own
   `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
   choice), a remote one, a server answered `uses_cwd`, and one with any declaration
-  whose command, args or env name the chat's folder (`detects_chat_folder`; an IANA time
-  zone name such as `America/Chicago` is not read as a relative path), and one
+  whose command, args or env name the chat's folder (`detects_chat_folder`), and one
   with any declaration that opts into the per-session label
   (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
   the literal `true` opts in), since a shared backend could carry no chat's label.
+  An IANA time zone such as `America/Chicago` does not name a folder. The filter-flag
+  rule above also clears `--agent-sop-filter foo/*`, but `-cp lib/*` names a relative
+  classpath and keeps the Java server per chat.
   A server that asks a chat for its roots is kept per chat by the rewriter afterwards
   (`folder_use.roots_keeps_per_chat`).
 - **The label opt-in holds on every start.** The gateway start's rewrite pass adds

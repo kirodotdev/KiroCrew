@@ -426,7 +426,6 @@ export default [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
           'cc-*',                // apps/crew-companion/panel.css
-          'mc-fe-*',             // apps/file-explorer/styles.ts
           'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and

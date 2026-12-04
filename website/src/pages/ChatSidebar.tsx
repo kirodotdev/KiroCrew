@@ -59,7 +59,7 @@ import { makeSidebarSearchView, SearchFailedNotice, SearchFolderHits, SearchPend
 import { openCrewWindow, useCrewWindow } from './chat/crew-window/crewWindowStore'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { isPeerRow, sessionRowIdentity } from './chat-sidebar/rowIdentity'
-import { buildSidebarRows, guideStepOnRowControl, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
+import { buildSidebarRows, guideStepOnRowControl, OPEN_CHAT_CHIPS, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
 import { useSessionSources } from './chat-sidebar/sessionSources'
 import { crewSpaceChain, useCollapsedCrews, useCollapsedCrewSpaces, useCrewEnable } from './chat-sidebar/CrewGroups'
 import { crewOf, type CrewGroup } from '../hooks/useInstanceSessions'
@@ -357,7 +357,7 @@ function ChatSidebarBody({
   const resumeAll = useResumeAll({ localSlots, connected })
 
   const {
-    pinned, pinnedOrder, pinnedRank, reorderPinned, pinnedOrderError, setPinnedOrderError,
+    pinned, pinnedOrder, pinnedRank, reorderPinned, pinAtDrop, pinnedOrderError, setPinnedOrderError,
     orderState: pinnedOrderState,
   } = usePinnedSessionOrder({ localSlots, sortKey })
   // While a drag is in flight the row model keeps the filtered list it had when the
@@ -565,14 +565,14 @@ function ChatSidebarBody({
   // model's origin check. Rebuilt every render from the previous result: each
   // memoized output keeps its identity while the inputs it reads hold still; the
   // result, its `lanes`, `staleSplit` and `views` are fresh per build.
-  // Read only while Unread is on, so a chat switch does not re-render the body otherwise.
-  const unreadOpenSlot = useRowStatusSelect(activeFilters.has('unread') ? selectActiveSlot : selectNoSlot)
+  // Read only while one of `OPEN_CHAT_CHIPS` is on, so a chat switch does not re-render the body otherwise.
+  const chipOpenSlot = useRowStatusSelect([...OPEN_CHAT_CHIPS].some(key => activeFilters.has(key)) ? selectActiveSlot : selectNoSlot)
   const previousRowsRef = useRef<SidebarRows | null>(null)
   const sidebarRows = buildSidebarRows({
     rows: allRows,
     local: {
       folderOf: slotFolders, pinned, pinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
-      searchRanks: searchRanked, manualRank, drawnIndex, openKey: unreadOpenSlot ?? null,
+      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null,
     },
     filters: {
       tags: { resolved: activeTagIds, raw: filterTagIds },
@@ -873,10 +873,14 @@ function ChatSidebarBody({
   const dragOpenSlot = useRowStatusSelect(activeDrag?.type === 'session' ? selectActiveSlot : selectNoSlot)
   const rowStatusStore = useContext(RowStatusContext)
   const readOpenSlot = useCallback(() => rowStatusStore.get().activeSlot, [rowStatusStore])
+  const { pin: pinSession } = sessionActions
+  const pinByDrop = useCallback((key: string, overKey: string, place: 'before' | 'after') => (
+    pinAtDrop(key, overKey, place, pinSession)
+  ), [pinAtDrop, pinSession])
   const {
     handleSidebarDragStart, reportDndActive, handleSidebarDragEnd, handleSidebarDragCancel,
     handleSidebarDragOver,
-  } = useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint: reorderHintShown, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned, reorderManual: reorderManualShown, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse })
+  } = useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint: reorderHintShown, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned, pinByDrop, reorderManual: reorderManualShown, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse })
   const {
     folderCreateError, setFolderCreateError, createChatInFolder, refuseCreateOffline,
   } = useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation, onOpenSlotInNewTab, onSelectSlot, updateFolderMutation, clearBoardCollapse, connected, setFolderOfflineNotice })

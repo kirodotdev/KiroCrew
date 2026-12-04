@@ -530,3 +530,34 @@ describe('a position motion while the view still moves', () => {
     expect(before).not.toEqual(zoomSizes(g, moved))
   })
 })
+
+describe('a re-read that holds the last picture', () => {
+  it('sizes and inks the memories for a zoom that settles while the hold waits for a tile', async () => {
+    const { g, frame, client } = await open()
+    await flyIn(g, frame)
+    await finish(g, frame)
+    for (let i = 0; i < 20; i++) await frame(50)
+    // A write: the store is read again, and every tile's reply waits.
+    const held: unknown[] = []
+    vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { held.push(r) })) as never)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    for (let i = 0; i < 5; i++) await frame()
+    expect(held.length).toBeGreaterThan(0)
+    // Two pinch steps in, one frame apart (inside one repaint's throttle), past twice the
+    // drawn set's zoom; the view settles while the hold still keeps the picture.
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const before = [...g.sizes], uploads = g.uploads.length
+    for (let i = 0; i < 2; i++) {
+      const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 })
+      // jsdom's WheelEvent constructor drops these: without them the pinch pans, or zooms about no point.
+      for (const [key, value] of [['ctrlKey', true], ['clientX', 400], ['clientY', 210]] as const) Object.defineProperty(e, key, { value })
+      act(() => { canvas.dispatchEvent(e) }); await frame()
+    }
+    for (let i = 0; i < 10; i++) await frame(50)
+    // The held memories stay, sized for the settled zoom, after the camera's last move.
+    expect(g.uploads.length).toBe(uploads)
+    expect([...g.sizes]).toEqual(zoomSizes(g, NODES))
+    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
+    expect(before).not.toEqual(zoomSizes(g, NODES))
+  })
+})

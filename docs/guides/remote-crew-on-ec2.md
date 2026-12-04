@@ -277,11 +277,16 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   Kiro Crew's own account. If the plugin row then offers the `chown` command above,
   run it. If the new copy's reason starts `executable parent`, a folder above it
   belongs to the other account (on an Intel Mac whose Homebrew a second account
-  runs, that is `/usr/local/bin`). An administrator must make root its owner and
-  only writer:
-  `sudo chown root:wheel /usr/local/bin && sudo chmod 755 /usr/local/bin`. That
-  account's Homebrew can then no longer add programs there, so agree it with
-  whoever manages it.
+  runs, that is `/usr/local/bin`). Clearing that means making root the folder's
+  owner and only writer, and that is a decision for the computer's administrator,
+  because of what it changes. Kiro Crew adds a folder that passes this check to
+  the `PATH` of the programs it starts that can reach your AWS credentials (`ssh`
+  and `aws`), so every program already in `/usr/local/bin` becomes one they can
+  run by name. That account's Homebrew can also no longer add programs there. An
+  administrator who has looked at what the folder holds, and agreed it with
+  whoever manages that Homebrew, makes the change with
+  `sudo chown root:wheel /usr/local/bin && sudo chmod 755 /usr/local/bin`
+  (on Linux the group is `root`, so `root:root`).
 
 ### Non-fatal warnings you can ignore
 

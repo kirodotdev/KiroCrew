@@ -87,7 +87,7 @@ export const PlantUmlBlock = memo(function PlantUmlBlock({ code, children }: { c
   // picture arrived. Without a picture the disclosure is open and its summary
   // hidden, so the block reads as the plain code block it is.
   return (
-    <div className={svg ? 'my-3' : undefined}>
+    <div data-fills-bubble="" className={svg ? 'my-3' : undefined}>
       {/* No hand-off: this renderer is embedded in hosts that hold unsaved
           drafts and cannot tell which (the file panel's editor buffer, the
           composer's markdown preview), so the navigation could discard what

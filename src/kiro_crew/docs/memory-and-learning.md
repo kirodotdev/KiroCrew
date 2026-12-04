@@ -91,6 +91,56 @@ Markdown notebook carry no dates, so a timed query does not search them. The
 filters narrow the ranked candidates: a date range asks for the best matches inside
 it, not for every record in it.
 
+### Choosing how to search
+
+`memory_recall` takes an optional `mode`. Leave it out (or pass `auto`) and the
+answer is the ranked one above. The other modes list up to 8 whole rows, each
+with the date it was recorded, and take no filters:
+
+| Mode | Lists |
+|---|---|
+| `words` | Rows holding every word of the query, in the order the Memory page's word search lists them. When no row holds every word, the rows holding the most of its words, most first, with a line naming the words no row holds. A word that redacting the query changed is not quoted; the reply says one was left out. When the query names an identifier (a PR or issue number, a bare number of five or six digits, a SHA, a version), the rows that mention it come first in either list, newest first; a bare four-digit number, often a year or a port, does not change the order. |
+| `meaning` | Rows closest in meaning to the query, in the order the Memory page's meaning search lists them. |
+| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version), newest first. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
+| `latest` | Rows holding every word of the query, newest first by the date each was last written or confirmed (an experience's creation; a fact or lesson's last write, which a write of the same value also moves). The newest row is not proof that a value is still current. |
+| `browse` | Fact and lesson rows whose key starts with the query, by key. |
+
+These modes list only rows ordinary recall could show the session: retired,
+superseded and blocked rows, and lessons scoped to another project, are left out.
+Each mode reads every such row before it answers, so "none" means none of them.
+When a list is cut, its last line says, where the order makes it true, whether the rows not shown are older or newer than the ones shown.
+On a very large memory, or a busy computer, that read can run out of time; the
+call then fails with "Memory recall timed out" and says nothing about the rows.
+
+Every `memory_recall` result that came back from the search says how many
+seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
+and the default answer carries it as `took_seconds`. A call refused before the
+search runs, such as a filter passed with a mode, has no time to report.
+
+The modes work on a Bot's memory. A session with no Bot also keeps a notebook,
+which these modes do not read, so there they are refused and `auto` is the way
+to search. The same holds while a memory provider is on: its rows are not in
+the read.
+
+### Opening one memory
+
+Every listed row starts with `[memory:<id>]`. `mode: "open"` with that `id` (and
+no query) returns the one memory and, for a Bot's own memory, the quote stored
+with it and the conversation turns it was recorded from: two turns before and after, at most 20 turns, each
+cut to 600 characters. Use it to see why something was decided or what exactly
+was said.
+
+Turns are shown only for a Bot's own memory, and only while the conversation
+they came from can still be read by that Bot. Otherwise the reply is the memory
+with one line saying why there are no turns: the conversation is
+no longer available, the turns were rewritten later, the fact, lesson or experience
+was edited after it was recorded, or the memory has no recorded position (older
+memories have none).
+
+If a provider replaces or adds to your session's Crew memory, use `mode: "auto"`;
+`open` is unavailable. For a notebook page (`markdown:` id), `open` returns only a
+notice. Read the page snippet in the recall reply that listed it.
+
 ### Lessons
 
 Corrections and rules you teach Kiro Crew. Two ways to create:
@@ -100,8 +150,8 @@ Corrections and rules you teach Kiro Crew. Two ways to create:
 Member lessons live in the member's SQLite database. Global V1 also supports the
 legacy `lessons.jsonl` fallback when vector memory is unavailable.
 
-Lessons have two scopes:
-- **Global** (default): shared across all workspaces
+Lessons have two scopes inside the memory store that holds them:
+- **Global** (default): applies in every workspace of the sessions that use that store
 - **Repository-scoped**: an optional `repo_scope` path fragment restricts a lesson to sessions whose active project is inside that repository tree
 
 Each lesson records its `source`, the writer that saved it: `user_explicit` for a
@@ -271,8 +321,8 @@ Just tell it naturally:
 Kiro Crew saves these via the `learn_add` MCP tool. View them with `learn_list`
 or in the Lessons table of the Memory page (**Settings → Memory**).
 
-To change whether a saved lesson applies in every session (`always`) or only
-when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
+To change whether a saved lesson applies in every session that uses its memory
+store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
 
 ## Workspaces
@@ -395,6 +445,9 @@ scheduled jobs.
 - `kirocrew memory stats` — counts for the default store: active and deleted
   facts and episodes, how many episodes have embeddings, and the search index.
   Rows that wait for embeddings are still found by keyword search.
+  `--store <name>` reads a named store instead; `memory list` and
+  `memory search` take it too (a named store's search covers its episodes,
+  not the default store's markdown history).
 - `kirocrew memory audit` — scan every memory store for suspicious content,
   such as text that tries to give the agent instructions. It lists each finding
   with its store, or says memory is clean.

@@ -22,6 +22,7 @@
  * i18nT resolves against the real English catalog (generated ⊕ en.manual, which
  * is runtime-merged), so assertions use the real English strings or testids.
  */
+import { i18nT } from '../i18n/t'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
@@ -1402,7 +1403,23 @@ describe('CrewEditorNextDialog — Memory', () => {
   it('names a private V2 store in the status line', async () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
-    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('This bot has its own memory (V2).')
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('This bot has its own memory.')
+  })
+
+  it('says Global memory for a bot that uses the default store', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {} } })
+    mockApi.kirocrewAgents.mockResolvedValue({ agents: [DEFAULT_CREW, { ...OTHER_CREW, memory_store: 'default' }], default_agent: 'kirocrew' })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent(i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1'))
+  })
+
+  it('names the hand-declared store a bot uses', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {}, 'team-notes': {} } })
+    mockApi.kirocrewAgents.mockResolvedValue({ agents: [DEFAULT_CREW, { ...OTHER_CREW, memory_store: 'team-notes' }], default_agent: 'kirocrew' })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('team-notes')
   })
 
   it('shows only the diagnostic for a store another member owns', async () => {

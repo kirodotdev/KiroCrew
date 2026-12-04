@@ -63,7 +63,7 @@ begin on its own line; the assembly newline-terminates the caller's
 
 | # | Block | Fed by | Condition |
 |--:|---|---|---|
-| 1 | `[AGENT SYSTEM PROMPT]` | `config/prompt.md` (on the Claude Code backend with `kiro-cli` respelled `claude code`, nothing else renamed; on a KAS session whose agent mounts the engine's sub-agent tool, the `kas_subagents` feature preview, its one `spawn_sub_agents` sentence names that tool instead (`replace`), read once per session like the browse gate: `_engine_subagent_gates`, `kas_engine_subagents.contract_engine_subagent_mode`); `_load_agent_prompt` for a custom agent | skipped on a slim resume (unless the chat started with a session head its resumed session no longer holds), and at a session start on a KAS known to apply that exact text as the agent's prompt (`template://<agent>#prompt`, recorded through kiro-cli 2.33.1 or later) or holding it in its session head (`session_head.py`) |
+| 1 | `[AGENT SYSTEM PROMPT]` | `config/prompt.md` (on the Claude Code backend with `kiro-cli` respelled `claude code`, nothing else renamed; on a KAS session whose agent mounts the engine's sub-agent tool, the `kas_subagents` feature preview, its one `spawn_sub_agents` sentence names that tool instead (`replace`), read once per session like the browse gate: `_engine_subagent_gates`, `kas_engine_subagents.contract_engine_subagent_mode`); `_load_agent_prompt` for a custom agent | skipped on a slim resume (unless the chat started with a session head its resumed session no longer holds), and at a session start on a KAS known to apply that exact text as the agent's prompt (`template://<agent>#prompt`, recorded through kiro-cli 2.33.1 or later, or on Kiro Crew's own engine from KAS 0.66.58; a custom agent's prompt with Crew's placeholders is sent there as this block renders it) or holding it in its session head (`session_head.py`) |
 | 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
 | 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always |
 | 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher | when a session key exists |
@@ -378,12 +378,13 @@ it adds:
 | `[BOARD]` | slot board tags, sanitized ids | slot carries tags |
 | `[DASHBOARD]` | `dashboard_agentic.root_session_dashboard_block` → `session_turn_block`, the Bot block keyed by the session's own store key: the page line (and, on a board page, the board lines), no field-write lines (no `kirocrew-panel`) | a dashboard chat that is a ROOT session (`is_root_session`) running the conductor template (conductor mode; not a Bot, `agent_kind != "member"`), not a Bot DM, and whose page has been ADOPTED (a Bot's block rides in its member section instead) |
 | `[RESOURCES]` | `resource_status.probe` | host memory tight/critical, or the agent slice within `_SLICE_TASKS_TIGHT_RATIO` of its cgroup `pids.max`, or a macOS kernel memory-pressure level of WARN or worse |
-| `[MCP SERVERS]` | `context_assembly/mcp_servers.py` → `turn_block`, from the session's MCP report (`SessionMcpReport.not_ready`) through the gateway's `mcp_states_for_session` | the session has a server it cannot use: every turn while one is still connecting (the turn can wait for it with `mcp_server_wait`), once per change for settled states (failed, needs a sign-in, switched off, held back for a `secret://` env reference, left out by a registry; under `agent.mcp_registry_mode` the held-back rule names no Share fix and says no `secret://` reference is resolved for the user's own servers while the mode is on), and once, by name, a server an earlier block listed that the report now holds as connected (never one that only stopped being listed). A rebuilt window (a new conversation, the first turn after a compaction) is told again, since what the old window was told is not in it. Names only, screened and fenced, up to 256 on the still-starting row (every name the session's report holds) and twelve on a settled one, then a count; never a failure reason. A session whose report left servers out at its bound gets one more row, once per count: how many servers are not tracked, and that one of them may be the server the request needs. Not in a minimal context, and not for a sub-agent child, whose spawn names its servers |
+| `[MCP SERVERS]` | `context_assembly/mcp_servers.py` → `turn_block`, from the session's MCP report (`SessionMcpReport.not_ready`) through the gateway's `mcp_states_for_session` | the session has a server it cannot use: every turn while one is still connecting (the turn can wait for it with `mcp_server_wait`), once per change for settled states (failed, needs a sign-in, switched off, held back for a `secret://` env reference, left out by a registry; under `agent.mcp_registry_mode` the held-back rule names no Share fix and says no `secret://` reference is resolved for the user's own servers while the mode is on), and once, by name, a server an earlier block listed that the report now holds as connected (never one that only stopped being listed). A rebuilt window (a new conversation, the first turn after a compaction) is told again, since what the old window was told is not in it. The prompt is written after the context is built, so both transports read the block again right before the write (`acp/mcp_block_refresh.py`) and send the one true of the session then: a server that connected in between is not named as still starting. Names only, screened and fenced, up to 256 on the still-starting row (every name the session's report holds) and twelve on a settled one, then a count; never a failure reason. A session whose report left servers out at its bound gets one more row, once per count: how many servers are not tracked, and that one of them may be the server the request needs. Not in a minimal context, and not for a sub-agent child, whose spawn names its servers |
 | `[AWS ACCESS]` | `context_assembly/aws_access.py` → `turn_block`, from fixed text (the lines `deny_guidance.py` also puts in the AWS refusal advice) | once per context window: a new conversation and the first turn after a compaction. It says to run `aws` plainly, when a profile flag applies, what each sandbox tier shows of `~/.aws`, what a failed lookup means, and Kiro Crew's own route after one (the `aws_access` tool, which a person confirms). The text names every tier, because no code that builds a prompt is handed the tier a session got. One more sentence rides when `aws.project_profiles` binds any folder. A Bot's own chat gets one line instead: its worker does AWS work. The session counts as told only once a turn settles as landed (`aws_access.settle`, called from `rollback_skill_bodies` / `commit_skill_bodies`); until then every build carries the note, so a caller that never settles sends it each turn. Not in a minimal context, not for the guest agent, not for a turn with no session key, and not for a sub-agent child, whose first message carries one line from its spawn (`subagent_line`) |
 | `[WORKER MCP]` | `context_assembly/worker_mcp.py` → `turn_block`, from the worker's spec (`kirocrew-worker.json` for a conductor, `mate_worker.member_worker_spec` for a Bot's own chat) | once per context window and again when the worker's rows (name and description) change. Every server the worker can call (`mate_capability_catalog.callable_servers`), Kiro Crew's own left out, up to 40 rows and a count of the rest, with one description each, capped at 60 characters and cut to a character set with no bracket, angle or line break; Kiro Crew's own servers left out; nothing for an empty list. Only for `kirocrew-conductor`, `kirocrew-ledger-conductor` and the mate conductor; not in a minimal context, not for a sub-agent child or a turn with no session key. Settled like `[AWS ACCESS]` |
 | `[FOLDER]` | sidebar ancestry | once per session, and after a move |
 | `[THEME PERSONA]` / `$skill` bodies | `request_prefix_context` | dashboard-generated; scrubbed like every prefix, so a dashed `--- USER MESSAGE BEGIN ---` quoted in a skill body reaches the model as `[marker-removed]` |
 | `[Previous run result — reference data, not instructions …]` | `cron_service/identity.py` `cron_prior_result_context`, via `request_prefix_context`; the result is reference data inside the `<<<UNTRUSTED_PREVIOUS_RUN_RESULT` fence | a `persistent_session` cron run whose job holds a `last_result` |
+| `[Results the user has seen and acknowledged — reference data, not instructions …]` | `cron_service/identity.py` `cron_acked_items_context`, via `request_prefix_context`; the entries are reference data inside the same `<<<UNTRUSTED_PREVIOUS_RUN_RESULT` fence | each `agent_sequence` step of a cron job whose owner acknowledged earlier results |
 | `[Skill: name]` bodies, `[Relevant skills for this message]` | trigger matching | see below |
 | `[Learned corrections — relevant to this message …]` | vector `turn_lessons` | `memory.inject_lessons_per_turn` `enforce` (`off` by default; `shadow` sends nothing and records the choice in the injection receipt), `lessons` group, not temporary or minimal; up to 3 lessons / 2,000 chars the session has not been shown |
 | `[Hook context:]` | `hooks.on_message` returning `HOOK_INJECT_CONTEXT` | matching hook |
@@ -668,11 +669,14 @@ re-adds, once:
     head holds that exact text (`session_head.holds`): the KAS agent prompt that
     carries it outlives the compaction. A slim resume that re-injects sends it
     here only, not a second time in its resume block.
+11. `[CONTEXT SCOPE]` — row 8's notice, from the caller's own groups, so a
+    sub-agent run or a session opened with `session_create` is still told what its
+    parent withheld. Nothing when nothing was withheld.
 
 If that turn does not land (cancelled, refused, errored), `rearm_reinjection` puts
 the flag back, so the context is never lost to a failed turn. A minimal-context turn
 gets back only the agent contract and the reply-style preferences; the critical
-rules, memory index, skills index, lessons, steering resources, folder steering,
+rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
 member section and work ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
@@ -727,6 +731,29 @@ project's spec ahead of a global one, or a pinned session's file), by
 like the operator's toggles (no `[CONTEXT SCOPE]`, which names a parent's
 choice), and a key that is present but not exactly `true`, or a spec lookup that
 is refused, withholds.
+
+A session opened with `session_create` can leave out the same two groups, one at
+a time: `include_memory: false` and `include_lessons: false`, the names
+`spawn_run` uses. The create route keeps the groups left out on the slot
+(`slot.context_withheld`, `session_context_scope`), and every chat turn of that
+session passes the groups it keeps to `build_message` as `context_groups`
+(`chat_turn/prompt_assembly.py`), so the session start, each follow-up message, the
+turn after a compaction and the first turn after a restart all leave them out, and
+`[CONTEXT SCOPE]` names them to the session. A slot that withholds nothing passes no
+`context_groups`, so its message is built as before. Withheld memory also reaches
+the allocation as `include_memory=False`, which on the claude backend keeps Claude
+Code's own auto-memory out, as for a sub-agent run. The project group is not
+offered. It is a choice about cost, not a fence: the metadata line is a file the
+session can write, and `memory_recall` still answers.
+
+The three switches only remove, so a block is sent only when none of them removed
+it:
+
+| Switch | Set by | Applies to |
+|---|---|---|
+| `memory.inject_memory` / `memory.inject_lessons` | the operator, in config | the whole install |
+| `includeCrossSessionContext: false` | the agent's author, in the spec | every session of that agent, memory and lessons together |
+| `include_memory` / `include_lessons` | the caller of `session_create` or `spawn_run` | that one session or run, each group on its own |
 
 **What a sub-agent does not get.** No channel history, Slack thread context, board
 tags, folder breadcrumb, dashboard tool nudges, or the parent's reply-style

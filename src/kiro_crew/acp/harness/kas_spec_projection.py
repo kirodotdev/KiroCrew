@@ -54,12 +54,14 @@ def _bot_owns_mate_file(agent: str) -> bool:
     return binding_is_mate(agent)
 
 
-def _crewmate_spec(mate_dir: Path, agent: str) -> dict[str, Any]:
+def _crewmate_spec(
+    mate_dir: Path, agent: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """*agent*'s spec read from the crewmate folder, ready to project."""
     from kiro_crew.mate_worker import drop_partial_platform_servers
     from kiro_crew.template_mcp_additions import merge_at_spawn
 
-    mate_spec = kas_agents_mod.load_agent_spec(mate_dir, agent)
+    mate_spec = kas_agents_mod.load_agent_spec(mate_dir, agent, read_from=read_from)
     # A platform server switched on with no transport is never launched from
     # here: the gateway supplies that server.
     drop_partial_platform_servers(mate_spec)
@@ -123,6 +125,7 @@ def resolve_projected_spec(
     notices: list[str] | None = None,
     *,
     project_hooks: bool = True,
+    read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
@@ -163,6 +166,10 @@ def resolve_projected_spec(
     runs a checkout's spec over the user's: when a user-level spec or a live
     Bot's file wins over a checkout spec of the same name, and when a checkout
     spec's keys are dropped.
+
+    *read_from* gets the path of the agent file a spec of the user level, the
+    crewmate folder or the service folder was read from
+    (:func:`~kiro_crew.acp.kas_agents.load_agent_spec`); a checkout's spec adds none.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -173,7 +180,8 @@ def resolve_projected_spec(
         # the one the gateway governs.
         service_dir = paths_mod.mate_agents_dir()
         if not kas_agents_mod.agent_spec_absent(service_dir, agent):
-            return kas_agents_mod.load_agent_spec(service_dir, agent), service_dir
+            spec = kas_agents_mod.load_agent_spec(service_dir, agent, read_from=read_from)
+            return spec, service_dir
     if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
         # A user-level template Crew does not own gets the servers the user approved
         # for it merged here, at spawn, and never written into its file
@@ -181,7 +189,9 @@ def resolve_projected_spec(
         # carries them from its installer, so it comes back unchanged).
         from kiro_crew.template_mcp_additions import merge_at_spawn
 
-        spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
+        spec = merge_at_spawn(
+            agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
+        )
         if agent == Path(LITE_AGENT_FILENAME).stem:
             # Crew sends this spec, so an injection another tool writes into the file
             # (and a registered filter removes exactly) is left out: the template is
@@ -219,19 +229,21 @@ def resolve_projected_spec(
                 f"also your Bot {agent}. The Bot's own agent runs here, because a "
                 "cloned folder does not replace a Bot."
             )
-        return _crewmate_spec(mate_dir, agent), mate_dir
+        return _crewmate_spec(mate_dir, agent, read_from=read_from), mate_dir
     declared, project = project_agent_spec(agent, work_dir)
     if mate_file and not declared:
         # A file no Bot is bound to (a deleted Bot's leftover) answers only a name
         # the checkout does not declare: it never replaces a folder agent.
-        return _crewmate_spec(mate_dir, agent), mate_dir
+        return _crewmate_spec(mate_dir, agent, read_from=read_from), mate_dir
     # Every branch below hands its spec through ``merge_at_spawn``: the servers the
     # user approved for this template reach whichever spec KAS is given.
     from kiro_crew.template_mcp_additions import merge_at_spawn
 
     if not declared:
         try:
-            spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
+            spec = merge_at_spawn(
+                agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
+            )
             return with_default_crew_servers(agent, spec, edition_ask_rules=True), agents_dir
         except KasAgentTranslationError as exc:
             # Asked again after the read failed, so a spec that appeared meanwhile
@@ -299,7 +311,7 @@ def resolve_projected_spec(
         logger.info(
             "agent %r: the project checkout's spec is not trusted to grant; ignored keys: %s",
             agent,
-            ", ".join(dropped),
+            ", ".join(map(repr, dropped)),
         )
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.

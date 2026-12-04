@@ -28,6 +28,7 @@ import SessionActionsMenu from '../../components/SessionActionsMenu'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
+import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
@@ -69,7 +70,7 @@ import { SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
-import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
+import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactSessionStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
 
 /** A row's slot-scoped live facts, read in ONE subscription. Flat, so the
@@ -1522,11 +1523,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
           {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
-            <span
-              data-testid={isPinned ? 'pinned-session-insertion' : 'manual-session-insertion'}
-              aria-hidden="true"
-              className={`absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
-            />
+            <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
+              below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}
           {/* Held-modifier digit badge: while the chat-jump modifier is down,
            *  the first nine sessions in shortcut order show the digit that
@@ -1853,6 +1851,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   <CodeChannelRowMarks info={s.code_channel} crew={crew} isUnread={isUnread} iconPx={ROW_ICON_PX} onToggle={() => toggleConductor(rowIdentity)} />
                 </span>
               )}
+              <CompactSessionStateMarks out={isOut} memoryMode={s.memory_mode} released={s.process === 'released'} pinned={isPinned} iconPx={ROW_ICON_PX} />
             </>}>
             <div
               data-session-title

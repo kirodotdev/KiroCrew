@@ -1025,9 +1025,9 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.agent_discovery import (  # noqa: F401
         SCOPE_GLOBAL,
         _kiro_agents_dir,
-        _read_agent_spec,
         is_internal_agent_spec,
         list_agents,
+        parsed_agent_specs,
         spec_is_toolless,
     )
     from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING  # noqa: F401

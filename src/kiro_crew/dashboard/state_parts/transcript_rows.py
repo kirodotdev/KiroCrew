@@ -36,6 +36,11 @@ def parse_cls_meta(cls_val: str) -> dict | None:
     """
     if not cls_val:
         return None
+    # Only a JSON object becomes meta, and its text opens with "{" after any
+    # whitespace. Most rows carry a CSS class ("msg msg-a"), answered here
+    # without a json.loads that can only fail.
+    if isinstance(cls_val, str) and not cls_val.lstrip().startswith("{"):
+        return None
     try:
         meta = json.loads(cls_val)
         if not isinstance(meta, dict):

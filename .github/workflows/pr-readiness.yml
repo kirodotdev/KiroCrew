@@ -1188,7 +1188,7 @@ jobs:
           ADVISORY_UNPUBLISHED: ${{ steps.dispositions.outputs.unpublished }}
           # From the supersession step above, on the same terms: empty means the
           # step did not run, which contributes nothing. Only the dropped-block
-          # list gates; test_prepare_pr_supersession.py pins these two names to
+          # list gates; test_prepare_pr_supersession_gate.py pins these two names to
           # this step's outputs so a rename cannot silently empty the env and
           # leave both `case` arms falling through with every test green.
           SUPERSESSION_OK: ${{ steps.supersessions.outputs.ok }}

@@ -52,6 +52,7 @@ import { useAppSelector } from '../../store'
 import { type MembersPageProfileFlight } from './MembersPageProfile'
 import { CrewmateEmptyHero, MemberRow } from './MembersPageRosterRows'
 import OtherCrewsBots from './OtherCrewsBots'
+import CrewBotsPauseMenu from './CrewBotsPauseMenu'
 import { ROSTER_MAX, ROSTER_MIN, type GoneNotice, type PostCreateFailure, type TFn } from './membersPageModel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
@@ -184,9 +185,14 @@ export function useMembersPageRosterView({
   const crewmateName = activeView?.name
   const crewmateAvatar = activeView?.avatar
   const crewmateLabel = activeView ? crewDisplayName(activeView) : undefined
+  // The starters ride in the identity too, keyed by their text (a refetched roster
+  // hands a new array each time) so the pane's renderer memo only rebuilds on a real
+  // change. A starter is one line, so a line break is a safe separator.
+  const startersKey = (activeView?.starters ?? []).join('\n')
+  const crewmateStarters = useMemo(() => (startersKey ? startersKey.split('\n') : undefined), [startersKey])
   const crewmateIdentity = useMemo<CrewmateIdentity | undefined>(
-    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel } : undefined),
-    [crewmateName, crewmateAvatar, crewmateLabel],
+    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters } : undefined),
+    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters],
   )
   // Most-recently-active first (like any IM member list); never-talked
   // members fall to the bottom alphabetically. Sorted from the cached roster,
@@ -475,7 +481,7 @@ export function MembersPageRosterColumn({
   const {
     filter, setFilter, filterMenuOpen, setFilterMenuOpen, starredOnly, sourceFilter,
     toggleStarredOnly, pickSource, statusFilter, toggleStatus, setRawSort, sort, clearFilters, setStarError,
-    starError, starPending, toggleStar, rowsReady, shownMembers,
+    starError, starPending, toggleStar, rowsReady, shownMembers, orderedMembers,
   } = rosterView
   const {
     patrol, automationOf, signalsOf, sortedMembers, filterCounts, narrowed, filteredOut, allHidden,
@@ -484,6 +490,29 @@ export function MembersPageRosterColumn({
   const { reduceMotion } = profileFlight
   const { openMember, pickFromRosterDrawer } = navigation
   const { openTeam, rosterGroups, grouped } = teamView
+  const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
+  // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
+  // draws them (team groups, top to bottom), then any a filter keeps off the list,
+  // in the committed order.
+  const pauseMenuBots = useMemo(() => {
+    const listed = new Set(shownMembers.map((m) => m.name))
+    const drawn = rosterGroups.flatMap((g) => g.members).filter((m) => listed.has(m.name))
+    const drawnNames = new Set(drawn.map((m) => m.name))
+    return [...drawn, ...orderedMembers.filter((m) => listed.has(m.name) && !drawnNames.has(m.name))]
+  }, [shownMembers, rosterGroups, orderedMembers])
+  // Where each group's rows start among the drawn list entries, team headers
+  // included, for `MemberRow`'s `place`: a row whose place changes renders, so
+  // framer slides it.
+  const groupStarts = useMemo(() => {
+    const starts = new Map<string, number>()
+    let next = 0
+    for (const g of rosterGroups) {
+      if (grouped) next += 1
+      starts.set(g.id, next)
+      if (!(grouped && collapsedTeams.has(g.id))) next += g.members.length
+    }
+    return starts
+  }, [rosterGroups, grouped, collapsedTeams])
   // What the aggregate chip says: each active filter's menu label with its
   // count (Starred (2), In progress (1), Mine (6)) — and the bare names for
   // the chip's accessible "Clear … filter" name.
@@ -645,7 +674,7 @@ export function MembersPageRosterColumn({
                 count reads as a dash until the retry refreshes the list — the SAME
                 dash a failed arrival read shows: one treatment of "count unknown",
                 not a dash in one case and a vanished line in the other. */}
-            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted`} data-testid="member-count">
+            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
               {/* "N of M" while any filter (not the search) narrows the list, so
                   the header never contradicts a 1-row or empty view below it.
                   With no roster to count (the read failed, or the post-create
@@ -653,15 +682,19 @@ export function MembersPageRosterColumn({
                   load the member roster" would state as fact what is only
                   unknown. The rows waiting on the team read (`rowsReady`) read
                   the same way: "8 crewmates" above an empty list contradicts it. */}
-              {loadError || postCreateError?.kind === 'roster' || !rowsReady
-                ? '\u2014'
-                : narrowed
-                  ? t('pages.membersPage.member_count_filtered', {
-                      shown: fmtNumber(sortedMembers.length),
-                      count: shownMembers.length,
-                      n: fmtNumber(shownMembers.length),
-                    })
-                  : t('pages.membersPage.member_count', { count: shownMembers.length })}
+              <span className="shrink-0 whitespace-nowrap">
+                {countUnknown
+                  ? '\u2014'
+                  : narrowed
+                    ? t('pages.membersPage.member_count_filtered', {
+                        shown: fmtNumber(sortedMembers.length),
+                        count: shownMembers.length,
+                        n: fmtNumber(shownMembers.length),
+                      })
+                    : t('pages.membersPage.member_count', { count: shownMembers.length })}
+              </span>
+              {/* Pause or resume several listed Bots at once (the owner's; no trigger while the count is unknown). */}
+              <CrewBotsPauseMenu members={pauseMenuBots} hidden={countUnknown} />
             </div>
             {/* A failed registry read blanks EVERY roster badge at once. That is
                 not "no member has a patrol" — it is a page-level unknown, so it
@@ -952,7 +985,7 @@ export function MembersPageRosterColumn({
                       />
                     )}
                     {!collapsed &&
-                      group.members.map((m) => (
+                      group.members.map((m, i) => (
                         <MemberRow
                           key={m.name}
                           m={m}
@@ -972,6 +1005,7 @@ export function MembersPageRosterColumn({
                           slugCollides={collidingSlugs.has(m.slug)}
                           indented={grouped}
                           faceOnStage={faceOnStageFor === m.name}
+                          place={(groupStarts.get(group.id) ?? 0) + i}
                         />
                       ))}
                   </Fragment>

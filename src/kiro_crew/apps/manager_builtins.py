@@ -469,8 +469,11 @@ def builtin_owns_installed(name: str) -> bool:
     ``False`` (fail-closed). Callers use this to confirm a shipped-manifest name
     is actually occupied by first-party code before granting it first-party
     trust; it can only REMOVE trust, never manufacture it.
+
+    Only ``source`` and ``origin`` are read, so the record is read without its
+    consent check, which would read the app's ``app.json``.
     """
-    existing = _read_installed(name)
+    existing = _read_installed(name, check_consent=False)
     return existing is not None and _builtin_owns_install(existing)
 
 

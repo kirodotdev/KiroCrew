@@ -1035,6 +1035,26 @@ def test_a_second_tree_at_the_same_path_is_walked_afresh(
     assert selector.tree_scan_targets(root) == both
 
 
+def test_a_python_change_reaches_a_vitest_spec_only_through_its_path(tmp_path, monkeypatch) -> None:
+    """A vitest spec cannot import a Python module, so a ``.py`` file's bare stem
+    selects no spec, by name or by text: ``render.py`` once selected every spec
+    that calls ``render(``. A spec that reads the file names its path."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "cross_surface_targets", lambda surface: ())
+    root = tmp_path / "repo"
+    specs = root / "website" / "src" / "test"
+    specs.mkdir(parents=True)
+    (specs / "Widget.test.tsx").write_text("render(<Widget />)\n", encoding="utf-8")
+    (specs / "render.labels.test.ts").write_text("it('labels', () => {})\n", encoding="utf-8")
+    (specs / "doctorSource.test.ts").write_text(
+        "read('src/kiro_crew/doctor_checks/render.py')\n", encoding="utf-8"
+    )
+    targets, _verdict = selector.related_targets(
+        "frontend", ["src/kiro_crew/doctor_checks/render.py"], root=root
+    )
+    assert targets == ["src/test/doctorSource.test.ts"]
+
+
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
 
 # Every case that needs an interpreter without site-packages is answered by this

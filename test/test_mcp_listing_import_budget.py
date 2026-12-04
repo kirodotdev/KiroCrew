@@ -175,11 +175,34 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
 #: claim), which it imports at its top; every module that pool imports was loaded
 #: already, so that one file is the whole rise.
+#: Raised by 2 for each server: the line-cap split of ``security.argv_floor_ssh`` moved its
+#: word helpers into the owner ``security.argv_floor_ssh_words`` and its option grammar
+#: into the owner ``security.argv_floor_ssh_options``, which the facade imports with the
+#: rest of its owners; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_git_tar`` moved
+#: its reads of a carried command into the owner ``security.argv_floor_git_tar_carried``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 2 for each server: the line-cap split of ``security.shell_normalizer`` moved
+#: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
+#: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
+#: them back; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (519 to 520): ``session_ledger``, which core's list already
+#: loads, imports ``kiro_crew.resolved_pass`` (a stdlib-only module that lets one ledger
+#: call resolve each of its paths once); that one file is the whole rise.
+#: Raised by 1 for each server: the git/tar floor asks the new owner
+#: ``security.argv_floor_git_tar_local_forms`` whether a typed line is made wholly of a few
+#: fixed local forms, and the facade imports it with the rest of its owners; the module
+#: count rose by that one file, which imports only ``re``.
+#: Raised by 1 for each server: the line-cap split of ``security.deny_gate`` moved its
+#: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
+#: when the security package loads; the module count rose by that one file and nothing new
+#: loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 514,
-    "mcp-cron": 378,
-    "mcp-guide": 372,
-    "mcp-mate": 375,
+    "mcp-core": 522,
+    "mcp-cron": 385,
+    "mcp-guide": 379,
+    "mcp-mate": 382,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -476,8 +499,9 @@ def loaded_snapshots(
 ) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
+    # "keep" carries a starter, so the load cleans one (kiro_crew.control_chars).
     (tmp_path / "home" / "config.json").write_text(
-        json.dumps({"agents": {"../x": {}, "keep": {}}}), encoding="utf-8"
+        json.dumps({"agents": {"../x": {}, "keep": {"starters": ["Hi"]}}}), encoding="utf-8"
     )
     handler_module, _ = mcp_entry.SLIM_SERVERS["mcp-core"]
     done = subprocess.run(

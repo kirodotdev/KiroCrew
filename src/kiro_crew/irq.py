@@ -681,6 +681,19 @@ def run(
         if not save_state(path, state):
             persist_ok = False
 
+    # The state as loaded, serialized the way ``save_state`` serializes it. An
+    # empty load also stands for a missing or unreadable file, so it never
+    # matches and that tick writes as before.
+    loaded = json.dumps(state) if state else ""
+
+    def persist_if_changed() -> None:
+        # Only for the exits that hold no window. Skipping there is safe because
+        # the next ``load_state`` returns this same state either way. An exit
+        # that holds a window calls ``persist`` instead: its write also tells
+        # ``persist_ok`` whether the window can be remembered.
+        if json.dumps(state) != loaded:
+            persist()
+
     tick = probe.observe(ctx)
 
     if not tick.fetch_ok:
@@ -852,7 +865,7 @@ def run(
                 alerted[key] = now
             persist()
             raise Report(with_warning(body(list(fresh_wakes.values()))))
-        persist()
+        persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     # Prune before extending: an anomaly that CLEARED while the window was
@@ -918,7 +931,7 @@ def run(
         # start stamp behind, or the NEXT anomaly would inherit this window's
         # age and could fire without any settling time of its own.
         _install_window(state, window)
-        persist()
+        persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     converged = tick.pending == 0

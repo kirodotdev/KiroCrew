@@ -292,7 +292,11 @@ def workflow_result(name: str, args: dict[str, Any]) -> str:
         "error": _redact_obj(d.get("error")),
         # A running call's ``agent_progress`` is for the run view, not the model.
         "events": _redact_obj(
-            [e for e in d.get("events", []) if e.get("type") != "agent_progress"]
+            [
+                _without_result_copy(e, d.get("result"))
+                for e in d.get("events", [])
+                if e.get("type") != "agent_progress"
+            ]
         ),
     }
     if d.get("agent_results"):
@@ -306,6 +310,20 @@ def workflow_result(name: str, args: dict[str, Any]) -> str:
         json.dumps(wf_payload, indent=2, default=str),
         session_key=session_key,
     )
+
+
+def _without_result_copy(event: dict[str, Any], result: Any) -> dict[str, Any]:
+    """``event`` without the copy of the run's ``result`` a ``run_finished`` event holds.
+
+    The reply already carries that result as ``result``; sent twice, a reply
+    reaches the tool's size cut at half the result size. A copy that differs is kept.
+    """
+    data = event.get("data")
+    if event.get("type") != "run_finished" or not isinstance(data, dict):
+        return event
+    if "result" not in data or data["result"] != result:
+        return event
+    return {**event, "data": {k: v for k, v in data.items() if k != "result"}}
 
 
 def workflow_list(name: str, args: dict[str, Any]) -> str:

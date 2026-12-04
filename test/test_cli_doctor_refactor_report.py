@@ -23,7 +23,7 @@ import sys
 import urllib.error
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -185,6 +185,7 @@ class _Host:
             "SSH_CLIENT",
             "KIROCREW_PORT",
             "LLAMA_CPP_LIB_PATH",
+            "KIRO_CHAT_LOG_FILE",
         ):
             mp.delenv(var, raising=False)
         mp.setattr(cli_doctor, "__file__", str(self.tmp / "pkg" / "src" / "kiro_crew" / "x.py"))
@@ -197,6 +198,12 @@ class _Host:
         mp.setattr(cli_doctor, "MIN_NODE_VERSION", (20, 0, 0))
         mp.setattr(KiroCrewConfig, "load", classmethod(lambda cls: self.cfg))
         mp.setattr(KiroCrewConfig, "load_credentials", lambda cfg, **kw: dict(self.creds))
+        # The memory index is on by default; its row must not depend on whether this
+        # interpreter has the optional usearch extra.
+        usearch = ModuleType("usearch")
+        usearch.index = ModuleType("usearch.index")  # type: ignore[attr-defined]
+        mp.setitem(sys.modules, "usearch", usearch)
+        mp.setitem(sys.modules, "usearch.index", usearch.index)  # type: ignore[attr-defined]
         # A test run from an agent's shell is itself confined: pin the vantage.
         mp.setattr(confinement, "_doctor_vantage_confined", lambda: False)
         mp.setattr(cli_doctor, "resolve_kiro_cli", lambda: self.kiro)
@@ -501,6 +508,7 @@ Vector Memory (in-process embeddings)
                Install: PIP faiss-cpu
   model:       ✅ <TMP>/model.gguf
   embeddings:  ✅ always-on
+  index:       ✅ memory index 'on' (local backend)
 
 Speech-to-Text
   status:      ⏹ disabled (enable from dashboard → Settings → Voice → Speech-to-Text)
@@ -868,6 +876,7 @@ Vector Memory (in-process embeddings)
   faiss:       ⏹ not installed (optional) — episodic recall uses the stdlib fallback; installing faiss-cpu accelerates it
   model:       ❌ custom model unusable — not a GGUF file
   embeddings:  ✅ always-on
+  index:       ✅ memory index 'on' (local backend)
 
 Speech-to-Text
   provider:    ✅ local
@@ -1226,6 +1235,29 @@ def test_bundle_mode_prints_only_the_bundle(host, capsys, monkeypatch) -> None:
     assert code is None
     assert host.calls == []
     assert collected == [{"version_alignment": "aligned (1.2.3)", "outside_gateway": True}]
+
+
+def test_bundle_mode_names_a_chat_log_it_refused(host, capsys, monkeypatch) -> None:
+    """A KIRO_CHAT_LOG_FILE the bundle refuses is named with the bundle, not only logged."""
+    result = cli_doctor.diagnostics.BundleResult(
+        zip_path=host.tmp / "diag.zip", filename="diag.zip"
+    )
+    _pin_bundle_alignment(monkeypatch)
+    monkeypatch.setattr(cli_doctor.diagnostics, "collect_bundle", lambda **_: result)
+    monkeypatch.setattr(
+        cli_doctor.diagnostics, "terminal_issue_url", lambda r: "https://example.invalid/issues/new"
+    )
+    # The refusal rule itself is pinned in test_diagnostics; here, what doctor prints.
+    monkeypatch.setattr(
+        cli_doctor.diagnostics,
+        "refused_chat_log_override",
+        lambda: host.tmp / ".netrc",
+        raising=False,
+    )
+
+    out, _ = host.run(capsys, bundle=True)
+
+    assert "     left out: KIRO_CHAT_LOG_FILE (<TMP>/.netrc) is a sensitive path\n" in out
 
 
 def test_bundle_mode_warns_about_a_login_the_scrub_left(host, capsys, monkeypatch) -> None:

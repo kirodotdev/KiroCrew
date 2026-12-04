@@ -791,7 +791,8 @@ class TestEpisodicScoringCacheReuse:
                 body = ast.dump(node)
                 if not any(verb in body for verb in write_verbs):
                     continue
-                if "_invalidate_episodic_scoring" in body:
+                # The patch moves the generation too, and drops the set when it cannot patch it.
+                if "_invalidate_episodic_scoring" in body or "patch_episodic_scoring" in body:
                     continue
                 offenders.append(f"{path.relative_to(src_root)}::{node.name}")
 
@@ -898,6 +899,107 @@ class TestEpisodicCachedRankingParity:
             assert abs(got["score"] - want["score"]) < 1e-6
             assert got["text"] == want["text"]
             assert got["tags"] == want["tags"]
+
+    def _write(self, store: VectorMemoryStore, write: str) -> None:
+        if write == "delete":
+            assert store.delete_episodic("ep-1")
+            return
+        if write == "evict":
+            store._episodic_max = 5
+        assert store.write_episodic(
+            "a newly written row about the same topic",
+            embedding=self._normed(4, self.DIM),
+            tags=["alpha"],
+        )
+
+    @pytest.mark.parametrize("write", ["insert", "delete", "evict"])
+    def test_a_write_patches_the_resident_set_instead_of_rebuilding_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: str, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        self._write(store, write)
+
+        resident = store._episodic_scoring
+        assert resident is not None
+        assert resident.generation == store._episodic_scoring_generation
+        recorder = _SqlRecorder()
+        store.db.set_trace_callback(recorder)
+        try:
+            cached = self._run(store, monkeypatch, use_numpy=True, mmr=False)
+        finally:
+            store.db.set_trace_callback(None)
+        assert recorder.matching("text_len", "FROM episodic_memories") == []
+        assert store._episodic_scoring is resident
+
+        rebuilt = store._build_episodic_scoring_set(self.DIM, resident.data_version)
+        assert rebuilt is not None
+        assert resident.ids == rebuilt.ids
+        assert resident.tag_sets == rebuilt.tag_sets
+        for column in ("matrix", "decay_rates", "importance", "created_ts", "text_lens"):
+            assert (getattr(resident, column) == getattr(rebuilt, column)).all()
+        gone = {"insert": None, "delete": "ep-1", "evict": "ep-5"}[write]
+        assert gone not in resident.ids
+        assert len(resident.ids) == (4 if write == "delete" else 6 if write == "insert" else 5)
+        stdlib = self._run(store, monkeypatch, use_numpy=False, mmr=False)
+        assert [r["id"] for r in cached] == [r["id"] for r in stdlib]
+
+    @pytest.mark.parametrize("cause", ["other-connection", "over-budget", "patch-raises"])
+    def test_a_write_drops_the_set_when_it_cannot_patch_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        import sqlite3 as _sqlite3
+
+        from kiro_crew.vector_memory_runtime import episodic_search
+
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        assert store._episodic_scoring is not None
+        if cause == "other-connection":
+            other = _sqlite3.connect(str(tmp_path / "mem.db"))
+            try:
+                other.execute("UPDATE episodic_memories SET importance = 0.3 WHERE id = 'ep-2'")
+                other.commit()
+            finally:
+                other.close()
+        elif cause == "over-budget":
+            monkeypatch.setattr(vm, "_EPISODIC_SCORING_MAX_BYTES", 5 * self.DIM * 4)
+        else:
+
+            def _boom(*_args: object) -> None:
+                raise RuntimeError("planted")
+
+            monkeypatch.setattr(episodic_search, "_scoring_columns", _boom)
+        generation = store._episodic_scoring_generation
+        self._write(store, "insert")
+
+        assert store._episodic_scoring is None
+        assert store._episodic_scoring_generation == generation + 1
+
+    def test_a_reload_during_the_patch_leaves_the_set_stale(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        assert store._episodic_scoring is not None
+        fetch = store._fetch_one_locked
+
+        def _fetch_during_reload(*args: object):
+            store._invalidate_episodic_scoring()  # an unlocked config reload lands here
+            return fetch(*args)
+
+        monkeypatch.setattr(store, "_fetch_one_locked", _fetch_during_reload)
+        self._write(store, "insert")
+
+        resident = store._episodic_scoring
+        assert resident is not None
+        assert resident.generation != store._episodic_scoring_generation
 
 
 class TestOverBudgetRefusalIsMemoized:

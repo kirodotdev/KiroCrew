@@ -327,7 +327,7 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
 async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
-    from kiro_crew.dashboard import card_send, channel_prompt, redaction_audience
+    from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -419,6 +419,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     banner, banner_err = normalize_banner(body.get("banner"), absent_ok=True)
     if banner_err is not None:
         return web.json_response({"error": banner_err, "code": "invalid_banner"}, status=400)
+    if (hold_err := draft_hold.field_error(body)) is not None:  # before any slot is made
+        return hold_err
     if banner:
         user_meta = {**(user_meta or {}), CHAT_BANNER_META_KEY: banner}
     theme_consent = body.get("theme_consent") is True
@@ -804,6 +806,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # here, so an app cannot forge attendance for its own worker, and an
         # agent-origin send proves no attendance either.
         slot._human_seen = True
+    if (_draft_held := draft_hold.hold_answer(state, slot.key, body, _person_send)) is not None:
+        return _draft_held  # waits on a person's draft; before any agent is bound
 
     if slot.agent not in (None, ""):
         # Slot already has an agent — only reject explicit mismatches (non-empty different agent).
@@ -1666,9 +1670,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if crew_pause.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
+            from kiro_crew.bot_pause import paused_text
+
             return web.json_response(
-                {"error": "This crew is paused. Resume it from the Board.", "code": "crew_paused"},
-                status=409,
+                {"error": paused_text(slot, "send"), "code": "crew_paused"}, status=409
             )
 
         # A dashboard's busy snapshot can suppress its optimistic user bubble even

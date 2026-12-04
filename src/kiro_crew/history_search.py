@@ -52,6 +52,7 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _apply_metadata,
     _cached_head,
     _catalog_title,
+    _epoch_seconds,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,
@@ -1391,13 +1392,11 @@ class SessionCatalogProjection:
             return (None, rowids, None)
         unvouched = {meta["key"] for meta in window} - set(rowids)
         allowed: set[str] | None = None
+        # The fold does not depend on the needle, so it is done once for the whole query.
+        folded_titles = [(meta["key"], shown_title_folded(meta.get("title"))) for meta in window]
         for pos, content_keys in per_needle.items():
             needle = needles[pos]
-            in_title = {
-                meta["key"]
-                for meta in window
-                if count_needle(needle, shown_title_folded(meta.get("title")))
-            }
+            in_title = {key for key, folded in folded_titles if count_needle(needle, folded)}
             satisfied = content_keys | in_title | unvouched
             allowed = satisfied if allowed is None else (allowed & satisfied)
         return (allowed, rowids, per_needle)

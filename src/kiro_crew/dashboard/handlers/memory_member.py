@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
 from typing import Any, Callable
 
@@ -71,7 +72,7 @@ def _error(message: str, code: str, status: int = 400) -> web.Response:
 
 async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Response | None]:
     if not name:
-        return None, _error("Select a member's V2 memory.", "member_memory_required")
+        return None, _error("Choose a bot's memory.", "member_memory_required")
     try:
         tier = await vector_memory_for_store(request.app["state"], name)
     except (ValueError, OSError, sqlite3.Error):
@@ -80,7 +81,7 @@ async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Respo
         return None, _store_unavailable(name)
     if tier.algorithm_version != "v2":
         return None, _error(
-            "This memory is V1. Create member memory first; no migration was performed.",
+            "This action is not available for this memory.",
             "member_memory_required",
             409,
         )
@@ -258,6 +259,60 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
     record_memory_recalled("tool", hit=recall_payload_hit(payload))
 
 
+def _filters_refused() -> web.Response:
+    """The refusal of a recall filter on any mode but ``auto``."""
+    return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
+async def _answer_tool_mode(
+    state: Any, name: str, session: str, mode: str, query: str, filtered: bool
+) -> web.Response:
+    """One already-authorized recall in a ``memory_recall_tools`` mode.
+
+    The caller has passed every gate ordinary recall runs, and *name* is the store
+    resolved from its session. The rows are redacted before the reply is bounded.
+    *filtered* says the request carried a recall filter, well formed or not.
+    """
+    from kiro_crew import memory_recall_tools
+
+    if mode not in memory_recall_tools.MODES:
+        return _error(
+            "mode must be one of " + ", ".join(memory_recall_tools.MODES) + ".",
+            "invalid_memory_query",
+        )
+    if filtered:
+        return _filters_refused()
+    try:
+        tier = await vector_memory_for_store(state, name)
+        if tier is None:
+            return _store_unavailable(name)
+        if tier.algorithm_version != "v2":
+            # Ordinary recall also reads this memory's notebook, which a mode's one
+            # read does not hold: "none" here would not be a statement about all of it.
+            return _error(
+                f"mode={mode} needs a Bot's memory; this session's memory supports mode=auto.",
+                "memory_mode_not_supported",
+                409,
+            )
+        project = requesting_slot_project(state, session)
+        result = await run_in_embed_pool(
+            memory_recall_tools.run,
+            tier,
+            mode,
+            query,
+            str(project) if project else None,
+            _redact_memory_field,
+        )
+    except memory_recall_tools.ToolModeError as exc:
+        return _error(str(exc), exc.code, exc.status)
+    except (ValueError, OSError, sqlite3.Error):
+        return _store_unavailable(name)
+    # Not ASCII-escaped, like ordinary recall: an escaped body can be twice the bounded text.
+    return web.json_response(
+        {"store": name, **result}, dumps=functools.partial(json.dumps, ensure_ascii=False)
+    )
+
+
 @memory_recall_deadline
 async def api_memory_recall(request: web.Request) -> web.Response:
     """GET /api/memory/recall: explicit recall from the caller's V1 or V2 store."""
@@ -287,8 +342,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             return _error("The member's recorded memory is unavailable.", "store_unavailable", 503)
     if refusal is not None:
         return refusal
+    mode = request.query.get("mode", "auto")
     query = request.query.get("q", "").strip()
-    if not query or len(query) > MAX_RECALL_QUERY:
+    if mode != "open" and (not query or len(query) > MAX_RECALL_QUERY):
         return _error("A query of 1–2000 characters is required.", "invalid_memory_query")
     filters, filter_warning = parse_recall_filters(request.query)
     from kiro_crew.memory_provider import chokepoints as _memory_provider
@@ -296,6 +352,26 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
+    if mode != "auto":
+        if memory_route.replaces or memory_route.augments:
+            # A mode reads Crew's store only, so it answers where that store is all
+            # of the session's memory: a provider's rows are not in the read.
+            does = "replaces" if memory_route.replaces else "adds to"
+            return _error(
+                f"mode={mode} is not supported while a memory provider {does} Crew's memory; "
+                "use mode=auto.",
+                "memory_mode_not_supported",
+                409,
+            )
+        # Read off the request: a malformed filter parses to no filter at all.
+        filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        if mode == "open":
+            if filtered:
+                return _filters_refused()
+            from .memory_recall_open_route import open_response
+
+            return await open_response(request, state, name, vector_memory_for_store)
+        return await _answer_tool_mode(state, name, session, mode, query, filtered)
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
         project = requesting_slot_project(state, session)
@@ -496,10 +572,12 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     # here and handing the RESULT to the response keeps one payload: `recall_json` bounds
     # an already-bounded payload to itself, which is the same second pass the bounding
     # walk's own comment describes for the post-redaction call.
+    kept: dict[str, list[int]] = {}
     payload = bound_recall_payload(
         _redact_memory_field({"store": name, **result}),
         context_cap=_RECALL_CONTEXT_CAP,
         ensure_ascii=False,
+        kept=kept,
     )
     await _commit_and_record_recall(session, decision_pending, payload)
     if session and request.get("internal_auth") is True and "store" not in request.query:
@@ -508,11 +586,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         await _record_recall_use(state, session, uses, payload)
     if watched:
         # The graph keys a node by its stored id, so the frame takes the stored ids of
-        # the rows the reply kept; the activity worker redacts them for the browser.
-        kept = set(memory_graph_activity.recalled_ids(payload))
-        stored = [
-            i for i in memory_graph_activity.recalled_ids(result) if _redact_memory_field(i) in kept
-        ]
+        # the rows the reply kept, by position: two stored ids can redact to one text.
+        # The activity worker redacts them for the browser.
+        source = result.get("retrieval") or {}
+        delivered = {group: [source[group][i] for i in at] for group, at in kept.items()}
+        stored = memory_graph_activity.recalled_ids({"retrieval": delivered})
         # Bounding can drop the whole lesson block; its lessons then never reached the caller.
         lessons = list(recalled_lessons) if payload.get("lessons_context") else []
         memory_graph_activity.announce(

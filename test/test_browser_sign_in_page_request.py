@@ -77,10 +77,8 @@ async def test_a_pages_fetch_signs_the_api_origin_it_names(rows: Any) -> None:
     relay, provider = Relay(), PageProvider()
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
-    # The page's request itself is still failed; nothing is re-opened.
-    assert relay.methods("Fetch.failRequest") == [
-        {"requestId": "R2", "errorReason": "BlockedByClient"}
-    ]
+    # The page's request itself goes on; nothing is re-opened.
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
     assert relay.methods("Page.navigate") == []
     # The provider never sees the URL the page built.
     ((target, origin, url, _site),) = provider.asked
@@ -124,7 +122,6 @@ async def test_the_page_built_sign_in_url_never_reaches_the_provider() -> None:
 @pytest.mark.parametrize(
     "named",
     [
-        "https://api.other.org",  # off both domain lists
         f"https://{IDP}",  # a sign-in host
         "http://api.example.com",  # not https
         "https://api.example.com:8443",  # not port 443
@@ -137,15 +134,26 @@ async def test_the_page_built_sign_in_url_never_reaches_the_provider() -> None:
         "",
     ],
 )
-async def test_an_origin_off_the_lists_or_not_bare_is_never_signed(named: str) -> None:
+async def test_a_sign_in_host_or_an_origin_not_bare_is_never_signed(named: str) -> None:
     relay = Relay()
     provider = PageProvider()
     provider.page_request_origin = lambda _url: named  # type: ignore[method-assign]
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    # Refused: told as the plain block is, with the sign-in host, never the named one.
-    assert [(o["reason"], o["host"]) for o in guard.take(TAB)] == [("page_request_blocked", IDP)]
+    # Refused: nothing is signed or told, and the request goes on.
+    assert guard.take(TAB) == [] and relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+
+
+@pytest.mark.asyncio
+async def test_an_origin_off_the_domain_lists_is_signed_for_itself() -> None:
+    relay, provider = Relay(), PageProvider()
+    guard = _page_guard(relay, provider)
+    await guard.on_event(TAB, SID, _fetch("https://api.other.org"))
+    ((target, origin, url, _site),) = provider.asked
+    assert (target.reason, origin, url) == ("page_request", "https://api.other.org", "")
+    (cookie,) = relay.methods("Storage.setCookies")[0]["cookies"]
+    assert cookie["url"] == "https://api.other.org" and "domain" not in cookie
 
 
 @pytest.mark.asyncio

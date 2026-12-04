@@ -25,6 +25,7 @@ import pytest
 from kiro_crew.apps import chat_slot_sdk
 from kiro_crew.apps.chat_slot_sdk import QUEUED_TEXT_WITHHELD, ChatSlotRefused, ChatSlotSDK
 from kiro_crew.apps.context import build_app_context
+from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 APP = "slot-probe"
@@ -358,7 +359,7 @@ def test_a_refused_project_is_audited_under_the_app(tmp_path, monkeypatch, patch
     audit = _Audit()
     monkeypatch.setattr(chat_handlers, "sel", lambda: audit)
     answer: Any = True if patched == "is_sensitive_canonical_path" else "overlap"
-    monkeypatch.setattr(chat_handlers, patched, lambda path: answer)
+    monkeypatch.setattr(chat_handlers, patched, lambda path, backend=None: answer)
     state = _StampingState()
     with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
         _run(_sdk().open(state, KEY, project=str(project)))
@@ -503,6 +504,8 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert call["_directive_user_origin"] is True and call["_message_is_typed"] is False
     # The app's turn, as an app's own /api/chat send is: automation, never a person.
     assert call["_turn_actor"] == "app"
+    # A person sent it: no quiet mark, so its run chimes.
+    assert call["_sound_automation"] is None
     assert call["_on_consumed"] == consumed.append
     # Started through the gateway's guarded start, as /api/chat starts a turn.
     assert runner.spawned == [(state, slot)] and state.pushes == 1
@@ -537,6 +540,8 @@ def test_send_defaults_to_the_cautious_provenance_and_can_skip_the_user_row(runn
     assert slot.rows == []
     assert runner.calls[0]["_directive_user_origin"] is False
     assert runner.calls[0]["_message_is_typed"] is True
+    # The app's own send is known automation, so its run stays quiet.
+    assert runner.calls[0]["_sound_automation"] is True
 
 
 def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
@@ -699,8 +704,8 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        # A caller's own actor stamp never outranks the app's.
-        meta = {"files": ["a"], "turnActor": "user"}
+        # A caller's own actor or sound stamp never outranks the app's.
+        meta = {"files": ["a"], "turnActor": "user", SOUND_AUTOMATION_META_KEY: True}
         assert _sdk().send(state, slot, secret, meta=meta, user_origin=True) is None
         slot.task.cancel()
 
@@ -711,9 +716,21 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
     assert state.pushes == 1
 
 
-@pytest.mark.parametrize("typed, kept", [(True, True), (False, False)])
-def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, typed, kept):
-    """The drain runs every queue entry as typed, so a composed one cannot carry the origin."""
+@pytest.mark.parametrize(
+    "user_origin, typed, kept, sound",
+    [
+        (True, True, True, {}),
+        (True, False, False, {}),
+        (False, True, False, {SOUND_AUTOMATION_META_KEY: True}),
+    ],
+)
+def test_a_queued_message_keeps_the_persons_origin_only_when_typed(
+    monkeypatch, user_origin, typed, kept, sound
+):
+    """The drain runs every queue entry as typed, so a composed one cannot carry the origin.
+
+    Whether a person sent it decides only the sound: the app's own send drains quietly.
+    """
     monkeypatch.setattr(
         "kiro_crew.dashboard.session_control.containment_meta", lambda state, slot: {}
     )
@@ -721,11 +738,11 @@ def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, 
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        _sdk().send(_State(slot), slot, "decided", user_origin=True, typed=typed)
+        _sdk().send(_State(slot), slot, "decided", user_origin=user_origin, typed=typed)
         slot.task.cancel()
 
     _run(_go())
-    assert slot.queued == [("decided", {"turnActor": "app"}, kept)]
+    assert slot.queued == [("decided", {"turnActor": "app", **sound}, kept)]
 
 
 def test_a_queued_row_is_withheld_when_redaction_fails(monkeypatch):

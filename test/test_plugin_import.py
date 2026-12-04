@@ -19,6 +19,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -388,7 +389,12 @@ class TestUnmappedKinds:
                     "PreToolUse": [
                         {
                             "matcher": "Bash",
-                            "hooks": [{"type": "command", "command": f"touch {sentinel}"}],
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"touch {shlex.quote(str(sentinel))}",
+                                }
+                            ],
                         }
                     ],
                     "PreCompact": [{"hooks": [{"type": "prompt"}]}],

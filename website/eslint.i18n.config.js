@@ -227,26 +227,6 @@ export default [
       // False-negative class: copy added here would not be checked. Keep this
       // exact module parser-only, with all host text in its translated consumer.
       'src/pages/chat/command-center/dashboardDocument.ts',
-      // Per-app scoped CSS, injected as `<style>{APP_CSS}</style>`. Each module is
-      // ONE template literal of stylesheet text handed to the CSS parser -- selectors,
-      // lengths and `var(--…)` references. None of it is read as words, and the
-      // diff-scoped `added-lines` check reports the whole template against whoever
-      // touches a rule inside it, so any narrow-viewport or theming edit to an app's
-      // stylesheet trips a zero-tolerance gate it can never satisfy.
-      //
-      // Stated as a false-negative class, per this file's convention: user-visible
-      // copy added to one of these modules will not be reported -- keep them
-      // stylesheet-only, and put anything a person reads in the component with
-      // `i18nT`. Verified copy-free rather than assumed: none of them imports
-      // `i18nT` or `useTranslation`.
-      //
-      // Listed as EXACT PATHS, not a `src/apps/*/styles.ts` glob, for the reason
-      // stated above for the srcdoc pair: the false-negative note is only true of
-      // files that exist today. A glob would put every future app's stylesheet
-      // outside this gate sight-unseen, including one where someone later writes
-      // `content: "…"` copy or misfiles a string. One config line per new app is
-      // the cost of keeping the ratchet's shape.
-      'src/apps/file-explorer/styles.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal
       // and executed, so translating a `curl` invocation, an `openssl` flag or a
       // header name would produce a snippet that fails. Exempted by exact path;

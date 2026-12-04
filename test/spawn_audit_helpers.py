@@ -24,11 +24,14 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
         # Memory graph layout build: this interpreter, -P, the fixed module
-        # `kiro_crew.memory_graph_layout build`, and two paths the gateway derives
-        # itself -- the resolved store database (`StoreGraph.db_path`) and a
-        # pid-named file beside its layout (`memory_graph_service._start_build`).
-        # stdin/stdout/stderr are DEVNULL; no agent or model text reaches argv,
-        # env or cwd.
+        # `kiro_crew.memory_graph_build_child build`, the store database, a work file
+        # (pid + random part) and the gateway's pid, all derived by the gateway
+        # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
+        # carrying nothing (its end-of-file ends the child); stdout and stderr are
+        # DEVNULL. On Windows: the fixed module
+        # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
+        # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
+        # reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
@@ -534,12 +537,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), Code Review Sage (`run_gh_json`,
-        # `current_login`, `pipeline.list_open_prs`), and any future gh caller.
+        # Issue Radar (`_gh_run`), an app's `ctx.github_cli` (`github_cli_sdk`),
+        # and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
-        # host allowlist by parse_github_repo_url / adapters.parse_repo_ref
-        # before they ever reach the argv; issue numbers are int()-coerced;
+        # host allowlist by parse_github_repo_url before they ever reach the
+        # argv; issue numbers are int()-coerced;
         # write bodies travel as JSON stdin (--input -), never argv; jq filters
         # are hardcoded module constants. NOT sandbox-routed because gh needs
         # the host's OWN authenticated session (~/.config/gh + the keychain),

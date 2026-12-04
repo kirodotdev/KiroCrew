@@ -380,6 +380,7 @@ def dispatch_hidden_turn(
     human_seen: bool,
     actor: str = "gateway",
     mirror_reply_only: bool = False,
+    sound_automation: bool | None = None,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -395,7 +396,13 @@ def dispatch_hidden_turn(
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
 
-    Returns False, starting nothing, while the app is stopping
+    *sound_automation* is a server-only sound hint for runtime-authored turns such
+    as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
+    so unmarked ``gateway`` welcome and goal kickoffs chime. Callers pass True
+    only when the turn is known automation.
+
+    Returns False, starting nothing, while a pause holds *slot*
+    (``crew_pause.holds_slot``), or while the app is stopping
     (:func:`app_is_stopping`). A restart cancels every running turn, and a
     worker cut by it ends a turn that would wake its crewmate here; a turn
     started then writes its in-flight marker and is gone a moment later, so
@@ -409,6 +416,12 @@ def dispatch_hidden_turn(
 
     if app_is_stopping(state):
         logger.info("hidden gateway turn on %s not started: the app is stopping", slot.key)
+        return False
+    from kiro_crew import crew_pause
+
+    if crew_pause.holds_slot(slot):
+        # A paused Bot (or crew) starts nothing on its own until Resume.
+        logger.info("hidden gateway turn on %s not started: it is paused", slot.key)
         return False
     if human_seen:
         slot._human_seen = True
@@ -430,6 +443,7 @@ def dispatch_hidden_turn(
                 _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
+                _sound_automation=sound_automation,
             ),
         ),
     )

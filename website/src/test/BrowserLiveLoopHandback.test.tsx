@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 
@@ -10,6 +10,7 @@ import { BrowserLiveHandbackBar, DEFAULT_HANDBACK_CHOICES, handbackChoices } fro
 import { browserLiveStore, readLoop, HANDBACK_NOTE_MAX, type BrowserLiveLoop } from '../hooks/useBrowserLive'
 import { readRecording, offsetOf } from '../hooks/useBrowserLive.replay'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 
 /**
  * The loop line (a `reflex` loop's counters, its budget bar and why it
@@ -308,6 +309,14 @@ describe('the hand-back bar', () => {
     // Sent once, by the store, to this card's slot, as the text alone.
     expect(writes.chat).toHaveBeenCalledTimes(1)
     expect(writes.chat).toHaveBeenCalledWith(S, 'Done: Signed in as me')
+  })
+
+  it('a note that becomes a chat message is spoken in the transcript showing that chat, as a composer send is', async () => {
+    writes.release.mockResolvedValueOnce({ ok: true, delivered: 'chat' })
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, S, undefined, 0, { speaker: 'You', own: true }, true))
+    live({ state: 'in_control', turn_over: true })
+    await act(async () => { await browserLiveStore.release(S, { choice: 'Done', note: 'Signed in as me' }) })
+    expect(thread.result.current.announcement).toBe('You: Done: Signed in as me')
   })
 
   it('an agent op that takes the note sends no chat message', async () => {

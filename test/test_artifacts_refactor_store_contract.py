@@ -348,6 +348,8 @@ class TestResponseShape:
             "webapp_metadata",
             "image",
             "content_token",
+            "created_by_grant",
+            "created_by_app",
         ]
         assert names(ArtifactPublication) == [
             "artifact_id",
@@ -848,6 +850,13 @@ SEAM_CASES = [
         id="rules-MAX_DESCRIPTION_LEN",
     ),
     pytest.param(
+        "kiro_crew.artifact_store.rules",
+        "_SLUG_RE",
+        lambda _original: re.compile(r"^fine-[a-z]\Z"),
+        _reads_slug_grammar,
+        id="rules-_SLUG_RE",
+    ),
+    pytest.param(
         "kiro_crew.artifact_store.records",
         "ALLOWED_EVENT_TYPES",
         lambda original: frozenset(original | {"probe"}),
@@ -868,13 +877,6 @@ SEAM_CASES = [
         lambda _original: 5,
         _reads_name_limit,
         id="facade-MAX_NAME_LEN",
-    ),
-    pytest.param(
-        "kiro_crew.artifacts",
-        "_SLUG_RE",
-        lambda _original: re.compile(r"^fine-[a-z]\Z"),
-        _reads_slug_grammar,
-        id="facade-_SLUG_RE",
     ),
     pytest.param(
         "kiro_crew.artifacts",

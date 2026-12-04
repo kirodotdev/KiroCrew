@@ -203,6 +203,7 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
 from kiro_crew.hook_runtime.script_hooks import (  # noqa: F401
     ScriptHookResult,
     ScriptHookStore,
+    _hook_path,
     _hook_subprocess_env,
     _script_hook_enabled_from,
     run_script_hook,
@@ -256,11 +257,13 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     hook_gate_kwargs,
     identity_grant_covers_child,
     is_fetch_url_text,
+    mcp_deny_refs,
     mcp_identity_ref,
     proven_fetch_url,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
+    stated_mcp_name,
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )

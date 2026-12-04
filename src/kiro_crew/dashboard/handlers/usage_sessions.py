@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import stat
 import time
 from collections import Counter
 from datetime import datetime, timedelta
@@ -67,7 +69,13 @@ _SESSIONS_CACHE_LOCK = LoopBoundLock()
 _TRANSCRIPT_COUNTS: dict[str, tuple[int, int, str | None, int, int]] = {}
 
 
-def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
+#: The transcript file inside each KAS record directory.
+_KAS_MESSAGES = "messages.jsonl"
+
+
+def _kas_transcripts(
+    kas_root: Path, cli_dir: Path
+) -> tuple[list[tuple[Path, os.stat_result | None]], int]:
     """The KAS ``messages.jsonl`` paths under ``kas_root`` and the unread directory count.
 
     The KAS harness writes one record per session as
@@ -81,6 +89,13 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
     Each record directory is opened through the pin that :func:`_pin_listing_dir`
     takes on the root. A link at the name fails that open and is skipped without a
     listing.
+
+    Each path comes with the ``lstat`` of its messages file, read through a pin on
+    the record directory, or ``None`` when the record is a link or could not be
+    read. :func:`_parse_sessions` uses it to leave the path check to the
+    transcripts it reads. A record directory that holds no messages file is left
+    out: the record holds only its session.json, or the harness tore it down after
+    the listing.
     """
     try:
         root = _pin_listing_dir(kas_root)
@@ -92,7 +107,7 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
         # Refused by the path check, as a home on an untrusted network share is:
         # its sessions did not load, so it counts like an unreadable root.
         return [], 1
-    found: list[Path] = []
+    found: list[tuple[Path, os.stat_result | None]] = []
     unread_dirs = 0
     with root:
         try:
@@ -109,16 +124,40 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
                 if child is None:
                     continue
                 with child:
-                    records = child.names()
+                    for r in child.names():
+                        record = _kas_record(child, r) if r.startswith("sess_") else None
+                        if record is not None:
+                            found.append(record)
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError:
                 unread_dirs += 1
                 continue
-            found.extend(
-                Path(child.path) / r / "messages.jsonl" for r in records if r.startswith("sess_")
-            )
     return found, unread_dirs
+
+
+def _kas_record(
+    parent: platform_compat.PinnedDirectory, name: str
+) -> tuple[Path, os.stat_result | None] | None:
+    """The record *name*'s messages path with its ``lstat``, or ``None`` when it has none.
+
+    The ``lstat`` is read through a pin on the record directory, and is ``None`` when
+    the record is a link or the pin could not answer, so the path check decides what
+    happens to that transcript. A real record directory without a messages file
+    answers ``None``.
+    """
+    path = Path(parent.path, name, _KAS_MESSAGES)
+    try:
+        pinned = parent.child_if_real_dir(name)
+        if pinned is None:
+            return path, None
+        with pinned:
+            leaf = pinned._lstat(_KAS_MESSAGES)
+            if leaf is None and _KAS_MESSAGES not in pinned.names():
+                return None
+    except OSError:
+        return path, None
+    return path, leaf
 
 
 def _pin_listing_dir(path: Path) -> platform_compat.PinnedDirectory | None:
@@ -318,6 +357,7 @@ def _parse_sessions() -> dict:
     # reads the period keys unconditionally, so an error-only object is not a
     # degraded answer, it is a differently-shaped one.
     read_error: dict[str, str] = {}
+    leaves: dict[str, os.stat_result | None] = {}
     try:
         pinned = _pin_listing_dir(sessions_dir)
         if pinned is None:
@@ -329,7 +369,9 @@ def _parse_sessions() -> dict:
             unreadable_session_dirs += 1
         else:
             with pinned:
-                entries = [Path(pinned.path) / name for name in pinned.names()]
+                names = pinned.names()
+                entries = [Path(pinned.path) / name for name in names]
+                leaves = {name: pinned._lstat(name) for name in names if name.endswith(".jsonl")}
     except FileNotFoundError:
         # First-run homes have no transcript directory yet; use the same
         # complete zero statistics as an existing, empty directory.
@@ -344,16 +386,34 @@ def _parse_sessions() -> dict:
             "code": "sessions_dir_unreadable",
         }
 
-    transcripts = [(f, False) for f in entries if f.suffix == ".jsonl"]
-    kas_paths, unread_kas_dirs = _kas_transcripts(sessions_dir.parent, sessions_dir)
+    transcripts = [(f, False, leaves.get(f.name)) for f in entries if f.suffix == ".jsonl"]
+    kas_records, unread_kas_dirs = _kas_transcripts(sessions_dir.parent, sessions_dir)
     unreadable_session_dirs += unread_kas_dirs
-    transcripts += [(f, True) for f in kas_paths]
+    transcripts += [(f, True, leaf) for f, leaf in kas_records]
 
     global _TRANSCRIPT_COUNTS
     previous_counts = _TRANSCRIPT_COUNTS
     seen_counts: dict[str, tuple[int, int, str | None, int, int]] = {}
+    # (mtime, day, messages, tool calls) of every transcript in the window.
+    counted: list[tuple[float, str | None, int, int]] = []
 
-    for f, kas in transcripts:
+    for f, kas, leaf in transcripts:
+        # The path check gates the READ. It resolves its anchors afresh on every call,
+        # so over many transcripts it is most of a refresh's time. The window and the
+        # counts cache are therefore asked first, of the regular file the directory
+        # pin found at the name: one outside the window is counted and never read,
+        # and an unchanged one keeps the counts of the checked read that stored them.
+        # A link, an entry the pin could not read, and every transcript that is read
+        # take the full check below.
+        if leaf is not None and stat.S_ISREG(leaf.st_mode):
+            if leaf.st_mtime < cutoff:
+                all_time_sessions += 1
+                continue
+            unchanged = previous_counts.get(str(f))
+            if unchanged is not None and unchanged[:2] == (leaf.st_mtime_ns, leaf.st_size):
+                seen_counts[str(f)] = unchanged
+                counted.append((leaf.st_mtime, unchanged[2], unchanged[3], unchanged[4]))
+                continue
         # Validate path through hooks.py (resolves symlinks, checks sensitive)
         resolved_str = validate_file_path(str(f))
         if resolved_str is None:
@@ -402,7 +462,9 @@ def _parse_sessions() -> dict:
                 continue
             day, msgs, tools = parsed
             seen_counts[key] = (st.st_mtime_ns, st.st_size, day, msgs, tools)
+        counted.append((mtime, day, msgs, tools))
 
+    for mtime, day, msgs, tools in counted:
         if day is None:
             day = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
 

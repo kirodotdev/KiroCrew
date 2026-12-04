@@ -268,6 +268,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.completion_keep_chars",
         "agent.fallback_model",
         "agent.model",
+        # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
+        # applied card shapes every later rewrite, but each rewrite lands in the
+        # composer for the user to read before sending, and the card offers undo.
+        "agent.optimizer_instructions",
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
@@ -366,6 +370,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "power.on_battery",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        # Idle compaction only decides whether an idle chat is summarised before
+        # its prompt cache expires; it spends credits but grants nothing.
+        "session.idle_compaction",
+        "session.idle_compaction_min_context_pct",
         "session.pool_size",
         "session.pool_ttl_secs",
         "session.timeout_secs",

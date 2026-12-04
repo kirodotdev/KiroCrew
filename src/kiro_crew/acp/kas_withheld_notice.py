@@ -13,6 +13,9 @@ is registry-governed too (KAS keeps only admin-catalog servers then); a plain
 ``http`` url to another host (KAS refuses it as ``insecure-url``); and a server the
 agent declares and asks for in its ``tools`` that a global MCP config switches off
 (the MCP Servers switch writes that file, so Crew honours it over the declaration).
+A server Crew withholds in registry mode that a global (``~/.kiro`` or ``KIRO_HOME``)
+or workspace ``mcp.json`` declares as ``"type": "registry"`` is named apart: KAS reads those files itself and
+starts it when the profile's registry lists it.
 
 For a server that does run, the chat gets a notice only when the user can fix it:
 a stdio server Crew does not ship that lost env. Turning on Share for it in MCP
@@ -23,14 +26,15 @@ edition ships are left to the log line, so the chat never asks for a step its us
 cannot take there. That line names no config term: the server, the Share switch
 and where it is.
 
-Names only: a server name passes through
-:func:`kiro_crew.acp.kas_env_literals._loggable_key_names`, so a credential-shaped
-NAME is never printed, and no value is ever read here.
+Names only: a server name is printed only when it is one plain word, or an app's
+``<app>:<server>`` pair of them, that the credential redactor leaves alone
+(:func:`kiro_crew.acp.kas_env_literals._printable_server_name`), so a
+credential-shaped NAME is never printed, and no value is ever read here.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 
 from kiro_crew.acp.kas_agents import (
     NOT_RUN_INSECURE_URL,
@@ -39,10 +43,15 @@ from kiro_crew.acp.kas_agents import (
     NOT_RUN_SCOPE_MUTED,
     WithheldOut,
 )
-from kiro_crew.acp.kas_env_literals import _loggable_key_names
+from kiro_crew.acp.kas_env_literals import _printable_server_name
 
 
-def withheld_credentials_notice(withheld: WithheldOut, *, own_registry: bool = True) -> str:
+def withheld_credentials_notice(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> str:
     """The notice for *withheld*, or ``""`` when the user has nothing to act on.
 
     *withheld* is what :func:`kiro_crew.acp.kas_agents.build_kas_custom_agents`
@@ -50,9 +59,14 @@ def withheld_credentials_notice(withheld: WithheldOut, *, own_registry: bool = T
     ``headers``, or a not-run reason) anything went from, and whether it is a
     stdio server. *own_registry* false leaves Crew's own servers out of the
     registry-mode part (:func:`started_without_own_notice` names them after the start).
+    *from_file* is the servers the ``mcp.json`` files KAS reads itself declare as
+    switched-on registry entries (``kas_settings_mcp.stamp_settings_mcp``'s
+    *registry_out*): KAS can start those, so they are not called ones that will not run.
     """
     return "\n\n".join(
-        part for part in (_not_run_notice(withheld, own_registry), _share_notice(withheld)) if part
+        part
+        for part in (_not_run_notice(withheld, own_registry, from_file), _share_notice(withheld))
+        if part
     )
 
 
@@ -68,7 +82,7 @@ def _share_notice(withheld: WithheldOut) -> str:
     )
     if not names:
         return ""
-    shown = [n for n in names if _loggable_key_names([n]) == n]
+    shown = [n for n in names if _printable_server_name(n)]
     hidden = len(names) - len(shown)
     label = ", ".join(shown + ([f"{hidden} more"] if hidden else []))
     return (
@@ -78,20 +92,29 @@ def _share_notice(withheld: WithheldOut) -> str:
 
 
 def _server_label(name: str) -> str:
-    return name if _loggable_key_names([name]) == name else "(unnamed)"
+    return name if _printable_server_name(name) else "(unnamed)"
 
 
-def _not_run_notice(withheld: WithheldOut, own_registry: bool = True) -> str:
+def _not_run_notice(
+    withheld: WithheldOut, own_registry: bool = True, from_file: Set[str] = frozenset()
+) -> str:
     """The part naming servers the KAS backend will not run at all, or ``""``."""
 
     def named(reason: str) -> list[str]:
         return sorted(n for n, (_, f, _s) in withheld.items() if reason in f)
 
-    registry = named(NOT_RUN_REGISTRY)
+    started = [n for n in named(NOT_RUN_REGISTRY) if n in from_file]
+    registry = [n for n in named(NOT_RUN_REGISTRY) if n not in from_file]
     own = named(NOT_RUN_REGISTRY_IF_GOVERNED) if own_registry else []
     insecure = named(NOT_RUN_INSECURE_URL)
     switched_off = named(NOT_RUN_SCOPE_MUTED)
     parts = [_registry_mode_notice(registry, own)]
+    if started:
+        parts.append(
+            "ℹ Crew does not send these servers to the KAS backend. KAS starts each one "
+            "itself from the Kiro `mcp.json` that declares it, when your Kiro profile's "
+            "MCP registry lists it:\n" + "\n".join(f"• {_server_label(n)}" for n in started)
+        )
     if insecure:
         parts.append(
             "⚠ The KAS backend connects only to `https://` urls or `http://` on this "
@@ -137,11 +160,24 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
         )
     if own:
         lines.append(_own_registry_part(own))
-    lines.append(
+    lines.append(_registry_mode_off_line())
+    return "\n".join(lines)
+
+
+def _registry_mode_off_line() -> str:
+    """How to turn registry mode off: the local setting, unless the security policy sets it."""
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return (
+            "Your administrator's security policy turns registry mode on "
+            "(`mcp_registry_mode`). If your Kiro profile is not registry-governed, "
+            "ask them to change it."
+        )
+    return (
         "If your Kiro profile is not registry-governed, run "
         "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
     )
-    return "\n".join(lines)
 
 
 def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> str:

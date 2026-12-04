@@ -2,6 +2,8 @@
 //
 // Pinned here:
 // - it opens on a dry run and lists each removable folder by its full path
+// - a cut-off folder or session path reads in full in the tip on keyboard
+//   focus, never in a native title
 // - the top-level box re-runs the dry run asking for top-level folders
 // - Delete sends the real (non-dry) call with the same top-level choice and
 //   the ids the preview showed
@@ -93,8 +95,14 @@ describe('FolderCleanupPanel', () => {
     expect(screen.getByTestId('folder-cleanup-archived').getAttribute('aria-label')).toBe('2 archived sessions stay in Older Sessions')
     // The count reads as words, not a bare number beside a clock icon.
     expect(screen.getByTestId('folder-cleanup-archived').textContent).toBe('2 archived')
-    // A truncated deep path can still be read in full on hover.
-    expect(screen.getByText('oss / ci-blockers / kirocrew-worker').getAttribute('title')).toBe('oss / ci-blockers / kirocrew-worker')
+    // A truncated deep path can still be read in full: in the tip on keyboard
+    // focus, never in a native title.
+    const deep = screen.getByText('oss / ci-blockers / kirocrew-worker')
+    expect(deep).toHaveAttribute('title', '')
+    expect(deep).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(deep)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('oss / ci-blockers / kirocrew-worker')
+    fireEvent.blur(deep)
     expect(screen.getByTestId('folder-cleanup-confirm').textContent).toBe('Delete 2 empty folders')
 
     fireEvent.click(screen.getByTestId('folder-cleanup-top-level'))
@@ -163,6 +171,19 @@ describe('FolderCleanupPanel on one folder', () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith({ includeTopLevel: false, root: 'a', ids: ['a', 'b', 'c'] }))
     expect(closed).toEqual(['s1', 's2', 's3'])
     await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('shows a cut-off session path in the tip on keyboard focus, never in a native title', async () => {
+    vi.spyOn(api, 'cleanupChatFolders').mockResolvedValue({ ids: ['a', 'b', 'c'], archived: {} } as Cleanup)
+    mount(vi.fn(), { root: FOLDERS[0], slots: SLOTS })
+    expect(await screen.findByText('oss / ci-blockers / kirocrew-worker')).toBeTruthy()
+    const line = screen.getByText('oss / ci-blockers / Fix')
+    expect(line).toHaveAttribute('title', '')
+    expect(line).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('oss / ci-blockers / Fix')
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('notes on a row the scheduled jobs that report to it (#45688)', async () => {

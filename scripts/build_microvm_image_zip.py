@@ -109,7 +109,9 @@ def build_wheel(vendor: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", required=True, type=Path, help="packaging.build output dir")
+    parser.add_argument(
+        "--bundle", required=True, type=Path, help="`kirocrew crew-bundle build` output dir"
+    )
     parser.add_argument("--out", required=True, type=Path, help="zip to write")
     parser.add_argument(
         "--base-image-arn",

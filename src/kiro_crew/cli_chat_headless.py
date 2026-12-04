@@ -425,6 +425,24 @@ def busy(row: dict[str, Any]) -> bool:
     )
 
 
+def owns_work(detail: dict[str, Any]) -> bool:
+    """Whether the chat's slot read says it still owns work past its own turn.
+
+    ``activity`` names that work, a finished agent whose report has not reached
+    the chat yet included. It is read as ``session_status`` reads it: execution
+    (an unreadable probe counts) or a queued agent. A loop between its checks
+    (``automation``) is not the run's work, and an older gateway omits the field.
+    """
+    # Deferred, as ``_turn_role`` defers its dashboard imports: only a poll reads it.
+    from kiro_crew.dashboard.session_activity import session_execution_active
+
+    activity = detail.get("activity")
+    if not isinstance(activity, list):
+        return False
+    kinds = tuple(activity)
+    return session_execution_active(kinds) or "subagents_queued" in kinds
+
+
 def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     """``(role, text)`` of the last row after the newest user row, else ``("", "")``.
 
@@ -557,8 +575,10 @@ class Spawns:
         The gateway holds a finished run's report while its session teardown runs
         (``subagent_manager.terminal``, at most ``_RESET_TIMEOUT +
         _TEARDOWN_REPORT_GRACE``), and only then wakes the parent with it; closing the
-        parent in that window drops the result. shortcut: a fixed window from first
-        seeing the run done; read a pending-delivery flag if the gateway publishes one.
+        parent in that window drops the result. The root chat's slot read says so
+        (:func:`owns_work`); the poll reads no other chat's slot read, and an older
+        gateway omits the field. shortcut: a fixed window from first seeing the run
+        done, for every chat of the run; read each chat's ``activity`` instead.
         """
         return any(now - t < grace for t in self.done_at.values())
 
@@ -851,6 +871,7 @@ def _poll(
         run_slots |= descendant_slots(rows, run_slots | worker_slots(items))
         any_busy = any(busy(rows.get(k) or {}) for k in run_slots)
         detail = client.call("GET", f"/api/chat/slots/{res.slot}")
+        root_owns_work = owns_work(detail or {})
         messages = (detail or {}).get("messages") or []
         role, root_text = last_agent_turn(messages)
         root_idle = not turn_busy(rows.get(res.slot) or {})
@@ -859,7 +880,7 @@ def _poll(
         res.started = res.started or agent_replied(messages)
         # A background agent's result may still be on its way to its parent.
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
-        _progress(poll_n, res, any_busy)
+        _progress(poll_n, res, any_busy or root_owns_work)
 
         events = asks_now(
             rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot
@@ -881,6 +902,12 @@ def _poll(
             # turn before dispatch (a blocked @prompt): the seed did not run to the end.
             res.error = root_text[:300]
             return _stop(client, run_slots, res, classify_failure(root_text))
+        if root_owns_work:
+            # The chat still owns work past its turn, so its answer may not be the
+            # last. It holds only the quiet exits (done, incomplete): an error or
+            # system row ends the run as above.
+            idle_since = None
+            continue
         if not opts.until_done:
             res.completed = True
             return _stop(client, run_slots, res, "done")

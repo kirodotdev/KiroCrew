@@ -495,6 +495,24 @@ describe('the memory graph over every memory', () => {
     expect(g.view).toEqual(before)
   })
 
+  it('opens the pressed memory when the shown set changes between the press and the click (#46192)', async () => {
+    motion.reduced = true
+    // cc is a fact here, so the Facts filter leaves aa and cc and moves cc to bb's index.
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0], NODES[1], { ...NODES[2], kind: 'fact' }], cursor: null } as never)
+    renderTab()
+    const g = await drawn()
+    await zoomIn(g, 2)
+    // The press: cosmos.gl picks bb (index 1) and keeps that index for the click.
+    pointer('pointerdown', screen.getByTestId('memory-graph-canvas'), { button: 0, clientX: 10, clientY: 10 })
+    act(() => g.config.onPointMouseOver!(indexOf('bb')))
+    // Before the click, a kind filter drops bb: index 1 now holds cc.
+    fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+    await waitFor(() => expect([...g.positions]).toEqual([NODES[0], NODES[2]].flatMap(n => [n.x, n.y])))
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalled())
+    expect(vi.mocked(api.memoryRecords).mock.calls.at(-1)![1]).toEqual({ q: '', kind: 'all', filters: { ref: [NODES[1].ref] } })
+  })
+
   it.each(['forget', 'edit'] as const)('refreshes cached nodes after a detail %s with the same layout revision', async action => {
     const cached = vi.spyOn(NodeCache.prototype, 'all')
     onTestFinished(() => cached.mockRestore())
@@ -667,11 +685,14 @@ describe('the memory graph over every memory', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     expect(await screen.findByText('alpha · 50', {}, { timeout: 3000 })).toBeTruthy()
     expect(screen.getByText('beta · 350')).toBeTruthy()
-    // beta's memories are lit but counted to alpha: beta holds no hit and loses its name.
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i)), 0) as never)
+    // beta's memories are lit but counted to alpha, beside ten of alpha's own:
+    // beta holds no hit and loses its name; alpha's stands on one of its memories.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i) || i < 10), 0) as never)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other' } })
-    expect(await screen.findByText('alpha · 350', {}, { timeout: 3000 })).toBeTruthy()
-    expect(screen.queryByText(/^beta/)).toBeNull()
+    expect(await screen.findByText('alpha · 360', {}, { timeout: 3000 })).toBeTruthy()
+    // beta's name fades out over its own exit (MOTION_MS of real time), which can
+    // still be running when alpha's new count lands: wait for it to leave.
+    await waitFor(() => expect(screen.queryByText(/^beta/)).toBeNull(), { timeout: 3000 })
   })
 
   it('fades into the lit set and back out when the search is cleared, in steps', async () => {
@@ -1557,6 +1578,8 @@ describe('the memory graph over every memory', () => {
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0))
     const clock = cameraClock()
+    // The topic's name moves from its centre to one of its memories as they arrive: let that fade end.
+    for (let frame = 0; frame < 30; frame++) await clock.frame(16)
     const present = () => {
       expect(layer.children.length).toBeGreaterThan(0)
       expect([...layer.children].some(el => Number((el as HTMLElement).style.opacity || 1) > 0)).toBe(true)
@@ -1645,6 +1668,8 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(g.view.k).toBeCloseTo(k0, 5))
   })
 
+  /** A memory with a title too long to fit at the topic's centre: zoomed in past the others, the topic is named on it. */
+  const underTopic = () => vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [...NODES, { ...node('dd', 'episode', 0, 0), label: 'word '.repeat(80) }], cursor: null } as never)
   const finger = (type: string, target: EventTarget, x: number, y: number) => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
     Object.assign(event, { pointerId: 7, pointerType: 'touch' })
@@ -1652,8 +1677,9 @@ describe('the memory graph over every memory', () => {
   }
 
   it('keeps each name on its place in every frame of a one-finger pan, and keeps the same names', async () => {
+    underTopic()
     renderTab()
-    const g = await drawn()
+    const g = await drawn(4)
     await zoomIn(g, 3)
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
@@ -1682,9 +1708,39 @@ describe('the memory graph over every memory', () => {
     finger('pointerup', window, 228, 232)
   })
 
+  it.each(['kind', 'relayout'] as const)('keeps a one-finger pan going through a %s that drops the selection', async change => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      const clock = cameraClock()
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      finger('pointerdown', canvas, 300, 200)
+      finger('pointermove', window, 290, 200)
+      await clock.frame(16)
+      // Something that clears the selection lands while the finger is still down.
+      if (change === 'kind') fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+      else {
+        vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
+        vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
+        await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      }
+      await clock.frame(16)
+      const before = g.view.x
+      for (let i = 1; i <= 5; i++) { finger('pointermove', window, 290 - 10 * i, 200); await clock.frame(16) }
+      // The pan is the user's own move: the view still follows the finger.
+      expect(g.view.x).toBeLessThan(before - 20)
+      finger('pointerup', window, 240, 200)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
   it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
+    underTopic()
     renderTab()
-    const g = await drawn()
+    const g = await drawn(4)
     await zoomIn(g, 3)
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
@@ -1736,42 +1792,6 @@ describe('the memory graph over every memory', () => {
       const shown = ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
       for (const el of shown) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
     }
-  })
-
-  it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
-    renderTab()
-    const g = await drawn()
-    await zoomIn(g, 3)
-    const layer = screen.getByTestId('memory-graph-labels')
-    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
-    const clock = cameraClock()
-    for (let i = 0; i < 60; i++) await clock.frame(16)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    const names = [...layer.children] as HTMLElement[]
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    // The canvas size the tab falls back to in jsdom, as the hover test reads it.
-    const width = 800, height = 420
-    const crosses = (el: HTMLElement) => {
-      const [dx, dy] = el.style.translate.split(' ').map(parseFloat)
-      const x = parseFloat(el.style.left) + dx, y = parseFloat(el.style.top) + dy
-      return x < 0 || y < 0 || x + parseFloat(el.style.width) > width || y + parseFloat(el.style.height) > height
-    }
-    expect(names.every(el => el.style.filter === '')).toBe(true)
-    finger('pointerdown', canvas, 300, 200)
-    for (let i = 1; i <= 18; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
-    expect([...layer.children]).toEqual(names)
-    expect(names.some(crosses)).toBe(true)
-    for (const el of names) expect(el.style.filter === 'opacity(0)').toBe(crosses(el))
-    finger('pointerup', window, -150, 200)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    // After the settle no name that shows is cut by the edge, and each that shows sits
-    // where it was placed, the names kept from before the pan included.
-    const placed = ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
-    expect(placed.length).toBeGreaterThan(0)
-    expect(placed.some(crosses)).toBe(false)
-    for (const el of placed) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
   })
 
   it('keeps a memory title beside its mark, not its own middle, while a zoom flies', async () => {

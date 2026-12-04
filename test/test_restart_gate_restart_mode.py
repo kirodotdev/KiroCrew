@@ -24,6 +24,7 @@ from kiro_crew import update_ownership
 from kiro_crew.dashboard import chat as dashboard_chat
 from kiro_crew.dashboard.handlers import restart_gate, updates, updates_apply
 from kiro_crew.dashboard.token_auth import token_auth_middleware
+from kiro_crew.gateway_cutover import cutover, leases
 from kiro_crew.shared_crew.contracts import SSM_REQUEST_KEY
 from kiro_crew.slack import gateway
 from kiro_crew.testing.wait import await_until
@@ -50,6 +51,17 @@ def _no_shutdown():
     gateway.shutdown_event.clear()
 
 
+class _PosixGate:
+    """``platform_compat`` as the gate reads it: ``IS_POSIX`` is the test's, every other
+    name the host's own, so code outside the gate never runs half-emulated POSIX."""
+
+    def __init__(self, is_posix: bool) -> None:
+        self.IS_POSIX = is_posix
+
+    def __getattr__(self, name: str):
+        return getattr(platform_compat, name)
+
+
 class _Gate:
     """A wired gateway state whose restart is recorded, not run."""
 
@@ -74,7 +86,9 @@ class _Gate:
         # Through the facade: every owner of the update routes binds ``asyncio``.
         monkeypatch.setattr(updates, "asyncio", _NoFlushWait())
         # A POSIX gateway, whatever host runs the test: only POSIX restarts in place.
-        monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+        # Only the gate's own check reads it.
+        self.platform = _PosixGate(True)
+        monkeypatch.setattr(restart_gate, "platform_compat", self.platform)
         # The host owner's CLI unless a test says otherwise; the real check reads
         # the peer's process, which a fake request has none of.
         self.provenance: object = member_memory_auth.LocalOwnerProvenance(
@@ -359,6 +373,40 @@ class TestJoinBeforeThePreflight:
             running.cancel()
 
 
+@pytest.fixture
+def overlap(monkeypatch):
+    """Start a worktree removal or a cutover, the work a restart must not cut."""
+    monkeypatch.setattr(leases, "_REMOVAL_LEASES", {})
+    monkeypatch.setattr(leases, "_POD_STARTS", {})
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", False)
+
+    def start(code: str) -> None:
+        if code == "removal_in_progress":
+            assert cutover.acquire_removal_lease("/wt/rm-me") is not None
+        else:
+            monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
+
+    return start
+
+
+@pytest.mark.asyncio
+class TestHeldOffByARemovalOrACutover:
+    """A restart now would cut a worktree removal or a cutover. The restart mode refuses it
+    with a code the CLI does not answer with its stop and spawn."""
+
+    @pytest.mark.parametrize("code", ["removal_in_progress", "cutover_in_progress"])
+    async def test_the_restart_mode_refuses_with_the_code_and_starts_nothing(
+        self, gate, overlap, code
+    ):
+        overlap(code)
+
+        status, body = await gate.ask(_RESTART)
+
+        assert (status, body["ok"], body["code"]) == (409, False, code)
+        assert gate.tasks() == 0 and gate.state._gateway_restart_task is None
+        assert gate.decision() == ("denied", f"reason={code}")
+
+
 @pytest.mark.asyncio
 class TestHoldTakeover:
     async def test_a_committed_hold_is_taken_over_not_asked_for_again(self, gate):
@@ -511,7 +559,7 @@ class TestHostOwner:
     async def test_a_gateway_off_posix_refuses_before_any_provenance_lookup(
         self, gate, monkeypatch
     ):
-        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        gate.platform.IS_POSIX = False
 
         def _no_lookup(request):
             raise AssertionError("no provenance lookup off POSIX")

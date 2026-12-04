@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { i18nT } from '../i18n/t'
 
 /**
  * The memory list on a phone and in its filters: the search box gets its own
@@ -290,7 +291,7 @@ describe('the filter sheet', () => {
     const channel = await within(rail).findByRole('region', { name: 'Channel' })
     expect(within(channel).getByRole('checkbox', { name: 'slack' })).toBeVisible()
     expect(within(channel).getByRole('checkbox', { name: 'not recorded' })).toBeVisible()
-    expect(within(rail).getByRole('region', { name: 'Member' })).toBeVisible()
+    expect(within(rail).getByRole('region', { name: i18nT('memoryV2.group_crew') })).toBeVisible()
     fireEvent.click(within(channel).getByRole('checkbox', { name: 'slack' }))
     await waitFor(() => expect(lastView()[1]).toEqual({ q: '', kind: 'all', filters: { surface: ['slack'] } }))
     fireEvent.click(within(rail).getByRole('checkbox', { name: 'reviewer' }))

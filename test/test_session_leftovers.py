@@ -149,6 +149,8 @@ def _manager(*, end_mid_turn: object = False):
 def _stub(*, busy: bool):
     sess = MagicMock()
     sess.semaphore.locked.return_value = busy
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    sess.last_used = float("-inf")
     return sess
 
 
@@ -259,6 +261,54 @@ class TestRssTickLeftovers:
         end.assert_not_called()
         assert "cannot end them safely on this host" in notices[0]
         assert "watchdog_end_leftovers_mid_turn" not in notices[0]
+
+    @pytest.mark.asyncio
+    async def test_windows_reports_the_job_members_and_promises_only_the_recycle(self) -> None:
+        """On Windows the session is the runtime's Job object: the tick reads its
+        leftovers, logs them once and posts one notice, which promises only the recycle
+        after the turn, because ending the runtime ends its job and nothing ends one
+        mid-turn there, opt-in or not."""
+        manager = _manager(end_mid_turn=True)
+        manager._sessions["dashboard:x"] = _stub(busy=True)
+        manager.reset = AsyncMock(return_value=True)
+        notices: list[str] = []
+        manager.on_leftover_memory = lambda key, text: notices.append(text)
+        end = MagicMock(return_value=1)
+        for _ in range(2):
+            with (
+                patch.object(session_pid.platform_compat, "IS_WINDOWS", True),
+                patch.object(session_pid.platform_compat, "IS_LINUX", False),
+                patch("kiro_crew.session.get_session_rss_mb", return_value=2048),
+                patch("kiro_crew.session_pid.find_session_leftovers", return_value=_FOUND),
+                patch("kiro_crew.session_pid.end_session_leftovers", end),
+            ):
+                await manager._rss_threshold_check()
+        manager.reset.assert_not_awaited()
+        end.assert_not_called()
+        assert notices == [
+            "Processes that this session's commands left running hold 1800 MB, and the "
+            "session is over its memory limit of 1000 MB: pid 5000 python3 (1800 MB). They "
+            "are outside the agent's process tree, so they keep running after the command "
+            "that started them ended. The watchdog does not recycle a session during a "
+            "turn; it ends them with the session when it recycles it after this turn."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_windows_host_reads_the_leftovers(self) -> None:
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cleanup = SimpleNamespace(
+                _deps=SimpleNamespace(
+                    is_windows=lambda: True,
+                    get_maintenance_executor=lambda: pool,
+                    logger=MagicMock(),
+                )
+            )
+            with patch("kiro_crew.session_pid.find_session_leftovers", return_value=_FOUND):
+                found = await leftovers_mod.snapshot(cleanup, 4242, asyncio.get_running_loop())
+        assert found is _FOUND
 
     def test_only_a_real_true_turns_the_opt_in_on(self) -> None:
         on = SimpleNamespace(session=SimpleNamespace(watchdog_end_leftovers_mid_turn=True))

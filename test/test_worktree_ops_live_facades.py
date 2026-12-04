@@ -3,7 +3,7 @@
 Both modules under ``kiro_crew.apps.builtins.dev_fleet`` are mirror facades
 (:mod:`kiro_crew._facade_mirror`): ``worktree_ops`` over the ``worktree_ops_<role>``
 owners beside it, ``live`` over the core cutover modules (``kiro_crew.gateway_cutover``)
-its code moved into, whose old ``live_<role>`` paths are aliases of them. Callers,
+its code moved into. Callers,
 ``server.py``'s re-export of their ``__all__`` and the tests still reach every name as
 ``<stem>.<name>``, and the moved code reads its names as plain module globals, so a patch
 through a facade reaches that code only because the mirror writes it into every module
@@ -55,7 +55,8 @@ class Facade:
     #: Seams the scan must find, so a scan that stops matching goes red instead of letting
     #: the shared reach check pass over nothing.
     known_seams: frozenset[str]
-    #: (owner leaf, name): a module global the owner's own code rebinds with ``global``.
+    #: (owner, name): a module global the owner's own code rebinds with ``global``. The
+    #: owner is a leaf of this package, or a dotted module name outside it.
     rebound: tuple[str, str]
     #: The owners, lowest layer first, when they are not the ``<stem>_*.py`` siblings.
     owners: tuple[str, ...] = ()
@@ -109,14 +110,13 @@ FACADES = (
                 "_in_pod",
                 "_live_worktree_path",
                 "_staged_target",
-                "_restart_gateway",
                 "_running_checkout",
                 "removal_lease_lost",
                 "shutil",
                 "sys",
             }
         ),
-        ("live_service", "_GATEWAY_SERVICE_ACTIVE"),
+        ("kiro_crew.gateway_cutover.service", "_GATEWAY_SERVICE_ACTIVE"),
         tuple(
             f"kiro_crew.gateway_cutover.{leaf}"
             for leaf in ("host_tools", "leases", "service", "plan", "target", "cutover")
@@ -242,7 +242,7 @@ def test_a_global_an_owner_rebinds_is_read_through_the_facade_at_its_current_val
     """The owner's own ``global`` write lands in the owner alone, so the facade must serve
     the name rather than bind a copy that would go stale on the first rebind."""
     leaf, name = facade.rebound
-    owner = importlib.import_module(f"{PKG}.{leaf}")
+    owner = importlib.import_module(leaf if "." in leaf else f"{PKG}.{leaf}")
     assert name not in vars(facade.module), f"the facade binds {name}, a copy that goes stale"
     assert facade.index.holders[name] == (owner.__name__,)
     sentinel = object()

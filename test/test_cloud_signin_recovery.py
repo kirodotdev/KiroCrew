@@ -1878,7 +1878,6 @@ class TestKillPatternMatchesWhatTheBoxLaunches:
         cmd = login._device_login_command(
             replace_existing=False,
             identity_provider="https://amzn.awsapps.com/start",
-            license_="pro",
             idp_region="us-east-1",
         )
         launch_lines = [ln for ln in cmd.splitlines() if "login --use-device-flow" in ln]

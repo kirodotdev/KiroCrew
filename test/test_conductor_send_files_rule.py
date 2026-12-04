@@ -66,7 +66,7 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     ran: dict[str, str] = {}
     started = asyncio.Event()
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
         started.set()
 

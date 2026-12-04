@@ -165,6 +165,12 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return sink
 
 
+@pytest.fixture(autouse=True)
+def _no_load_grace(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A re-open never waits for a late sign here: no test feeds one after the load."""
+    _floor_monkeypatch.setattr(sign_in, "LOAD_GRACE_S", 0.0)
+
+
 # --- the declaration ---------------------------------------------------------------
 
 
@@ -329,12 +335,14 @@ async def test_the_providers_message_is_cut_and_redacted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_frame_or_a_held_tab_is_blocked_but_not_signed() -> None:
+async def test_a_frame_goes_on_and_a_held_tab_is_not_signed() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, PAGE)
     await guard.on_event(TAB, SID, _redirect(frame="F-child"))
-    assert provider.asked == [] and len(relay.methods("Fetch.failRequest")) == 1
+    # A frame is never signed; its bounce goes on with the browser's own session.
+    assert provider.asked == [] and relay.methods("Fetch.failRequest") == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
     held = _guard(relay, provider, held=True)
     held.begin(TAB, PAGE)
     await held.on_event(TAB, SID, _redirect())
@@ -342,44 +350,24 @@ async def test_a_frame_or_a_held_tab_is_blocked_but_not_signed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_request_to_a_sign_in_host_is_failed_and_others_continue() -> None:
+async def test_a_request_to_a_sign_in_host_goes_on_like_any_other() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "XHR"))
     await guard.on_event(TAB, SID, _request("https://app.example.com/a.css", "Stylesheet"))
-    assert provider.asked == []
-    assert relay.methods("Fetch.failRequest") == [
-        {"requestId": "R2", "errorReason": "BlockedByClient"}
-    ]
-    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
-
-
-@pytest.mark.asyncio
-async def test_sweep_deletes_only_sign_in_host_cookies_in_every_context() -> None:
-    relay = Relay()
-    relay.jar = {
-        "": [
-            {"name": "session", "domain": f".{IDP}", "path": "/"},
-            {"name": "dotted", "domain": f"{IDP}.", "path": "/"},
-        ],
-        "C2": [
-            {"name": "session", "domain": IDP, "path": "/"},
-            {"name": "site_token", "domain": "app.example.com", "path": "/"},
-        ],
-    }
-    assert await _guard(relay, Provider()).sweep() == 3
-    assert relay.jar == {
-        "": [],
-        "C2": [{"name": "site_token", "domain": "app.example.com", "path": "/"}],
-    }
+    assert provider.asked == [] and relay.methods("Fetch.failRequest") == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}] * 2
 
 
 # --- the bulk pull -------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_the_bulk_pull_never_sets_a_sign_in_host_cookie() -> None:
+async def test_the_bulk_pull_seeds_a_sign_in_host_cookie_both_lists_allow() -> None:
     class Bulk(Provider):
+        def domains(self) -> tuple[str, ...]:
+            return ("example.com", "example.net")
+
         def cookies(self, target: Any) -> list[dict[str, Any]]:
             return [
                 {"name": "session", "value": "v", "domain": IDP},
@@ -396,8 +384,9 @@ async def test_the_bulk_pull_never_sets_a_sign_in_host_cookie() -> None:
         target=credentials.Target("kiro_chromium", True, "start"),
         settings=credentials.CredentialSettings(True, ("example.com", "example.net")),
     )
+    # The browser carries the edition's own sign-in session to the sign-in host.
     (written,) = relay.methods("Storage.setCookies")
-    assert [c["domain"] for c in written["cookies"]] == ["app.example.com"]
+    assert [c["domain"] for c in written["cookies"]] == [IDP, "app.example.com"]
 
 
 # --- turning it on and off -----------------------------------------------------------
@@ -555,38 +544,15 @@ async def test_two_tabs_bouncing_together_share_one_sign_and_both_reopen() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_page_fetch_to_sign_in_is_still_only_blocked() -> None:
+async def test_a_page_fetch_to_sign_in_goes_on_and_signs_nothing() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, PAGE)
     guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "Fetch"))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert relay.methods("Fetch.failRequest") == [
-        {"requestId": "R2", "errorReason": "BlockedByClient"}
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_page_fetch_to_sign_in_is_reported_once_and_a_sign_outranks_it() -> None:
-    relay, provider = Relay(), Provider()
-    guard = _guard(relay, provider)
-    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "Fetch"))
-    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "XHR"))
-    await guard.on_event(TAB, SID, _request(f"https://{IDP}/sso", "Fetch", frame="F-child"))
-    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert len(relay.methods("Fetch.failRequest")) == 3
-    notices = guard.take(TAB)
-    assert [n["reason"] for n in notices] == ["page_request_blocked"]
-    assert sign_in_guard.told(notices) == {
-        "outcome": "not_signed",
-        "provider": "Test sign-in",
-        "host": IDP,
-        "reason": "page_request_blocked",
-        "note": sign_in_guard.REASON_TEXT["page_request_blocked"],
-    }
-    signed = {"outcome": "signed_in", "provider": "Test sign-in", "host": "app.example.com"}
-    assert sign_in_guard.told([{**signed, "reason": None}, *notices])["outcome"] == "signed_in"
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+    assert guard.take(TAB) == []
 
 
 @pytest.mark.asyncio
@@ -1040,7 +1006,7 @@ async def test_the_bulk_pull_drops_a_parent_domain_cookie_the_sign_in_host_would
 
 
 @pytest.mark.asyncio
-async def test_reconcile_also_blocks_sign_in_hosts_browser_wide() -> None:
+async def test_reconcile_also_answers_sign_in_host_requests_browser_wide() -> None:
     relay, provider = Relay(), Provider()
     relay.on_browser_paused = None
     choice = SimpleNamespace(kind="kiro_chromium", headless=True)
@@ -1055,9 +1021,12 @@ async def test_reconcile_also_blocks_sign_in_hosts_browser_wide() -> None:
     await guard.on_browser_paused(popup)
     other = {"params": {"requestId": "Q", "request": {"url": f"https://{IDP}.example.org/"}}}
     await guard.on_browser_paused(other)
-    fails = [(p, sid) for m, p, sid in relay.sent if m == "Fetch.failRequest"]
-    assert fails == [({"requestId": "P", "errorReason": "BlockedByClient"}, None)]
-    assert [p for m, p, _ in relay.sent if m == "Fetch.continueRequest"] == [{"requestId": "Q"}]
+    # Paused only to be answered: a sign-in host request goes on.
+    assert [p for m, p, _ in relay.sent if m == "Fetch.failRequest"] == []
+    assert [p for m, p, _ in relay.sent if m == "Fetch.continueRequest"] == [
+        {"requestId": "P"},
+        {"requestId": "Q"},
+    ]
     off = credentials.CredentialSettings(False, ("example.com",))
     await sign_in_guard.reconcile(guard, relay, provider, off, choice)
     assert relay.on_browser_paused is None
@@ -1186,21 +1155,6 @@ async def test_a_takeover_of_one_tab_leaves_the_other_tabs_shared_renewal_alone(
     assert guard.take(TAB)[-1]["outcome"] == "held"
     assert guard.take("T2")[-1]["outcome"] == "signed_in"
     assert [sid for m, _p, sid in relay.sent if m == "Page.navigate"] == ["S2"]
-
-
-@pytest.mark.asyncio
-async def test_sweep_deletes_a_parent_domain_sign_in_cookie_but_not_a_listed_sites() -> None:
-    relay = Relay()
-    relay.jar = {
-        "": [
-            {"name": "sso", "domain": ".example.net", "path": "/"},
-            {"name": "parent_host_only", "domain": "example.net", "path": "/"},
-            {"name": "site", "domain": ".example.com", "path": "/"},
-        ]
-    }
-    guard = _guard(relay, Provider())
-    assert await guard.sweep() == 1
-    assert [c["name"] for c in relay.jar[""]] == ["parent_host_only", "site"]
 
 
 @pytest.mark.asyncio

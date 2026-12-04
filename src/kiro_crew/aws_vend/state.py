@@ -26,7 +26,7 @@ import secrets
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from kiro_crew.aws_vend import ACCESS_SERVER, ACCESS_TOOL
@@ -68,6 +68,8 @@ class Ask:
     key: IdentityKey | None
     detail: str = ""
     expires_at: float = 0.0
+    #: ``False`` when the host is not served (``resolve.host_is_served``).
+    served: bool = True
 
 
 @dataclass(frozen=True)
@@ -253,9 +255,7 @@ def note_ask(tool_call_id: str, ask: Ask) -> Ask:
             return known
         if len(_asks) >= _MAX_ASKS and tool_call_id not in _asks:
             _asks.pop(next(iter(_asks)))
-        _asks[tool_call_id] = Ask(
-            ask.args_digest, ask.profile, ask.task, ask.key, ask.detail, now + ASK_TTL_SECS
-        )
+        _asks[tool_call_id] = replace(ask, expires_at=now + ASK_TTL_SECS)
         return _asks[tool_call_id]
 
 
@@ -265,14 +265,14 @@ def ask_for(tool_call_id: str) -> Ask | None:
         return ask if ask is not None and ask.expires_at > _now() else None
 
 
-def unresolved_detail(args: Any) -> str | None:
-    """Why the latest ask with these arguments did not resolve, or ``None`` if none did not."""
+def unresolved(args: Any) -> Ask | None:
+    """The latest ask with these arguments when it did not resolve, else ``None``."""
     digest = args_digest(args)
     now = _now()
     with _lock:
         for ask in reversed(list(_asks.values())):
             if ask.expires_at > now and digest is not None and ask.args_digest == digest:
-                return ask.detail if ask.key is None else None
+                return ask if ask.key is None else None
     return None
 
 

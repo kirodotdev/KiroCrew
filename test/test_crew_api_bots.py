@@ -140,7 +140,10 @@ def _grant(
     kind, view = store.authorize(ask, bots=list(given))
     assert kind == "created"
     request_id = str(view["request_id"])
-    store.decide(request_id, True, None, bots=list(given), identities=identities, caller=OWNER)
+    # The owner names each scope: ``bots:chat`` is not given by an answer that names none.
+    store.decide(
+        request_id, True, scope.split(), bots=list(given), identities=identities, caller=OWNER
+    )
     clock.now += la.POLL_INTERVAL_SECS
     kind, location = store.authorize({**ask, "request_id": request_id}, bots=list(given))
     assert kind == "redirect"
