@@ -966,6 +966,12 @@ source publication uses the same queue. The synchronous `ctx.log`/`ctx.phase` co
 and immediate in-memory agent-result settlement are unchanged. `record_agent_result`
 does not force a separate write: durability rides the five-event cadence plus the
 terminal flush. A hard gateway kill can lose payloads no flush has covered yet.
+A checkpoint queued while none of the run's writes is in flight copies the run
+record at once and writes that copy in turn, even if a newer checkpoint follows.
+One queued while a write is in flight copies the record only once it holds the
+run's write lock and is still the newest, so one that a newer checkpoint
+replaced while it waited copies nothing. Every copy a checkpoint builds is
+written.
 A raising `on_event` / `on_done` subscriber is swallowed.
 
 Dynamic registration and host registration both await off-loop eviction and initial
