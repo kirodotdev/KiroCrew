@@ -27,7 +27,8 @@
  *     toggle, and to record the arguments the panel passes it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, within, act, render } from '@testing-library/react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Routes, Route } from 'react-router-dom'
 import { createRef, type CSSProperties, type Ref } from 'react'
 import ArtifactPanel, { type ArtifactPanelHandle } from '../components/ArtifactPanel'
@@ -562,6 +563,93 @@ describe('ArtifactPanel', () => {
       await screen.findByText(NAME)
       fireEvent.keyDown(document.body, { key: 'a' })
       expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('consumes the Escape it closes on, so no other page-wide listener also acts (#25202)', async () => {
+      // Off the stack, the panel closed from document bubble without consuming
+      // the press, so a card or popover answering on document bubble closed on
+      // the same press.
+      const other = vi.fn()
+      document.addEventListener('keydown', other)
+      try {
+        const { onClose } = renderPanel()
+        await screen.findByText(NAME)
+        fireEvent.keyDown(document.body, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(other).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('keydown', other)
+      }
+    })
+
+    it('lets a layer opened over it close first, then closes on the next Escape', async () => {
+      const log: string[] = []
+      function Flyout() {
+        useEscapeLayer(true, () => { log.push('flyout') }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const flyout = render(<Flyout />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['flyout'])
+      expect(onClose).not.toHaveBeenCalled()
+      flyout.unmount()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a press from inside an open menu to the menu, unconsumed', async () => {
+      // A Radix menu answers Escape on document capture and skips a
+      // defaultPrevented press: the panel taking it would close the panel and
+      // leave the menu open.
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const menu = document.createElement('div')
+      menu.setAttribute('role', 'menu')
+      const item = document.createElement('button')
+      menu.appendChild(item)
+      document.body.appendChild(menu)
+      try {
+        expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        menu.remove()
+      }
+    })
+
+    it('exits full screen ahead of a card or popover left open under it', async () => {
+      // A lower-ranked layer that yields a press from inside the full-screen
+      // dialog would otherwise stop the stack before the panel is asked.
+      const log: string[] = []
+      function Card() {
+        useEscapeLayer(true, () => { log.push('card'); return 'yield' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      render(<Card />)
+      const overlay = await enterFullscreen()
+      fireEvent.keyDown(overlay.querySelector('button') ?? overlay, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(log).toEqual([])
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('leaves a press from inside a dialog in front of it to that dialog', async () => {
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      const button = document.createElement('button')
+      dialog.appendChild(button)
+      document.body.appendChild(dialog)
+      try {
+        fireEvent.keyDown(button, { key: 'Escape' })
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        dialog.remove()
+      }
     })
 
     it('leaves Escape to the field while the user is typing', async () => {

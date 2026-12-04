@@ -34,8 +34,12 @@ export type EscapeVerdict = 'take' | 'pass' | 'yield'
  *  modal dialog on the stack (a full-page scrim, so nothing hover-opens under
  *  it) shares the menu's priority, so the newer of the two answers: a dialog
  *  opened over a menu closes first, and a menu opened inside a dialog closes
- *  before the dialog. A non-modal sheet ranks with the flyouts instead. */
-export const ESCAPE_PRIORITY = { composer: 0, flyout: 10, menu: 20, dialog: 20 } as const
+ *  before the dialog. A non-modal sheet ranks with the flyouts instead. A
+ *  docked side panel (the artifact preview) ranks below everything: it stays
+ *  open while the user works around it, so anything opened over or beside it,
+ *  the composer's own Escape included, answers first, as when the panel read
+ *  Escape on document bubble after the stack. */
+export const ESCAPE_PRIORITY = { panel: -10, composer: 0, flyout: 10, menu: 20, dialog: 20 } as const
 
 interface Layer { seq: number; priority: number; handle: (e: KeyboardEvent) => EscapeVerdict }
 
