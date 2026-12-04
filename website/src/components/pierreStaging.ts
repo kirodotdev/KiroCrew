@@ -39,6 +39,7 @@
  */
 
 import { createContext, useContext, useEffect, useState } from 'react'
+import { registerModuleStateReset, testResetGeneration } from '../lib/moduleStateReset'
 
 /** Registrants released in the mounting commit, before any staging begins. */
 export const EAGER_ROWS = 4
@@ -100,7 +101,9 @@ function schedule(): void {
   if (scheduled) return
   ensureScrollListener()
   scheduled = true
+  const startedIn = testResetGeneration()
   afterPaint(() => {
+    if (startedIn !== testResetGeneration()) return
     scheduled = false
     // Mid-scroll: hold the whole drain and retry after a full hold window.
     // A DELAYED retry, never an immediate re-arm: Safari has no
@@ -112,7 +115,11 @@ function schedule(): void {
       if (deferredSince === 0) deferredSince = now
       if (now - deferredSince < STAGE_MAX_DEFER_MS) {
         scheduled = true
-        setTimeout(() => { scheduled = false; schedule() }, STAGE_SCROLL_HOLD_MS)
+        setTimeout(() => {
+          if (startedIn !== testResetGeneration()) return
+          scheduled = false
+          schedule()
+        }, STAGE_SCROLL_HOLD_MS)
         return
       }
     }
@@ -257,6 +264,7 @@ export function __resetStagingForTests(): void {
   scheduled = false
   latched.clear()
 }
+registerModuleStateReset(__resetStagingForTests)
 
 /** Test seam: how many registrants are still waiting. */
 export function __stagedWaitingCount(): number {

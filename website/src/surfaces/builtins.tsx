@@ -13,7 +13,8 @@ import { createSelector } from '@reduxjs/toolkit'
 import AppIcon from '../components/AppIcon'
 import { KiroGhostMark } from '../components/KiroGhostMark'
 import { CrewMemberMark } from '../components/CrewMemberMark'
-import { registerBuiltinSurface } from './registry'
+import { _builtinsSnapshotForTest, _resetBuiltinsForTest, registerBuiltinSurface } from './registry'
+import { registerModuleLoadStateReset } from '../lib/moduleStateReset'
 import { BUILTIN_SURFACE_NAV, CAPABILITY_SUB_ITEM_NAV, capabilitySubItemNav } from './surfaceData'
 import { selectSubagentActivityCount } from '../store/chatSlice'
 import { isSilencedNote } from '../store/notificationsSlice'
@@ -247,4 +248,11 @@ registerBuiltinSurface({
   // is hand-rolled in navRail.tsx's bottom-fixed section, which renders this row
   // directly (not via renderNavRow/NavBadge) -- a registry badge here would
   // be dead code.
+})
+
+// The real surfaces register once, at import, and a test that empties the registry
+// for its own fixtures would leave the next test without them.
+registerModuleLoadStateReset(_builtinsSnapshotForTest, (registeredAtLoad) => {
+  _resetBuiltinsForTest()
+  for (const surface of registeredAtLoad) registerBuiltinSurface(surface)
 })

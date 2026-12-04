@@ -443,6 +443,11 @@ export function _resetBuiltinsForTest(): void {
   _badgeCountSelectorCache.clear()
 }
 
+/** Test-only: the registered surfaces, in order, so a test reset can put them back. */
+export function _builtinsSnapshotForTest(): readonly Surface[] {
+  return [..._builtins]
+}
+
 /**
  * Resolve a surface's display label for the CURRENT language.
  *

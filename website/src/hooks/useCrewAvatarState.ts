@@ -26,6 +26,7 @@ import { packSoundUrl } from '../lib/appearancePacks/library'
 import type { AvatarFaceState, AvatarSounds, AvatarState } from '../lib/crewAvatarState'
 import { isSoundMuted, loadSoundSettings, playPreset, playSoundFile } from './useNotificationSound'
 import { slotRowByKey } from '../store/slotIndex'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** How long `done` / `error` shows before the face returns to rest. */
 export const AVATAR_FLASH_MS = 4000
@@ -52,6 +53,7 @@ const lastPlayedAt = new Map<string, number>()
 export function __resetCrewAvatarSoundForTests(): void {
   lastPlayedAt.clear()
 }
+registerModuleStateReset(__resetCrewAvatarSoundForTests)
 
 /** Monotonic-ish clock that also works where `performance` is stubbed away. */
 function now(): number {

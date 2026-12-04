@@ -20,10 +20,12 @@ import { fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { ownerDisplayName } from './inviteMessage'
 import { CopyInviteMessage, RevokeControl, sharedCrewAccessKey, useFirstShareGate, inviteErrorText } from './TailscaleInvites'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Invites whose link was copied in this page's lifetime. A link is shown once,
  *  so any other invite's row says it will not be shown again. */
 const copiedLinks = new Set<string>()
+registerModuleStateReset(() => copiedLinks.clear())
 
 export function buildSsmInviteMessage({ owner, command, url, guide = SSM_GUIDE_URL }: { owner: string; command: string; url: string; guide?: string }): string {
   const lines = [

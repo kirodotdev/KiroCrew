@@ -14,6 +14,7 @@
  * switcher, so they share no React ancestor below the app root.
  */
 import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 let budgetState: number | null = null
 const listeners = new Set<() => void>()
@@ -25,6 +26,11 @@ export function setCrewChipRowBudget(px: number | null) {
   budgetState = px
   listeners.forEach(l => l())
 }
+
+export function __resetCrewChipRowBudgetForTests(): void {
+  budgetState = null
+}
+registerModuleStateReset(__resetCrewChipRowBudgetForTests)
 
 function subscribe(cb: () => void) {
   listeners.add(cb)

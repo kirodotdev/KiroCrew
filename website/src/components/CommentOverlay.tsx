@@ -9,6 +9,7 @@ import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
 import { shortImageLabel } from '../utils/imageComments'
 import { sliceCodePoints } from '../utils/codePoints'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 export interface InlineComment {
   id: string
   /** Anchor text from the document (prefix for matching). */
@@ -156,6 +157,10 @@ function CommentRow({ comment, number, onEdit, onRemove, onEditingChange, draftK
  *  the chat as well as the document (see `MarkdownPanel`), so one chat's draft
  *  never shows in another. */
 const extraPromptDrafts = new Map<string, { text: string; open: boolean }>()
+registerModuleStateReset(() => {
+  rowEditDrafts.clear()
+  extraPromptDrafts.clear()
+})
 
 /** The instruction-draft key for a document a side-panel tab shows: the tab's
  *  chat-scoped identity (slot + tab id) and the gateway-local path. No tab

@@ -15,6 +15,7 @@
  * never reads this store; the parent relays each tab's icon in `mc-host-model`.
  */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 import {
   Anchor,
   Bird,
@@ -223,6 +224,7 @@ export function __reloadCrewIconsForTests() {
   iconsState = storedIcons()
   listeners.forEach(l => l())
 }
+registerModuleStateReset(__reloadCrewIconsForTests)
 
 /** Reactive read of every crew's icon. */
 export function useCrewIcons(): CrewIconMap {

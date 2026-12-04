@@ -1,9 +1,10 @@
-import { configureStore, type Middleware } from '@reduxjs/toolkit'
+import { combineReducers, configureStore, type Middleware, type UnknownAction } from '@reduxjs/toolkit'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import dashboardReducer from './dashboardSlice'
 import notificationsReducer from './notificationsSlice'
 import chatReducer from './chatSlice'
 import instancesReducer from './instancesSlice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Hooks the render benchmark (scripts/bench-render.mjs) installs before the
@@ -23,16 +24,27 @@ const perfHooks: PerfHooks | undefined =
     : undefined
 const perfMiddleware = perfHooks?.__kcPerfMw
 
+const rootReducer = combineReducers({
+  dashboard: dashboardReducer,
+  notifications: notificationsReducer,
+  chat: chatReducer,
+  instances: instancesReducer,
+})
+
+// The app has one store per page, and a vitest file is many pages in one module
+// instance: before each test every slice goes back to its initial state.
+const RESET_STORE_FOR_TESTS = 'test/resetStore'
+const reducer = import.meta.env.PROD
+  ? rootReducer
+  : (state: ReturnType<typeof rootReducer> | undefined, action: UnknownAction) =>
+      rootReducer(action.type === RESET_STORE_FOR_TESTS ? undefined : state, action)
+
 export const store = configureStore({
   middleware: (getDefaultMiddleware) =>
     perfMiddleware ? getDefaultMiddleware().concat(perfMiddleware) : getDefaultMiddleware(),
-  reducer: {
-    dashboard: dashboardReducer,
-    notifications: notificationsReducer,
-    chat: chatReducer,
-    instances: instancesReducer,
-  },
+  reducer,
 })
+registerModuleStateReset(() => { store.dispatch({ type: RESET_STORE_FOR_TESTS }) })
 // The benchmark reads state to check that the frames it sent reached the store.
 if (perfHooks) perfHooks.__kcStore = store
 

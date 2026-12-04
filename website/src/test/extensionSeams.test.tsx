@@ -372,6 +372,7 @@ describe('overviewPanel — lower-region single-owner slot', () => {
   it('throws on a second claim in dev/test; the first owner keeps the slot', () => {
     // The slot is deliberately singular: a second registrant is a collision,
     // not an append, so the region never has two owners negotiating layout.
+    registerOverviewPanel({ id: 'testpanel:a', component: () => null })
     expect(() =>
       registerOverviewPanel({ id: 'testpanel:b', component: () => null }),
     ).toThrow(/already owns the overview panel slot/)

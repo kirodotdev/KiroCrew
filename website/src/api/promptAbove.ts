@@ -20,6 +20,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { ChatMessage } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The response field: the prompt's corpus index and its row, rendered as page rows are. */
 export interface PromptAbove {
@@ -40,6 +41,9 @@ const patchesBySlot = new Map<string, { seq: number; patch: RowPatch }[]>()
 const PATCHES_KEPT = 32
 const listeners = new Set<() => void>()
 let readSeq = 0
+/** The last sequence number issued before the last test reset. A read that started
+ *  at or below it belongs to an earlier test and records nothing. */
+let resetFloor = 0
 
 /** A number for a read about to start. A read that started earlier and answers
  *  later cannot replace the answer of one that started after it. */
@@ -69,7 +73,7 @@ function touch<K, V>(map: Map<K, V>, key: K, value: V): void {
 /** Record a slot-detail response whose read started as `seq`. One without the
  *  field (a whole-history read, an older gateway) changes nothing. */
 export function notePromptAbove(slot: string, page: { next_before?: unknown; prompt_above?: unknown } | null | undefined, seq: number): void {
-  if (!page || !('prompt_above' in page)) return
+  if (!page || !('prompt_above' in page) || seq <= resetFloor) return
   const start = page.next_before
   if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) return
   let entry = parse(page.prompt_above, start)
@@ -153,9 +157,11 @@ export function usePromptAbove(slot: string | null | undefined, pageStart: numbe
   return useSyncExternalStore(subscribe, () => promptAboveFor(slot, pageStart), () => null)
 }
 
-/** Tests only: forget every recorded page. */
+/** Tests only: forget every recorded page. The sequence keeps counting, so a read
+ *  an earlier test started cannot outrank or land among the next test's reads. */
 export function resetPromptAboveForTests(): void {
   bySlot.clear()
   patchesBySlot.clear()
-  readSeq = 0
+  resetFloor = readSeq
 }
+registerModuleStateReset(resetPromptAboveForTests)

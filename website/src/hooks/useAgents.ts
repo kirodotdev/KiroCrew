@@ -6,6 +6,7 @@ import { withMarkdownBlocks } from '../lib/markdownAgents'
 import { jsonEqual } from '../utils/structuralEqual'
 import { setCrewModeCatalog, withoutConductors } from '../lib/crewMode'
 import { useCrewMode } from './usePreviewFlag'
+import { registerModuleStateReset, settleInThisTest, testResetGeneration } from '../lib/moduleStateReset'
 
 /**
  * Reads the execution-choice catalog (`GET /api/agents/catalog`): configured
@@ -85,6 +86,7 @@ const readsThisTask = new Map<string, ReturnType<typeof api.agentCatalog>>()
 export function __resetCatalogReadsForTests(): void {
   readsThisTask.clear()
 }
+registerModuleStateReset(__resetCatalogReadsForTests)
 
 function readCatalog(sessionKey?: string): ReturnType<typeof api.agentCatalog> {
   const key = sessionKey ?? ''
@@ -92,9 +94,10 @@ function readCatalog(sessionKey?: string): ReturnType<typeof api.agentCatalog> {
   if (!read) {
     read = api.agentCatalog(sessionKey)
     readsThisTask.set(key, read)
-    setTimeout(() => readsThisTask.delete(key), 0)
+    const startedIn = testResetGeneration()
+    setTimeout(() => { if (startedIn === testResetGeneration()) readsThisTask.delete(key) }, 0)
   }
-  return read
+  return settleInThisTest(read)
 }
 
 /** `next` unless it is structurally equal to `prev`, in which case `prev`. */

@@ -42,6 +42,8 @@
  * The core suppresses nothing, so the stock build is unchanged.
  */
 
+import { registerModuleLoadStateReset } from '../lib/moduleStateReset'
+
 /**
  * Built-in Overview surfaces a downstream distribution may suppress.
  *
@@ -54,6 +56,13 @@
 export type SuppressibleOverviewBuiltin = 'tailnet-mobile'
 
 const SUPPRESSED = new Set<SuppressibleOverviewBuiltin>()
+registerModuleLoadStateReset(
+  () => new Set(SUPPRESSED),
+  (atLoad) => {
+    SUPPRESSED.clear()
+    for (const id of atLoad) SUPPRESSED.add(id)
+  },
+)
 
 /**
  * Suppress a built-in Overview surface, so it renders nothing at all.

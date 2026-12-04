@@ -94,6 +94,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { registerModuleStateReset, settleInThisTest } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
 export type { WakaTimeStatsEntry, WakaTimeStats, WakaTimeOauthStatus } from './client/telemetry'
@@ -428,7 +429,7 @@ function postAuthExpiredToHub(): boolean {
 }
 
 export function attemptSilentRefresh(): Promise<boolean> {
-  return refreshOnce().then((res) => {
+  return settleInThisTest(refreshOnce()).then((res) => {
     if (res.ok) {
       // Keep the scheduler's ['auth-me'] cache from holding a stale
       // pre-rotation session_exp after a warm-path recovery.
@@ -453,6 +454,7 @@ export function __resetAuthRecoveryStateForTests(): void {
     document.getElementById('mc-session-expired')?.remove()
   }
 }
+registerModuleStateReset(__resetAuthRecoveryStateForTests)
 
 /**
  * Exchange a pasted token for a session cookie WITHOUT leaving the page.

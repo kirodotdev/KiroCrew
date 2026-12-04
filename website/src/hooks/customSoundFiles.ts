@@ -14,6 +14,8 @@
  * that cannot be read is silence, never an error the user has to dismiss.
  */
 
+import { registerModuleStateReset, settleInThisTest, testResetGeneration } from '../lib/moduleStateReset'
+
 /** Bounds an uploaded sound file must meet. */
 export const CUSTOM_FILE_LIMITS = {
   maxBytes: 256 * 1024,
@@ -24,14 +26,23 @@ const DB_NAME = 'kirocrew-notification-sounds'
 const STORE = 'files'
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+/** Transactions not yet committed, so a test reset can abort what an earlier test started. */
+const openTransactions = new Set<IDBTransaction>()
 
 /** Test-only: forget the open connection so each test gets a fresh database. */
 export function __resetSoundFilesForTests(): void {
+  for (const tx of openTransactions) {
+    try { tx.abort() } catch { /* already finished */ }
+  }
+  openTransactions.clear()
   dbPromise = null
 }
+registerModuleStateReset(__resetSoundFilesForTests)
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
+  const startedIn = testResetGeneration()
+  const forget = () => { if (startedIn === testResetGeneration()) dbPromise = null }
   dbPromise = new Promise<IDBDatabase | null>(resolve => {
     try {
       if (typeof indexedDB === 'undefined') { resolve(null); return }
@@ -47,8 +58,8 @@ function openDb(): Promise<IDBDatabase | null> {
         // A connection the browser closes (site data cleared, a newer version
         // opened elsewhere) is forgotten, so the next call opens a fresh one
         // instead of failing on the dead one until reload.
-        db.onversionchange = () => { db.close(); dbPromise = null }
-        db.onclose = () => { dbPromise = null }
+        db.onversionchange = () => { db.close(); forget() }
+        db.onclose = forget
         answer(db)
       }
       req.onerror = () => answer(null)
@@ -58,7 +69,7 @@ function openDb(): Promise<IDBDatabase | null> {
     }
   }).then(db => {
     // A failed open is not cached: storage that was blocked may be allowed later.
-    if (!db) dbPromise = null
+    if (!db) forget()
     return db
   })
   return dbPromise
@@ -66,22 +77,29 @@ function openDb(): Promise<IDBDatabase | null> {
 
 /** Run one request in its own transaction; null on any failure. Writes resolve
  *  only once the transaction commits, so `true` means the bytes are stored. */
-async function run<T>(mode: IDBTransactionMode, op: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+function run<T>(mode: IDBTransactionMode, op: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+  return settleInThisTest(runInTransaction(mode, op))
+}
+
+async function runInTransaction<T>(mode: IDBTransactionMode, op: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+  const startedIn = testResetGeneration()
   const db = await openDb()
-  if (!db) return null
+  if (!db || startedIn !== testResetGeneration()) return null
   return new Promise<T | null>(resolve => {
     try {
       const tx = db.transaction(STORE, mode)
+      openTransactions.add(tx)
+      const finish = (result: T | null) => { openTransactions.delete(tx); resolve(result) }
       const req = op(tx.objectStore(STORE))
       let value: T | null = null
       req.onsuccess = () => { value = req.result }
-      tx.oncomplete = () => resolve(value)
-      tx.onerror = () => resolve(null)
-      tx.onabort = () => resolve(null)
+      tx.oncomplete = () => finish(value)
+      tx.onerror = () => finish(null)
+      tx.onabort = () => finish(null)
     } catch {
       // A connection that can no longer start a transaction is dead: drop it
       // so the next call reopens rather than failing the same way.
-      dbPromise = null
+      if (startedIn === testResetGeneration()) dbPromise = null
       resolve(null)
     }
   })
@@ -179,7 +197,11 @@ export type FileProblem = 'file_size' | 'file_length' | 'file_decode'
  * an oversized file is refused without being read. A file that passes is then
  * decoded, to prove it plays and to measure its length exactly.
  */
-export async function readAudioFile(file: Blob): Promise<{ bytes: number; seconds: number } | { problem: FileProblem }> {
+export function readAudioFile(file: Blob): Promise<{ bytes: number; seconds: number } | { problem: FileProblem }> {
+  return settleInThisTest(measureAudioFile(file))
+}
+
+async function measureAudioFile(file: Blob): Promise<{ bytes: number; seconds: number } | { problem: FileProblem }> {
   if (file.size <= 0 || file.size > CUSTOM_FILE_LIMITS.maxBytes) return { problem: 'file_size' }
   const OAC = typeof window !== 'undefined'
     ? (window.OfflineAudioContext

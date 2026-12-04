@@ -19,6 +19,7 @@
  */
 import type { ComponentType } from 'react'
 import { reportSeamCollision } from '../apps/seamCollision'
+import { registerModuleLoadStateReset } from '../lib/moduleStateReset'
 
 export interface OverviewStatCard {
   /** Stable key for React reconciliation + de-dup. */
@@ -30,6 +31,10 @@ export interface OverviewStatCard {
 }
 
 const OVERVIEW_STAT_CARDS: OverviewStatCard[] = []
+registerModuleLoadStateReset(
+  () => [...OVERVIEW_STAT_CARDS],
+  (atLoad) => { OVERVIEW_STAT_CARDS.splice(0, OVERVIEW_STAT_CARDS.length, ...atLoad) },
+)
 
 /**
  * Register one or more overview status cards. A duplicate `id` is ignored and
