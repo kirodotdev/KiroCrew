@@ -1175,7 +1175,7 @@ side is the irreversible false positive, which nothing undoes.
   Names match by the glob's own rule (`fnmatch.translate`, case-insensitive
   where `Path.glob` is), so the delete takes every segment a reader serves.
   The transient consolidation delete lists its leftover segments the same way
-  and leaves a linked `archive/` alone, as `delete_session` does. The check for another
+  and leaves a linked `archive/` alone. The check for another
   transcript under a spelling uses `history_files.path_present`, which raises
   rather than reading a failed `stat` as absent.
   Every spelling of the key (`_cache_key_identities`) whose stem names no
@@ -1185,11 +1185,17 @@ side is the irreversible false positive, which nothing undoes.
   of the segment's, so a stem near the filename limit still deletes. Segments
   with no transcript are left to the retention sweep, as the derived-row drops
   are gated on the transcript existing. An `archive/` that is a link or junction is not
-  followed: its segments are left in place and the delete logs it, so a
-  delete never removes files outside the session store. `keep_archive=True` leaves the
+  followed, so a delete never removes files outside the session store. Readers
+  do follow it, so a delete whose chat has a segment behind the link fails
+  (`False`, with the transcript and its segments kept) and logs it; with none
+  there the delete proceeds.
+  `keep_archive=True` leaves the
   segments in place for a caller that moves a conversation instead of
   deleting it: the channel migration, which merges only the live rows of the
-  copy it retires.
+  copy it retires. Those segments stay under the copy's stem
+  (`channel_transcript_migration.retired_copy_stem`: `dashboard_<channel or
+  cron stem>`), so deleting the chat it merged into takes them as one more
+  spelling, unless a transcript of that name still exists.
   Dashboard
   deletion may tear down the exact live slot and idle SessionManager generation
   captured before unlink, but it preserves chat pins, work ledgers, and
