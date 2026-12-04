@@ -194,11 +194,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_git_tar_local_forms`` whether a typed line is made wholly of a few
 #: fixed local forms, and the facade imports it with the rest of its owners; the module
 #: count rose by that one file, which imports only ``re``.
+#: Raised by 1 for each server: the line-cap split of ``security.deny_gate`` moved its
+#: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
+#: when the security package loads; the module count rose by that one file and nothing new
+#: loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 521,
-    "mcp-cron": 384,
-    "mcp-guide": 378,
-    "mcp-mate": 381,
+    "mcp-core": 522,
+    "mcp-cron": 385,
+    "mcp-guide": 379,
+    "mcp-mate": 382,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
