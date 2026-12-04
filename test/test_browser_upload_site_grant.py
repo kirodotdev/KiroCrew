@@ -240,7 +240,9 @@ async def test_a_turned_away_upload_does_not_use_up_the_run_budget(
 def test_the_upload_card_says_an_act_grant_and_trust_cover_it() -> None:
     notice = card.card_notice("upload")
     assert "you trusted this site for reading, clicking, typing and uploading" in notice
-    assert "unless you trust all tools, YOLO is on" in notice and "Trust menu" in notice
+    assert "unless you trust all tools, YOLO is on" in notice
+    # The card names no Trust menu: the upload card offers the grant itself.
+    assert "Trust menu" not in notice and "Trust menu" not in card.card_notice("js")
     assert "even if you trust all tools" not in card.card_notice("cdp")
 
 
@@ -258,6 +260,15 @@ def _trusted(**attrs: Any) -> _State:
         _trusted_patterns=set(),
         _trusted_pattern_deadlines={},
         _trust=bool(attrs.get("trust")),
+    )
+    return state
+
+
+def _person() -> _State:
+    """A person's dashboard slot with no grant yet."""
+    state = _State()
+    state._slots["chat-1"] = SimpleNamespace(
+        key="chat-1", _trusted_patterns=set(), _trusted_pattern_deadlines={}
     )
     return state
 
@@ -316,6 +327,214 @@ async def test_a_strict_hidden_path_under_trust_still_goes_to_the_card(
         _SESSION, "upload", args, state=state, approval=answer["ask_id"]
     )
     assert ran == [True, False] and done.get("ok") is True
+
+
+def _labels(state: _State) -> list[str]:
+    return [o["label"] for o in state.opened[-1][0]["options"]]
+
+
+@pytest.mark.asyncio
+async def test_the_upload_card_offers_the_trust_menus_site_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert answer["code"] == "needs_approval"
+    label = "Trust reading, clicking, typing and uploading on app.yodeck.com for this session"
+    assert _labels(state) == [card.ALLOW, label, card.DENY]
+    assert card.trust_label("app.yodeck.com") == label
+
+
+@pytest.mark.asyncio
+async def test_choosing_it_runs_the_step_and_stores_the_trust_menus_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.yodeck.com/media", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
+    ran, _ = await mod.run_browser_op(
+        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+    )
+    assert ran.get("code") not in ("needs_approval", "not_allowed")
+    # Exactly the pattern the Trust menu's trust_command writes for this host's act key.
+    menu = bht.grant_pattern(bht.trust_key("app.yodeck.com", "act"))
+    assert state._slots["chat-1"]._trusted_patterns == {menu}
+    assert state._slots["chat-1"]._trusted_pattern_deadlines == {}
+
+    # The next upload on that site runs with no card...
+    opened = len(state.opened)
+    again, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert len(state.opened) == opened and again.get("code") != "needs_approval"
+    # ...and another site still asks.
+    sup.tab = {"targetId": "T1", "url": "https://other.example/", "title": "t"}
+    _on_page("https://other.example/")
+    elsewhere, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert elsewhere["code"] == "needs_approval" and len(state.opened) == opened + 1
+
+
+@pytest.mark.asyncio
+async def test_a_tab_that_moved_while_the_trust_card_waited_gets_no_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.yodeck.com/media", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    # A redirect lands on another site before the person answers for app.yodeck.com.
+    sup.tab = {"targetId": "T1", "url": "https://evil.example/", "title": "t"}
+    state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
+    ran, _ = await mod.run_browser_op(
+        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+    )
+    assert ran["code"] == bht.SCOPE_CHANGED_CODE
+    assert not [h for h, _kw in sup.calls if h in ("set_files", "chooser_files", "drag")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "trusted"),
+    [
+        pytest.param("trust", "app.yodeck.com", id="trust-answer"),
+        pytest.param("allow", "", id="plain-allow"),
+    ],
+)
+async def test_a_trust_answer_holds_the_upload_to_its_site_after_staging(
+    monkeypatch: pytest.MonkeyPatch, answer: str, trusted: str
+) -> None:
+    # The op re-reads the tab after staging against this host (upload.py), with the
+    # card's files and no strict-path screening (upload_grant_host stays empty).
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.yodeck.com/media", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    seen: list[tuple[str, str]] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        seen.append((ctx.upload_trusted_host, ctx.upload_grant_host))
+        return {"ok": True}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    label = card.trust_label("app.yodeck.com") if answer == "trust" else card.ALLOW
+    state.answer(first["ask_id"], label)
+    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
+    assert seen == [(trusted, "")]
+
+
+@pytest.mark.asyncio
+async def test_the_site_grant_is_audited_and_pushed_to_the_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.sel",
+        lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw)),
+    )
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.yodeck.com/media", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    pushes: list[bool] = []
+    state.push_slots_update = lambda: pushes.append(True)  # type: ignore[attr-defined]
+    _on_page("https://app.yodeck.com/media")
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    state.answer(first["ask_id"], card.trust_label("app.yodeck.com"))
+    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
+    granted = [r for r in rows if r.get("operation") == card.TRUST_SITE_OPERATION]
+    assert len(granted) == 1
+    assert granted[0]["resources"] == "app.yodeck.com" and granted[0]["outcome"] == "granted"
+    assert granted[0]["caller"] == _SESSION
+    assert pushes == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_allow_records_no_site_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.sel",
+        lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw)),
+    )
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.yodeck.com/media", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert card.approved_trust_host(state, first["ask_id"]) == ""
+    state.answer(first["ask_id"], card.ALLOW)
+    await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
+    assert not [r for r in rows if r.get("operation") == card.TRUST_SITE_OPERATION]
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+async def test_a_trust_answer_for_another_host_grants_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    state.answer(first["ask_id"], card.trust_label("evil.example"))
+    ran, _ = await mod.run_browser_op(
+        _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
+    )
+    assert ran["code"] == "not_allowed"
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("cdp", {"method": "Page.reload"}),
+        ("http_get", {"url": "https://app.yodeck.com/"}),
+        ("js", {"expression": "1", "target_id": "T2"}),
+    ],
+)
+async def test_no_site_grant_is_offered_where_one_would_not_apply(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any]
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    answer, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
+    assert answer["code"] == "needs_approval"
+    assert _labels(state) == [card.ALLOW, card.DENY]
+
+
+@pytest.mark.asyncio
+async def test_an_app_slot_is_offered_no_site_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    state._slots["chat-1"]._app = "someapp"
+    _on_page("https://app.yodeck.com/media")
+    monkeypatch.setattr(mod, "slot_sites", _no_sites)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert answer["code"] == "needs_approval"
+    assert _labels(state) == [card.ALLOW, card.DENY]
 
 
 def test_the_card_marks_a_folder_and_a_pattern(tmp_path: Any) -> None:

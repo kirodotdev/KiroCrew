@@ -150,10 +150,11 @@ on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
 It asks you on its own card in the chat with **Allow** and **Deny** that lists
 every entry, marking a folder or a pattern, even on the default agent, unless you
-trust all tools or YOLO is on. To skip that card on one site, trust reading,
-clicking, typing and uploading there from the **Trust** menu of an approval
-card, which appears when your agent asks before each step (see "Trust one site"
-below); uploads there then run without a card while the tab stays on that site.
+trust all tools or YOLO is on. To skip that card on one site, pick "Trust reading,
+clicking, typing and uploading on" that site on the upload card itself, or from
+the **Trust** menu of an approval card when your agent asks before each step
+(see "Trust one site" below). Both store the same grant for the session; uploads
+there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
@@ -197,7 +198,8 @@ page (a redirect comes back as its new address, which takes another step). Each 
 without asking. All three run without a card when you trust all tools or YOLO
 is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
-for reading, clicking, typing and uploading; a page that tells the agent to run a
+for reading, clicking, typing and uploading (the `js` card offers that grant for the
+current tab's site too); a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is

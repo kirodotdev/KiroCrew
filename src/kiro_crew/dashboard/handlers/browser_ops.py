@@ -1356,6 +1356,7 @@ async def run_browser_op(
     )
     # Read before the gate spends the answer: an Allow sends the files its card listed.
     listed = browser_card_ask.approved_upload(state, approval) if approval else None
+    trusted_host = browser_card_ask.approved_trust_host(state, approval) if approval else ""
     carded = (
         None
         if granted_host
@@ -1363,6 +1364,12 @@ async def run_browser_op(
             state, session_key, op, args, approval, ctx.read_allowed, request
         )
     )
+    if carded is None and trusted_host:
+        # The person trusted the site the card named: the op re-reads the bound tab
+        # against it first, and an upload again after staging, so a tab that moved
+        # while the card waited or the files were staged gets nothing.
+        granted_host = trusted_host
+        ctx.upload_trusted_host = trusted_host if op == "upload" else ""
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
