@@ -7,6 +7,7 @@ import type { PasteBlock } from '../../utils/pasteTokens'
 import { ComposerActionMenuItems, useComposerActions } from './composerActions'
 import { useComposerEngine } from './engine'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 // The frame host is tested in composerActions/composerActionHost.test.ts; here it is a
 // stand-in that records its options so the test can answer as the app.
@@ -169,6 +170,60 @@ describe('useComposerActions', () => {
     // Through the shared error surface, as an alert, not a plain status line.
     expect(screen.getByTestId('composer-action-ended').textContent).toMatch(/Snippets took too long/)
     expect(screen.getByRole('alert').textContent).toMatch(/Snippets took too long/)
+  })
+})
+
+// The popover answers Escape through the Escape stack (issue #25202), above the
+// composer's own layer and a docked panel.
+function Below({ log, name, priority }: { log: string[]; name: string; priority: number }) {
+  useEscapeLayer(true, () => { log.push(name); return 'take' }, priority)
+  return null
+}
+
+const escape = (target: EventTarget, init: KeyboardEventInit = {}) =>
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }))
+
+describe('useComposerActions: Escape', () => {
+  it('closes the popover', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    act(() => { escape(document.body) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('closes only the popover: the composer layer and a docked panel under it are not asked', () => {
+    const log: string[] = []
+    render(<><Below log={log} name="panel" priority={ESCAPE_PRIORITY.panel} /><Below log={log} name="composer" priority={ESCAPE_PRIORITY.composer} /><Host /></>)
+    act(() => api!.start(item))
+    act(() => { escape(document.body) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(log).toEqual([])
+    // The next Escape reaches the composer.
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['composer'])
+  })
+
+  it('stays open under a dialog in front of it, whose Escape it is', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    const front = document.createElement('div')
+    front.setAttribute('role', 'dialog')
+    const field = document.createElement('input')
+    front.appendChild(field)
+    document.body.appendChild(front)
+    try {
+      act(() => { escape(field) })
+      expect(screen.getByRole('dialog', { name: /Insert snippet/ })).toBeTruthy()
+    } finally {
+      front.remove()
+    }
+  })
+
+  it('leaves an IME composition alone', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    act(() => { escape(document.body, { isComposing: true }) })
+    expect(screen.getByRole('dialog')).toBeTruthy()
   })
 })
 
