@@ -433,6 +433,7 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
+    _reset_roster_goal_facts,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_seen_notifications_file,
