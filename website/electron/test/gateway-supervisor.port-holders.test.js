@@ -58,7 +58,7 @@ function posixOwnerExecFile(state) {
     }
     if (String(file).endsWith("lsof")) {
       state.lsofCalls = (state.lsofCalls || 0) + 1;
-      if (state.failLsofCall === state.lsofCalls) {
+      if ((state.failLsofCalls || []).includes(state.lsofCalls)) {
         const error = new Error("lsof unavailable");
         error.code = "ENOENT";
         callback(error);
@@ -458,12 +458,13 @@ test("linux refuses the respawn too, where unverifiedIncumbent is false by desig
     ownVersion: PROD_VERSION,
     otherVersion: NIGHTLY_VERSION,
     responses: [0],
-    // Call 1 classifies the owner, call 2 is the PID snapshot. A probe that
+    // Call 1 classifies the owner; calls 2 and 3 are the PID snapshot and its
+    // one retry. A probe that
     // named a PID a moment ago and now names none is anomalous on every
     // platform, so the POSIX degrade-to-no-op rule must not apply here:
     // incumbentSnapshotBlocksRespawn is Windows-only, and relying on it would
     // let Linux spawn into the incumbent's still-held gateway.lock.
-    state: { held: true, incumbentAlive: true, failLsofCall: 2, quitAttempts: [] },
+    state: { held: true, incumbentAlive: true, failLsofCalls: [2, 3], quitAttempts: [] },
     quits,
   });
 
