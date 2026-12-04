@@ -545,6 +545,13 @@ an out-of-scope pin reads exactly like an unset one:
   model chip and by every new session a caller starts without naming a model
   (`session._session_model`, run inside `get_or_create`). It scopes against the
   configured backend, or against the per-session backend the session layer passes.
+  The chip resolves the slot's agent in the namespace the slot was stamped in: it
+  sends the slot's `agent_kind` as `kind` on `GET /api/agents/resolved-model`,
+  which passes `member` or `template` on as `selection_kind` and ignores any other
+  value, so a template chat whose name a Bot also uses names the template's model,
+  as its turns run it. A reader that names a Bot on purpose (the Bot editor, Settings >
+  Chat) and an unstamped slot send no `kind`, and a Bot's name then resolves to the
+  Bot.
 
 The two MUST agree on whether a pin survives, or the chip names a model no turn
 runs. `test_model_scope_wire_paths.py` pins that agreement.
@@ -927,7 +934,10 @@ its own once the cache refreshes with a list that carries it.
   sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
   2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
   its `model`, and the chip's hover and accessible name say the agent set it, not
-  the Default Model. That is display only; which model runs does not change. It
+  the Default Model. It asks with the slot's `agent_kind` too, so on a template
+  chat the agent is the template: `agent_model` comes from
+  `templates.<name>.model` or the template file's `model`, and `pinned` is false.
+  That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
   takes it from there through an agent that sets none, and `auto` when the session
   was served a different model for a slot that picked Auto or holds a withheld pin.
