@@ -1190,7 +1190,9 @@ owns (404 `unknown_session`). For a slot an app owns while that app is turned of
 every route that starts or keeps a view (visibility, ack, take over, input, reopen,
 open in browser) answers 403 `app_disabled` and first ends what still runs: the
 takeover is handed back and the stream is told no one watches. Hand back and close
-always work, and a person's own chat has no app. Turning an app off from the
+always work, and a person's own chat has no app. Only an app's slot reads that
+app's record, on a worker thread, on every such call; a person's own chat answers
+them, the per-frame ack included, without that hop. Turning an app off from the
 gateway ends its slots' views at once and broadcasts `app_state`
 (`{"app", "enabled": false, "seq", "boot"}`; turning it on sends `true`), both while
 it still holds the app's lifecycle lock, so one app's frames go out in the order the
