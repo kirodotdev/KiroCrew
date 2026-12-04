@@ -378,6 +378,23 @@ the frameless lines (an inline read failure, the offline readout, the rewind
 prompt) share one glass chip, so no text paints bare onto the rows passing
 under it.
 
+Every dock root carries two CSS variables, set by that same measurement, for a
+card in the dock that has to stay inside a short pane. `--chat-pane-h` is the
+pane's height: the smaller of the transcript scroller's box and the box the
+dock floats in. `--chat-dock-rest` is the height of everything in the dock
+other than the card that marks itself with `data-dock-card`. Such a card caps
+itself with `DOCK_CARD_MAX_H` (`composerDockMetrics.ts`): the smaller of half
+the window and what the pane has left after the rest of the dock and a strip
+of conversation. Half the window binds in a pane as tall as the window, so the
+conversation stays in view above the card. The pane's remainder binds in a
+short pane, because a pane of a stacked split is a fraction of the window and
+half the window can be more than it holds. The security-rule override card
+does. Inside the cap its mirror of the tool call gives way before its warning
+does, because the warning holds the refused command in full and the mirror
+repeats it. A mirror with no room for its title line and one row of details
+is not drawn and takes no room, and the buttons row then carries the title.
+The mirror reads that room off a probe as tall as the cap (`DOCK_CARD_CAP_H`).
+
 The same reading applies at the TOP of a chat that a host crowns with a glass
 chip: the Members page's DM header (the Glass identity pill, the switcher, the
 panel opener) floats over the pane's top edge and the conversation scrolls under
