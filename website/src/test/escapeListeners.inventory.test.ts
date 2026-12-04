@@ -81,7 +81,6 @@ const PREDATES_STACK = [
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {
