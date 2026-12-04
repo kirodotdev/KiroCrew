@@ -17778,10 +17778,18 @@
         "optimize_before_sending": "보내기 전에 최적화",
         "optimize_before_sending_desc": "전송을 누르면 먼저 '프롬프트 최적화'를 실행하고 다시 쓴 내용을 메시지 입력란에 남깁니다. 확인하거나 수정한 뒤 전송을 한 번 더 누르면 전송됩니다. {{chord}} 로 입력한 내용을 되돌릴 수 있습니다. 슬래시 명령, 음성으로 보내는 메시지, 에이전트가 작업 중일 때 보내는 메시지는 입력한 그대로 전송됩니다. 메시지마다 최적화 호출이 한 번 추가됩니다.",
         "optimize_prompt_model": "프롬프트 최적화 모델",
-        "optimize_prompt_model_hint": "“프롬프트 최적화”가 실행되는 모델입니다. ‘백그라운드와 동일’은 백그라운드 작업이 쓰는 모델에서 실행합니다. 모델을 고르면 프롬프트 최적화만 그 모델에서 실행됩니다.",
+        "optimize_prompt_model_hint": "‘프롬프트 최적화’가 실행되는 모델입니다. 설정하지 않으면 백그라운드 모델을 쓰고, 백그라운드 모델이 자동인 동안에는 기본 모델을 씁니다. 모델을 고르면 프롬프트 최적화만 그 모델에서 실행됩니다.",
         "optimize_prompt_effort": "프롬프트 최적화 추론 강도",
-        "optimize_prompt_effort_hint": "“프롬프트 최적화”가 실행되는 추론 강도입니다. ‘백그라운드와 동일’은 모델 탭의 백그라운드 추론 강도를 사용합니다. 추론 가능한 모델에만 적용됩니다.",
+        "optimize_prompt_effort_hint": "‘프롬프트 최적화’가 실행되는 추론 강도입니다. 설정하지 않으면 백그라운드 추론 강도를 쓰고, 그것이 모델 기본값이면 모델 자체의 강도가 적용되며 기본 추론 강도는 쓰이지 않습니다. 추론을 지원하는 모델에만 적용됩니다.",
         "same_as_background": "백그라운드와 동일",
+        "same_as_background_model": "백그라운드와 동일 ({{model}})",
+        "same_as_background_auto": "백그라운드와 동일 (자동)",
+        "same_as_background_effort": "백그라운드와 동일 ({{effort}})",
+        "same_as_background_model_default": "백그라운드와 동일 (모델 기본값)",
+        "optimize_prompt_instructions": "프롬프트 최적화 지침",
+        "optimize_prompt_instructions_hint": "‘프롬프트 최적화’가 초안을 다시 쓸 때 따르는 규칙과 예시입니다. 수정하면 다시 쓰는 방식이 바뀝니다. ‘전체 프롬프트 보기’에 표시되는 틀은 고정되며, 붙여넣기 자리표시자와 @ 멘션을 그대로 유지합니다.",
+        "failed_to_load_optimize_prompt_instructions": "프롬프트 최적화 지침을 불러오지 못했습니다",
+        "failed_to_save_optimize_prompt_instructions": "프롬프트 최적화 지침을 저장하지 못했습니다",
         "show_optimize_prompt": "프롬프트 최적화 표시",
         "show_optimize_prompt_desc": "메시지 입력란 메뉴에 “프롬프트 최적화”를 표시하고 {{chord}}(으)로 입력한 내용을 최적화할 수 있게 합니다. 끄면 숨겨지고 보내기 전에 최적화도 꺼집니다.",
         "show_pasted_text_in_full": "붙여넣은 텍스트를 전체로 표시",
@@ -18504,6 +18512,11 @@
         "recordMetricsEgressLegacyName": "내 수집기 (config.json)",
         "recordMetricsSaveRefusedEgress": "기록을 켜지 않았습니다: 수집기가 설정되어 있어 여기에서 켜면 메트릭이 이 컴퓨터 외부로 전송되기 시작합니다. 대신 config.json에서 켜세요.",
         "recordMetricsStatusUnavailable": "메트릭 기록 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 잠깁니다."
+      },
+      "promptInstructionsEditor": {
+        "save": "저장",
+        "reset_to_default": "기본값으로 재설정",
+        "see_the_full_prompt": "전체 프롬프트 보기"
       },
       "notificationsPanel": {
         "deliver_floor_all": "모든 우선순위",

@@ -18264,10 +18264,18 @@
         "optimize_before_sending": "Vor dem Senden optimieren",
         "optimize_before_sending_desc": "Senden führt zuerst „Prompt optimieren“ aus und lässt die Umformulierung im Nachrichtenfeld. Prüfe oder bearbeite sie und drücke erneut auf Senden, um sie zu senden; {{chord}} stellt deinen eingegebenen Text wieder her. Slash-Befehle, per Sprache gesendete Nachrichten und Nachrichten, die du sendest, während der Agent arbeitet, gehen unverändert raus. Jede Nachricht kostet einen zusätzlichen Optimierer-Aufruf.",
         "optimize_prompt_model": "Modell für „Prompt optimieren“",
-        "optimize_prompt_model_hint": "Das Modell, auf dem „Prompt optimieren“ läuft. „Wie im Hintergrund“ nutzt das Modell, auf dem deine Hintergrundarbeit läuft; wähle ein Modell, damit nur „Prompt optimieren“ darauf läuft.",
+        "optimize_prompt_model_hint": "Das Modell, auf dem „Prompt optimieren“ läuft. Ohne Auswahl läuft es auf dem Hintergrundmodell, und solange das auf „Automatisch“ steht, auf deinem Standardmodell. Wähle ein Modell, damit nur „Prompt optimieren“ darauf läuft.",
         "optimize_prompt_effort": "Aufwand für „Prompt optimieren“",
-        "optimize_prompt_effort_hint": "Der Reasoning-Aufwand, mit dem „Prompt optimieren“ läuft. „Wie im Hintergrund“ nutzt deinen Hintergrund-Aufwand unter „Modell“. Gilt nur für Modelle mit Reasoning.",
+        "optimize_prompt_effort_hint": "Der Denkaufwand, mit dem „Prompt optimieren“ läuft. Ohne Auswahl nutzt es den Hintergrund-Aufwand; steht der auf „Modellstandard“, gilt der eigene Aufwand des Modells, und dein Standard-Denkaufwand wird nicht verwendet. Gilt nur für Modelle mit Reasoning.",
         "same_as_background": "Wie im Hintergrund",
+        "same_as_background_model": "Wie im Hintergrund ({{model}})",
+        "same_as_background_auto": "Wie im Hintergrund (automatisch)",
+        "same_as_background_effort": "Wie im Hintergrund ({{effort}})",
+        "same_as_background_model_default": "Wie im Hintergrund (Modellstandard)",
+        "optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“",
+        "optimize_prompt_instructions_hint": "Die Regeln und Beispiele, denen „Prompt optimieren“ beim Umschreiben eines Entwurfs folgt. Bearbeite sie, um zu ändern, wie umgeschrieben wird. Der Rahmen unter „Ganzen Prompt ansehen“ bleibt fest: Er lässt Einfüge-Platzhalter und @-Erwähnungen unverändert.",
+        "failed_to_load_optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“ konnten nicht geladen werden",
+        "failed_to_save_optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“ konnten nicht gespeichert werden",
         "show_optimize_prompt": "„Prompt optimieren“ anzeigen",
         "show_optimize_prompt_desc": "Zeigt „Prompt optimieren“ im Menü des Nachrichtenfelds, und {{chord}} optimiert deine Eingabe. Schalte es aus, um es auszublenden; „Vor dem Senden optimieren“ bleibt dann ebenfalls aus.",
         "show_pasted_text_in_full": "Eingefügten Text vollständig anzeigen",
@@ -19167,6 +19175,11 @@
         "recordMetricsSaveRefusedEgress": "Die Aufzeichnung wurde nicht aktiviert: Es sind Collector konfiguriert, deshalb würde das Aktivieren hier damit beginnen, Metriken von diesem Rechner nach außen zu senden. Aktiviere sie stattdessen in config.json.",
         "recordMetricsSaveFailed": "Diese Einstellung konnte nicht geändert werden. Versuche es erneut.",
         "recordMetricsStatusUnavailable": "Die Einstellung zur Metrikaufzeichnung konnte nicht geladen werden. Der Schalter bleibt gesperrt, bis sie geladen ist."
+      },
+      "promptInstructionsEditor": {
+        "save": "Speichern",
+        "reset_to_default": "Auf Standard zurücksetzen",
+        "see_the_full_prompt": "Ganzen Prompt ansehen"
       },
       "postureDisclosure": {
         "filter": "{{label}} filtern",

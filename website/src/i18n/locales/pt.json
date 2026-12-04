@@ -18750,10 +18750,18 @@
         "optimize_before_sending": "Otimizar antes de enviar",
         "optimize_before_sending_desc": "Enviar executa primeiro Otimizar prompt e deixa a reescrita no campo de mensagem. Revise ou edite e pressione Enviar de novo para enviá-la; {{chord}} traz de volta o que você digitou. Comandos de barra, mensagens enviadas por voz e mensagens enviadas enquanto o agente trabalha saem como foram digitados. Cada mensagem adiciona uma chamada ao otimizador.",
         "optimize_prompt_model": "Modelo de Otimizar prompt",
-        "optimize_prompt_model_hint": "O modelo em que “Otimizar prompt” é executado. \"Igual ao segundo plano\" o executa no modelo que o seu trabalho em segundo plano usa; escolha um modelo para executar só Otimizar prompt nele.",
+        "optimize_prompt_model_hint": "O modelo em que “Otimizar prompt” é executado. Sem definição, ele usa o Modelo em segundo plano, ou seu Modelo padrão enquanto o Modelo em segundo plano for automático. Escolha um modelo para executar só Otimizar prompt nele.",
         "optimize_prompt_effort": "Esforço de Otimizar prompt",
-        "optimize_prompt_effort_hint": "O esforço de raciocínio com que “Otimizar prompt” é executado. \"Igual ao segundo plano\" usa o seu esforço em segundo plano da aba Modelo. Aplica-se apenas a modelos com raciocínio.",
+        "optimize_prompt_effort_hint": "O esforço de raciocínio com que “Otimizar prompt” é executado. Sem definição, ele usa o Esforço em segundo plano; se esse for o padrão do modelo, vale o esforço do próprio modelo e seu Esforço de raciocínio padrão não é usado. Aplica-se só a modelos com raciocínio.",
         "same_as_background": "Igual ao segundo plano",
+        "same_as_background_model": "Igual ao segundo plano ({{model}})",
+        "same_as_background_auto": "Igual ao segundo plano (automático)",
+        "same_as_background_effort": "Igual ao segundo plano ({{effort}})",
+        "same_as_background_model_default": "Igual ao segundo plano (padrão do modelo)",
+        "optimize_prompt_instructions": "Instruções de Otimizar prompt",
+        "optimize_prompt_instructions_hint": "As regras e os exemplos que “Otimizar prompt” segue ao reescrever um rascunho. Edite-os para mudar como ele reescreve. O enquadramento mostrado em Ver o prompt completo não muda: ele mantém intactos os marcadores de colagem e as menções com @.",
+        "failed_to_load_optimize_prompt_instructions": "Falha ao carregar as instruções de Otimizar prompt",
+        "failed_to_save_optimize_prompt_instructions": "Falha ao salvar as instruções de Otimizar prompt",
         "show_optimize_prompt": "Mostrar Otimizar prompt",
         "show_optimize_prompt_desc": "Mostra “Otimizar prompt” no menu do campo de mensagem e deixa {{chord}} otimizar o que você digitou. Desative para ocultá-lo; Otimizar antes de enviar também fica desativado.",
         "show_pasted_text_in_full": "Mostrar o texto colado por completo",
@@ -19658,6 +19666,11 @@
         "recordMetricsEgressLegacyName": "Seu coletor (config.json)",
         "recordMetricsSaveRefusedEgress": "O registro não foi ativado: há coletores configurados, então ativá-lo aqui começaria a enviar métricas para fora desta máquina. Ative-o em config.json.",
         "recordMetricsStatusUnavailable": "Não foi possível carregar a configuração de gravação de métricas. O interruptor fica bloqueado até carregar."
+      },
+      "promptInstructionsEditor": {
+        "save": "Salvar",
+        "reset_to_default": "Restaurar padrão",
+        "see_the_full_prompt": "Ver o prompt completo"
       },
       "postureDisclosure": {
         "filter": "Filtrar {{label}}",
