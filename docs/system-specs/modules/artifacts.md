@@ -2278,7 +2278,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   than allowed to take another value's place (the page reloads). In a canvas
   that hides more than one note, an edited text is also refused, with
   `masked_merge_copied`, unless the words before its first placeholder and after
-  its last still contain the note's own, in order: typing around the placeholder
+  its last still contain the note's own, whole: typing around the placeholder
   adds to them, while a paste of another note's words, edited or not, drops some
   (`TestPastedThenEditedNote`, including `Alice key <A>` pasted over
   `Bob credential <B>` and then changed by one word). Known limits: an edit that
