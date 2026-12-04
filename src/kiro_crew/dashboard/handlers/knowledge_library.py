@@ -159,9 +159,13 @@ async def _search_until_exhausted(retriever, q: str, limit: int, status: str | N
 #: An item a source holds: it owns it, or it is a location of it after a
 #: duplicate collapse (`source_locations`). Binds the source id twice. The
 #: same union `source_counts` counts, so a source's list matches its badge.
+#: One rowid set built through the two source indexes, so the count and the
+#: page read the source's own rows: an `i.source_id = ? OR EXISTS (...)` test
+#: scans every item in the library.
 _HELD_BY_SOURCE = (
-    "(i.source_id = ? OR EXISTS (SELECT 1 FROM source_locations sl "
-    "WHERE sl.item_id = i.id AND sl.source_id = ?))"
+    "i.rowid IN (SELECT rowid FROM items WHERE source_id = ? "
+    "UNION SELECT it.rowid FROM source_locations sl JOIN items it ON it.id = sl.item_id "
+    "WHERE sl.source_id = ?)"
 )
 
 
@@ -208,8 +212,9 @@ def _load_items_by_id(store, item_ids: list[str]) -> dict[str, dict]:
 
 
 # The list's orders. The default groups by source; a date order sorts by the day
-# the item was added (``created_at``), with the rowid making page edges stable.
-_SOURCE_ORDER = "s.updated_at DESC, i.chunk_index ASC"
+# the item was added (``created_at``). Each ends on the rowid, so rows that tie
+# keep one order whatever plan SQLite picks and page edges stay stable.
+_SOURCE_ORDER = "s.updated_at DESC, i.chunk_index ASC, i.rowid ASC"
 _DATE_ORDER = {
     "newest": "i.created_at DESC, i.rowid DESC",
     "oldest": "i.created_at ASC, i.rowid ASC",
@@ -241,9 +246,9 @@ def _items_page(
 ) -> tuple[int, list[dict]]:
     """One page of the item listing, with its total, in one off-loop take.
 
-    Sync on purpose: the COUNT is a full scan over ``items``, which grows
-    without bound, and ``_attach_file_paths`` adds two more queries plus the row
-    serialization. The total and the page are separate reads on an autocommit
+    Sync on purpose: an unscoped COUNT is a full scan over ``items``, which
+    grows without bound, and ``_attach_file_paths`` adds two more queries plus
+    the row serialization. The total and the page are separate reads on an autocommit
     connection, so a concurrent insert can make the total disagree with the rows
     by one page-worth; one take removes the suspensions between them, not the
     disagreement. The caller dispatches this to a worker thread; ``store.db``

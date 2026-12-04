@@ -1217,7 +1217,12 @@ Scopes the page to a single source. Composes with the existing `type`, `status`,
   so a located item shows the holder's file name, never the owner's.
 - Applied in both branches of `list_items`: as a SQL predicate
   (`_HELD_BY_SOURCE`) in the list branch, and via `_matches_source` with the
-  source's located ids after ranking in the hybrid-search branch.
+  source's located ids after ranking in the hybrid-search branch. The
+  predicate is one rowid set built through `idx_items_source_id` and
+  `idx_source_locations_source_id`, so a page and its total read the source's
+  own rows rather than every item in the library. The default order
+  (`_SOURCE_ORDER`) ends on the rowid, so rows that tie on the source's update
+  time and chunk index keep one order whatever plan SQLite picks.
 - Because the hybrid-search branch filters *after* the retriever has ranked
   globally, a scoped search escalates its candidate pool
   (`_search_until_exhausted`: `_SCOPED_SEARCH_START` doubling to
