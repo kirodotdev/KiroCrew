@@ -762,7 +762,9 @@ describe('small fixes of the dots-only review', () => {
     view.unmount()
     const calls = vi.mocked(api.memoryGraphNodes).mock.calls.length
     await act(async () => { for (const r of held) r() })
-    await act(async () => { await new Promise(r => setTimeout(r, 50)) })
+    // The pass ends in promise jobs, and its `finally` asks for the next pass at
+    // once: flushing those jobs is the moment a new read would have been made.
+    for (let i = 0; i < 10; i++) await act(async () => {})
     expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(calls)
     client.clear()
   })
