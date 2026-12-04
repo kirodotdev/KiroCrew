@@ -111,3 +111,58 @@ def test_the_post_compaction_lessons_get_exactly_the_sent_keys(
     )
 
     assert seen == [frozenset({alpha}) if pinned else frozenset()]
+
+
+@pytest.mark.parametrize("path", ["member", "vector"])
+def test_the_real_renderer_drops_the_sent_keys_on_both_vector_paths(world, path):  # noqa: F811
+    from types import SimpleNamespace
+
+    from kiro_crew import context as ctx
+
+    store = world.store("")
+    alpha = _lesson(store, _ALPHA)
+    _lesson(store, _BRAVO)
+    member = store if path == "member" else None
+    memory = None if path == "member" else SimpleNamespace(vector_store=store)
+
+    def _render(keys: frozenset[str]) -> str:
+        renderer = store_admission._lessons_renderer(
+            None,
+            memory=memory,
+            member_vectors=member,
+            activity_ranked=False,
+            workspace=None,
+            memory_store="",
+            project=None,
+            caps=ctx._resolve_caps(None),
+            query_text="alpha deploy",
+            exclude_keys=keys,
+        )
+        return renderer(100_000)
+
+    assert _ALPHA in _render(frozenset())
+    out = _render(frozenset({alpha}))
+    assert _ALPHA not in out and _BRAVO in out
+
+
+def test_a_recall_child_gets_the_sent_keys():
+    from kiro_crew.recall_pool import lessons_args
+
+    args = lessons_args(
+        None,
+        "q",
+        0,
+        None,
+        None,
+        True,
+        0,
+        0,
+        0,
+        "off",
+        "off",
+        "off",
+        "off",
+        frozenset({"lesson.b", "lesson.a"}),
+    )
+    assert args["exclude_keys"] == ["lesson.a", "lesson.b"]
+    assert lessons_args(None, "q", 0, None, None, True, 0, 0, 0)["exclude_keys"] == []
