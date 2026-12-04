@@ -1374,7 +1374,8 @@ exception: a conductor's own workers. For a caller that holds a work-ledger boar
 `caller_worker_rows` adds a `workers` list, one row per open item on that board
 whose worker's binding file names that board and item (`read_binding`), keyed by the
 caller's own `item_id` and carrying `rss_mb`, `procs`, `test_mb` (the largest
-test-runner tree, from one `/proc` child map on Linux, else `null`), `turn`
+test-runner tree, on Linux from one `/proc` child map that the call reads once
+for all its rows, else `null`), `turn`
 (`busy`/`idle`) and `volume_free_pct` of the worker's working directory. A session
 bound to another board is never listed, a remote item is skipped, and a shared
 runtime withholds `procs` and `test_mb` as above
