@@ -200,6 +200,7 @@
     "app_job_failed": "このアプリのスケジュールされたジョブが失敗しました - スケジュールを確認してください",
     "app_job_running": "このアプリのスケジュールされたジョブが実行中です",
     "app_job_succeeded": "このアプリのスケジュールされたジョブが完了しました",
+    "app_permissions_waiting": "権限が承認待ちです",
     "apps": "アプリ",
     "bonus_credits": "ボーナスクレジット",
     "builder_id": "Builder ID",

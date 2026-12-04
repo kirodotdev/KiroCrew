@@ -62,7 +62,7 @@ import AppDetailLinks from './AppDetailLinks'
 import AppDetailPageLocalOnlyNotice from './AppDetailPageLocalOnlyNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
-import AppDetailBotGrants, { StagedBotScopes, stagedBotScopes } from './AppDetailBotGrants'
+import AppDetailBotGrants, { StagedBotScopes } from './AppDetailBotGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import { selectionActionGrantLabel } from '../selectionActions/selectionActionRegistry'
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
@@ -72,7 +72,7 @@ import { managerLabel, originLabel } from './appDetailPageLabels'
 import { AgentToolsStaged, AppDetailAgentTools, GrantsReconsentUndo, BrowserRecipesBox, StagedBrowserRecipes, BrowserVerbsBox, BrowserVerbsStaged, KiroOperationsBox, StagedCodeList, ChatLaunchBox, ChatSlotsBox, DesktopCapabilitiesBox, DesktopCapabilitiesStaged, HiddenSessionsBox, HostDataStaged, hostDataLabels, UserSessionReachBox, UserSessionReachStaged, WebhookSourceBox, WorkerAutoApproveBox, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { stagedGrantsOf } from './appDetailPageStagedGrants'
+import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
 // its local-art second chance), `appDetailPageTypes.ts` (the page's view
@@ -110,11 +110,12 @@ export default function AppDetailPage() {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants: hasOtherStagedGrants, firstKiroApproval: firstKiroOnly,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly,
   } = stagedGrantsOf(app)
-  // Bot scopes the owner has not approved wait the same way (`AppDetailBotGrants.tsx`).
+  // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
-  const hasStagedGrants = hasOtherStagedGrants || stagedBots.length > 0
+  // The one banner test, which the Library tile and the sidebar marks read too.
+  const hasStagedGrants = !!app && hasPermissionsWaiting(app)
   const firstKiroApproval = firstKiroOnly && stagedBots.length === 0
   const reconsentInGrantsBox = !!reconsentMsg && !!app?.installed && !app.enabled && hasStagedGrants
   // Shown where the notice was once the owner approves, so the moment is confirmed.
