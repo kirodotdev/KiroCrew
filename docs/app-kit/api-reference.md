@@ -3832,8 +3832,12 @@ interpreter cannot import it. From level 21 a spawned backend does not boot the
 platform itself: the spawn, git hook, `scrub_outbound` and `audit_log` names resolve
 the edition's policy on their first call. On an edition host other than the open-source
 one they resolve it again on the first call after one of its files changed; that call
-blocks. A spawned backend on the open-source edition, or one that boots the platform
-itself, keeps its first ceiling until it restarts. The names raise `PlatformCompositionError` when
+blocks. On the open-source edition, a spawned backend whose Gateway's ceiling comes from
+central policy distribution takes its policy from the Gateway's cache and reloads it the
+same way. Any other spawned backend on the open-source edition, or one that boots the
+platform itself, keeps its first ceiling until it restarts. So does a backend started
+while its Gateway had no central ceiling: restart the app once the Gateway's ceiling
+comes from the central source again. The names raise `PlatformCompositionError` when
 the host's edition cannot be composed on their first call, so refuse the action when one
 does; a later rebuild that fails keeps the policy already in force. On an older
 Gateway, an edition host other than the open-source one raises that error from those
