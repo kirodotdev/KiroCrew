@@ -641,6 +641,15 @@ exception: `data-message-*`, in any casing or dash spelling (the key is compared
 with dashes stripped), is reserved for the transcript's own hooks and is dropped
 from content before that allow.
 
+`class` is admitted too, minus the tokens that would lift content out of its
+message box over the rest of the dashboard: `fixed`, `sticky`, `absolute`, any
+`z-*`, an arbitrary `[position:…]` or `[z-index:…]`, and the product's own
+`position: fixed` classes (`FIXED_PRODUCT_CLASSES`). Variants (`md:`, `[&>*]:`)
+and important marks (`!`) are judged on their base. Every other token is kept,
+so content still styles itself, in normal flow. `markdownPositionClasses.test.tsx`
+fails when a stylesheet under `website/src` adds a `position: fixed` rule whose
+selector names no dropped class.
+
 The shared markdown pass `remarkVerbatimUnknownTags` preserves unknown single
 tags as inert source text, including their case, bare attributes and quoted `>`
 characters. Its single-tag recognizer scans each character with a fixed set of
