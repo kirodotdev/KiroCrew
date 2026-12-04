@@ -36,7 +36,7 @@ export function routeMidpoint(points: Pt[], curve = false): Pt {
 /** A label's pill size, in canvas units. */
 export function labelSize(text: string): { w: number; h: number } {
   const lines = text.split('\n')
-  return { w: Math.max(...lines.map(l => l.length)) * LABEL_SIZE * 0.6 + PAD_X * 2, h: LABEL_H + (lines.length - 1) * LABEL_SIZE * 1.3 }
+  return { w: lines.reduce((m, l) => Math.max(m, l.length), 0) * LABEL_SIZE * 0.6 + PAD_X * 2, h: LABEL_H + (lines.length - 1) * LABEL_SIZE * 1.3 }
 }
 
 /**

@@ -172,3 +172,7 @@ describe('line label and the next gesture', () => {
     expect(routeMidpoint(pts)).not.toEqual({ x: 300, y: 500 })
   })
 })
+
+it('sizes a label with a huge number of lines without overflowing the call stack', () => {
+  expect(labelSize('a\n'.repeat(200000)).w).toBeGreaterThan(0)
+})
