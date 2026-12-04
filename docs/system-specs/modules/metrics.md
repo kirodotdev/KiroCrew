@@ -603,11 +603,12 @@ to record.
 So `OtlpDestination` carries four optional NARROWING fields. Each can only
 reduce or label what THAT destination receives; none of them can widen anything,
 reach the local sink, or touch another destination. All four default to no
-narrowing, so a destination that sets none of them gets the full payload.
+narrowing, so a destination that sets none of them gets the full payload, less
+the held names (`HELD_FROM_EXPORT`, dropped for every destination).
 
 | Field | Default | What it does |
 |-------|---------|--------------|
-| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected. Full instrument names, `kirocrew.` prefix included. |
+| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected except a name in `HELD_FROM_EXPORT`, which no destination receives whatever its `allow` says ([Feature days](#feature-days-held-from-export)). Full instrument names, `kirocrew.` prefix included. |
 | `point_attributes: Mapping[str, str]` | empty | Fixed pairs added to every exported data point of this destination. |
 | `resource_allow: frozenset[str] \| None` | `None` | This destination's batches carry a `Resource` reduced to these keys. A key the shared resource does not set is simply absent. |
 | `named_entity_namespaces: frozenset[str]` | empty | The namespaces whose `<namespace>.<app>` `Entity` values (apps from a registry the edition named) this destination may see. Any other namespaced `Entity` is sent as `private`, with that point's `entity_version`; empty names nothing. The local sink and `telemetry.otlp_endpoint*` entries keep names. `personal` is special: a `personal.*` value is sent only to a destination that lists it, only as `personal.<16 hex>` or `personal.other`, and the `otlp_endpoint*` entries do not keep it (`telemetry.personal_app_ids`). Counter points left with the same attributes are summed into one, so the destination sees one `private` series. |
@@ -3309,6 +3310,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
+| `kirocrew.feature.used` | counter, **held from export** | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in neither `PRODUCT_METRICS` nor `BEHAVIORAL_METRICS`, and in `HELD_FROM_EXPORT`, so the local sink records it and no network destination sends it, whatever its `allow` says. See [Feature days](#feature-days-held-from-export) |
 
 Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
@@ -3351,3 +3353,138 @@ reads `none`. A temporary session shows no tip and no feature video, and an
 incognito session shows no feature video, so neither records those counters or
 stamps for them. Tips in an incognito session are counted like any other
 session's: incognito stops memory writes, and a counter is not memory.
+
+### Feature days (held from export)
+
+`kirocrew.feature.used` (`feature_days.py`) says how often each feature is used
+and how soon after a home first started: at most one point per home, per
+feature, per local day of use. Every other feature counter counts events, so a
+thousand uses on one install read like one use on a thousand installs.
+
+**Held.** The name is in `product_metrics.HELD_FROM_EXPORT`, the names no network
+destination receives until a privacy sign-off on what their points add up to,
+here a per-home calendar of feature use. `provider._build_otlp_reader` builds the
+reader of every destination (the built-in Kiro destination, each
+`telemetry.otlp_endpoint*` entry, each destination an edition supplies) and wraps
+its exporter last in `destination_filter.hold_back`, which drops a held name
+before the destination's own narrowing runs. So an `allow` of `None`, a preset
+and a list that names the counter all send nothing of it. The local sink is not
+wrapped and records it. Lifting the hold is taking the name out of
+`HELD_FROM_EXPORT` (and adding it to `PRODUCT_METRICS`, and `BEHAVIORAL_METRICS`
+if allowed), in the reviewed change that records the sign-off.
+`test/metrics/test_held_from_export.py` pins both directions.
+
+**What it counts.** The 20 values of `COUNTED_FEATURES`, each recorded by a
+hook in an existing record helper, counter or milestone operation: `chat`,
+`bot_chat` and `crew_mode` (`milestones.record_user_turn`); `artifact_create`,
+`schedule_create`, `parallel_chats` and `monitor_loop` (the `widgets`,
+`scheduled-task`, `parallel-chats` and `pr-watch` milestones);
+`own_harness` (a person's finished turn on a harness in
+`ACP_BACKENDS_INDEPENDENT_SETUP` or Claude Code, inside `emit_turn_completed`);
+`skill_custom` (a loaded skill labelled `custom`); `memory_recall` (an explicit
+recall that returned memory); `lesson` (a turn composed with a lesson);
+`schedule_run` (a job run starts); `subagent` (a spawn); `app_install` and
+`app_open`; `workflow_run`; `channel_message` (an admitted message that is not
+automation); `followup_card` (a click on a known agent-rendered control);
+`voice_dictation` (a dictation session); `webhook` (a recorded run that reached
+the agent). `install` is sent once, when a new home is first counted. A value
+joins the list only in the change that sends it.
+
+**State.** `first_start`, `tracking_since` and `feature_days` in the owner-only
+`milestones.json`, written in the milestones transaction, so two processes on one
+home add one point a day per feature between them. `feature_days` keeps, per
+feature, the local date first counted and the dates of use in the last 28 days
+(a date one day ahead is kept for a time-zone step; a later one is dropped).
+
+**Consent.** The three keys and every point are written only while usage data is
+on, read when the queued operation is applied (the recorder's `enabled`, failing
+closed, as for the recommendation stamp). An operation queued before an opt-out
+writes and sends nothing, and a day with usage data off reads as a day without
+use.
+
+**Cost.** `record_feature` keeps a process-local set of the features already
+counted today, so a feature queues at most one milestones write per local day per
+process, however hot its path. A claim is kept only once its operation is on
+disk. When the operation is not saved (the write fails, the milestones policy
+drops the queue, the operation raises, or submitting it raises), its claim is
+released (the op's `on_lost` hook, which `milestones._flush` and
+`_drop_pending` call) and the process queues no feature-day operation for
+`_RETRY_PAUSE_SECONDS` (60 s). The one exception is an event loop that refuses
+to schedule the write, at shutdown or when the operating system refuses to start
+a thread: the operation then stays queued, its claim is kept, and operations
+queued after it in that process are not written until that write runs, which
+after a shutdown is never. A disk that stays full or a `milestones.json` that
+stays unreadable therefore costs about one locked write a minute, not one per
+use (a few more when several threads use features at the moment the pause
+starts, at most one per feature). Uses of any feature during the pause are not
+counted, so a feature used only then is not counted that day; the next use after
+the pause tries again. A write that replaced the
+file and then reported a failure leaves the date on disk, so the next attempt
+finds it and sends no second point for that day. Milestone operations without
+the hook behave as before.
+
+**Which home is new.** Each process reads the home once, at its first
+milestones read, its first milestones lock or its first install id mint,
+whichever comes first. It reads the home as new only when none of these existed
+then: the install id file (a corrupt one too: only the call that replaces it
+removes it, after the reading), `milestones.json` or its lock, `crons.json`, and
+any `*.jsonl` in `sessions/` or `sessions/archive/` (a channel chat, an incognito
+chat or a cron run leaves one); and usage data was on at that moment, read from
+config as the recorder build reads it. A link or a leftover counts as existing.
+A first gateway boot writes `memory.db`, `sessions/.index/`, `workspace/`,
+`tasks/` and the config files before that reading, so none of them is in the
+list.
+
+Only a process that read the home as new sets `first_start`, at its first
+counted operation, inside the milestones transaction (the cross-process lock and
+read-modify-write). The first such process to count sets it and sends `install`;
+every later operation, in any process, finds it set. So a home sends `install`
+at most once, and exactly once when a process that read it as new counts
+something, whichever process counts first and however close together they
+start. The one exception is `milestones.json` deleted while a process that read
+the home as new is still running: that process sets the start again and sends a
+second `install`. A process that read the home as not new leaves `first_start`
+as `{}`; until a process that read it as new sets the start, every point carries
+`age=unknown`. A home that existed before reads as not new in
+every process, so its start stays `{}` and it sends no `install`. `age` counts
+from the deciding process's first counted operation; points sent before it carry
+`age=unknown`. The install id file's modification time is not used to date an
+older home: it would tell a collector an install date it does not otherwise see.
+
+**Reading the sums.**
+
+- `Σ{feature=X}` over one UTC day counts install-local-days, not distinct
+  installs; over a week it is install-days.
+- The `days_28` mix read on one day describes that day's users, weighted toward
+  frequent ones. Read it per day, never summed over days.
+- `Σ{feature=install}` counts only homes with a known start: use it as a
+  denominator only against points whose `age` is not `unknown`.
+- **A first-use timing read must leave out `age=unknown`.** A home that existed
+  before the counter sends `use=first` on the first day it counts each feature,
+  and `days_28=unknown` until it has counted for 28 days.
+- A `use=first` point lost before an export is never resent, and a write that
+  landed but reported a failure sends no point for that day, so first-use sums
+  are a lower bound.
+
+**Limits.** A home copied to a second machine shares its install id, so that
+machine hash can send two points a day per feature. Deleting `milestones.json`
+makes every feature `first` again, with `age=unknown` in a process started
+after the deletion; a process still running that had read the home as new sets
+the start again and sends a second `install`. A clock moved back reads
+`age=unknown` while it is before the start, and a clock moved forward and back
+can count a later date twice. A time-zone change can skip a local day. With
+recording on and no product destination (an LTS build, a CI runner) the state is
+written and nothing is sent. A process with no installed platform context (the
+CLI) counts nothing. A fresh home whose every process that read it as new ends
+before counting anything (a first boot stopped before the first use, then a
+restart) sends no `install`: the next process finds the install id, reads the
+home as not new, and the start stays undecided. A home used only by processes
+that count nothing, with usage data off, reads as new when it left none of the
+files above: what such use leaves (the config files, `memory.db`, `workspace/`) a
+first boot writes too.
+
+**On the dashboard.** `GET /api/telemetry/startup` reads the local shards and
+answers a Shared Crew teammate as well as the owner, so its shard reader
+(`dashboard/handlers/telemetry.py::_iter_metric_points`) drops every name in
+`HELD_FROM_EXPORT` for everyone. The counter stays in the shard files and
+`milestones.json` only.

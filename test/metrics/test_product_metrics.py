@@ -22,7 +22,8 @@ import importlib
 from kiro_crew.metrics import chat_runtime_share as crs
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics import process_gauges as pg
-from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
+from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS
+from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT, PRODUCT_METRICS
 from kiro_crew.metrics.provider import histogram_bounds
 
 #: Modules that DECLARE instrument names as module constants. An instrument is
@@ -49,6 +50,8 @@ _DECLARING_MODULES = (
     "kiro_crew.metrics.chat_runtime_share",
     # The Explore panel's counters are declared beside the state they count.
     "kiro_crew.milestones",
+    # So is the feature-day counter, held out of the allowlist (below).
+    "kiro_crew.feature_days",
 )
 
 #: Up/down counter instrument names. EMPTY, and that is a fact about the tree
@@ -194,15 +197,28 @@ def test_names_held_on_an_open_attribute_stay_out():
     )
 
 
+def test_names_held_from_export_are_on_no_export_list():
+    """A ``HELD_FROM_EXPORT`` name is in neither ``PRODUCT_METRICS`` nor
+    ``BEHAVIORAL_METRICS``: no destination may list it while the hold stands."""
+    present = sorted(
+        name for name in HELD_FROM_EXPORT if name in PRODUCT_METRICS or name in BEHAVIORAL_METRICS
+    )
+    assert not present, (
+        f"held from export but on an export list: {present}. Add it only in the "
+        "reviewed change that records the sign-off and takes it out of HELD_FROM_EXPORT."
+    )
+
+
 def test_the_held_names_are_real_instruments_so_this_guard_is_not_vacuous():
     """Selftest: a typo here would assert the absence of a name nobody has.
 
-    The guard above passes trivially if its keys are misspelled, so each one is
+    The guards above pass trivially if their keys are misspelled, so each one is
     resolved against a declaring constant. That also keeps the entry honest: it
     names something that genuinely could be exported today.
     """
     declared = _declared_instrument_names()
-    unknown = sorted(name for name in _HELD_ON_OPEN_ATTRIBUTES if name not in declared)
+    held = {*_HELD_ON_OPEN_ATTRIBUTES, *HELD_FROM_EXPORT}
+    unknown = sorted(name for name in held if name not in declared)
     assert not unknown, f"held names with no declaring instrument constant: {unknown}"
 
 
