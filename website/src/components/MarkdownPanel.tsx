@@ -1263,17 +1263,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // closing the document there would throw the reader's place away (#28747).
   // Leaving full screen goes through the same draft guard as its exit button.
   //
-  // Only a press on a control inside the panel (header, body, full-screen
-  // overlay) that is not a field, a menu or a listbox is answered here and
-  // consumed. Any other press (from the chat composer above all, the page
-  // body, a field in full screen such as the image comment box, an open menu)
-  // still closes the file, but only after the key handlers on its way have
-  // run, as when this listened on document bubble: the stack's capture
-  // listener would otherwise answer first, and a picker in the composer that
-  // closes on Escape (the prompt stash list) would lose the press to the file.
-  // So the layer passes such a press on, to the composer's layer too, and
-  // answers it on document bubble once it is clear no handler on the way
-  // stopped it or claimed it with preventDefault.
+  // The layer never acts at capture. Every press it does not yield is answered
+  // on document bubble, as when this listened there, once the key handlers on
+  // its way have run: the stack's capture listener would otherwise answer
+  // first and starve them. Inside the panel that is the image comment box (its
+  // close button included) and the find bar; outside it, a picker in the chat
+  // composer that closes on Escape (the prompt stash list). The panel acts
+  // only when no handler stopped the press or claimed it with preventDefault,
+  // and then claims it so a later unclaimed-press listener stays out.
   const escapeAfterRef = useRef<(() => void) | null>(null)
   useEffect(() => () => escapeAfterRef.current?.(), [])
   const answerEscape = (): void => {
@@ -1288,14 +1285,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // another dialog.
     if (escapeFromAnotherDialog(e, fullscreenRef.current ?? splitRowRef.current?.closest('[role="dialog"]') ?? null)) return 'yield'
     const path = e.composedPath()
-    const target = path[0] instanceof Element ? path[0] : null
     const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
-    const field = isEditableTarget(e)
-    if (field && !findOpen && !fullscreen && path.includes(splitRowRef.current!)) return 'yield'
-    if (inPanel && !field && !target?.closest('[role="menu"], [role="listbox"]')) {
-      answerEscape()
-      return 'take'
-    }
+    if (isEditableTarget(e) && !findOpen && !fullscreen && path.includes(splitRowRef.current!)) return 'yield'
     escapeAfterRef.current?.()
     const after = (ev: KeyboardEvent) => {
       if (ev !== e) return
@@ -1310,7 +1301,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     const done = () => { clearTimeout(timer); document.removeEventListener('keydown', after); escapeAfterRef.current = null }
     document.addEventListener('keydown', after)
     escapeAfterRef.current = done
-    return 'pass'
+    // A press inside the panel is the panel's: no layer under it is asked.
+    // Any other press goes on to the layers under it, the composer's above all.
+    return inPanel ? 'yield' : 'pass'
   }, fullscreen ? ESCAPE_PRIORITY.dialog : DOCKED_PANEL_ESCAPE_PRIORITY)
 
   useEffect(() => {

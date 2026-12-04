@@ -161,6 +161,31 @@ describe('MarkdownPanel — Escape through the Escape stack (#25202)', () => {
     expect(log).toEqual(['composer layer', 'composer', 'panel'])
   })
 
+  it('lets a control in the panel answer its own Escape first', async () => {
+    // Any control in the panel with its own key handler, not a field: one that
+    // stops the press keeps the file open; one that does not still closes it,
+    // after its handler ran.
+    const log: string[] = []
+    const rail = (
+      <div>
+        <button type="button" onKeyDown={e => { if (e.key === 'Escape') { log.push('stopper'); e.stopPropagation() } }}>Stopper</button>
+        <button type="button" onKeyDown={e => { if (e.key === 'Escape') log.push('watcher') }}>Watcher</button>
+      </div>
+    )
+    unclaimed = e => { if (e.key === 'Escape' && !e.defaultPrevented) log.push('unclaimed') }
+    window.addEventListener('keydown', unclaimed)
+    render(
+      <MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MarkdownPanel embedded filePath="/proj/app.py" content={'print(1)\n'} onSave={async () => {}} onClose={() => log.push('panel')}
+          railOpen browserRail={rail} />
+      </QueryClientProvider></MemoryRouter>,
+    )
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Stopper' }), { key: 'Escape' })
+    expect(log).toEqual(['stopper'])
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Watcher' }), { key: 'Escape' })
+    expect(log).toEqual(['stopper', 'watcher', 'panel'])
+  })
+
   it('leaves a press from a dialog in front to that dialog', async () => {
     // Modal's shape: a role="dialog" outside the panel that dismisses on window
     // bubble and skips a claimed press (the `unclaimed` listener here).
