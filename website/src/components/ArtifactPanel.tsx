@@ -356,7 +356,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           heightStyle={BODY_HEIGHT_STYLE}
         />
       ) : effectiveKind === 'canvas' && artifact ? (
-        <CanvasPanelView content={effectiveContent ?? ''} heightStyle={BODY_HEIGHT_STYLE} />
+        <CanvasPanelView content={effectiveContent ?? ''} heightStyle={BODY_HEIGHT_STYLE} slug={slug} />
       ) : usesIframe && artifact ? (
         <ArtifactBodyIframe
           artifact={artifact}

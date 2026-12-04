@@ -16,7 +16,11 @@ import sys
 
 import pytest
 
-from kiro_crew.acp.kas_agents import KasAgentTranslationError, resolve_prompt
+from kiro_crew.acp.kas_agents import (
+    KasAgentTranslationError,
+    KasPromptFileUnreadable,
+    resolve_prompt,
+)
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX home layout")
@@ -127,3 +131,26 @@ def test_an_absolute_prompt_outside_home_still_loads(agents, tmp_path):
     p.parent.mkdir()
     p.write_text("absolute", encoding="utf-8")
     assert _resolve(f"file://{p}", agents) == "absolute"
+
+
+def _one_line(exc: BaseException) -> str:
+    text = str(exc)
+    assert "\n" not in text, text
+    return text
+
+
+def test_a_refused_prompt_path_with_a_newline_is_quoted_in_the_error(agents):
+    """The spec writes the path, and the error text becomes a logged session-start
+    error, so a newline in it is escaped rather than starting a new line."""
+    with pytest.raises(KasAgentTranslationError, match="not an allowed location") as raised:
+        _resolve("file://../../.ssh/id\nWARNING forged", agents)
+    assert "\\n" in _one_line(raised.value)
+
+
+@pytest.mark.parametrize("content", [None, ""], ids=["missing", "empty"])
+def test_an_unread_prompt_file_with_a_newline_is_quoted_in_the_error(agents, content):
+    if content is not None:
+        (agents / "p\nWARNING forged.md").write_text(content, encoding="utf-8")
+    with pytest.raises(KasPromptFileUnreadable) as raised:
+        _resolve("file://./p\nWARNING forged.md", agents)
+    assert "\\n" in _one_line(raised.value)

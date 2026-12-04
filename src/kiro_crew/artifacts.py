@@ -86,6 +86,7 @@ from typing import Iterable as _Iterable
 from typing import List as _List
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import artifacts_canvas_assets as _artifacts_canvas_assets
 from kiro_crew import artifacts_comments as _artifacts_comments
 from kiro_crew import artifacts_disk as _artifacts_disk
 from kiro_crew import artifacts_scans as _artifacts_scans
@@ -638,6 +639,8 @@ class ArtifactStore:
     _is_sweepable_auto_widget = _artifacts_scans._is_sweepable_auto_widget
     prune_auto_widgets = _artifacts_scans.prune_auto_widgets
     migrate_kinds = _artifacts_scans.migrate_kinds
+    add_canvas_asset = _artifacts_canvas_assets.add_canvas_asset
+    read_canvas_asset = _artifacts_canvas_assets.read_canvas_asset
     find_by_artifact_id = _artifacts_scans.find_by_artifact_id
     artifact_index_key = staticmethod(_artifacts_scans.artifact_index_key)
     index_by_artifact_id = _artifacts_scans.index_by_artifact_id
@@ -1085,6 +1088,7 @@ def get_default_folder_store() -> "ArtifactFolderStore":
 #: The store's owner modules, lowest layer first.
 _OWNERS: tuple[str, ...] = (
     "kiro_crew.artifacts_disk",
+    "kiro_crew.artifacts_canvas_assets",
     "kiro_crew.artifacts_source_link",
     "kiro_crew.artifacts_comments",
     "kiro_crew.artifacts_scans",

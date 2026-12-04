@@ -7653,9 +7653,19 @@ with no server name whose title is `mcp__<server>__<tool>` (claude sends no
 `_meta.kiro`, so its MCP calls carry only that title) gets the same three
 spellings from `mcp_title_to_ref`, the last-`__` split the governance ceilings
 use: a server named `npm__playwright` serving `click` reads back correctly, a
-tool name holding `__` does not. That reading feeds this deny tier alone — never
-the deny targets, never `auto_approve_tools` or the own-server grant — because the
-title is agent-influenced and a deny can only deny (`test_auto_deny_mcp_title.py`). The hook reports the last two with
+tool name holding `__` does not. claude-agent-acp 0.113.0 titles the call
+`<server>: <tool>` (0.107.0 wrote the `mcp__` name), so the gate also carries the
+`mcp__<server>__<tool>` name the call's `tool_call` frame stated
+(`ToolCall.stated_mcp_name`, read from the permission event's `harness_tool_id`,
+never from the title) and reads it the same way when the call has no server; a
+rule on the title's reading or the stated name's denies. That reading feeds
+this deny tier alone — never the deny targets, never `auto_approve_tools` or the
+own-server grant — because the title is agent-influenced, the split is a guess,
+and a deny can only deny (`test_auto_deny_mcp_title.py`). The stated name itself,
+unsplit, is what the title was on earlier releases, so it is also a deny target
+(a rule on `mcp__<server>__*` still binds), a `confirm_tools` target, and for a
+call with no server one more title governance is asked about (an `mcp` ceiling
+still binds); no grant reads it. The hook reports the last two with
 `ToolHookResult.identity_grant`, and the child-admission rule lives in two
 places only: `hooks.identity_grant_covers_child`, which both the dashboard
 runner and the subagent manager consult before letting a hook auto-approve

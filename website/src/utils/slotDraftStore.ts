@@ -60,6 +60,8 @@ export interface SlotDraftStore<T> {
   /** Read sanitized, TTL-fresh entries without changing memory or storage. */
   peek(): Record<string, T>
   save(drafts: Record<string, T>): boolean
+  /** When `slot` was last set, here or in another tab, without changing memory or storage. */
+  stamp(slot: string): number | undefined
   /** True when this store's most recent `save` did not reach storage, so what
    *  storage holds can be older than the caller's in-memory drafts. */
   lastSaveFailed(): boolean
@@ -252,6 +254,12 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
     }
   }
 
+  function stamp(slot: string): number | undefined {
+    const stored = readStoredTimestamps()[slot]
+    const known = timestamps[slot]
+    return stored === undefined || (known !== undefined && known > stored) ? known : stored
+  }
+
   function save(drafts: Record<string, T>): boolean {
     const stored = writeDrafts(drafts)
     saveFailed = !stored
@@ -292,5 +300,5 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
         saveFailed = false
       }
 
-  return { load, peek, save, lastSaveFailed: () => saveFailed, set, __resetForTests }
+  return { load, peek, save, stamp, lastSaveFailed: () => saveFailed, set, __resetForTests }
 }

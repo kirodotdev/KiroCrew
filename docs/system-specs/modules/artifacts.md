@@ -1959,6 +1959,76 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Editing that edge writes its endpoints, sides, arrows and route together in
   model orientation. Undo restores the original source values. A canvas created
   in Kiro with no source uses the ordinary JSON Canvas writer above.
+- An image is a JSON Canvas `file` node: `file` is the path relative to the
+  canvas, with added fields `shape: "image"` and `alt`, and no colour or text. A
+  `file` node whose path ends in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` reads as
+  an image even without `shape`; any other `file` node stays a foreign slot. The
+  editor resizes an image with its aspect ratio kept (`canvasImages.ts`). A new image
+  fits within 480 × 360 without enlargement, except that a smaller side below 24
+  raises both sides with one scale; a long screenshot can exceed the fit box. Reading
+  a stored image with a positive side below 24 likewise raises both sides uniformly.
+  An image with no resolvable address draws a dashed placeholder at the same size
+  with the file name. An attempted load that fails draws a compact `ErrorNotice`
+  clipped inside that box, with the failed address and an agent hand-off. The
+  hand-off controls do not start board gestures; the notice's text passes through
+  to shape selection and dragging. Its stored `file` is never rewritten, and a
+  changed address retries the picture. `CanvasEditor` takes an `imageSrc(file)`
+  resolver for the address; with none, every image draws as the placeholder.
+- **Pictures of a store-owned canvas** live in `<slug>/assets/<sha256>.<ext>`
+  (`artifacts_canvas_assets.py`), and the document names one as
+  `assets/<sha256>.<ext>`. The name is the hash of the bytes, so the same picture
+  added twice is one file, and a name is never rewritten, so an old version keeps its
+  picture. Only PNG, JPEG, WebP and GIF are taken, found from the bytes and not from
+  what the caller declared, up to 10 MiB each; SVG and BMP are refused.
+  - `POST /api/artifacts/{slug}/assets` takes the raw bytes and answers
+    `{name, file, mime, width, height}`. It needs the owner dashboard or the internal
+    transport, refuses a restricted session, reads at most the limit (a declared length
+    over it is refused before any read, an undeclared one is cut at the limit), and is
+    audited as `canvas_asset_upload`. It answers 400 for a file that is not an allowed
+    picture or an artifact that is not a store-owned canvas (a canvas linked to a file
+    holds none yet), 404 for an unknown slug and 413 for an oversized body.
+    An assets directory that is a symlink or junction is refused. Uploads publish
+    through the unresolved, pinned parent; they never touch an existing file by name.
+  - `GET /api/artifacts/{slug}/assets/{name}` serves one, with the type from its name's
+    extension, `nosniff` and a long private cache. A name that is not exactly a stored
+    asset's form is a 404 before the filesystem is touched; the read is the same
+    no-follow, store-contained read an image artifact's sidecar uses. The artifact
+    must exist and be store-owned, but its current kind need not be canvas: retained
+    canvas versions keep their pictures after a kind change. Uploads still require
+    a current canvas.
+  - No picture is deleted while its canvas exists, so every kept version keeps its
+    pictures, even after the versions that named one are pruned. Deleting the
+    artifact removes the folder with it. Reclaiming unused pictures is a later
+    change.
+  - On the page, a picture arrives by the dock's **Add image** button, a drop or a
+    paste. It is uploaded first and added as one undo step only once stored, so a
+    failed upload leaves the board unchanged and shows the server's reason in a
+    dismissable `ErrorNotice` with the agent hand-off; a file refused before upload (its
+    type or size) gets a plain note instead. A canvas that can store pictures takes a
+    paste through the paste event, not the key press, since a handled key press stops
+    the browser sending one. A picture has no text, so Enter and a double-click leave
+    it selected rather than editing it. Keyboard copy and cut write a board marker
+    through the browser's clipboard event, replacing an older system picture only
+    when a selection was copied. The marker takes precedence over image files on
+    paste; an outside picture copied afterwards has no marker and uploads normally.
+    Menu Copy replaces the system payload through the shared text-copy helper,
+    including its copy-event fallback on HTTP. While that write is pending or
+    if both methods fail, this editor pastes its board copy instead of an older
+    system picture. A successful write, a native copy/cut event, or leaving the
+    window clears that fallback intent. Text inputs and read-only canvases keep
+    native clipboard events.
+  - The board's own copy remembers the canvas it came from (`CanvasEditor`'s
+    `documentId`, the slug). Pasting into another canvas that can store pictures
+    (`uploadImage`) first fetches each source-owned picture through `storedImageSrc`
+    and uploads its bytes to the destination. Only after all transfers succeed does
+    one undo step paste the selection, replacing each picture's `file` with its new
+    stored path and keeping its connectors. A failed fetch or upload shows the
+    existing upload-failed `ErrorNotice` and leaves the destination unchanged; the
+    board clipboard stays intact, so pasting back into the source restores a cut.
+    Pictures that are not stored source assets, or whose destination cannot store
+    pictures, are still left out with their connectors (`clipForCanvas`). Pasting
+    into the source stays synchronous. An editor with no `documentId` treats every
+    paste as its own.
 - A document that is not a JSON Canvas object at all is reported as unreadable.
 
 - **Created with its kind named.** The Artifacts page's **New canvas** stores an

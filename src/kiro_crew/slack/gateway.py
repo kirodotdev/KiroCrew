@@ -486,6 +486,7 @@ from kiro_crew.slack.gateway_runtime import cron_exec as _cron_exec
 from kiro_crew.slack.gateway_runtime import cron_failure as _cron_failure
 from kiro_crew.slack.gateway_runtime import cron_fire as _cron_fire
 from kiro_crew.slack.gateway_runtime import cron_turn as _cron_turn
+from kiro_crew.slack.gateway_runtime import cron_turn_sequence as _cron_turn_sequence
 from kiro_crew.slack.gateway_runtime import cron_verdict as _cron_verdict
 from kiro_crew.slack.gateway_runtime import delivery as _delivery
 from kiro_crew.slack.gateway_runtime import exit_path as _exit
@@ -518,6 +519,8 @@ from kiro_crew.slack.gateway_runtime.cron_delivery import (
 from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _CRON_POSTTOKEN_CONTINUE_MSG,
     _CRON_RESERVED_ENV_KEYS,
+    _CRON_STEP_NOT_REPLAYED_TEXT,
+    _CRON_STEP_SESSION_IN_USE_TEXT,
     _CRON_TRANSIENT_RETRIES,
     CronClaimAbandoned,
     CronClaimTimeDenied,
@@ -526,7 +529,14 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _await_cron_fire_time_gate,
     _claim_backstop,
     _ClaimHandoff,
+    _cron_end_run_session,
+    _cron_note_released_session,
+    _cron_reclaimed_first_turn,
     _cron_stream_with_posttoken_resume,
+    _cron_turn_backs_off,
+    _cron_turn_closing_defers,
+    _cron_turn_reloads,
+    _cron_unclaimed_released_key,
     _defer_cron_before_dispatch,
     _pre_create_cron_slot,
     _vet_at_claim_then,
@@ -1040,8 +1050,9 @@ class GatewayOrchestrator:
     _post_to_launch_channel = _cron_exec._post_to_launch_channel
     _cron_run_script = _cron_exec._cron_run_script
     _live_internal_secret = _cron_exec._live_internal_secret
+    # gateway_runtime/cron_turn_sequence.py
+    _cron_run_sequence = _cron_turn_sequence._cron_run_sequence
     # gateway_runtime/cron_turn.py
-    _cron_run_sequence = _cron_turn._cron_run_sequence
     _cron_run_single = _cron_turn._cron_run_single
     # gateway_runtime/cron_delivery.py
     _deliver_cron_agent_result = _cron_delivery._deliver_cron_agent_result
@@ -1308,6 +1319,7 @@ _facade_compose(
         _cron_fire,
         _cron_exec,
         _cron_turn,
+        _cron_turn_sequence,
         _cron_delivery,
         _cron_failure,
         _orch_init,
