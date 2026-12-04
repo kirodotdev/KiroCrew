@@ -1,0 +1,66 @@
+/**
+ * The text on a line: a small pill at the middle of the line's path, over the line,
+ * so a flow's branches read ("yes", "no", "1..*"). A curve's middle is taken from its
+ * end and control points, which is close enough for a short label.
+ */
+
+import type { Pt } from './canvasModel'
+
+/** Text size of a line's label, in canvas units. */
+export const LABEL_SIZE = 11
+const PAD_X = 6
+const LABEL_H = 18
+
+/** The point halfway along the polyline through *points*. */
+export function routeMidpoint(points: Pt[]): Pt {
+  if (points.length === 0) return { x: 0, y: 0 }
+  const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y))
+  let left = lengths.reduce((a, b) => a + b, 0) / 2
+  for (let i = 0; i < lengths.length; i++) {
+    if (left <= lengths[i] && lengths[i] > 0) {
+      const t = left / lengths[i]
+      return { x: points[i].x + (points[i + 1].x - points[i].x) * t, y: points[i].y + (points[i + 1].y - points[i].y) * t }
+    }
+    left -= lengths[i]
+  }
+  return points[points.length - 1]
+}
+
+/** A label's pill size, in canvas units. */
+export function labelSize(text: string): { w: number; h: number } {
+  const lines = text.split('\n')
+  return { w: Math.max(...lines.map(l => l.length)) * LABEL_SIZE * 0.6 + PAD_X * 2, h: LABEL_H + (lines.length - 1) * LABEL_SIZE * 1.3 }
+}
+
+/**
+ * Where a handle for the segment *p*–*q* goes so it does not cover a label at
+ * *mid*: the segment's middle when the label is elsewhere, else *gap* along the
+ * segment from the label, toward its longer end.
+ */
+export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number): Pt {
+  const centre = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }
+  const len = Math.hypot(q.x - p.x, q.y - p.y)
+  if (!mid || len === 0) return centre
+  const t = ((mid.x - p.x) * (q.x - p.x) + (mid.y - p.y) * (q.y - p.y)) / (len * len)
+  const off = Math.hypot(p.x + (q.x - p.x) * t - mid.x, p.y + (q.y - p.y) * t - mid.y)
+  if (t < 0 || t > 1 || off > 1) return centre
+  const along = t * len
+  const to = along + gap <= len || along < len / 2 ? Math.min(len, along + gap) : Math.max(0, along - gap)
+  return { x: p.x + ((q.x - p.x) * to) / len, y: p.y + ((q.y - p.y) * to) / len }
+}
+
+export default function ConnectorLabel({ text, points }: { text: string; points: Pt[] }) {
+  const at = routeMidpoint(points)
+  const lines = text.split('\n')
+  const { w, h } = labelSize(text)
+  return (
+    <g data-testid="canvas-connector-label" style={{ pointerEvents: 'none' }}>
+      <rect x={at.x - w / 2} y={at.y - h / 2} width={w} height={h} rx={6}
+        fill="var(--bg-elevated, #fff)" stroke="var(--border, #ddd)" strokeWidth={1} />
+      <text x={at.x} y={at.y - ((lines.length - 1) * LABEL_SIZE * 1.3) / 2} textAnchor="middle" dominantBaseline="central"
+        fontSize={LABEL_SIZE} fill="var(--text, #222)">
+        {lines.map((l, i) => <tspan key={i} x={at.x} dy={i === 0 ? 0 : LABEL_SIZE * 1.3}>{l}</tspan>)}
+      </text>
+    </g>
+  )
+}

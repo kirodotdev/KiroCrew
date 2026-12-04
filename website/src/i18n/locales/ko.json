@@ -9610,6 +9610,7 @@
       "line_curve": "곡선",
       "line_dashed": "파선",
       "line_elbow": "꺾은선",
+      "line_label": "선 레이블",
       "line_straight": "직선",
       "menu_bring_forward": "앞으로 가져오기",
       "menu_bring_to_front": "맨 앞으로 가져오기",

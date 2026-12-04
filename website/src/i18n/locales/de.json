@@ -9817,6 +9817,7 @@
       "line_curve": "Gebogene Linie",
       "line_dashed": "Gestrichelte Linie",
       "line_elbow": "Gewinkelte Linie",
+      "line_label": "Linienbeschriftung",
       "line_straight": "Gerade Linie",
       "menu_bring_forward": "Eine Ebene nach vorne",
       "menu_bring_to_front": "In den Vordergrund",

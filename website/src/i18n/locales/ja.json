@@ -9610,6 +9610,7 @@
       "line_curve": "曲線",
       "line_dashed": "破線",
       "line_elbow": "カギ線",
+      "line_label": "線のラベル",
       "line_straight": "直線",
       "menu_bring_forward": "前面へ移動",
       "menu_bring_to_front": "最前面へ移動",
