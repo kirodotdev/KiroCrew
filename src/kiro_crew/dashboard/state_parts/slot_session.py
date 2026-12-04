@@ -120,6 +120,11 @@ def init_session_fields(self: _ChatSlot) -> None:
     # (``session_create(skills=...)``, ``worker_trigger_skills``); ``None`` = no list.
     # Set at birth, never cleared, and restored with the slot.
     self.trigger_skills = None
+    # The context groups this session's creator left out
+    # (``session_create(include_memory=..., include_lessons=...)``,
+    # ``session_context_scope``); empty = none. Set at birth, never cleared, and
+    # restored with the slot.
+    self.context_withheld = frozenset()
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's

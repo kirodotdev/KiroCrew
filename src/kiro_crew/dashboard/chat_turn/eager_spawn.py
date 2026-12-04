@@ -20,6 +20,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
@@ -1072,6 +1073,7 @@ async def _spawn_admitted_prefetch(
                     **_overlay_mark,
                     **_app_allocation_kwargs(slot),
                     **_slot_backend_allocation_kwargs(slot),
+                    **_context_scope_allocation_kwargs(slot),
                 )
         except (SpeculativeResumeRefused, SessionClosingError, SessionEndingError):
             # A refusal, a gateway shutdown, or a key being ended: no agent

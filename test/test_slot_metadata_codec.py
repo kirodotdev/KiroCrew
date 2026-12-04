@@ -64,6 +64,7 @@ _POPULATED: dict = {
     "agent_kind": "member",
     "backend": "claude",
     "trigger_skills": ("skill-a", "skill-b"),
+    "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
     "project": "/srv/p",
