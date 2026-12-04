@@ -1311,10 +1311,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
             </ToolbarPlace>
             {labeling === c.id && (
               <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points, c.line === 'curve'))} zoom={view.zoom}
-                onDone={text => {
+                onDone={(text, byKey) => {
                   setLabeling(null)
                   if (text !== null && labelFrom(text) !== c.label) updateConn(c.id, { label: labelFrom(text) })
-                  root.current?.focus()
+                  // After a click away, focus stays where the click put it.
+                  if (byKey) root.current?.focus({ preventScroll: true })
                 }} />
             )}
           </>

@@ -125,6 +125,20 @@ describe('typing a line label', () => {
     expect(latest().connectors[0].label).toBe('yes\nno')
   })
 
+  it('Enter hands focus back to the canvas, a click away does not take it', () => {
+    render(<Harness initial={board()} />)
+    selectLine()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(document.activeElement).toBe(canvas())
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const other = document.createElement('input')
+    document.body.appendChild(other)
+    other.focus()
+    expect(document.activeElement).toBe(other)
+    other.remove()
+  })
+
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()

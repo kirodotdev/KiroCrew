@@ -19,8 +19,8 @@ interface Props {
   /** The middle of the line, in screen pixels. */
   at: Pt
   zoom: number
-  /** The new label, '' to remove it, or null when the edit was cancelled. */
-  onDone: (text: string | null) => void
+  /** The new label, '' to remove it, or null when the edit was cancelled; *byKey* when Enter or Escape ended it. */
+  onDone: (text: string | null, byKey: boolean) => void
 }
 
 /** What a finished edit makes of the label: its new text, or undefined for none. */
@@ -37,11 +37,11 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
   const [text, setText] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
-  const finish = (v: string | null) => {
+  const finish = (v: string | null, byKey = false) => {
     if (finished.current) return
     finished.current = true
     // An untouched field leaves the label as the file has it (line breaks and all).
-    onDone(v === initial ? null : v)
+    onDone(v === initial ? null : v, byKey)
   }
   useEffect(() => {
     ref.current?.focus()
@@ -63,8 +63,8 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
       onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation()
-        if (e.key === 'Enter') { if (ime.claimEnter(e)) { e.preventDefault(); finish(text) } }
-        else if (e.key === 'Escape') { e.preventDefault(); finish(null) }
+        if (e.key === 'Enter') { if (ime.claimEnter(e)) { e.preventDefault(); finish(text, true) } }
+        else if (e.key === 'Escape' && ime.claimKey(e)) { e.preventDefault(); finish(null, true) }
       }}
       className="focus-ring absolute rounded-md border-2 border-accent bg-bg-elevated text-center text-text outline-none"
       style={{
