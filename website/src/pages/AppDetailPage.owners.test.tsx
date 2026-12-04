@@ -46,16 +46,11 @@ function sourceFiles(root: string): string[] {
 }
 
 describe('AppDetailPage module boundary', () => {
-  it('names its owners', () => {
-    expect(OWNERS).toEqual([
-      'AppDetailPageArt.tsx',
-      'AppDetailPageLocalOnlyNotice.tsx',
-      'AppDetailPageMcpServers.tsx',
-      'appDetailPageLabels.ts',
-      'appDetailPageLocalSwitch.ts',
-      'appDetailPageStagedGrants.ts',
-      'appDetailPageTypes.ts',
-    ])
+  it('every owner is reached from the page or another owner', () => {
+    expect(OWNERS.length).toBeGreaterThan(0)
+    const reached = new Set([FACADE, ...OWNERS].flatMap(f => importSpecifiers(readFileSync(join(PAGES, f), 'utf8'))
+      .map(s => pagesModuleOf(s, PAGES))))
+    for (const owner of OWNERS) expect(reached.has(owner.replace(/\.tsx?$/, '')), owner).toBe(true)
   })
 
   it('include every sibling module the page imports under its name', () => {
