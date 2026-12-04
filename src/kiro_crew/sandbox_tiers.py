@@ -284,6 +284,27 @@ def _existing_pth_files(site_dirs: tuple[str, ...]) -> list[str]:
     return found
 
 
+def _gateway_site_dirs() -> list[str]:
+    """The ``site-packages`` directories the running interpreter reads, normalized.
+
+    The user site is included only when this interpreter enables it
+    (``site.ENABLE_USER_SITE`` is True); a venv interpreter does not, so the
+    operator's own user site stays as it is.
+    """
+    import site
+
+    site_dirs: list[str] = []
+    try:
+        site_dirs.extend(site.getsitepackages())
+    except Exception:
+        pass
+    if getattr(site, "ENABLE_USER_SITE", False) is True:
+        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
+        if isinstance(user_site, str) and user_site:
+            site_dirs.append(user_site)
+    return list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+
+
 @functools.lru_cache(maxsize=1)
 def _resolved_startup_surface_targets() -> tuple[str, ...]:
     """The running gateway's start-up files, each sealed read-only for every sandboxed
@@ -293,21 +314,12 @@ def _resolved_startup_surface_targets() -> tuple[str, ...]:
     a running gateway, and caching keeps the ``listdir`` and ``realpath`` calls off every
     later spawn. Never raises.
     """
-    import site
     import sys
 
     try:
         prefix = sys.prefix
         executable = sys.executable or ""
-        site_dirs: list[str] = []
-        try:
-            site_dirs.extend(site.getsitepackages())
-        except Exception:
-            pass
-        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
-        if isinstance(user_site, str) and user_site:
-            site_dirs.append(user_site)
-        site_dirs = list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+        site_dirs = _gateway_site_dirs()
         local_bin = os.path.join(os.path.expanduser("~"), ".local", "bin")
     except Exception:
         return ()
@@ -359,18 +371,8 @@ def _resolved_site_package_dir_targets() -> tuple[str, ...]:
     Computed once per process: the gateway's ``site-packages`` do not move under a running
     gateway. Never raises.
     """
-    import site
-
     try:
-        site_dirs: list[str] = []
-        try:
-            site_dirs.extend(site.getsitepackages())
-        except Exception:
-            pass
-        user_site = site.getusersitepackages() if hasattr(site, "getusersitepackages") else ""
-        if isinstance(user_site, str) and user_site:
-            site_dirs.append(user_site)
-        site_dirs = list(dict.fromkeys(os.path.normpath(d) for d in site_dirs if d))
+        site_dirs = _gateway_site_dirs()
     except Exception:
         return ()
 

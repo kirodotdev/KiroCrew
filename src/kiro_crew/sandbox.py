@@ -758,6 +758,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _existing_pth_files,
         _floor_mandates_sandbox,
         _gateway_package_dir,
+        _gateway_site_dirs,
         _governance_sandbox_floor,
         _install_root_targets_cached,
         _install_root_targets_with,

@@ -64,6 +64,20 @@ def test_the_resolver_normalizes_and_dedupes_site_dirs() -> None:
     assert out == [SITE_A, SITE_B]
 
 
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_the_user_site_is_listed_only_when_the_interpreter_enables_it(
+    monkeypatch: pytest.MonkeyPatch, enabled: object
+) -> None:
+    import site
+
+    user_site = "/home/u/.local/lib/python3.12/site-packages"
+    monkeypatch.setattr(site, "getsitepackages", lambda: [SITE_A])
+    monkeypatch.setattr(site, "getusersitepackages", lambda: user_site)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
+    out = sandbox_tiers._gateway_site_dirs()
+    assert out == ([SITE_A, user_site] if enabled is True else [SITE_A])
+
+
 def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

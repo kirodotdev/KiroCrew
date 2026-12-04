@@ -31,3 +31,37 @@ def _forget_sandbox_exec_failure():
         yield
     finally:
         clear()
+
+
+#: The argument-less resolvers in ``sandbox_tiers`` that cache a value read from
+#: ``HOME``, the data home or the interpreter's site directories.
+_HOST_RESOLVER_CACHES = (
+    "_resolved_startup_surface_targets",
+    "_resolved_site_package_dir_targets",
+    "_resolved_gateway_site_targets",
+)
+
+
+@per_test_guard
+def _forget_sandbox_host_resolvers():
+    """Empty the ``sandbox_tiers`` host-path resolver caches around each test.
+
+    Each resolver is an ``lru_cache`` with no arguments, so the first test on a
+    worker would otherwise fix its value (that test's ``HOME`` and data home) for
+    every later test on the same worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.sandbox_tiers")
+        if module is None:
+            return
+        for name in _HOST_RESOLVER_CACHES:
+            cached = getattr(module, name, None)
+            if callable(getattr(cached, "cache_clear", None)):
+                cached.cache_clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

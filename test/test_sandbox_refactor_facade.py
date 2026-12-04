@@ -169,7 +169,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _LAUNCHER_NAME startup_surface_targets_for _existing_pth_files
         _resolved_startup_surface_targets
         site_package_dir_targets_for _resolved_site_package_dir_targets
-        _resolved_gateway_site_targets
+        _resolved_gateway_site_targets _gateway_site_dirs
         _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_root_spellings
         _gateway_package_dir _APP_BACKEND_OWNED_LEAVES app_backend_visible_targets
         app_backend_secret_mask_targets

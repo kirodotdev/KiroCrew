@@ -137,8 +137,10 @@ def test_an_operator_write_exception_cannot_reopen_a_start_up_file() -> None:
 
 
 @_POSIX_ONLY
-def test_the_site_packages_directory_is_not_itself_sealed() -> None:
-    # The seal lists files, never the directory, so adding a new distribution still works.
+def test_the_startup_file_list_does_not_name_the_directories_around_them() -> None:
+    # startup_surface_targets lists files only. The site-packages directory is made
+    # read-only by sealed_site_dir_targets, which this host leaves empty, so neither
+    # directory is in the plan from this list alone.
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), _host())
     site_dir = os.path.dirname(PTH)
     assert site_dir not in plan.readonly

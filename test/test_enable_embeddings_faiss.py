@@ -125,7 +125,7 @@ class TestFaissInstallSuccess:
 
             mock_exec.assert_called_once()
             args = mock_exec.call_args[0]
-            assert "faiss-cpu" in args
+            assert "faiss-cpu==1.16.0" in args
             assert "--only-binary=:all:" in args
             # Model already present — no download attempted.
             mgr.ensure_model.assert_not_awaited()
@@ -151,7 +151,7 @@ class TestFaissInstallFailure:
             # Contract of the install seam: a faiss-cpu install on a host with
             # no compatible wheel exits 1 with pip's resolver error on stderr.
             spawned.append(argv)
-            assert "faiss-cpu" in argv
+            assert "faiss-cpu==1.16.0" in argv
             return _mock_proc(
                 1,
                 b"ERROR: Could not find a version that satisfies the requirement faiss-cpu\n"
@@ -176,7 +176,7 @@ class TestFaissInstallFailure:
         assert len(spawned) == 1
         # The card polls embedding-status, so the reason must surface there.
         warning = status["setup_warning"]
-        assert warning.startswith("faiss install failed:")
+        assert warning.startswith("faiss download failed:")
         assert "No matching distribution found for faiss-cpu" in warning
         # The embed wiring and index load still ran.
         assert store.embed_fn is not None
@@ -688,7 +688,7 @@ class TestPipStderrRedaction:
                 assert resp.status == 200
                 assert self._SECRET not in await resp.text()
 
-        messages = [r.getMessage() for r in caplog.records if "faiss-cpu install failed" in r.getMessage()]
+        messages = [r.getMessage() for r in caplog.records if "faiss-cpu download failed" in r.getMessage()]
         assert messages, "expected the faiss-cpu install-failed warning to be logged"
         for msg in messages:
             assert self._SECRET not in msg

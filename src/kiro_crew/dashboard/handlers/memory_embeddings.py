@@ -1042,7 +1042,17 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 from kiro_crew.sandbox_site_prefix import provisioning_staging_dir
 
                 _staging = provisioning_staging_dir()
-                await asyncio.to_thread(reset_staging_dir, _staging)
+                try:
+                    await asyncio.to_thread(reset_staging_dir, _staging)
+                except OSError as exc:
+                    logger.warning("faiss-cpu staging directory unusable: %s", exc)
+                    _embedding_setup_status = {
+                        "step": "idle",
+                        "error": "faiss-cpu staging directory unusable — click Enable to retry",
+                    }
+                    return web.json_response(
+                        {"error": "faiss-cpu staging directory unusable."}, status=500
+                    )
                 # Download only: the sandboxed child fetches the pinned wheel into the
                 # child-writable staging area; the gateway verifies and unpacks it below.
                 sandboxed_argv, cleanup = await wrap_argv_async(
@@ -1132,7 +1142,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                             )
                             importlib.invalidate_caches()
                             logger.info("Installed faiss-cpu for vector indexing")
-                        except PromoteError as exc:
+                        except (PromoteError, OSError) as exc:
                             logger.warning("faiss-cpu not promoted: %s", exc)
                             faiss_warning = f"faiss install failed: {str(exc)[:200]}"
                 finally:
