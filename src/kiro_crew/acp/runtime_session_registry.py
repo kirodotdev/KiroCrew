@@ -187,6 +187,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
     self._mcp_consent_hooks.pop(session_id, None)
+    _kas_mcp_apps.forget_app_asks(self, session_id)
     # Its registry loopback record too: a load the host refused is evicted with
     # no handle to tear down, and the fresh session that replaces it on this
     # runtime must not find that record beside its own.

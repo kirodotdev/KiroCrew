@@ -15,6 +15,10 @@ in its connection, so KAS does the MCP half and this module is Crew's side of it
 * :func:`fetch_ui_resource` reads the view's HTML through ``_kiro/mcp/getResource``.
 * :func:`call_tool` sends a view's ``tools/call`` through ``_kiro/mcp/callTool``,
   and cancels it with ``_kiro/mcp/cancelCallTool`` when the caller gives up.
+* :meth:`AppChannel.ask_route` takes the ``_kiro/mcp/elicitation`` a view's call
+  raises off the session queue, which no turn may be reading, and hands it to the
+  card's route; :class:`AppAsk` answers it, and :class:`AskHold` stops the bound
+  of the card's calls from running while a person is asked or signs in.
 
 KAS runs no permission rule, prompt or tool hook for a view's call; its own gates
 (``app`` visibility, the card's own server, an unchanged server identity, a cap of
@@ -32,6 +36,24 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+
+from kiro_crew.acp.elicitation import (
+    ELICITATION_ACCEPT,
+    ELICITATION_ACTIONS,
+    ELICITATION_CANCEL,
+    ELICITATION_DECLINE,
+    ElicitationParseError,
+    ElicitationRequest,
+    elicitation_reply,
+    parse_elicitation_request,
+    validate_form_content,
+)
+from kiro_crew.acp.types import (
+    EVENT_ELICITATION_REQUEST,
+    METHOD_KAS_MCP_ELICITATION,
+    AcpEvent,
+    JsonRpcMessage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +78,14 @@ FETCH_DEADLINE_SECS = 20.0
 
 #: Bound on the ``_kiro/mcp/cancelCallTool`` sent for an abandoned call.
 CANCEL_TIMEOUT_SECS = 5.0
+
+#: How long after a view call's start (or its last closed ask) a sign-in its
+#: server starts still extends the call's bound: a 401 can come up to one bound
+#: (40 s) in, the engine then waits at most five minutes for the sign-in, and a
+#: margin.
+SIGN_IN_WAIT_CAP_SECS = 360.0
+#: How often a waiting view call checks whether its server's sign-in is open.
+SIGN_IN_POLL_SECS = 1.0
 
 _UI_SCHEME = "ui://"
 _NAME_MAX = 256
@@ -133,6 +163,11 @@ def owns_render(app: KasMcpApp, *, gateway_marker: bool, gateway_stubs: frozense
     return not (app.result is not None and app.result.get("isError") is True)
 
 
+#: What a card's elicitation is handed to: called on the reader loop, so it must
+#: not block, and must see the request answered.
+AskRoute = Callable[[JsonRpcMessage], None]
+
+
 @dataclass(frozen=True)
 class AppChannel:
     """One KAS session an MCP App view reaches its server through."""
@@ -153,6 +188,37 @@ class AppChannel:
             method, params
         )
         return future
+
+    def ask_route(self, app_tool_call_id: str, make: Callable[[], AskRoute]) -> AskRoute:
+        """The route of the elicitations naming *app_tool_call_id*, made by *make* if none.
+
+        KAS names a view's call's elicitation by the card's tool call id, and asks
+        only while one call is in flight on the server's connection (otherwise it
+        cancels the ask itself). The reader loop hands a matching request to the
+        route instead of queueing it (:func:`take_app_ask`), so the ask is
+        answered whether or not a turn reads the session. Every call of one card
+        shares its route, because the ask does not say which call raised it.
+        """
+        routes: dict[tuple[str, str], AskRoute] = self.runtime._mcp_app_ask_routes
+        key = (self.session_id, app_tool_call_id)
+        route = routes.get(key)
+        if route is None:
+            route = routes[key] = make()
+        return route
+
+    def drop_ask_route(self, app_tool_call_id: str, route: AskRoute) -> None:
+        """Stop handing asks to *route*, once the card's last call ended."""
+        routes: dict[tuple[str, str], AskRoute] = self.runtime._mcp_app_ask_routes
+        key = (self.session_id, app_tool_call_id)
+        if routes.get(key) is route:
+            del routes[key]
+
+    def signing_in(self, server_name: str) -> bool:
+        """Whether a mid-session sign-in of *server_name* is open on this session."""
+        # Here, not at module scope: ``_dispatch`` imports this module first.
+        from kiro_crew.acp import kas_mcp_lazy_sign_in
+
+        return kas_mcp_lazy_sign_in.flow_open(self.runtime, self.session_id, server_name)
 
     def gateway_stub_names(self) -> frozenset[str]:
         """The servers this session reaches through gateway stubs (:func:`gateway_stub_names`)."""
@@ -183,6 +249,222 @@ def gateway_stub_names(servers: Any) -> frozenset[str]:
         if wrapped:
             names.add(entry["name"])
     return frozenset(names)
+
+
+def take_app_ask(runtime: Any, session_id: str, msg: JsonRpcMessage) -> bool:
+    """Hand *msg* to the view call that raised it; True when it was taken.
+
+    The reader loop offers each request on a registered session's queue here
+    first. Only a KAS ``_kiro/mcp/elicitation`` whose ``toolCallId`` an open
+    :meth:`AppChannel.ask_route` names is taken. A route that raises leaves the
+    request to the queue, which is where it went before.
+    """
+    if msg.id is None or msg.method != METHOD_KAS_MCP_ELICITATION:
+        return False
+    params = msg.params if isinstance(msg.params, dict) else {}
+    tool_call_id = params.get("toolCallId")
+    if not isinstance(tool_call_id, str) or not tool_call_id:
+        return False
+    route = getattr(runtime, "_mcp_app_ask_routes", {}).get((session_id, tool_call_id))
+    if route is None:
+        return False
+    try:
+        route(msg)
+    except Exception:  # noqa: BLE001 -- a display hook never breaks the reader
+        logger.warning("mcp-apps: a view call's ask was not taken; it is queued", exc_info=True)
+        return False
+    return True
+
+
+def forget_app_asks(runtime: Any, session_id: str) -> None:
+    """Drop the ask routes of a session that left its runtime."""
+    routes = getattr(runtime, "_mcp_app_ask_routes", None)
+    if isinstance(routes, dict):
+        for key in [key for key in routes if key[0] == session_id]:
+            del routes[key]
+
+
+class AppAsk:
+    """A view call's elicitation, answered once on its engine connection.
+
+    The dashboard's elicitation card answers through :meth:`answer_elicitation`,
+    as it answers a turn's ask through the session handle. The ask is not the
+    handle's: a turn boundary cancels the handle's open asks, and a view's call
+    is not part of any turn.
+    """
+
+    def __init__(self, runtime: Any, request: ElicitationRequest) -> None:
+        self._runtime = runtime
+        self.request = request
+        self._answered = False
+
+    @property
+    def answered(self) -> bool:
+        """Whether an answer was sent."""
+        return self._answered
+
+    def event(self) -> AcpEvent:
+        """The ask as the event a turn yields for one (``_handle_elicitation_request``)."""
+        request = self.request
+        return AcpEvent(
+            kind=EVENT_ELICITATION_REQUEST,
+            request_id=request.request_id,
+            tool_call_id=request.tool_call_id,
+            title=request.message,
+            elicitation=request.as_dict(),
+        )
+
+    async def answer_elicitation(
+        self,
+        request_id: str | int,
+        action: str,
+        content: dict[str, Any] | None = None,
+        *,
+        person: bool = True,
+    ) -> bool:
+        """Send *action* for this ask; False when it was already answered.
+
+        An accepted form's *content* is checked against the requested fields
+        first and raises ``ElicitationContentError`` without sending, as the
+        handle's answer does.
+        """
+        if action not in ELICITATION_ACTIONS:
+            raise ValueError(f"unknown elicitation action {action!r}")
+        if self._answered or request_id != self.request.request_id:
+            return False
+        request = self.request
+        if action == ELICITATION_ACCEPT and request.is_form:
+            payload = elicitation_reply(
+                request.method, action, validate_form_content(request, content)
+            )
+        else:
+            payload = elicitation_reply(request.method, action, person=person)
+        self._answered = True
+        await self._runtime.send_response(self.request.request_id, payload)
+        return True
+
+
+async def cancel_unopened_ask(runtime: Any, msg: JsonRpcMessage) -> None:
+    """Answer ``cancel`` to an ask whose call ended before any card took it."""
+    if msg.id is not None:
+        await runtime.send_response(
+            msg.id, elicitation_reply(msg.method, ELICITATION_CANCEL, person=False)
+        )
+
+
+async def open_app_ask(runtime: Any, msg: JsonRpcMessage) -> AppAsk | None:
+    """The ask *msg* puts, or None once a request no card can draw was declined.
+
+    ``decline``, not a JSON-RPC error, for the reason the session handle gives
+    (:func:`~kiro_crew.acp.session_handle_elicitation._handle_elicitation_request`):
+    the server should hear that the person was not asked.
+    """
+    try:
+        return AppAsk(runtime, parse_elicitation_request(msg))
+    except ElicitationParseError as exc:
+        logger.warning("mcp-apps: declining a view call's ask this client cannot render (%s)", exc)
+    if msg.id is not None:
+        await runtime.send_response(
+            msg.id, elicitation_reply(msg.method, ELICITATION_DECLINE, person=False)
+        )
+    return None
+
+
+class AskHold:
+    """The asks open on one card's view calls, which pause the bound of each.
+
+    The bound is on the engine's silence, not on a person: while an ask is open it
+    does not run, and it starts again in full once the last one closes. Each ask
+    is bounded by the dashboard's own approval window. *signing_in* answers
+    whether the server's sign-in is open (KAS retries the call once it ends):
+    while it is, the bound starts again from each check, so the retried call has
+    a full bound after the sign-in ends. Only a sign-in seen open within
+    :data:`SIGN_IN_WAIT_CAP_SECS` of the call's start or the last closed ask
+    extends it.
+    """
+
+    def __init__(self, signing_in: Callable[[], bool] = lambda: False) -> None:
+        self._open = 0
+        #: Counts every :meth:`begin` and :meth:`end`, so a waiter can tell a
+        #: change it has not seen from one it has.
+        self.generation = 0
+        self._waiters: list[asyncio.Future[None]] = []
+        self.signing_in = signing_in
+
+    @property
+    def is_open(self) -> bool:
+        """Whether a person is being asked."""
+        return self._open > 0
+
+    def begin(self) -> None:
+        """One more ask is open."""
+        self._open += 1
+        self._notify()
+
+    def end(self) -> None:
+        """One ask closed."""
+        self._open = max(0, self._open - 1)
+        self._notify()
+
+    def changed(self) -> "asyncio.Future[None]":
+        """A future set by the next :meth:`begin` or :meth:`end`; :meth:`forget` it after."""
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(future)
+        return future
+
+    def forget(self, future: "asyncio.Future[None]") -> None:
+        """Stop tracking a future :meth:`changed` returned."""
+        if future in self._waiters:
+            self._waiters.remove(future)
+        future.cancel()
+
+    def _notify(self) -> None:
+        self.generation += 1
+        waiters, self._waiters = self._waiters, []
+        for future in waiters:
+            if not future.done():
+                future.set_result(None)
+
+
+async def _await_answer(
+    future: "asyncio.Future[dict[str, Any]]",
+    timeout: float,
+    hold: AskHold,
+    clock: Callable[[], float] | None = None,
+) -> dict[str, Any]:
+    """*future*'s result, bounded by *timeout* of time no ask was open.
+
+    Raises ``asyncio.TimeoutError`` when the bound runs out. *future* itself is
+    never cancelled here. *clock* reads the time (the loop's by default).
+    """
+    clock = clock or asyncio.get_running_loop().time
+    start = clock()
+    deadline = start + timeout
+    while not future.done():
+        now = clock()
+        if now < start + SIGN_IN_WAIT_CAP_SECS and hold.signing_in():
+            # A person is signing in: the retried call gets a full bound after it.
+            deadline = max(deadline, now + timeout)
+        wait: float | None = None
+        if not hold.is_open:
+            wait = deadline - now
+            if wait <= 0:
+                raise asyncio.TimeoutError
+            # A sign-in can start and end inside one bound: look again soon.
+            wait = min(wait, SIGN_IN_POLL_SECS)
+        seen = hold.generation
+        watch = hold.changed()
+        waiters: set[asyncio.Future[Any]] = {future, watch}
+        try:
+            await asyncio.wait(waiters, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            hold.forget(watch)
+        if hold.generation != seen and not hold.is_open:
+            # An ask closed: the engine has the full bound again, and a sign-in
+            # it starts now has its whole cap.
+            start = clock()
+            deadline = start + timeout
+    return future.result()
 
 
 def app_channel(runtime: Any, session_id: str) -> AppChannel | None:
@@ -280,6 +562,7 @@ async def call_tool(
     arguments: dict[str, Any],
     app_tool_call_id: str,
     timeout: float,
+    hold: AskHold | None = None,
 ) -> dict[str, Any]:
     """Send one view's ``tools/call`` as ``_kiro/mcp/callTool`` and return its result.
 
@@ -287,6 +570,7 @@ async def call_tool(
     the session's 16 places, so a call Crew stops waiting for (the *timeout*
     passed, or the caller was cancelled) is cancelled on the engine with
     ``_kiro/mcp/cancelCallTool`` under its own ``callId`` before this returns.
+    The *timeout* does not run while *hold* has an ask open (:class:`AskHold`).
     The answer's error propagates as raised by *send_for_answer*'s future.
     """
     call_id = uuid.uuid4().hex
@@ -300,7 +584,7 @@ async def call_tool(
     }
     future = await send_for_answer(METHOD_KAS_MCP_CALL_TOOL, params)
     try:
-        return await asyncio.wait_for(asyncio.shield(future), timeout)
+        return await _await_answer(future, timeout, hold or AskHold())
     except (asyncio.TimeoutError, asyncio.CancelledError):
         if not future.done():
             # The engine answers a cancelled call with -32800, which nobody reads now.
