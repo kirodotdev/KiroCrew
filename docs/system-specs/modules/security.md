@@ -349,7 +349,15 @@ the card's command, args and env as `expected_entry`: the stub route refuses
 (`launch_resolve.matches_entry`), so the press approves only what the card shows. A
 server that is not safe to share keeps one copy per chat. Relative script paths,
 including bare names such as `server.py` and `index.js`, count as using the chat's
-folder. A per-server share that restarts the broker resets open chats even with
+folder. Only the value of a flag whose name contains `filter` (case-insensitive)
+gets the glob exception: `--agent-sop-filter foo/*` and `--agent-sop-filter=foo/*`
+are name patterns. The value must contain an unescaped `*`, `?` or complete bracket
+class and no internal whitespace. Explicit relative roots (`./`, `../` and their
+backslash forms), folder placeholders, and `.` / `..` / `~` still take precedence.
+Positional arguments, other flags' values, command lines and all env values keep the
+usual path rule. For example, `java -cp lib/* com.example.McpServer` stays per chat
+because `lib/*` is relative to the chat's folder.
+A per-server share that restarts the broker resets open chats even with
 **Restart open chats to use it** unchecked: subscribed stubs cannot reconnect.
 The reset defers busy chats until their turn ends and reports `sessions_reset`.
 
