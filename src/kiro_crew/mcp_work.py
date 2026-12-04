@@ -1164,7 +1164,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         }
         resp = _post(_REPORT_PATH, payload, session_key=caller_key)
         if resp.get("error"):
-            return _refusal("could not record your report", resp)
+            return _write_refusal(
+                "could not record your report",
+                resp,
+                "Your report",
+                "read work_brief, and send it again only if its status and summary "
+                "are not this report's",
+            )
         # A summary over the cap is clamped rather than refused, so the only place
         # the worker can learn its text was cut is this reply: the success frame
         # carries no summary to read it off. Reported here with both lengths so
@@ -1206,7 +1212,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if name == "work_ledger_rebuild":
         resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
         if resp.get("error"):
-            return _refusal("could not rebuild the work ledger", resp)
+            return _write_refusal(
+                "could not rebuild the work ledger",
+                resp,
+                "The rebuild",
+                "read work_ledger_read before you run it again",
+            )
         return (
             f"Rebuilt the work ledger from the crew log. items={resp.get('items', 0)} "
             f"events={resp.get('events', 0)} removed={resp.get('removed', 0)}"
@@ -1218,7 +1229,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         payload = {"action": "ask", **{k: v for k, v in args.items() if k in _ASK_FIELDS}}
         resp = _post(_RECORD_PATH, payload, session_key=caller_key)
         if resp.get("error"):
-            return _refusal("could not record the ask", resp)
+            return _write_refusal(
+                "could not record the ask",
+                resp,
+                "The ask",
+                f"read {_item_read(payload.get('item_id'))}, and record it again only "
+                "if the item's ask is not this one",
+            )
         item = resp.get("item") or {}
         return (
             f"Recorded ask. item={item.get('item_id') or '(unknown)'} "
@@ -1239,17 +1256,35 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 {"action": "verdict", "item_id": payload.get("item_id"), **verdict},
                 session_key=caller_key,
             )
+            read = _item_read(payload.get("item_id"))
             if first.get("error"):
-                return _refusal("could not record the verdict, so the item was not closed", first)
+                return _write_refusal(
+                    "could not record the verdict, so the item was not closed",
+                    first,
+                    "The verdict",
+                    f"the item was not closed. Read {read}: if it shows this verdict, "
+                    "send the close alone, otherwise send the verdict and the close again",
+                )
             resp = _post(_RECORD_PATH, payload, session_key=caller_key)
             if resp.get("error"):
                 # Said apart from a plain refused write: the verdict is on the
                 # item now, so the retry is the close alone.
-                return _refusal("the verdict was recorded but the item was not closed", resp)
+                return _write_refusal(
+                    "the verdict was recorded but the item was not closed",
+                    resp,
+                    "The verdict was recorded. The close",
+                    f"read {read}, and send the close alone only if the item is still open",
+                )
         else:
             resp = _post(_RECORD_PATH, payload, session_key=caller_key)
         if resp.get("error"):
-            return _refusal("could not write the work ledger", resp)
+            return _write_refusal(
+                "could not write the work ledger",
+                resp,
+                f"This {payload.get('action') or 'write'}",
+                f"read {_item_read(payload.get('item_id'))}, and send it again only if "
+                "it is not there",
+            )
         item = resp.get("item") or {}
         action = resp.get("action") or payload.get("action") or ""
         if item:
@@ -1300,6 +1335,32 @@ def _refusal(what: str, resp: dict[str, Any]) -> str:
         detail += f" [{code}"
         detail += f", field={field}]" if field else "]"
     return redact(detail)
+
+
+def _write_refusal(what: str, resp: dict[str, Any], subject: str, check: str) -> str:
+    """:func:`_refusal` for a write, unless its reply was lost on the way back.
+
+    ``transport_error`` means the post reached the gateway and its reply did not
+    come back, most often this client's read timeout while the route still waits
+    for the board lock. The route goes on and records the write after this call
+    stopped waiting, so "could not" would be false: the caller resends a write that
+    is already on the item and the conductor is woken for it twice. *subject* names
+    what may have landed and *check* says which read shows it, as ``learn_add`` and
+    the cron tools answer the same failure. A refused connection never sets the
+    flag, because nothing was sent.
+    """
+    if not resp.get("transport_error"):
+        return _refusal(what, resp)
+    return redact(
+        f"Error: no reply from the gateway ({resp['error']}). {subject} may still be "
+        "recorded: the gateway can finish it after this call stopped waiting. Do NOT "
+        f"send it again yet: {check}."
+    )
+
+
+def _item_read(item_id: Any) -> str:
+    """The ``work_ledger_read`` call that shows *item_id*, or the whole board."""
+    return f"work_ledger_read item_id={item_id}" if item_id else "work_ledger_read"
 
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:

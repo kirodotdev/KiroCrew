@@ -531,6 +531,102 @@ def test_a_refused_rebuild_quotes_the_store_code(monkeypatch):
     )
 
 
+#: What ``gateway._post`` answers when the post reached the gateway and its reply
+#: did not come back in time: the write may still land.
+_LOST = {"error": "<urlopen error timed out>", "transport_error": True}
+
+_ASK = {
+    "item_id": "it_00000001",
+    "what": "Merge?",
+    "why": "Only you can.",
+    "options": [{"label": "Merge", "outcome": "ships"}],
+}
+
+
+@pytest.mark.parametrize(
+    "tool, args, subject, check",
+    [
+        ("work_report", {"status": "question", "summary": "s"}, "Your report", "work_brief"),
+        ("work_ask_record", _ASK, "The ask", "work_ledger_read item_id=it_00000001"),
+        ("work_ledger_rebuild", {}, "The rebuild", "work_ledger_read before"),
+        (
+            "work_ledger_record",
+            {"action": "decide", "item_id": "it_00000002", "decision": "d"},
+            "This decide",
+            "work_ledger_read item_id=it_00000002",
+        ),
+        (
+            "work_ledger_record",
+            {"action": "create", "title": "t"},
+            "This create",
+            "read work_ledger_read, and",
+        ),
+    ],
+)
+def test_a_write_whose_reply_was_lost_says_it_may_still_be_recorded(
+    monkeypatch, tool, args, subject, check
+):
+    """The gateway finishes the write after the client stopped waiting, so "could not"
+    would send the caller to resend a write that is already on the item."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(mcp_work, "_post", lambda *a, **k: dict(_LOST))
+    out = mcp_work._call_tool_inner(tool, args)
+    assert out.startswith("Error: no reply from the gateway (<urlopen error timed out>)."), out
+    assert f"{subject} may still be recorded" in out, out
+    assert "Do NOT send it again yet" in out, out
+    assert check in out, out
+    assert "could not" not in out, out
+
+
+def test_a_refused_write_still_says_it_was_refused(monkeypatch):
+    """Only a lost reply is an unknown outcome: a refusal the gateway sent is definite."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(
+        mcp_work, "_post", lambda *a, **k: {"error": "item it_1 is accepted", "code": "item_closed"}
+    )
+    out = mcp_work._call_tool_inner("work_report", {"status": "done", "summary": "s"})
+    assert out == "Error: could not record your report: item it_1 is accepted [item_closed]"
+
+
+def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch):
+    """A close carrying a verdict is two writes; the first one's reply was lost."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    posted: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        posted.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    assert [body["action"] for body in posted] == ["verdict"]
+    assert "The verdict may still be recorded" in out, out
+    assert "the item was not closed" in out, out
+    assert "send the close alone" in out, out
+
+
+def test_a_lost_close_after_its_verdict_names_the_close(monkeypatch):
+    """The verdict landed and the close's reply was lost: the retry is the close alone."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        if (body or {}).get("action") == "verdict":
+            return {"ok": True, "action": "verdict", "item": {"item_id": "it_00000002"}}
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    assert "The verdict was recorded. The close may still be recorded" in out, out
+    assert "work_ledger_read item_id=it_00000002" in out, out
+    assert "send the close alone only if the item is still open" in out, out
+
+
 def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
     """Same defence as the worker report: a stray key never reaches the wire."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")

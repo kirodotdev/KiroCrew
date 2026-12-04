@@ -147,6 +147,14 @@ With the crew log on, a write can still be refused. Each answer carries a `code`
 | `400 work_item_too_large` | The item predates the record and, written whole, does not fit one line; usually its acceptance is too large. | The conductor shrinks it with `work_ledger_record action=accept` and a smaller acceptance. |
 | `409 crew_log_incomplete` | `work_ledger_rebuild` refused: the crew log cannot rebuild this board completely (an unreadable unit, or a goal the log never recorded). | Follow the message: repair those units, or record the goal again, then rebuild. |
 
+**A write whose reply is lost may still land.** Each write waits 30 seconds for
+the gateway's reply. When a slower write ahead of it holds the board, the reply
+can miss that window while the gateway goes on and records the write. The tool
+then answers `Error: no reply from the gateway (...)` and says the write may still
+be recorded, never that it failed. Before sending it again, a worker reads
+`work_brief` and a conductor reads `work_ledger_read item_id=<id>`. A close that
+carries a verdict is two writes, and the reply names the one whose answer was lost.
+
 ## Dispatch order: create, bind, seed
 
 The conductor mints the item, attaches the session, and only then sends the seed
