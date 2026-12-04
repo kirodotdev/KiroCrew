@@ -537,8 +537,18 @@ def resolve_slot(self: DashboardState, name: str) -> _ChatSlot | None:
     return _registry_for(self).resolve_slot(self, name, _CHAT_N_RE.fullmatch)
 
 
-def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id: str) -> None:
+def link_slack(
+    self: DashboardState,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Update a slot's Slack link state and persist to SessionStore.
+
+    *owner_dm_mark* is the gateway's owner-DM mark for this link, which only
+    ``dashboard.chat_slack.link_slot_to_slack`` mints; it is stored in the same write.
 
     Raises ``AnchorHandoffRefused``, changing nothing, when *thread_ts* is a
     Slack code channel's anchor owned by another slot: see
@@ -560,12 +570,23 @@ def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id:
     # write, matching the same guarantee ``SessionMap.set_slack_link``
     # already gives its own eviction-and-claim.
     with self.sessions.batched_save() if self.sessions else contextlib.nullcontext():
-        self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
+        if owner_dm_mark:
+            self._link_slack_persisted(
+                slot, slot_name, thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
     self.push_slots_update()
 
 
 def _link_slack_persisted(
-    self: DashboardState, slot: Any, slot_name: str, thread_ts: str, channel_id: str
+    self: DashboardState,
+    slot: Any,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
 ) -> None:
     """The link handoff itself: in-memory indexes plus both persisted writes.
 
@@ -603,7 +624,12 @@ def _link_slack_persisted(
     if self.sessions:
         from kiro_crew.dashboard.chat_utils import effective_session_key
 
-        self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
+        if owner_dm_mark:
+            self.sessions.set_slack_link(
+                effective_session_key(slot), thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
 
 
 def get_or_create_slot(

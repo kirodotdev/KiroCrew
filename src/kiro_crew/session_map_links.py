@@ -23,7 +23,6 @@ Instance fields read: none.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import secrets
 from contextlib import AbstractContextManager, nullcontext
@@ -46,55 +45,36 @@ if TYPE_CHECKING:
 #: The map's own logger: this code logs under ``kiro_crew.session_map``.
 logger = logging.getLogger("kiro_crew.session_map")
 
-#: A row's link history, which the owner-DM exemption reads (see :func:`link_history`).
-#: ``link_first`` is the first conversation the session's link ever named; ``link_retired``
-#: is set, for good, the first time a write names any other; ``slack_owner_dm_mark`` is
-#: the gateway's mark on a Slack thread it opened in the owner's DM (``owner_dm_mark``),
-#: dropped by every Slack write that changes or clears the link.
-_LINK_FIRST = "link_first"
-_LINK_RETIRED = "link_retired"
+#: The gateway's owner-DM mark on a Slack link (``owner_dm_mark``). Stored with the
+#: coordinates it was minted for, in the same write, and dropped by every write that
+#: changes or clears them.
 _SLACK_MARK = "slack_owner_dm_mark"
 
 
-def audience_identity(channel_type: str, channel_id: str | None, thread_id: str | None) -> str:
-    """One conversation as a short digest of surface, channel and thread (``slack:`` dropped)."""
-    from kiro_crew.messaging.link import split_namespaced_channel_id
-
-    channel = str(channel_id or "")
-    if channel_type == SLACK_NAMESPACE:
-        namespaced = split_namespaced_channel_id(channel)
-        if namespaced is not None and namespaced[0] == SLACK_NAMESPACE:
-            channel = namespaced[1]
-    raw = "\0".join((str(channel_type or ""), channel, str(thread_id or "")))
-    # A digest, so the row keeps no conversation id once its link is cleared.
-    return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:32]
-
-
-def _current_audience(entry: dict) -> str:
-    """The conversation the row names now (its mirror, else its Slack thread), ``""`` for none."""
-    mirror = entry.get("mirror")
-    if isinstance(mirror, dict):
-        link = ChannelLink.from_dict(mirror)
-        return audience_identity(link.channel_type, link.channel_id, link.thread_id)
-    if entry.get("slack_thread_ts"):
-        return audience_identity(
-            SLACK_NAMESPACE, entry.get("slack_channel_id"), entry.get("slack_thread_ts")
-        )
-    return ""
+def _slack_row_link(entry: dict) -> tuple[ChannelLink, str] | None:
+    """The row's Slack thread as a link plus its mark, ``None`` when it names no thread."""
+    ts = entry.get("slack_thread_ts")
+    if not ts:
+        return None
+    mark = entry.get(_SLACK_MARK)
+    return (
+        ChannelLink(
+            channel_type=SLACK_NAMESPACE, channel_id=entry.get("slack_channel_id"), thread_id=ts
+        ),
+        mark if isinstance(mark, str) else "",
+    )
 
 
-def _note_audience(entry: dict, identity: str) -> None:
-    """Record that the row's link now names *identity*; retire it if that is a second one.
+def _note_room(key: str, link: ChannelLink | None, mark: str = "") -> None:
+    """Record a room fact for *key* when *link* is not the owner's verified DM.
 
-    Called before the new coordinates are written, so a row that predates the history
-    (no ``link_first``) is seeded from the conversation it names at that moment.
+    Called by every link writer, before it changes the row, for the link it writes and
+    for the one it replaces or clears, so a crash after this call and before the save
+    leaves "was a room", never a clean session (see :mod:`kiro_crew.room_facts`).
     """
-    first = entry.get(_LINK_FIRST)
-    if not isinstance(first, str) or not first:
-        first = _current_audience(entry) or identity
-        entry[_LINK_FIRST] = first
-    if identity != first:
-        entry[_LINK_RETIRED] = True
+    from kiro_crew import room_facts
+
+    room_facts.note_link(key, link, mark)
 
 
 class ConversationOwnershipConflict(RuntimeError):
@@ -230,6 +210,10 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
     evicted: list[str] = []
     for other_key, other_entry in self._data.items():
         if other_key != key and other_entry.get("slack_thread_ts") == thread_ts:
+            outgoing = _slack_row_link(other_entry)
+            if outgoing is not None:
+                _note_room(other_key, *outgoing)
+            other_entry.pop(_SLACK_MARK, None)
             other_entry.pop("slack_thread_ts", None)
             other_entry.pop("slack_channel_id", None)
             evicted.append(other_key)
@@ -244,7 +228,14 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
 
 
 @_guarded
-def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionMap,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Creates entry if needed.
 
     A thread has at most one owner: a non-derived claim evicts every other
@@ -270,6 +261,19 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
     """
     key = canonical_key(key)
     entry = self._data.get(key)
+    # Room facts first, before anything changes: the link being replaced and the one
+    # being written. *owner_dm_mark* is the gateway's mark for the new link, minted
+    # only by ``dashboard.chat_slack.link_slot_to_slack``; it lands with the link.
+    outgoing = _slack_row_link(entry) if entry else None
+    if outgoing is not None:
+        _note_room(key, *outgoing)
+    if thread_ts:
+        _note_room(
+            key,
+            ChannelLink(channel_type=SLACK_NAMESPACE, channel_id=channel_id, thread_id=thread_ts),
+            owner_dm_mark
+            or (outgoing[1] if outgoing and outgoing[0].thread_id == thread_ts else ""),
+        )
     evicted = self._evict_rival_claimants(key, thread_ts) if thread_ts else []
     if entry:
         if (
@@ -291,11 +295,10 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         # REBIND: the mute belonged to the binding being replaced, so it goes
         # with it rather than carrying onto a thread the user never muted.
         entry.pop("slack_paused", None)
-        # The owner-DM mark names one thread and is minted only after this write
-        # (``mark_slack_owner_dm``); a changed link never keeps it.
+        # A changed link never keeps the mark of the one it replaces.
         entry.pop(_SLACK_MARK, None)
-        if thread_ts:
-            _note_audience(entry, audience_identity(SLACK_NAMESPACE, channel_id, thread_ts))
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
         old_ts = entry.get("slack_thread_ts")
         if old_ts and old_ts != thread_ts:
             self._thread_to_session.pop(old_ts, None)
@@ -308,8 +311,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
             "slack_channel_id": channel_id,
         }
         entry = self._data[key]
-        if thread_ts:
-            entry[_LINK_FIRST] = audience_identity(SLACK_NAMESPACE, channel_id, thread_ts)
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
     # A NEW binding (this branch is only reached when the coordinates changed
     # or the entry is new) gets its own identity; the clear sentinel carries
     # none. See ``_new_binding_nonce``.
@@ -357,6 +360,9 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
     entry = self._data.get(canonical_key(key))
     if not entry:
         return False
+    outgoing = _slack_row_link(entry)
+    if outgoing is not None:
+        _note_room(canonical_key(key), *outgoing)
     old_ts = entry.get("slack_thread_ts")
     had_link = bool(old_ts or entry.get("slack_channel_id"))
     if old_ts and self._thread_to_session.get(old_ts) == key:
@@ -374,45 +380,13 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
 
 
 @_guarded
-def mark_slack_owner_dm(
-    self: SessionMap, key: str, thread_ts: str, channel_id: str, mark: str
-) -> bool:
-    """Store the gateway's owner-DM *mark* on *key*'s Slack link; True when stored.
-
-    Stored only on a row whose link names exactly this thread and channel, whose link
-    has never named another conversation, and only when *mark* is non-empty. The one
-    caller is the fresh-anchor branch of ``dashboard.chat_slack.link_slot_to_slack``,
-    right after it wrote this link (see :mod:`kiro_crew.owner_dm_mark`).
-    """
+def slack_owner_dm_mark(self: SessionMap, key: str) -> str:
+    """The gateway's owner-DM mark on *key*'s Slack link, ``""`` when it carries none."""
     entry = self._data.get(canonical_key(key))
-    if not entry or not mark or entry.get(_LINK_RETIRED):
-        return False
-    if entry.get("slack_thread_ts") != thread_ts or entry.get("slack_channel_id") != channel_id:
-        return False
-    if entry.get(_LINK_FIRST) != audience_identity(SLACK_NAMESPACE, channel_id, thread_ts):
-        return False
-    entry[_SLACK_MARK] = mark
-    self._save()
-    return True
-
-
-@_guarded
-def link_history(self: SessionMap, key: str) -> tuple[str, bool, str]:
-    """``(first conversation, retired, Slack owner-DM mark)`` of *key*'s link history.
-
-    ``("", False, "")`` for a row with none: one written before the history was kept,
-    or a session that was never linked. Read off the same entry the link writers write.
-    """
-    entry = self._data.get(canonical_key(key))
-    if not entry:
-        return "", False, ""
-    first = entry.get(_LINK_FIRST)
+    if not entry or not entry.get("slack_thread_ts"):
+        return ""
     mark = entry.get(_SLACK_MARK)
-    return (
-        first if isinstance(first, str) else "",
-        entry.get(_LINK_RETIRED) is True,
-        mark if isinstance(mark, str) else "",
-    )
+    return mark if isinstance(mark, str) else ""
 
 
 @_guarded
@@ -565,8 +539,10 @@ def set_mirror_link(
     # so a rewrite that adds or drops the recorded ``principal`` -- which
     # rides inside ``mirror`` but describes who the location was admitted
     # for, not where it is -- is still the same binding.
-    _note_audience(entry, audience_identity(link.channel_type, link.channel_id, link.thread_id))
     previous = entry.get("mirror")
+    if isinstance(previous, dict):
+        _note_room(key, ChannelLink.from_dict(previous))
+    _note_room(key, link)
     same_target = isinstance(previous, dict) and ChannelLink.from_dict(previous) == link
     if not same_target or not entry.get("mirror_nonce"):
         entry["mirror_nonce"] = self._new_binding_nonce()
@@ -836,6 +812,7 @@ def clear_mirror_links_at(
         entry = self._data.get(key)
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue
+        _note_room(key, ChannelLink.from_dict(entry["mirror"]))
         inbound = self._inbound_binding(entry)
         entry.pop("mirror", None)
         entry.pop("mirror_nonce", None)
@@ -885,6 +862,8 @@ def clear_mirror_link(
         entry = self._data.get(row_key)
         if not entry or entry.get("mirror") is None:
             continue
+        if isinstance(entry.get("mirror"), dict):
+            _note_room(canon, ChannelLink.from_dict(entry["mirror"]))
         inbound = self._inbound_binding(entry)
         entry.pop("mirror", None)
         entry.pop("mirror_nonce", None)

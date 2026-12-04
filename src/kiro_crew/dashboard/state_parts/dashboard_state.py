@@ -902,6 +902,12 @@ class DashboardState:
         # hand-edited-but-typo'd column.
         self._unparsed_tag_board_entries: list[Any] = []
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
+        # The owner-DM room facts ask this state which links are the owner's DM.
+        from kiro_crew.dashboard.session_control_parts.link_history_clause import (
+            install_classifier,
+        )
+
+        install_classifier(self)
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart

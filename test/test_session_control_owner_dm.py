@@ -136,8 +136,7 @@ def _with_real_mirror_store(state, tmp_path, monkeypatch) -> SessionMap:
         "find_mirror_sessions",
         "mirror_accepts_inbound",
         "batched_save",
-        "link_history",
-        "mark_slack_owner_dm",
+        "slack_owner_dm_mark",
     ):
         setattr(sessions, name, getattr(store, name))
 
@@ -416,16 +415,15 @@ def test_a_retargeted_mirror_widens_the_audience_and_refuses(tmp_path, monkeypat
     state.sessions.set_mirror_link(DISCORD_DM, ChannelLink("telegram", channel_id="7"))
     assert sc.owner_dm_refusal(state, to_thread) == MIRROR_ELSEWHERE
 
-    # Back to its own conversation: the same audience again.
+    # Back to its own conversation, or with the binding cleared, it stays refused:
+    # its link once pointed at a room. The first turn's threadless bucket row is
+    # still on the entry, and the store reads it as no mirror.
     state.sessions.set_mirror_link(DISCORD_DM, DISCORD_DM_CONVERSATION)
-    assert sc.owner_dm_refusal(state, to_thread) == ""
-    # And with the binding cleared the only audience is the DM itself -- the first
-    # turn's threadless bucket row is still on the entry, and the store reads it as
-    # no mirror.
+    assert sc.owner_dm_refusal(state, to_thread) == MIRROR_ELSEWHERE
     state.sessions.clear_mirror_link(DISCORD_DM)
     assert state.sessions.get_slack_link(DISCORD_DM) == ("", f"discord:{OWNER}")
     assert state.sessions.get_mirror_link(DISCORD_DM) is None
-    assert sc.owner_dm_refusal(state, to_thread) == ""
+    assert sc.owner_dm_refusal(state, to_thread) == MIRROR_ELSEWHERE
 
 
 def test_an_unknown_origin_conversation_fails_closed(tmp_path, monkeypatch):
@@ -446,7 +444,11 @@ def test_a_restart_cold_owner_dm_is_told_to_send_a_message(tmp_path, monkeypatch
     """
     state = _state(tmp_path, monkeypatch)
     _owner_discord(state)
-    cold = _channel_slot(state, DISCORD_DM, origin=None, mirror=DISCORD_DM_CONVERSATION)
+    # The mirror was written while the origin was known (the dispatcher's order);
+    # the restart then takes the in-memory origin away.
+    cold = _channel_slot(state, DISCORD_DM, origin=DISCORD_DM_CONVERSATION)
+    live_origin = state.sessions.get_origin_link
+    state.sessions.get_origin_link = MagicMock(return_value=None)
     state.get_or_create_slot("chat-peer")
 
     assert sc.owner_dm_refusal(state, cold) == sc.ORIGIN_NOT_ON_RECORD
@@ -463,7 +465,7 @@ def test_a_restart_cold_owner_dm_is_told_to_send_a_message(tmp_path, monkeypatch
     assert refusal is not None and "origin is not on record" in refusal.text
 
     # The next inbound turn records it again, and the DM conducts.
-    state.sessions.set_origin_link(DISCORD_DM, DISCORD_DM_CONVERSATION)
+    state.sessions.get_origin_link = live_origin
     assert sc.owner_dm_refusal(state, cold) == ""
 
 
@@ -756,7 +758,11 @@ def test_the_mirrored_shape_fails_closed_on_every_edge_it_cannot_answer(tmp_path
     unreadable roster, an unavailable owner, a peer lookup that raises, and an
     unreadable store each refuse rather than admit."""
     state = _state(tmp_path, monkeypatch)
+    # Linked while the transport placed the owner's DM (no room fact), then judged
+    # with each edge the transport can present later.
+    _owner_discord(state, dm_pairings=DISCORD_DM_PAIRING)
     caller = _mirrored_slot(state, "chat-conductor", DISCORD_DM_CONVERSATION)
+    state.channel_transports.pop("discord")
     assert sc.owner_dm_refusal(state, caller) == "the discord channel is not running"
 
     state.register_channel_transport(
@@ -1487,14 +1493,9 @@ def test_a_slack_thread_bound_beside_the_origin_mirror_is_a_second_audience(
     assert refusal.status == 403
     assert SLACK_THREAD_BESIDE in refusal.text
 
+    # The thread is a room: unlinking it does not make the DM exempt again.
     assert state.sessions.clear_slack_link(DISCORD_DM) is True
-    assert sc.owner_dm_refusal(state, dm) == ""
-    assert (
-        sc.authorize_target(
-            state, caller_session_key=_key(dm), target=worker_key, operation="read"
-        ).key
-        == worker_key
-    )
+    assert sc.owner_dm_refusal(state, dm) == MIRROR_ELSEWHERE
 
 
 def test_a_slack_thread_bound_while_an_entry_waited_is_a_retarget_at_the_drain(

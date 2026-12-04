@@ -27,9 +27,16 @@ if TYPE_CHECKING:
 # ── Slack thread linking (persisted via SessionMap) ──
 
 
-def set_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionManager,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Persists to session map."""
-    self._session_map.set_slack_link(key, thread_ts, channel_id)
+    self._session_map.set_slack_link(key, thread_ts, channel_id, owner_dm_mark=owner_dm_mark)
 
 
 def get_slack_link(self: SessionManager, key: str) -> tuple[str | None, str | None]:
@@ -42,16 +49,9 @@ def clear_slack_link(self: SessionManager, key: str) -> bool:
     return self._session_map.clear_slack_link(key)
 
 
-def mark_slack_owner_dm(
-    self: SessionManager, key: str, thread_ts: str, channel_id: str, mark: str
-) -> bool:
-    """Store the gateway's owner-DM mark on a session's Slack link; see ``SessionMap``."""
-    return self._session_map.mark_slack_owner_dm(key, thread_ts, channel_id, mark)
-
-
-def link_history(self: SessionManager, key: str) -> tuple[str, bool, str]:
-    """A session's link history (first conversation, retired, mark); see ``SessionMap``."""
-    return self._session_map.link_history(key)
+def slack_owner_dm_mark(self: SessionManager, key: str) -> str:
+    """The gateway's owner-DM mark on a session's Slack link; see ``SessionMap``."""
+    return self._session_map.slack_owner_dm_mark(key)
 
 
 def set_slack_paused(self: SessionManager, key: str, paused: bool) -> bool:
