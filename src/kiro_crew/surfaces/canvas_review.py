@@ -152,9 +152,17 @@ def review(doc: dict[str, Any]) -> list[str]:
                         (a["id"], b["id"]),
                     )
                 )
+
+    def drawn_from_mermaid(nid: str) -> bool:
+        """Whether *nid* sits in a figure the board laid out from Mermaid, whose lines
+        were routed along their flow and need no telling apart from a straight path."""
+        return any(isinstance(f.get("mermaid"), str) for f in holders(nid))
+
     for e in edges:
         src, dst = e.get("fromNode"), e.get("toNode")
         if src not in boxes or dst not in boxes:
+            continue
+        if drawn_from_mermaid(str(src)) and drawn_from_mermaid(str(dst)):
             continue
         crossed = _crossed(
             boxes[str(src)],

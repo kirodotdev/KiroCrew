@@ -211,6 +211,8 @@ export interface Connector {
   route?: Pt[]
   /** Text drawn on the middle of the line, as JSON Canvas's edge label. */
   label?: string
+  /** Drawn light, for lines that only guide the eye: a chart's gridlines, a lifeline. */
+  faint?: boolean
 }
 
 export type Obj = Readonly<Record<string, unknown>>

@@ -44,7 +44,13 @@ import re
 import secrets
 from typing import Any
 
-from kiro_crew.surfaces import canvas_diagram, canvas_layout, canvas_patterns
+from kiro_crew.surfaces import (
+    canvas_diagram,
+    canvas_figures,
+    canvas_layout,
+    canvas_lines,
+    canvas_patterns,
+)
 
 FORMAT_MARK = "kirocanvas"
 
@@ -314,6 +320,13 @@ def _centre_in(box: tuple[float, float, float, float], sec: dict[str, Any]) -> b
     return sx <= cx <= sx + sw and sy <= cy <= sy + sh
 
 
+def _line_look(index: int, step: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return canvas_lines.look(step, COLORS)
+    except canvas_lines.LineError as exc:
+        raise CanvasOpError(index, str(exc)) from exc
+
+
 class _Access:
     """Which shapes agents may change, from the surface's access rules."""
 
@@ -467,7 +480,24 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
     "style": frozenset({"op", "id", "color", "kind", "size", "bold"}),
     "delete": frozenset({"op", "id"}),
     "connect": frozenset(
-        {"op", "id", "from", "to", "line", "from_side", "to_side", "aim", "like", "dash"}
+        {
+            "op",
+            "id",
+            "from",
+            "to",
+            "from_point",
+            "to_point",
+            "line",
+            "from_side",
+            "to_side",
+            "aim",
+            "like",
+            "dash",
+            "label",
+            "arrows",
+            "color",
+            "faint",
+        }
     ),
     "unlink": frozenset({"op", "id"}),
     "pattern": frozenset({"op", "name", "place", "text", "id", "x", "y"}),
@@ -490,6 +520,7 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
         {"op", "rows", "gap", "row_gap", "above", "beside", "below", "place", "align"}
     ),
     "mode": frozenset({"op", "mode"}),
+    "mermaid": frozenset({"op", "id", "label", "subtitle", "source"}),
 }
 
 
@@ -537,10 +568,27 @@ def apply(
         access_rules or [],
         frozenset(str(s.get("id")) for s in canvas_patterns.sections(nodes)),
     )
+    free = out.get(canvas_lines.FREE_LINES)
+    free_lines: list[dict[str, Any]] = free if isinstance(free, list) else []
     taken: set[str] = {
-        o["id"] for o in [*nodes, *edges] if isinstance(o, dict) and isinstance(o.get("id"), str)
+        o["id"]
+        for o in [*nodes, *edges, *free_lines]
+        if isinstance(o, dict) and isinstance(o.get("id"), str)
     }
     made: list[str] = []
+
+    def free_line(index: int, step: dict[str, Any]) -> None:
+        """A line between two points on the canvas, kept in the document's free lines."""
+        eid = _new_id(index, step, taken, "c")
+        try:
+            rec = canvas_lines.record(eid, step, COLORS)
+        except canvas_lines.LineError as exc:
+            raise CanvasOpError(index, str(exc)) from exc
+        if not free_lines:
+            out[canvas_lines.FREE_LINES] = free_lines
+        free_lines.append(rec)
+        taken.add(eid)
+        made.append(eid)
 
     def node(index: int, step: dict[str, Any]) -> dict[str, Any]:
         nid = step.get("id")
@@ -686,6 +734,18 @@ def apply(
                 if v is not None:
                     n[field] = _round(v)
             guard(index, n)
+        elif op == "text" and any(
+            isinstance(e, dict) and e.get("id") == step.get("id") for e in edges
+        ):
+            # A line's text is its label; empty text takes the label off.
+            e = next(e for e in edges if isinstance(e, dict) and e.get("id") == step.get("id"))
+            new_label = step.get("text")
+            if not isinstance(new_label, str) or len(new_label) > 120:
+                raise CanvasOpError(index, "a line's label is a string of at most 120 characters")
+            if new_label.strip():
+                e["label"] = new_label.strip()
+            else:
+                e.pop("label", None)
         elif op == "text":
             n = node(index, step)
             guard(index, n)
@@ -735,11 +795,17 @@ def apply(
                 for e in edges
                 if not (isinstance(e, dict) and gone in (e.get("fromNode"), e.get("toNode")))
             ]
+        elif op == "connect" and ("from_point" in step or "to_point" in step):
+            free_line(index, step)
         elif op == "connect":
             a = node(index, {"id": step.get("from")})
             b = node(index, {"id": step.get("to")})
             if a is b:
                 raise CanvasOpError(index, "a line needs two different shapes")
+            label = step.get("label")
+            if label is not None and (not isinstance(label, str) or len(label) > 120):
+                raise CanvasOpError(index, "a line's label is a string of at most 120 characters")
+            label = label.strip() if label else ""
             line = step.get("line")
             if line is not None and line not in LINES:
                 raise CanvasOpError(index, f"line must be one of {', '.join(sorted(LINES))}")
@@ -766,6 +832,8 @@ def apply(
                     "toEnd": "arrow",
                     **({"line": line} if line else {}),
                     **({"dashed": True} if step.get("dash") is True else {}),
+                    **({"label": label} if label else {}),
+                    **_line_look(index, step),
                     **({"layout": step["_layout"]} if "_layout" in step else {}),
                 }
             )
@@ -791,6 +859,10 @@ def apply(
             frame(index, step)
         elif op == "arrange":
             arrange(index, step)
+        elif op == "mermaid":
+            if out.get("mode") != "diagram":
+                raise CanvasOpError(index, "a mermaid figure is drawn on a board in diagram mode")
+            mermaid(index, step)
         elif op == "mode":
             mode = step.get("mode")
             if mode not in canvas_diagram.MODES:
@@ -803,7 +875,7 @@ def apply(
             raise CanvasOpError(
                 index,
                 "op must be one of container, pattern, add, move, text, style, delete, "
-                "connect, unlink, frame, arrange, mode",
+                "connect, unlink, frame, arrange, mermaid, mode",
             )
 
     def liked(index: int, step: dict[str, Any]) -> dict[str, Any]:
@@ -828,7 +900,12 @@ def apply(
         return out
 
     def shift(index: int, ids: list[str], dx: float, dy: float) -> None:
-        """Move the shapes *ids* by (dx, dy), each one writable where it is and lands."""
+        """Move the shapes *ids* by (dx, dy), each one writable where it is and lands.
+
+        A free line inside a section that moves moves with it, as its shapes do."""
+        held = [_box(n) for n in nodes if n.get("id") in ids and _is_section(n)]
+        for ln in [ln for ln in free_lines if any(canvas_lines.within(ln, b) for b in held)]:
+            canvas_lines.move(ln, dx, dy)
         for sid in ids:
             n = node(index, {"id": sid})
             guard(index, n)
@@ -933,6 +1010,24 @@ def apply(
         if held:
             stretch_columns(index, rows, held)
         boxes = {i: _box(node(index, {"id": i})) for i in ids}
+        # A labelled line between two of the frame's nodes needs a gap its label fits
+        # in (11px text and 6 either side, as ConnectorLabel.tsx draws it).
+        widest_label = max(
+            (
+                len(str(e["label"])) * 11 * 0.6 + 12
+                for e in edges
+                if isinstance(e, dict)
+                and e.get("label")
+                and e.get("fromNode") in boxes
+                and e.get("toNode") in boxes
+            ),
+            default=0.0,
+        )
+        if widest_label and "gap" not in step:
+            step = {
+                **step,
+                "gap": min(400, max(canvas_diagram.NODE_GAP, _round(widest_label + 24))),
+            }
         try:
             docs = set(held) | {i for i in ids if node(index, {"id": i}).get("format") == "md"}
             rel, w, h = canvas_diagram.plan_frame(boxes, step, set(held), docs if held else None)
@@ -1012,6 +1107,84 @@ def apply(
         for i, (rx, ry) in rel.items():
             b = boxes[i]
             shift(index, [i, *members.get(i, [])], ox + rx - b[0], oy + ry - b[1])
+
+    def remove_figure(index: int, fig: dict[str, Any]) -> None:
+        """A figure frame, every shape inside it and the lines touching them, gone."""
+        inside = [m for m in nodes if _drawable(m) and m is not fig and _centre_in(_box(m), fig)]
+        for m in (fig, *inside):
+            guard(index, m)
+        gone = {str(m.get("id")) for m in (fig, *inside)}
+        nodes[:] = [m for m in nodes if not (isinstance(m, dict) and str(m.get("id")) in gone)]
+        box = _box(fig)
+        drop = {id(ln) for ln in free_lines if canvas_lines.within(ln, box)}
+        gone |= {str(ln.get("id")) for ln in free_lines if id(ln) in drop}
+        free_lines[:] = [ln for ln in free_lines if id(ln) not in drop]
+        edges[:] = [
+            e
+            for e in edges
+            if not (
+                isinstance(e, dict)
+                and (str(e.get("fromNode")) in gone or str(e.get("toNode")) in gone)
+            )
+        ]
+        taken.difference_update(gone)
+
+    def mermaid(index: int, step: dict[str, Any]) -> None:
+        """A figure written as a Mermaid flowchart: its nodes, lines and subgraphs drawn
+        as typed nodes, lines and frames, laid out as a flow inside one figure frame."""
+        fid = step.get("id")
+        if not isinstance(fid, str) or not _ID_RE.match(fid) or len(fid) > 30:
+            raise CanvasOpError(index, "id names the figure: 1-30 letters, digits, '-' or '_'")
+        old_spot: tuple[float, float] | None = None
+        if fid in taken:
+            old = node(index, {"id": fid})
+            if not isinstance(old.get("mermaid"), str):
+                raise CanvasOpError(index, f"id {fid!r} is already used on this canvas")
+            # The same figure sent again: redrawn in its place from the new source.
+            old_spot = (_num(old.get("x")), _num(old.get("y")))
+            remove_figure(index, old)
+        label = step.get("label", "")
+        subtitle = step.get("subtitle")
+        if not isinstance(label, str) or len(label) > 200:
+            raise CanvasOpError(index, "a figure's label is a string of at most 200 characters")
+        if subtitle is not None and (not isinstance(subtitle, str) or len(subtitle) > 200):
+            raise CanvasOpError(index, "a figure's subtitle is a string of at most 200 characters")
+        flow_source = str(step.get("source") or "")
+        try:
+            drawing = canvas_figures.draw(flow_source, fid)
+        except canvas_figures.FigureError as exc:
+            raise CanvasOpError(index, f"mermaid: {exc}") from exc
+        pad = float(canvas_diagram.FRAME_PAD)
+        band = float(canvas_diagram.FRAME_BAND_SUBTITLE if subtitle else canvas_diagram.FRAME_BAND)
+        title_w = len(label) * 14 * 0.62 + 2 * pad
+        w = max(drawing.w + 2 * pad, title_w)
+        h = drawing.h + band + pad
+        fx, fy = clear_spot(index, {}, w, h, set(), old_spot)
+        ox, oy = fx + pad + (w - drawing.w - 2 * pad) / 2, fy + band
+        do(
+            index,
+            {
+                "op": "add",
+                "kind": "section",
+                "id": fid,
+                "x": fx,
+                "y": fy,
+                "w": w,
+                "h": h,
+                "text": label,
+                "color": "white",
+                # The figure keeps its source, so sending it again redraws it in place
+                # and the review knows its lines were laid out along their flow.
+                "_heading": {
+                    "titleInside": True,
+                    "mermaid": flow_source,
+                    **({"subtitle": subtitle} if subtitle else {}),
+                },
+            },
+        )
+
+        for part in drawing.steps:
+            do(index, canvas_figures.offset(part, ox, oy))
 
     def place_pattern(index: int, step: dict[str, Any]) -> None:
         """A copy of a pattern's shapes and lines, placed clear of the board, with new text."""

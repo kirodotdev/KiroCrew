@@ -450,7 +450,12 @@ def summarize(
     ]
     if drawn:
         lines.append(
-            "lines  " + "  ".join(f"{e.get('fromNode')}->{e.get('toNode')}" for e in drawn)
+            "lines  "
+            + "  ".join(
+                f"{e.get('id')}:{e.get('fromNode')}->{e.get('toNode')}"
+                + (f' "{_cut(str(e["label"]))}"' if e.get("label") else "")
+                for e in drawn
+            )
         )
     lines.extend(patterns)
     return "\n".join(lines) + "\n"

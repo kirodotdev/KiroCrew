@@ -191,6 +191,8 @@ function readConnector(c: Obj, id: string): Connector {
   if (typeof c.label === 'string' && c.label.trim()) conn.label = c.label
   if (c.aim === 'center') conn.aim = 'center'
   if (arrows) conn.arrows = arrows
+  if (typeof c.label === 'string' && c.label.trim()) conn.label = c.label
+  if (c.faint === true) conn.faint = true
   const route = Array.isArray(c.route) ? (c.route as unknown[]) : []
   if (route.length && route.every(p => isObj(p) && Number.isFinite(p.x) && Number.isFinite(p.y))) {
     conn.route = (route as Obj[]).map(p => ({ x: p.x as number, y: p.y as number }))
@@ -331,6 +333,7 @@ function writeConnector(c: Connector): Obj {
     ...(c.aim ? { aim: c.aim } : {}),
     ...(c.route ? { route: c.route } : {}),
     ...(c.label ? { label: c.label } : {}),
+    ...(c.faint ? { faint: true } : {}),
   }
 }
 

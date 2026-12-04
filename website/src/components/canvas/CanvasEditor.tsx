@@ -1370,7 +1370,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               <g key={c.id} data-conn-id={c.id} data-testid="canvas-connector" data-line={c.line ?? 'elbow'}>
                 <path d={route.d} fill="none" stroke="transparent" strokeWidth={14 / view.zoom} style={{ pointerEvents: readOnly ? 'none' : 'stroke', cursor: 'pointer' }} />
                 {on && <path d={route.d} fill="none" stroke="var(--accent)" strokeOpacity={0.25} strokeWidth={lines.stroke + 6} strokeLinecap="round" strokeLinejoin="round" style={{ pointerEvents: 'none' }} />}
-                <path d={route.d} fill="none" stroke={connColor(c)} strokeWidth={lines.stroke} strokeLinecap="round" strokeLinejoin="round"
+                <path d={route.d} fill="none" stroke={connColor(c)} strokeOpacity={c.faint ? 0.35 : undefined} strokeWidth={lines.stroke} strokeLinecap="round" strokeLinejoin="round"
                   strokeDasharray={c.dashed ? `${lines.stroke * 3} ${lines.stroke * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />

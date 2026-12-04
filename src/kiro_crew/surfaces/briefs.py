@@ -190,11 +190,38 @@ THE PIECES
   pages, text or other frames: a frame of frames is a section of figures. Two levels
   at most. Never add a separate text as a frame's heading.
 - Line: {{"op":"connect","from":...,"to":...}} in the direction things flow; "dash":
-  true for what is optional or happens later. Keep every line inside one frame: the
+  true for what is optional or happens later; "label" for a word or two on the line
+  (a decision's "yes"/"no", a call's name, "1..*"). {{"op":"text","id":"<line id>",
+  "text":...}} relabels a line. Keep every line inside one frame: the
   order and numbering of the sections say how they follow. Lay a figure out so no
   line has to pass a node on its way: put connected nodes in neighbouring cells of
   one row or column, and several nodes that feed one node side by side in the row
   above it, never stacked two deep.
+- Figure as Mermaid: a figure that is a flow (steps, a pipeline, a request path, a
+  decision) can be written in one step as a Mermaid flowchart instead of nodes,
+  lines and a frame:
+  {{"op":"mermaid","id":"fig1","label":"Fig 1 · ...","subtitle":"...","source":
+  "flowchart LR\\n  ed[Editor] --> api[POST /assets] --> ok{{Valid?}}\\n  ok --> db[(Store)]"}}.
+  The board draws it as its own nodes and lines inside a frame with that id, laid
+  out along the lines, and the frame is then a figure like any other: put it in a
+  section's rows. [text] is a step, {{text}} a decision, [(text)] a database,
+  ((text)) a start; ":::queue" (any node type above) gives a node that type;
+  subgraph ... end draws a frame inside the figure; -.-> is a dashed line. Write
+  "flowchart LR" for a chain and "flowchart TB" for a flowchart with decisions.
+  Text on a line (-->|yes|, -- yes -->) is drawn as the line's label. The same step
+  also draws three other Mermaid types: "sequenceDiagram" for who calls whom in
+  order (participants, messages, Note, loop/alt/opt/par blocks, + and -
+  activations), "gantt" for a plan over time (dateFormat YYYY-MM-DD, section, tasks
+  with done/active/crit/milestone, a date or "after id", a length like 3d), and
+  "eventmodeling" for an event model (tf <n> ui|cmd|evt|rmo|pcr <Name>, a read model
+  naming the frames it reads with ->> <n>). Use the type the figure is. To change a
+  figure, send the mermaid step again with the same id and the whole new source:
+  the board redraws it in its place. Do not delete it first or move its nodes one by
+  one, and leave its layout as the board drew it.
+- Free line: {{"op":"connect","from_point":{{"x":..,"y":..}},"to_point":{{...}}}}
+  draws a line between two points, for an axis, a divider or a marker; "arrows"
+  is end, none or both, "faint": true for a guide line, plus "dash", "color" and
+  "label". Prefer a mermaid figure for whole charts.
 - Text: "role" title (the board's name, once), subtitle (one line under it), heading,
   note, and for a stat eyebrow (what it is, in capitals), number, caption (its
   context).

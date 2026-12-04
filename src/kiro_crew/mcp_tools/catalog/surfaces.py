@@ -146,7 +146,8 @@ def schemas() -> list[dict[str, Any]]:
                             "roles eyebrow, number, caption for a stat; "
                             '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
                             "(beside and below also take ids); connect takes dash true; "
-                            '{"op":"mode","mode":"diagram"} or "whiteboard". '
+                            '{"op":"mode","mode":"diagram"} or "whiteboard"; in diagram mode '
+                            '{"op":"mermaid","id":"fig1","label":...,"source":"flowchart LR ..."} draws a figure. '
                             "Colours: black, dark, red, orange, yellow, "
                             "green, teal, blue, violet, magenta, white, silver, smoke, rose, peach, "
                             "cream, mint, ice, sky, lavender, blush."
