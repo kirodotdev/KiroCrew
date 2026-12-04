@@ -36,8 +36,9 @@ import { membersRosterQuery } from '../api/membersQuery'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
-import { findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
+import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
 import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
@@ -1052,13 +1053,13 @@ function MissingStep({ view }: { view: GuideView }) {
  * not on (it left its page, or its target went missing). The way back is the
  * action's own enter plan; arriving there resumes the step by itself.
  */
-function StepReturnButtons({ back = true }: { back?: boolean }) {
+function StepReturnButtons({ back = true, page = null }: { back?: boolean; page?: string | null }) {
   const { t } = useTranslation()
   const ctx = useGuide()!
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <Btn onClick={() => ctx.cancel()} disabled={ctx.busy}>{t('components.guideLayer.cancel_guide')}</Btn>
-      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{t('components.guideLayer.go_back_to_step')}</Btn>}
+      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{page ? t('components.guideLayer.open_page', { page }) : t('components.guideLayer.go_back_to_step')}</Btn>}
     </div>
   )
 }
@@ -1200,7 +1201,7 @@ export default function GuideLayer() {
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
   // address settles, when the page does not yet count as the step's.
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   useEffect(() => { if (seenTarget) notePageSeen?.() }, [seenTarget, stepId, pathname, notePageSeen])
   const [hiddenPendingError, setHiddenPendingError] = useState<string | null>(null)
   // The guide this tab drove has ended. Its result line is in the chat it was
@@ -1355,12 +1356,22 @@ export default function GuideLayer() {
         </>
       )
     } else if (g.status === 'target_missing' && view.ownedHere) {
+      // The way forward names where it goes: the page its click opens (the
+      // action's own enter plan, the one `returnToStep` follows), its query
+      // included (a Customize tab). When that is the page already open (the
+      // step's own page, or a page guide, whose plan never leaves the page),
+      // the click finds nothing new: only Cancel, unless the reports
+      // themselves ran out (then the button re-arms them).
+      const here = { pathname, search }
+      const wayBack = view.action ? view.action.enter.to(here) : null
+      const goesNowhere = !!wayBack && (wayBack === `${pathname}${search}` || alreadyAt(wayBack, here))
+      const missingPage = wayBack && !goesNowhere ? guidePageLabel(wayBack, t) : null
       body = (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <MissingStep view={view} />
           {error}
-          <StepReturnButtons back={hasWayBack(view)} />
+          <StepReturnButtons back={hasWayBack(view) && (!goesNowhere || ctx.stalled)} page={missingPage} />
         </>
       )
     } else if (g.status === 'offered') {
