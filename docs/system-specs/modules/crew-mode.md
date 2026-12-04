@@ -3756,7 +3756,12 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `action_id` from the card's nonce and ticks; only the host owner may press it (a
   Shared Crew teammate passes the owner gate, not this one). The hook marks the
   admitted step (`memory_copy_jobs.REQ_CARD_MEMORY_SEND`), and Start writes
-  `(card, to, sender)` to `memory_copy_job_notes` in the job's own transaction. When
+  `(card, to, sender)` to `memory_copy_job_notes` in the job's own transaction. Each
+  pick Send starts carries the revision the card showed (`[kind, id, revision]` in the
+  job's list), and the copy reads it in the same source snapshot as the row it copies
+  (`memory_member.read_copy_source`): a record edited after Send is not copied and
+  counts as failed (`source_changed`), so the receiver gets only what the person
+  reviewed. When
   the job ends (`done` or `ended`), the scheduler takes that note once and
   `dashboard/memory_send_notice.py` appends one `memory_received` notice row to the
   receiving bot's own chat and queues a `[MEMORY RECEIVED]` block for its next turn
