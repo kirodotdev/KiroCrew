@@ -21,7 +21,7 @@ from kiro_crew import acp_tool_gate, security
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
+from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable, MimocodeAcpClient
 from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, ProcessAdapter
@@ -553,7 +553,7 @@ def test_the_version_gate_holds_the_0_1_line(monkeypatch, tmp_path, stdout, refu
 
 
 def _tripwire_client() -> AcpClient:
-    client = AcpClient.__new__(AcpClient)
+    client = MimocodeAcpClient.__new__(MimocodeAcpClient)
     client._acp_backend = ACP_BACKEND_MIMOCODE
     client._unasked_shell_tripwire = True
     client._pi_gate_asked_ids = set()
