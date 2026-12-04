@@ -329,6 +329,11 @@ checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` a
 ``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
 ``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
 spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
+
+Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
 """
 
-APP_SDK_LEVEL = 55
+APP_SDK_LEVEL = 56

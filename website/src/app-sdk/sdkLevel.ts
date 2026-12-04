@@ -201,5 +201,8 @@
  * (the dependency sync's venv checks, the path of the sync module it runs in its own
  * sandboxed spawn, and whether the host runs an edition dashboard); the dashboard gains
  * nothing at that level.
+ *
+ * Level 56 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
+ * pinned to the named checkout; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 55
+export const APP_SDK_LEVEL = 56
