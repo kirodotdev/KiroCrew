@@ -17033,7 +17033,7 @@
         "scope_switch_on": "{{label}} : activé (clique pour désactiver, puis Appliquer)",
         "scope_switch_off": "{{label}} : désactivé (clique pour activer, puis Appliquer)",
         "builtin": "Intégré à {{productName}}",
-        "builtin_help": "{{productName}} fait tourner ses propres fonctions (mémoire, planification, sessions, guide) sur ce serveur, il ne peut donc pas être désactivé ni désinstallé ici.",
+        "builtin_help": "{{productName}} ajoute lui-même ce serveur à ses agents, il ne peut donc pas être désactivé ni désinstallé ici.",
         "scope_builtin": "{{label}} : activé (intégré à {{productName}} ; ne peut pas être désactivé)",
         "app_owned": "De l’app {{app}}",
         "app_owned_help": "L’app {{app}} fournit ce serveur, tu ne peux donc pas le désinstaller ici : {{productName}} le rajouterait depuis l’app. Désactive-le ici, ou désactive ou désinstalle l’app dans Apps.",

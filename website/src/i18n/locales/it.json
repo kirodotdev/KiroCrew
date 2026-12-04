@@ -17033,7 +17033,7 @@
         "scope_switch_on": "{{label}}: attivo (fai clic per disattivare, poi Applica)",
         "scope_switch_off": "{{label}}: disattivo (fai clic per attivare, poi Applica)",
         "builtin": "Integrato in {{productName}}",
-        "builtin_help": "{{productName}} esegue le proprie funzioni (memoria, pianificazione, sessioni, guida) su questo server, quindi qui non si può disattivare né disinstallare.",
+        "builtin_help": "{{productName}} aggiunge da sé questo server ai propri agenti, quindi qui non si può disattivare né disinstallare.",
         "scope_builtin": "{{label}}: attivo (integrato in {{productName}}; non si può disattivare)",
         "app_owned": "Dall'app {{app}}",
         "app_owned_help": "L'app {{app}} fornisce questo server, quindi qui non si può disinstallare: {{productName}} lo aggiungerebbe di nuovo dall'app. Disattivalo qui, oppure disabilita o disinstalla l'app in App.",
