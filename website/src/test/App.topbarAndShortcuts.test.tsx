@@ -4,14 +4,15 @@
 // the single import-outcome notice mount, the single agent-switch notice mount). App.test.tsx covers routing; the
 // module mocks and the matchMedia / ResizeObserver stubs below are copied from it
 // word for word.
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, onTestFinished, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import App from '../App'
-import { ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { focusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { i18nT } from '../i18n/t'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
@@ -137,6 +138,11 @@ async function mountShell() {
   await waitFor(() => expect(rendered.queryClient.isFetching()).toBe(0), namedCeiling('SHELL_QUERIES_SETTLED', 5000))
   return rendered
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('mobile nav drawer insets', () => {
   /** The drawer's className, read from source: it only renders below 768px and
