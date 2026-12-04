@@ -284,7 +284,10 @@ Examples:
         "--suite", metavar="tasks|DIR", help="tasks (evals/tasks here) or a suite directory"
     )
     run.add_argument(
-        "--tier", choices=["simple", "medium", "complex", "all"], default=None, help="Default: all"
+        "--tier",
+        choices=["simple", "medium", "complex", "long", "all"],
+        default=None,
+        help="Default: all",
     )
     run.add_argument(
         "--harness",

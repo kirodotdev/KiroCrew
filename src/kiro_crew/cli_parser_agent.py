@@ -178,6 +178,20 @@ Tool permission prompt (same keys as kiro-cli chat):
     headless.add_argument(
         "--json", action="store_true", help="Print the run's result as one JSON object"
     )
+    headless.add_argument(
+        "--keep-open",
+        dest="keep_open",
+        action="store_true",
+        help="On a done run, stop the chat's automation but leave it open, so a later "
+        "--continue-slot run can send it the next turn",
+    )
+    headless.add_argument(
+        "--continue-slot",
+        dest="continue_slot",
+        metavar="KEY",
+        help="Send the seed as the next turn of this open chat (the slot an earlier "
+        "--keep-open run printed) instead of opening a new one",
+    )
 
 
 def register_models_parser(sub: _Commands) -> None:
