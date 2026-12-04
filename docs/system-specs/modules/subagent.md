@@ -1868,7 +1868,10 @@ can only answer in text; a bare name in front of a model read like any other
 child, and a file job sent to one was lost. The mark is advisory: the agent stays
 spawnable by name, and the gate is unchanged. Both rosters list the user-level folder only (`list_agents()` with no project dir); a
 row of another scope (an edition's catalog row) is left unmarked, because the
-resolver judges only specs in that folder.
+resolver judges only specs in that folder. The judgement reads those specs from
+the `agent_discovery.parsed_agent_specs` snapshot, revalidated by the folder
+signature `list_agents` uses, so a `tools/list` built again while no spec changed
+opens no spec file.
 
 ### Parent agent spec denies (KAS runs)
 
