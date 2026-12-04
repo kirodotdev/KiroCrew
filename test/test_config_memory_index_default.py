@@ -355,3 +355,21 @@ def test_adopt_by_name_acts_on_an_off_restored_after_an_earlier_adoption(home):
     _cli(home, "config", "defaults", "--adopt", KEY)
 
     assert "mode" not in _on_disk(home)["memory"]["index"]
+
+
+def test_adopt_by_name_refuses_a_chosen_off_the_ledger_remembers(home, capsys):
+    """Adopted once, then set off again by a 0.16 build: that off is not drift, so
+    --adopt refuses it instead of reporting a removal that did not happen."""
+    _write(home, _older_config())
+    KiroCrewConfig.load()  # adopts once
+    stored = _on_disk(home)
+    stored["meta"]["lastTouchedVersion"] = "0.16.0"
+    stored["memory"]["index"]["mode"] = "off"
+    _write(home, stored)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _cli(home, "config", "defaults", "--adopt", KEY)
+
+    assert exit_info.value.code == 1
+    assert "Not holding" in capsys.readouterr().err
+    assert _on_disk(home)["memory"]["index"]["mode"] == "off"
