@@ -166,6 +166,37 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
     if applies:
         payload["applies"] = applies
     d = mcp_core._post("/api/lessons", payload)
+    return _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+
+
+_AUTO_PIN_NOTES = {
+    "pinned": " Pinned to this chat: a person taught it here, so it is sent again after "
+    "every compaction.",
+    "already_pinned": " It was already pinned to this chat.",
+}
+
+
+def _with_pin_note(d: Any, reply: str) -> str:
+    """*reply* with what pinning a lesson a person taught did, when the route asked.
+
+    The route asks only on a turn a person sent, with pinned memory on; ``pin`` is
+    absent otherwise, and so is the note.
+    """
+    pin = d.get("pin") if isinstance(d, dict) else None
+    if not isinstance(pin, str) or not pin:
+        return reply
+    if d.get("outcome") == "deduped":
+        # Nothing new was saved; the stored lesson that covers it is what was pinned.
+        if pin == "pinned":
+            return reply + "\n\nThe stored lesson that covers it is now pinned to this chat."
+        if pin == "already_pinned":
+            return reply + "\n\nThe stored lesson that covers it is already pinned to this chat."
+        return reply + f"\n\nThe stored lesson that covers it was not pinned ({pin})."
+    return reply + _AUTO_PIN_NOTES.get(pin, f" Saved, but not pinned to this chat ({pin}).")
+
+
+def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
+    """The ``learn_add`` answer for the lessons route's reply *d*."""
     err_val = d.get("error")
     if err_val:
         # The gateway's 400 ``missing_session_key`` is the same missing identity
