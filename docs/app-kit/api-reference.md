@@ -373,6 +373,7 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `renderers` | `readonly MessageRenderer[]` | none | Transcript row renderers, handed to the embed's `ChatMessageList` and merged over the built-ins (see [Restyling rows](#restyling-rows)). |
 | `proseFences` | `readonly string[]` | none | Fence tags the transcript draws wrapped, as it draws `markdown` and `text` fences. The tag is the first word of the info string, matched without regard to case. Use it for a fence your app defines for prose or a record, such as a proposed reply. Other fences keep their horizontal scroll. |
 | `onRead` | `(read: ChatEmbedRead) => void` | none | Called once for each read of the session that lands, from a push signal or a poll, and never for a failed read (see [Knowing a read landed](#knowing-a-read-landed)). |
+| `onStatus` | `(status: ChatPanelStatus) => void` | none | Told what the embed's chat shows, with the same states as [`ChatPanel`'s `onStatus`](#native-chat-panel): `opening` until a page for the slot has loaded, `shown` with the `meta.mid` of each row handed to the transcript, `failed` with the load error the embed shows, `gone` when a first read answers 404 or a held page's active query, including a wider history read, has answered 404 for the embed's stall window (`EMBED_STALL_MS`). `failed` and `gone` hold while the next read is out, until one succeeds. Reported from an effect, so the rows have committed. A host before `APP_SDK_LEVEL` 47 never calls it (level 47). |
 
 ### Knowing a read landed
 

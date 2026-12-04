@@ -109,6 +109,29 @@ checks each state and that a store row not yet drawn is not reported;
 `ChatPanel.hide.test.tsx` checks that the real chat page reports what it drew and
 reports nothing once Split View replaces its transcript.
 
+`ChatEmbed` status: `onStatus` takes `ChatPanelStatus`, computed in
+`useEmbedStatus` and reported by `useReportStatus` (`reportStatus.ts`), the
+effect `ChatPanel` reports through. `shown` needs a page for the
+embed's own slot (`shown`, which a placeholder from another slot never fills) and
+carries the `meta.mid` of each row in `shownMessages`, the array handed to
+`ChatMessageList`, which draws it without a deferral, so an effect sees committed
+rows. A read that failed with no page is `failed` with the load error the embed
+draws. `gone` needs a 404 (`isMissingSlotError`) on that read, or on the active
+query for a held page, including a wider history read, once the query has failed
+for the stall window. Query errors keep the last page, so a session deleted while
+shown is only told apart from a passing 404 by that window. A widen's window is
+measured on the status's own failure runs (`embedStatusOutageMs`), which a
+`pending` retry keeps, so the poll's cadence and stall notice do not change
+with the prop. Both follow the
+query's last answered read (`useAnsweredReadError`): a retry still out, which the
+query reports as `pending` or as a widen's placeholder, keeps them, and a
+successful read clears them. Ids are only walked
+when the prop is set. An app detects a host that reports by
+`APP_SDK_LEVEL` 47. `ChatEmbed.status.test.tsx` checks each state, a new row, a
+deletion while shown, retries still out at request latency, a slot change, a host
+page coming back, that a throwing callback leaves the embed up, and that the
+poll keeps its cadence with and without the prop.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -8798,6 +8821,7 @@ level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approv
 a prompt only inside their allowlist and work dir and never asked (§32a, §36);
 level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph);
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
+level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, so an app that needs one

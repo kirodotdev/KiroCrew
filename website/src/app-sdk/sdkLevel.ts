@@ -167,5 +167,7 @@
  * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
  * refuses a hardlinked file, and the host's refuse-only provenance check of an
  * executable); the dashboard gains nothing at that level.
+ *
+ * Level 47 adds the same `onStatus` to `ChatEmbed`.
  */
-export const APP_SDK_LEVEL = 46
+export const APP_SDK_LEVEL = 47

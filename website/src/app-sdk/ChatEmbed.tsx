@@ -93,6 +93,9 @@ import { useTextareaListContinuation } from '../components/chat-input/listContin
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { EMBED_HIDDEN_COMMANDS, useEmbedPickers } from './useEmbedPickers'
 import { useEmbedSendRefocus } from './useEmbedSendRefocus'
+import { useAnsweredReadError, useEmbedStatus } from './useEmbedStatus'
+import type { ChatPanelStatus } from './ChatPanel'
+import { isMissingSlotError } from '../utils/thunkError'
 import { sendFailureCopy, deliveryUnconfirmedCopy } from '../chat-core/transport/receiptCopy'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
 import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type PendingEmbedRecovery } from './embedSendRecovery'
@@ -243,6 +246,8 @@ export interface ChatEmbedProps {
    * `at`. A host uses it to hold a card until a read newer than the moment it opened.
    */
   onRead?: (read: ChatEmbedRead) => void
+  /** Called once the embed is on screen and again whenever what it shows changes (`ChatPanelStatus`). */
+  onStatus?: (status: ChatPanelStatus) => void
 }
 
 /** What `onRead` reports about one landed read. */
@@ -436,6 +441,13 @@ export function embedOutageMs(runs: FailureRuns, key: string, state: PollState):
   return state.errorUpdatedAt - run.since
 }
 
+/** `embedOutageMs` for `onStatus` only, on its own runs: a retry of a key with no
+ *  data runs as `pending`, which keeps the run here and ends the poll's. Exported for tests. */
+export function embedStatusOutageMs(runs: FailureRuns, key: string, state: PollState): number {
+  const run = state.status === 'pending' ? runs.get(key) : undefined
+  return run ? state.errorUpdatedAt - run.since : embedOutageMs(runs, key, state)
+}
+
 /** Next poll delay. A healthy poll runs at the running/idle cadence, or at the
  *  backstop cadence while `pushed` (the host's push channel is up). A failing
  *  one ignores `pushed`: it keeps the running/idle cadence until the outage
@@ -467,6 +479,7 @@ function ChatEmbed({
   renderers,
   proseFences,
   onRead,
+  onStatus,
 }: ChatEmbedProps) {
   const api = useAppApi()
   const hidden = (key: ChatEmbedHideKey) => hide?.includes(key) === true
@@ -525,6 +538,8 @@ function ChatEmbed({
   // One failure-run record per query key, shared by the poll cadence and the
   // stall notice so both measure the same outage.
   const failureRunsRef = useRef<FailureRuns>(new Map())
+  // The status's own runs (embedStatusOutageMs), so `onStatus` never moves the poll.
+  const statusRunsRef = useRef<FailureRuns>(new Map())
   const queryClient = useQueryClient()
   // The host's push channel (slotPush.ts). The poll cadence asks it at each
   // tick whether it signals THIS slot now, so a slot that changes hands, or is
@@ -911,6 +926,22 @@ function ChatEmbed({
     () => shownTails.length === 0 ? messages : [...messages, ...shownTails.map(t => ({ role: t.role, content: t.content, cls: '' }))],
     [messages, shownTails],
   )
+  // The status follows the raw state's last answered read, so a retry still out
+  // (`pending`, or a widen's placeholder) is not opening.
+  const readKey = `${slotKey}:${limit}`
+  const readState = queryClient.getQueryState<ChatSlotData>(['app-sdk-embed', slotKey, limit])
+  const lastError = useAnsweredReadError(readKey, readState)
+  const statusLoadFailed = lastError != null && shown == null
+  const statusWidenFailed = lastError != null && limit > EMBED_PAGE_LIMIT && (slotData == null || isPlaceholderData) && settled != null
+  const statusOutage = onStatus && readState ? embedStatusOutageMs(statusRunsRef.current, readKey, readState) : 0
+  // A 404 with no page is gone at once. A held page is gone once its active
+  // query, including a failed widen, has answered 404 for the stall window.
+  const gone = (statusLoadFailed || stalled || (statusWidenFailed && statusOutage >= EMBED_STALL_MS)) && isMissingSlotError(lastError)
+  useEmbedStatus({
+    onStatus, hostActive, gone,
+    drawn: shown != null ? shownMessages : null,
+    failed: statusLoadFailed ? i18nT('components.chatPane.history_load_failed') : null,
+  })
   // Text for the transcript's one live region, the same decision ChatPage makes,
   // with one difference. The embed polls, and the server sends a `streaming`
   // row only while chunks are uncollapsed, so a reply that finishes between two
