@@ -16127,7 +16127,7 @@
         "scope_switch_on": "{{label}}: 켜짐 (클릭해 끈 뒤 적용)",
         "scope_switch_off": "{{label}}: 꺼짐 (클릭해 켠 뒤 적용)",
         "builtin": "{{productName}}에 내장됨",
-        "builtin_help": "{{productName}}이(가) 이 서버를 자체 에이전트에 직접 추가하므로 여기에서 끄거나 제거할 수 없습니다.",
+        "builtin_help": "{{productName}}이(가) 이 서버를 자체 에이전트에 추가하므로 여기에서 끄거나 제거할 수 없습니다.",
         "scope_builtin": "{{label}}: 켜짐 ({{productName}}에 내장됨. 끌 수 없음)",
         "app_owned": "{{app}} 앱에서 제공",
         "app_owned_help": "이 서버는 {{app}} 앱이 제공하므로 여기에서 제거할 수 없습니다. {{productName}}이(가) 앱에서 다시 추가합니다. 여기에서 끄거나, 앱에서 해당 앱을 사용 중지하거나 제거하세요.",
