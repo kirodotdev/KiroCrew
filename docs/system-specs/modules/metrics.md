@@ -1451,7 +1451,9 @@ both emitted spellings, with and without the colon — and the `[System: …]`
 regenerate line): a marker absent from `_MARKERS` does NOT surface as its own
 bucket, it
 folds into the PRECEDING recognised block and mislabels those bytes, so the set
-must stay complete.
+must stay complete. The line-start openers are found in one pass of one pattern
+built from `_MARKERS`, and the request header in a second, so no two markers may
+match at one position (`test_every_opener_matches_exactly_one_marker`).
 
 **Budget cuts beside the breakdown (`context/composed.omitted`).** Block sizes say how
 big each block was, not whether a budget dropped anything to reach that size, and the
