@@ -274,6 +274,11 @@ def _crons_file(home: Path) -> None:
     (home / "crons.json").write_text("[]", encoding="utf-8")
 
 
+def _cron_store_file(home: Path) -> None:
+    (home / "cron-store").mkdir()
+    (home / "cron-store" / "crons.json").write_text("[]", encoding="utf-8")
+
+
 def _channel_chat(home: Path) -> None:
     (home / "sessions").mkdir(exist_ok=True)
     (home / "sessions" / "slack_C0123.jsonl").write_text('{"role":"user"}\n', encoding="utf-8")
@@ -307,6 +312,7 @@ def _dangling_install_id(home: Path) -> None:
     "make",
     [
         pytest.param(_crons_file, id="schedules"),
+        pytest.param(_cron_store_file, id="schedules-in-the-store-directory"),
         pytest.param(_channel_chat, id="channel_chat"),
         pytest.param(_incognito_chat, id="incognito_chat"),
         pytest.param(_archived_segment, id="archived_transcript"),

@@ -233,8 +233,10 @@ _home_new_at_start: bool | None = None
 
 #: Files in the data home that only use writes. A first gateway boot writes
 #: ``memory.db``, ``sessions/.index/``, ``workspace/``, ``tasks/`` and the config
-#: files before this reading, so none of those is a sign of an older home.
-_USE_TRACES: tuple[str, ...] = ("crons.json",)
+#: files before this reading, so none of those is a sign of an older home. The cron
+#: store file counts at both of its locations; the directory around it does not, since
+#: the first boot makes that.
+_USE_TRACES: tuple[str, ...] = ("crons.json", "cron-store/crons.json")
 
 
 def _home_existed(home: Path) -> bool:
