@@ -103,6 +103,23 @@ def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
     return True
 
 
+def sandbox_store_refusal(command: str, remedy: str) -> str | None:
+    """The refusal a CLI command prints before it changes anything, or ``None``.
+
+    The store directory is read-only to every sandboxed process, so a command that
+    writes it from inside the sandbox cannot succeed. Naming that up front, before any
+    other state moves, beats a read-only error raised halfway through.
+    """
+    from kiro_crew import sandbox_launch_mark
+
+    if not sandbox_launch_mark.launched_in_sandbox():
+        return None
+    return (
+        f"Error: `{command}` cannot run inside the agent sandbox, where the cron store "
+        f"is read-only. {remedy}"
+    )
+
+
 def store_path(store_dir: Path) -> Path:
     """The file a READER of the cron store under *store_dir* opens. Writes nothing.
 

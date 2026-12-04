@@ -171,3 +171,23 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     out = capsys.readouterr()
     assert f"Removed private template copy: {CREW}" in out.out
     assert out.err.strip() == f"Error: could not remove the goal check-ins of '{CREW}'"
+
+
+def test_a_sandboxed_delete_refuses_before_anything_is_removed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cron store is read-only in the sandbox, so the delete must not commit first."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed(agents_dir)
+    jobs_before = _job_names()
+
+    with patch("kiro_crew.sandbox_launch_mark.launched_in_sandbox", return_value=True):
+        with pytest.raises(SystemExit) as exc:
+            _delete(agents_dir)
+
+    assert exc.value.code == 1
+    assert "cannot run inside the agent sandbox" in capsys.readouterr().err
+    assert CREW in KiroCrewConfig.load().agents
+    assert (agents_dir / f"{CREW}.json").exists()
+    assert _job_names() == jobs_before
