@@ -2076,7 +2076,9 @@ One card and three controls; everything else is under a collapsed More group.
   reads the EFFECTIVE `credentials.enabled` (the edition's default while the key is
   unset); its info tip says the sign-in goes to Kiro's own browser only, never the
   person's Chrome. The status line follows `credentials.state`: `applied` is
-  "N cookies applied" (`credentials.applied`), `needs_refresh` is the provider's
+  "N cookies applied" (`credentials.applied`) and no line at all when that count
+  is 0, because a provider that signs each site as it opens sets no cookie up
+  front and "0" would read as a sign-in that did nothing; `needs_refresh` is the provider's
   own `provider_status.message` verbatim (a catalog line when it gave none),
   `pending`, `disabled` and `skipped` are catalog lines; `error` is an
   `ErrorNotice` with the reason code. Its label names the provider, so search does
