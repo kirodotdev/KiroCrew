@@ -4,6 +4,12 @@ The gateway runs ``gh`` for an installed app only for an argv that matches, whol
 the frozen catalog commands the manifest lists in ``permissions.githubCli``
 (``kiro_crew.apps.github_cli_commands``). This drives every reader through a recording
 runner and matches each argv against the manifest's own list.
+
+Two declared commands are not built by a reader here: the poster session runs them
+through its shell, as ``build_post_task`` instructs (the stale pending review it
+deletes and the pending review it creates). The app repository's copy runs them from
+its own code through ``ctx.github_cli``; this copy declares them so that copy's
+adoption is no widening.
 """
 
 from __future__ import annotations
@@ -25,6 +31,13 @@ if str(_APP_ROOT) not in sys.path:
 from sage_lib import discovery, pipeline, review_driver  # noqa: E402  (app root added above)
 
 _FAKE_GH = os.path.abspath(os.path.join(os.sep, "usr", "bin", "gh"))
+
+
+#: The commands the poster session runs (``review_driver.build_post_task``).
+_POSTER_COMMANDS = {
+    "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+    "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
+}
 
 
 def _declared() -> list[str]:
@@ -84,4 +97,16 @@ def test_every_built_argv_is_a_declared_command(built) -> None:
         assert matched.args == tuple(args), "the copy's argv is already canonical"
         used.add(matched.command.id)
     assert declared == catalog.declared_commands(declared)
-    assert set(declared) == used
+    assert set(declared) == used | _POSTER_COMMANDS
+    assert not used & _POSTER_COMMANDS
+
+
+def test_the_poster_commands_are_the_calls_its_session_is_told_to_make() -> None:
+    task = review_driver.build_post_task("https://github.com/o/r/pull/7")
+    assert "--method POST repos/<owner>/<repo>/pulls/<number>/reviews --input -" in task
+    assert "DELETE repos/<owner>/<repo>/pulls/<number>/reviews/<review_id>" in task
+    post = ["api", "--method", "POST", "repos/o/r/pulls/7/reviews", "--input", "-"]
+    delete = ["api", "--method", "DELETE", "repos/o/r/pulls/7/reviews/55"]
+    assert {catalog.match(args, _declared()).command.id for args in (post, delete)} == (
+        _POSTER_COMMANDS
+    )

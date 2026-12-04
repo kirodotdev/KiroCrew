@@ -10416,6 +10416,28 @@ entries, the routes they reach and the neighbours they do not, the frozen grants
 against the repository's list, and `ctx.turns`, `ctx.workflows`, `ctx.chat_slots` and
 `ctx.auto_approve` on a context built from the frozen `permissions`.
 
+Code Review Sage (`code-review-sage`) still ships its wheel copy, and that copy declares,
+beside its own namespace, `/api/source/pull-request` (§ 18g), its `githubCli` commands
+(§ 50) and its follow-up `chatLaunch` (§ 44), the public spelling of each review service its
+repository's backend uses, so that tree reaches none of the copy's private runners:
+`permissions.agentTurns` and `permissions.unattended` (§ 32a, level 44) for its reviewers,
+pooled unattended turns of the app's own reviewer agent in place of the copy's own ACP
+runtime and the approvals it gives itself; `=/api/artifacts` for the per-run report the
+backend creates and lists with its own app token, in place of the internal secret, the
+create marking the report as the app's own so the backend deletes its old ones through
+§ 56; and the two calls its poster session makes (the stale pending review it deletes and
+the one it creates, § 50), which the repository's backend runs through `ctx.github_cli`.
+The copy's own code is unchanged: it never reads its context. A start approves the
+`unattended` entry, the poster commands and the exact entry as it approves the rest, and
+a deletion freezes them, so the repository copy that declares the same list adopts with
+no widening, and one that declares any of them over a copy without it is
+`permission_widening`. `=/api/artifacts` admits what it admits any app that declares it
+(the create and the library list, above); it admits no artifact's edit, delete, publish
+or sharing route. `test/test_code_review_sage_permission_parity.py` pins the
+declarations, the approved and frozen sets, E9 both ways, the paths the token reaches and
+the neighbours it does not, the two poster commands against the catalog, and `ctx.turns`
+and `ctx.github_cli` on a context built from the copy's `permissions`.
+
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
 declared, beside the boxes of the other declared grants. The box opens in plain words,
@@ -13921,8 +13943,11 @@ the built-in copy already ran, audits every call, shows the grant at install, an
 gives the app the token.
 
 **The catalog.** `apps/github_cli_commands.py` holds the frozen list, one `GhCommand` per
-shape, taken from the two wheel copies' argv builders: 23 REST reads, 12 REST writes, four
-GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
+shape, taken from the two wheel copies' argv builders and from the two calls Code Review
+Sage's poster session runs through its shell (`DELETE
+repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
+`POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
+writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
 is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
 repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
 enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(args,
@@ -13952,8 +13977,9 @@ registered explicit-only in `point_grants`: an install approves the declared ids
 that adds one holds it until the owner approves it on the app's page (`githubCliGrant`,
 `staged-github-cli`), and a set stored before this host knew the key approves none. A
 built-in approves what its copy ships, so each wheel copy's `app.json` declares the ids it
-runs (Sage 9, Issue Radar 37), and an adopted copy that declares more is
-`permission_widening` (E9). The trust prompt lists every declared id (`trust-github-cli`),
+runs (Sage 11, Issue Radar 37), and an adopted copy that declares more is
+`permission_widening` (E9). Sage's two poster commands are run by its poster session in
+the wheel copy and by the app's own code through this seam in its repository copy. The trust prompt lists every declared id (`trust-github-cli`),
 the catalog discloses them before a store install (`_disclosed_permissions_manifest`), and
 the CLI install summary prints them. `ctx.github_cli` is `None` unless the manifest
 declares a catalog id.
@@ -14005,7 +14031,7 @@ The wheel copies keep calling `github_runner` until they are deleted;
 `issue_radar/tests/test_github_cli_catalog.py` and
 `code_review_sage/tests/test_github_cli_catalog.py` drive each copy's argv builders through
 a recording runner and hold every argv to its manifest's list, and every listed id to a
-call. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
+call (for Sage's two poster commands, to the call its poster prompt names). The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
 (`_seam_level_uses`, `_CONTEXT_SEAMS`).
 
 Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/app_redaction.py`,

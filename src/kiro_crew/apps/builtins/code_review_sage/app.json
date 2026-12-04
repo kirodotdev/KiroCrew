@@ -33,10 +33,13 @@
     "api": [
       "/api/apps/code-review-sage",
       "/api/apps/code-review-sage/*",
-      "/api/source/pull-request"
+      "/api/source/pull-request",
+      "=/api/artifacts"
     ],
     "network": true,
     "storage": true,
+    "agentTurns": true,
+    "unattended": true,
     "githubCli": [
       "GET user",
       "GET user/repos",
@@ -46,7 +49,9 @@
       "GET repos/{owner}/{repo}/pulls/{number}/files",
       "GET repos/{owner}/{repo}/pulls/{number}/reviews",
       "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
-      "search prs --review-requested=@me"
+      "search prs --review-requested=@me",
+      "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+      "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}"
     ],
     "chatLaunch": {
       "keyPrefix": "sage-followup-",
