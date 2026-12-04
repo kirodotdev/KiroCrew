@@ -1005,6 +1005,35 @@ class TestRememberChecksFirst:
         assert out["ok"] is False and out["reason"] == "saved_not_pinned"
         assert pm.read_record(store, "fact", out["id"]).live
 
+    def test_lesson_save_timeout_directs_the_caller_to_check_before_retrying(self, monkeypatch):
+        from kiro_crew.mcp_tools import learn
+
+        replies = iter([{"outcome": "ready"}, {"error": "read timeout", "transport_error": True}])
+        monkeypatch.setattr(learn.mcp_core, "_post", lambda *a, **kw: next(replies))
+        assert "learn_list" in learn._remember_lesson_and_pin(_KEY, "Reply in Chinese")
+
+    @pytest.mark.parametrize(
+        "save,pin",
+        [
+            ({"ok": False, "outcome": "refused"}, None),
+            ({"error": "save failed"}, None),
+            ({"ok": True}, None),
+            ({"ok": True, "key": "lesson.new"}, {"error": "pin failed"}),
+            (
+                {"ok": True, "key": "lesson.new"},
+                {"ok": True, "outcome": "pinned", "kind": "directive", "id": "lesson.new"},
+            ),
+        ],
+    )
+    def test_directive_save_returns_prior_sweep_notices(self, monkeypatch, save, pin):
+        from kiro_crew.mcp_tools import learn
+
+        notice = {"removed": "Use the old host", "cause": "Use the new host"}
+        replies = iter([{"outcome": "ready"}, {**save, "swept": [notice]}] + ([pin] if pin else []))
+        monkeypatch.setattr(learn.mcp_core, "_post", lambda *a, **kw: next(replies))
+        answer = learn._remember_lesson_and_pin(_KEY, "Reply in Chinese")
+        assert notice["removed"] in answer and notice["cause"] in answer
+
     @pytest.mark.parametrize("answer", [{"error": "HTTP 502"}, None])
     def test_a_failed_pin_request_after_the_lesson_save_keeps_its_key(self, monkeypatch, answer):
         from kiro_crew import mcp_core
