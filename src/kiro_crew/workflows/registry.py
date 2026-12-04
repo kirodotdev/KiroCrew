@@ -712,23 +712,29 @@ class RunRegistry:
         handle = self._runs.get(run_id)
         if handle is None or self._store is None or not handle.allows_persistence:
             return
-        payload = handle.to_store_json()
         handle._persist_generation += 1
         generation = handle._persist_generation
         if handle._persist_lock is None:
             handle._persist_lock = asyncio.Lock()
         lock = handle._persist_lock
+        # With no write in flight the record is copied now, as of this moment,
+        # and that copy is written even if a newer checkpoint arrives before its
+        # turn. Behind a write in flight it is copied only once this checkpoint
+        # holds the lock and is still the newest, so a replaced one copies nothing.
+        payload = None if lock.locked() else handle.to_store_json()
 
         async def _write_latest() -> None:
             async with lock:
-                if (
-                    generation != handle._persist_generation
-                    or self._runs.get(run_id) is not handle
-                    or not handle.allows_persistence
-                ):
+                if self._runs.get(run_id) is not handle or not handle.allows_persistence:
+                    return
+                if payload is not None:
+                    record = payload
+                elif generation == handle._persist_generation:
+                    record = handle.to_store_json()
+                else:
                     return
                 handle._persistence_error = await asyncio.to_thread(
-                    self._persist_snapshot, run_id, payload
+                    self._persist_snapshot, run_id, record
                 )
 
         # A worker cannot be stopped after dispatch. Retain its lock and drain

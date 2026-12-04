@@ -1053,6 +1053,12 @@ class AcpClient:
         "extension dialogs, and pi must honour an extension's block."
     )
 
+    #: What the same tripwire tells the person on a session armed with
+    #: ``_unasked_shell_tripwire`` instead of a gate extension. Only the advice every
+    #: such harness shares; a harness that knows how its own approvals get answered
+    #: or switched off names that on its own client.
+    _unasked_call_tripwire_remedy: str = "Start a new chat."
+
     #: True on a backend that forwards the provider's tool-call id verbatim, so two
     #: calls of one turn can share an id; the harness tool name that id names is then
     #: read as unknown rather than as either call's.

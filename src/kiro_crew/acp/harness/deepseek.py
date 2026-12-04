@@ -1091,8 +1091,8 @@ class DeepseekHarness(MembershipHarness):
     the routing change names it, and a process-per-session client still launches
     deepseek through :class:`DeepseekLaunch`.
 
-    dsh 0.2.0-rc.2 keeps one record per session in one process, runs their turns in
-    parallel (a 60 s command in one session, the other answering in 0.02 s), mounts
+    dsh 0.2.2-rc.5 keeps one record per session in one process, runs their turns in
+    parallel (a 50 s command in one session, the other answering in 0.12 s), mounts
     each session's MCP servers on that session alone, and restores a closed session
     with ``session/resume`` on the same process.
 
@@ -1329,7 +1329,7 @@ class DeepseekHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        dsh-acp 0.2.0-rc.2's ``closeSession`` closes that session's record alone and
+        dsh-acp 0.2.2-rc.5's ``closeSession`` closes that session's record alone and
         leaves it listable; a later ``session/resume`` on the same process restores
         it (measured: the resumed session answers, with only its own MCP tools).
         """

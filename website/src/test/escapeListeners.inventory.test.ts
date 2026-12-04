@@ -48,6 +48,12 @@ const OFF_STACK: Record<string, string> = {
     'its page-wide listener dismisses the chip on any key outside it and never consumes the press; its own Escape is the chip\'s onKeyDown',
   'components/CommandPalette.tsx':
     'its page-wide keydown listener handles Tab, Backspace and Alt+Enter only; the palette closes on Escape through useListKeyboardNav',
+  'hooks/useGlobalHotkey.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/usePanelToggleShortcuts.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/useQuickSearchShortcut.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -69,14 +75,8 @@ const PREDATES_STACK = [
   'components/chat-input/keyboard.ts',
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
-  'hooks/useGlobalHotkey.ts',
-  'hooks/useMessageSearch.ts',
-  'hooks/usePanelToggleShortcuts.ts',
-  'hooks/useQuickSearchShortcut.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/knowledge/index.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
-  'pages/useArtifactDetailPageEditor.ts',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { useAppSelector } from '../store'
+import { slotRowByKey } from '../store/slotIndex'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 
 /**
@@ -75,10 +76,11 @@ export function useComputerUseFrame(): ComputerUseFrameState {
   // Resolve the driving session's display title from the client's own slot store.
   // Only the opaque key rides the wire; the title (user/agent-set text) is
   // already in the trusted store and never crosses the frame payload.
-  const slots = useAppSelector(s => s.dashboard.slots)
+  // Selecting the one row (not the list) keeps this view out of every other
+  // session's row writes; an unchanged row keeps its identity.
+  const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, sessionKey))
   // Computed at render, not memoized, so the localized "Untitled session" an
   // untitled driver reads re-resolves on a language switch.
-  const slot = sessionKey ? slots.find(s => s.key === sessionKey) : undefined
   const sessionName = slot ? sessionDisplayTitle(slot) : null
 
   return { frame, lastTs, sessionKey, sessionName, appName }

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -49,19 +50,36 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         params["mode"] = str(mode)
         if any(args.get(name) not in (None, "") for name in ("kind", "since", "until", "as_of")):
             return "Error: kind, since, until and as_of apply to mode=auto only"
-        result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+        result, seconds = _timed_recall(params, session)
+        took = TOOK.format(seconds)
         if not isinstance(result, dict) or not isinstance(result.get("context"), str):
             error = result.get("error") if isinstance(result, dict) else None
-            return f"Error: {error or 'memory recall failed'}"
-        return result["context"]
+            return f"Error: {error or 'memory recall failed'}\n{took}"
+        return f"{result['context']}\n{took}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
-    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    result, seconds = _timed_recall(params, session)
+    if isinstance(result, dict):
+        # A field of the document, so the reply stays one JSON value and the
+        # field is counted against the reply's size like the rest of it.
+        result["took_seconds"] = round(seconds, 1)
     text = recall_json(
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
     return f"{text}\n{warning}" if warning else text
+
+
+TOOK = "Took {:.1f} s."
+_monotonic = time.monotonic
+
+
+def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
+    """The gateway's answer, and how many seconds the caller waited for it (the
+    time the request spent queued included)."""
+    started = _monotonic()
+    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    return result, _monotonic() - started
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an

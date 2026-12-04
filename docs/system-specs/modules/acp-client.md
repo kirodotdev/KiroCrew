@@ -85,7 +85,8 @@ A backend whose session contract differs gets a client class of its own:
 backend, so no caller names it. `AcpClient` declares each hook with the behaviour
 every other backend keeps (`_harness_session_mcp_servers`,
 `_refuse_harness_default_model`, `_defers_shell_permission` /
-`_defer_shell_permission`, `_gate_tripwire_remedy`), the subclass fills it from its
+`_defer_shell_permission`, `_gate_tripwire_remedy`, `_unasked_call_tripwire_remedy`),
+the subclass fills it from its
 `acp/client_<backend>_session.py` owner, and `__new__` refuses to build a class that
 lacks a hook its backend needs (settings seeding, session-mode read-back, shell
 permission deferral).
@@ -102,7 +103,7 @@ permission deferral).
 | `acp/client_opencode_session.py` | the opencode session contract (`OpencodeAcpClient`): holding a shell permission back until its command reaches the security cache, refusing a session left on opencode's hosted fall-back model, and its MCP array |
 | `acp/client_deepseek_session.py` | the DeepSeek Harness session contract (`DeepseekAcpClient`, whose constructor holds the gate nonce and READ_ONLY proof the launch records): its MCP array and its gate tripwire remedy (`DEEPSEEK_GATE_TRIPWIRE_REMEDY`) |
 | `acp/client_opencode.py`, `acp/client_deepseek.py`, `acp/client_mimocode.py` | `OpencodeAcpClient`, `DeepseekAcpClient` and `MimocodeAcpClient`, the `AcpClient` subclasses those sessions are built as, binding their session owners |
-| `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`) |
+| `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`), and its unasked-call tripwire remedy (`MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY`), the stop message's advice that names MiMo Code's own approval routes; every other armed harness, Google Antigravity included, keeps the plain "Start a new chat." |
 | `acp/client_antigravity.py` | Google Antigravity checks on an `AcpClient` session: the verified-release pin at the handshake and its permission-mode checks |
 | `acp/client_copilot.py` | GitHub Copilot CLI permission handling: the edit-target seed and its restore, the MCP-identity confirmation against the permission frame, and the handshake refusal of an unverified release |
 | `acp/client_native_children.py` | Claude Code's native subagents on an `AcpClient` session (H16): the `subagent_update` announcements and the child session's re-addressed frames |
@@ -2093,7 +2094,8 @@ engine.
 The yield is parked like a permission (`_awaiting_permission` / `_parked_on_permission`):
 the human's time is not a stall. `AcpProvider._to_llm_event` forwards the `elicitation`
 field (pinned by `test_acp_provider.py`'s field-parity test); the replay corpus carries
-one synthesized fixture per wire (`kas/mcp-elicitation.jsonl`, `codex/mcp-elicitation.jsonl`)
+one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
+`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.12.1)
 so a change to either parser shows up as an event diff.
 
 **No trust tier answers an elicitation, and never will.** Trust, hooks and grants

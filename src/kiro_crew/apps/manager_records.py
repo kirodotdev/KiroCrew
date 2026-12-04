@@ -554,8 +554,9 @@ def _read_installed(
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
     value decoded from the file, not the effective one (a record with no key
-    reads False). Only ``builtin_owns_installed`` and the frame-sources scan pass
-    it; they never read that flag. The owner's disable still applies.
+    reads False). Only ``builtin_owns_installed``, the frame-sources scan and the
+    app-loop disabled check pass it; they never read that flag. The owner's
+    disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():

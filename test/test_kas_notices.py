@@ -133,7 +133,9 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
     # z3-solver 4.16.0 (with libc++ and libc++abi); each @vscode/ripgrep-* 1.18.0 binary is
     # ripgrep 15.0.0 with the crates (and PCRE2) its build for that platform compiles in;
     # @cedar-policy/cedar-wasm 4.14.0's WebAssembly file compiles in crates.io crates cedar pins;
-    # @silvia-odwyer/photon-node 0.3.4's compiles in crates.io crates and the Roboto font.
+    # @silvia-odwyer/photon-node 0.3.4's compiles in crates.io crates and the Roboto font; and
+    # the toolchain that built each of those Rust binaries links in its standard library, with
+    # the crates it uses and LLVM's compiler-rt, and in the Linux rg builds libunwind and musl.
     notices = _load(NOTICES, "kas_notices")
     kept = ROOT / "packaging" / "kas-licenses"
     onnx = kept / "onnxruntime-node-1.21.0"
@@ -144,6 +146,7 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
     photon = kept / "@silvia-odwyer" / "photon-node-0.3.4"
     platforms = ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64")
     ripgreps = [kept / "@vscode" / f"ripgrep-{platform}-1.18.0" for platform in platforms]
+    rust = ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT", "crates.txt")
     assert sorted(p.relative_to(onnx).as_posix() for p in onnx.rglob("*") if p.is_file()) == [
         "DirectML-1.15.4/LICENSE-CODE.txt",
         "DirectML-1.15.4/LICENSE.txt",
@@ -199,8 +202,13 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
         "LICENSE",
         "NOTICE",
         "cedar-4.14.0/crates.txt",
+        *(f"rust-1.99.1/{name}" for name in rust),
     ]
-    for relative in ("Roboto-2.137/LICENSE", "photon-rs-0.3.3/crates.txt"):
+    for relative in (
+        "Roboto-2.137/LICENSE",
+        "photon-rs-0.3.3/crates.txt",
+        *(f"rust-1.86.0-nightly-3f43b1a63/{name}" for name in rust),
+    ):
         assert (photon / relative).is_file(), relative
     for ripgrep in ripgreps:
         assert sorted(
@@ -210,6 +218,7 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
             "ripgrep-15.0.0/LICENSE-MIT",
             "ripgrep-15.0.0/UNLICENSE",
             "ripgrep-15.0.0/crates.txt",
+            *(f"rust-1.88.0/{name}" for name in rust),
         ], ripgrep
     home = tmp_path / "kas" / "1.0.0-node22.0.0"
     modules = _engine(home)

@@ -262,6 +262,12 @@ refused and never asked.
 Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
 whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
 failed or gone; the backend gains nothing at that level.
+
+Level 46 adds two backend SDK reads by reference, neither gated: ``read_prefix_nofollow``,
+the gateway's no-follow read cut at a byte count, which refuses a hardlinked file and
+judges a link by its real target as the whole-file read does; and
+``vetted_executable``, the gateway's provenance check of an executable the app found,
+which only refuses and runs nothing.
 """
 
-APP_SDK_LEVEL = 45
+APP_SDK_LEVEL = 46

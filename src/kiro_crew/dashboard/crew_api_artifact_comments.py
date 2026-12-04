@@ -49,6 +49,7 @@ from kiro_crew.artifact_store.model import (
     CommentParentNotFoundError,
     CommentsFullError,
 )
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_artifacts import (
     _audit,
     _caller,
@@ -260,7 +261,7 @@ def _create_one(
         raise _NoSuchArtifact from exc
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request) -> web.StreamResponse:
     op = CREATE_OPERATION
     grant_id = await _caller(request, op)
     if isinstance(grant_id, web.Response):
@@ -286,6 +287,20 @@ async def _create(request: web.Request) -> web.Response:
         return await _refused(request, op, 413, "payload_too_large", "the body is too large")
     try:
         text, parent_id = await asyncio.to_thread(_create_fields, raw)
+    except _Invalid as invalid:
+        return await _refused(request, op, 400, "invalid_request", str(invalid))
+    # After the checks above, so they answer a retry as they answer any request. The
+    # key is judged on the body as sent, before redaction.
+    return await idempotency.run_once(
+        request, json.loads(raw), lambda: _added(request, grant_id, artifact_id, text, parent_id)
+    )
+
+
+async def _added(
+    request: web.Request, grant_id: str | None, artifact_id: str, text: str, parent_id: str | None
+) -> web.Response:
+    op = CREATE_OPERATION
+    try:
         comment = await asyncio.to_thread(_create_one, grant_id, artifact_id, text, parent_id)
     except _NoSuchArtifact:
         return await _refused(request, op, 404, "not_found", "no such artifact")

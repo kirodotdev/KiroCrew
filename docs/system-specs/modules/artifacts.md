@@ -606,7 +606,7 @@ with a message before any request, and a given N always reads that version.
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
 | `POST` | `/api/artifacts/{slug}/events` | Record a `referenced` impression event without touching content or version |
-| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` |
+| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` (every path comes from one `breadcrumbs()` call: one lock hold and one folder-id map, not one per folder) |
 | `POST` | `/api/artifact-folders` | Create folder `{name, parent?\|parent_id?, color?}`; spawns background emoji-icon task (at most one in flight per folder: a rename during it queues only the latest name, deleting the folder drops that queued request, and the in-flight task is never cancelled; an entry bound to an event loop other than the running one is pruned before each spawn, since its cleanup can never run) |
 | `PATCH` | `/api/artifact-folders/{id}` | Rename / reparent / reorder / icon / color |
 | `DELETE` | `/api/artifact-folders/{id}` | `?delete_contents=` picks keep (re-parent, default) vs cascade (delete subtree incl. artifacts) |
@@ -822,6 +822,12 @@ the Home view (`ArtifactsPageHome.tsx`); the quick-create tiles
 (`ArtifactsPageQuickCreate.tsx`); and the React-free list logic, the kind
 options, column sort and import-refusal wording (`artifactsPageModel.ts`).
 Every other module imports the page, never an owner.
+
+The library query and the tag options both read `GET /api/artifacts`. With no
+tag, kind or chat-scope filter they share one cache entry
+(`['artifacts', 'all-tags']`), so an open, an `artifact_update` frame or a
+socket recovery reads the library once; a filtered list adds the unfiltered
+read the tag options need.
 
 The `/artifacts/<slug>` page is `website/src/pages/ArtifactDetailPage.tsx`
 (the pop-out window renders the same page). It calls the owner hooks beside it in

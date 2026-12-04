@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -378,7 +379,7 @@ def test_a_git_on_path_is_never_run(
     shim_dir.mkdir()
     marker = tmp_path / "ran"
     shim = shim_dir / "git"
-    shim.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    shim.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n", encoding="utf-8")
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     gc.git_control_layout_for((str(repo),))

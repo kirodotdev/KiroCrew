@@ -1175,7 +1175,7 @@ side is the irreversible false positive, which nothing undoes.
   Names match by the glob's own rule (`fnmatch.translate`, case-insensitive
   where `Path.glob` is), so the delete takes every segment a reader serves.
   The transient consolidation delete lists its leftover segments the same way
-  and leaves a linked `archive/` alone, as `delete_session` does. The check for another
+  and leaves a linked `archive/` alone. The check for another
   transcript under a spelling uses `history_files.path_present`, which raises
   rather than reading a failed `stat` as absent.
   Every spelling of the key (`_cache_key_identities`) whose stem names no
@@ -1185,11 +1185,17 @@ side is the irreversible false positive, which nothing undoes.
   of the segment's, so a stem near the filename limit still deletes. Segments
   with no transcript are left to the retention sweep, as the derived-row drops
   are gated on the transcript existing. An `archive/` that is a link or junction is not
-  followed: its segments are left in place and the delete logs it, so a
-  delete never removes files outside the session store. `keep_archive=True` leaves the
+  followed, so a delete never removes files outside the session store. Readers
+  do follow it, so a delete whose chat has a segment behind the link fails
+  (`False`, with the transcript and its segments kept) and logs it; with none
+  there the delete proceeds.
+  `keep_archive=True` leaves the
   segments in place for a caller that moves a conversation instead of
   deleting it: the channel migration, which merges only the live rows of the
-  copy it retires.
+  copy it retires. Those segments stay under the copy's stem
+  (`channel_transcript_migration.retired_copy_stem`: `dashboard_<channel or
+  cron stem>`), so deleting the chat it merged into takes them as one more
+  spelling, unless a transcript of that name still exists.
   Dashboard
   deletion may tear down the exact live slot and idle SessionManager generation
   captured before unlink, but it preserves chat pins, work ledgers, and
@@ -1273,8 +1279,12 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   log per session directory for it (`_listing_log`), so a repeat listing re-reads only the
   transcripts whose stat moved, and another process's append shows on the first listing after
   the whole-listing memo (`history_listing_memo.TTL_SECS`) expires.
+  `search_chat_history` takes its scan window from the same log's scan (`_ScanListedLog`),
+  not from a listing index built for each call, so a repeat search opens only the
+  transcripts whose stat moved and the ones it returns, and sees another process's
+  append on the same terms.
   A directory of more than `_METADATA_CACHE_MAX` (8,192) transcripts outgrows the log's
-  per-file caches, so each listing there still opens every transcript.
+  per-file caches, so each listing and each search there still opens every transcript.
   Opt-in `summarize=true` calls `POST /api/sessions/summarize` to attach a fresh
   one-line LLM summary per session — MCP core has no LLM access, so the LLM leg
   runs gateway-side on an ephemeral background session with model `auto` (the governed default),
@@ -1625,8 +1635,9 @@ learn-cron-dashboard):
   restore-time reads.
 - `metadata_values.py` -- what a metadata-line value must satisfy before a
   restored slot takes it: the title state, the clamped compaction threshold and
-  turn time limit, the dismissed source links, the retired modes and the model
-  and effort. New validation of a value read back from the line.
+  turn time limit, the dismissed source links, the retired modes, the model and
+  effort, and a fork child's bounded parent key (`_restore_fork_lineage`) and fork
+  point. New validation of a value read back from the line.
 - `takeover_ordering.py` -- the rewrite-vs-takeover rules a save and a reopen
   consult: the dispatch basis, the truncation claim scope, the overtaken-rewrite
   refusal, the close tombstone gate and the deferred dismissal. New ordering

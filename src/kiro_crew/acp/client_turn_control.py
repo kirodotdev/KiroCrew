@@ -179,7 +179,7 @@ GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.3.0"
+CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
 #: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures
@@ -202,7 +202,7 @@ KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 #: line can break, so the range is 0.2.x. Read from dsh's own npm manifest at spawn
 #: (:data:`TESTED_VERSION_READ_AT_SPAWN`), because dsh-acp's handshake reports
 #: ``agentInfo.version`` 0.0.1 on every release.
-DEEPSEEK_DSH_TESTED_VERSION = "0.2.0-rc.2"
+DEEPSEEK_DSH_TESTED_VERSION = "0.2.2-rc.5"
 DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 
 #: Per backend: the tested range and the command that installs the tested release.

@@ -1264,7 +1264,10 @@ same element; it never swaps in another component. Frames are decoded from the
 binary message (the TS mirror of `decode_frame`, every field checked), acked ONCE
 per `(stream, seq)` even when no live turn shows them (so the relay never
 stalls), kept in a ring (1800 frames / 48 MB; only the newest two turns of a
-session keep theirs) and painted to a `<canvas>` outside React's render
+session keep theirs; an older finished card shows its turn's last recorded frame,
+found in the session's recordings list, which every such card shares with the big
+view as one cached read; the app SDK embed mounts no query client, so there each
+card reads the list itself) and painted to a `<canvas>` outside React's render
 cycle (`createImageBitmap`, newest frame wins, mask boxes after the image); the
 first frame is the one React render, later frames none. While the person holds the
 takeover, the mask box under a click or tap whose reply names a focused password
@@ -1336,7 +1339,8 @@ in the pixels of the frame that is showing; while an action with a point is draw
 the first frame recorded at most 1 s after it is shown (its point belongs to the
 page after the target was scrolled into view). Recordings come from the routes in
 [Turn replay](#turn-replay); with none (an older gateway's 404) the stage plays
-the card's in-memory frames and step log. Recording-index and recording-list
+the card's in-memory frames and step log, which it builds only while the gateway's
+recording has no frame. Recording-index and recording-list
 request failures appear through `ErrorNotice` without disabling that fallback;
 the intentional 404 (no recording) stays quiet.
 

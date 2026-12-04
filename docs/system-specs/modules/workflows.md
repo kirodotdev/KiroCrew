@@ -909,7 +909,9 @@ Two distinct serializations:
   finished run's `agent_results` stays a record of every call, a failed one as
   `None`. The
   `workflow_result` MCP projection includes these outputs through the same
-  recursive redaction as the aggregate result and errors. The completion message
+  recursive redaction as the aggregate result and errors. It sends a finished
+  run's result once, as `result`: its `run_finished` event goes out without the
+  copy of the result it holds, unless that copy differs. The completion message
   names the recorded-call count and this field, and explicitly separates a
   returned workflow function from verified required artifacts.
 - `to_store_json()` / `from_store_json()` is the **durable** round-trip of the
@@ -964,6 +966,12 @@ source publication uses the same queue. The synchronous `ctx.log`/`ctx.phase` co
 and immediate in-memory agent-result settlement are unchanged. `record_agent_result`
 does not force a separate write: durability rides the five-event cadence plus the
 terminal flush. A hard gateway kill can lose payloads no flush has covered yet.
+A checkpoint queued while none of the run's writes is in flight copies the run
+record at once and writes that copy in turn, even if a newer checkpoint follows.
+One queued while a write is in flight copies the record only once it holds the
+run's write lock and is still the newest, so one that a newer checkpoint
+replaced while it waited copies nothing. Every copy a checkpoint builds is
+written.
 A raising `on_event` / `on_done` subscriber is swallowed.
 
 Dynamic registration and host registration both await off-loop eviction and initial
@@ -2089,8 +2097,15 @@ task-plan source lands there, having no `workflow(ctx)` entrypoint.
 
 Deriving the plan parses the script, and only the graph mode draws it, so it is
 **opt-in**: `GET /api/workflows/runs/{run_id}` reads it only under `?plan=1`. The run
-panel polls that endpoint every couple of seconds, and the tree mode must not pay for
-a parse it never renders.
+panel polls that endpoint every couple of seconds while the run can still change, and
+the tree mode must not pay for a parse it never renders. A workflow run that has ended
+is read once, and again only if its Runs list row then reports another checkpoint
+error; a listed run whose last detail read failed keeps polling until a read
+succeeds, so a transient error notice clears; a run gone from the list is read until a
+read fails, so a deleted run shows its 404, and then not again. A running or paused
+run, a host run (a TaskRunner project, which its host can retry or re-plan under the
+same id), and any run while the list cannot be read keep the poll. Pinned by
+`website/src/components/workflows/WorkflowsRuns.detailPoll.test.tsx`.
 
 Every retained field is bounded. `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound how MANY
 rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title, and a

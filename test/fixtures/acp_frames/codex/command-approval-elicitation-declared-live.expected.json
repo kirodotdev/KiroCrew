@@ -5,11 +5,12 @@
         "authStatus": {}
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
-        "acp": false,
+        "acp": true,
         "http": true,
         "sse": false
       },
@@ -24,12 +25,13 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
-        "subagents": {},
-        "systemPrompt": {}
+        "systemPrompt": {},
+        "title": {}
       }
     },
-    "agent_version": "2.3.0",
+    "agent_version": "2.12.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -97,7 +99,7 @@
           "cwd": "~/probe"
         },
         "shell_classified": true,
-        "title": "Run command",
+        "title": "echo PROBE-RAN > probe-ran.txt",
         "tool_call_id": "call_0",
         "tool_input": "{\n  \"command\": \"echo PROBE-RAN > probe-ran.txt\",\n  \"cwd\": \"~/probe\"\n}",
         "tool_kind": "execute"
@@ -139,6 +141,22 @@
       258400
     ],
     "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg_1",
+        "text": "STUB-REPLY-1"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-REPLY-1",
+      "thinking": false
+    }
   },
   {
     "action": "update",

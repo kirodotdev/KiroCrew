@@ -213,8 +213,6 @@ paths:
         - text.format.type=json_schema
         - tool_choice=none
         - tools
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -698,6 +696,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           $ref: ./components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -710,8 +712,6 @@ paths:
       x-crew-status: available
       x-crew-available-to: owner
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -918,6 +918,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -930,8 +934,6 @@ paths:
       x-crew-status: available
       x-crew-available-to: owner
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2183,6 +2185,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2197,8 +2203,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
@@ -2691,6 +2695,10 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFound
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2705,8 +2713,6 @@ paths:
       - owner
       - app
       x-crew-not-served-yet:
-        request-headers:
-        - Idempotency-Key
         response-headers:
         - X-Crew-Quota-Limit
         - X-Crew-Quota-Remaining
