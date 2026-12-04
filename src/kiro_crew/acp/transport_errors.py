@@ -41,6 +41,10 @@ from kiro_crew.acp.image_dimension_wedge import (
     format_many_image_dimension_message,
     is_many_image_dimension,
 )
+from kiro_crew.acp.image_input_unsupported import (
+    format_model_image_input_message,
+    is_model_image_input_unsupported,
+)
 from kiro_crew.acp.kas_gateway_errors import kas_gateway_error
 from kiro_crew.acp.malformed_request_errors import (
     _RE_MALFORMED_REQUEST,
@@ -1207,6 +1211,10 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
         # exact conversation payload. A co-occurring generic 5xx wrapper must
         # not spend retries replaying the same unsupported bytes.
         return False
+    if is_model_image_input_unsupported(data):
+        # Terminal and structural: this model reads no images, so the same
+        # history (which holds one) is refused identically on every retry.
+        return False
     if _RE_OVERSIZED_REQUEST.search(data):
         # Terminal and structural: kiro-cli found no compaction round that could
         # make this request fit and did not alter the conversation on the way to
@@ -1528,6 +1536,10 @@ def _format_acp_error_worded(
             # history). Surface-blind like its image siblings; the harness-specific
             # remedy is built in image_dimension_wedge.
             formatted = format_many_image_dimension_message(backend, req_id_suffix)
+        elif is_model_image_input_unsupported(data):
+            # A text-only model refused an image in the request; the message
+            # is built in image_input_unsupported.
+            formatted = format_model_image_input_message(data, req_id_suffix)
         elif _RE_IMAGE_FORMAT_UNSUPPORTED.search(data):
             # Deterministic image rejection. A new attachment can be repaired by
             # the sender; an image retained in native history needs a fresh
@@ -1892,7 +1904,10 @@ def _raise_acp_error(
         or _RE_ADAPTER_INPUT_TOO_LONG.search(raw_message_field)
         or _is_request_size_exceeded(raw_data_field, raw_message_field)
     )
-    _image_format_unsupported = bool(_RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field))
+    _image_format_unsupported = bool(
+        _RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field)
+        or is_model_image_input_unsupported(raw_data_field)
+    )
     _image_dimension_wedge = is_many_image_dimension(raw_data_field)
     if (
         _context_overflow
