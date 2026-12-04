@@ -20,6 +20,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -195,9 +196,7 @@ def test_an_unclosed_fenced_example_does_not_count() -> None:
 # --- real_machine_check: the base-template gate and exit 27 -----------------
 #
 # These run ``main`` in process, so no case starts an interpreter of its own; the only
-# children are git, each bounded by ``_GIT_TIMEOUT``.
-
-_GIT_TIMEOUT = 60
+# children are git, each bounded by the suite's ``FALLBACK_TIMEOUT_SECS``.
 
 
 def _git_env() -> dict[str, str]:
@@ -222,7 +221,7 @@ def _git(repo: Path, *args: str) -> None:
         check=True,
         capture_output=True,
         env=_git_env(),
-        timeout=_GIT_TIMEOUT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
