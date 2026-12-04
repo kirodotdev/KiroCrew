@@ -81,7 +81,7 @@ function resumed(store: ReturnType<typeof makeStore>) {
 const detail = () => api.chatSlotDetail as unknown as { mock: { calls: unknown[][] } }
 
 describe('loadOlderMessages', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => vi.resetAllMocks())
 
   it('fetches a page instead of self-blocking on its own pending flag', async () => {
     const store = makeStore()
@@ -168,7 +168,7 @@ describe('loadOlderMessages', () => {
 })
 
 describe('resume cursor', () => {
-  beforeEach(() => { vi.clearAllMocks() })
+  beforeEach(() => { vi.resetAllMocks() })
 
   // Both directions: without the positive case, a thrown thunk would leave
   // hasMore false and the guard assertion would pass for the wrong reason.
@@ -198,7 +198,7 @@ describe('resume cursor', () => {
 // `loadOlderMessages.fulfilled` is deliberately NOT one of these reset sites:
 // `pending` always runs first, so a reset there would be unreachable dead code.
 describe('slotOlderError is scoped to the slot that failed', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => vi.resetAllMocks())
 
   /** Store in the post-failure state: 'active' tried to page older history and
    *  the fetch rejected, so its bar is showing the red retry label. */
