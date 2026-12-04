@@ -888,7 +888,9 @@ Two habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
-  only reads members out of it, as the sidebar does for `slotStatusDetail`.
+  only reads members out of it, as the sidebar does for `slotStatusDetail`, or
+  select what the component draws, as the `spawn_run` card does with its wave's
+  counts (the sub-agent map moves on every streamed sub-agent chunk).
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 
