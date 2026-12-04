@@ -22,15 +22,19 @@
  *
  * `PinnedMemoryRow` draws a change to the chat's pinned memory
  * (`chat_cards.pinned_memory_card`): a memory pinned or unpinned, or one the chat
- * is told about (deleted, replaced, expired). It has nothing to press, so it is a
- * plain centred line, not a pill: it takes no focus and has no hint, and its text
- * wraps, so the whole change reads on a phone without a tap.
+ * is told about (deleted, replaced, expired). It is a plain centred line, not a
+ * pill, with no hint, and its text wraps. The line quotes only the start of the
+ * memory, so a pin the chat still holds is a button that opens the chat's side
+ * panel at that pin, where it reads whole (`pages/chat/PinnedMemoryTab`). Every
+ * other row has nothing to press and takes no focus.
  */
 import { useId, type ReactNode } from 'react'
-import { BookOpen, Pin } from 'lucide-react'
+import { BookOpen, ChevronRight, Pin } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { InstantTip, useInstantTip } from '../components/InstantTip'
 import { i18nT } from '../i18n/t'
+import { useAppDispatch, useAppSelector } from '../store'
+import { findPinnedMemory, openPinnedMemory, useChatPinnedMemory } from '../pages/chat/PinnedMemoryTab'
 
 export interface LessonSavedRef {
   surface: 'lesson'
@@ -68,6 +72,8 @@ export interface PinnedMemoryRef {
   /** The memory's first characters as the gateway recorded them, for a pin, an unpin or an expiry. */
   text: string
   status: PinnedStatus
+  /** The pin's ref, on a row written once rows carried one. */
+  memory?: { kind: string; id: string }
 }
 
 const PINNED_TEXT_KEYS = {
@@ -104,14 +110,36 @@ export function pinnedMemoryText(entry: Pick<PinnedMemoryRef, 'status' | 'text'>
   return i18nT(PINNED_TEXT_KEYS[entry.status], { text: entry.text })
 }
 
-export function PinnedMemoryRow({ entry }: { entry: PinnedMemoryRef }) {
+export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?: string | null }) {
   const text = pinnedMemoryText(entry)
+  const dispatch = useAppDispatch()
+  const activeSlot = useAppSelector(s => s.chat.activeSlot)
+  const pins = useChatPinnedMemory(entry.status === 'pinned' ? slot : null)
+  // A pin the chat still holds opens the side panel at it; any other row has
+  // nowhere to go (an unpinned or deleted memory is not in the list).
+  const pin = pins ? findPinnedMemory(entry, pins) : null
+  const body = (
+    <>
+      <Pin size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
+      <span className="min-w-0 whitespace-normal break-words" data-testid="pinned-memory-text">{text}</span>
+    </>
+  )
   return (
     <div className="flex justify-center px-3 py-1.5" data-testid="pinned-memory-row" data-pinned-status={entry.status}>
-      <p className="m-0 inline-flex max-w-full items-start gap-2.5 text-[12px] text-muted">
-        <Pin size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
-        <span className="min-w-0 whitespace-normal break-words" data-testid="pinned-memory-text">{text}</span>
-      </p>
+      {pin && slot ? (
+        <button
+          type="button"
+          onClick={() => openPinnedMemory(dispatch, slot, activeSlot ?? null, pin)}
+          // A touch screen reaches the short line through a taller hit area, the look unchanged.
+          className="relative inline-flex max-w-full cursor-pointer items-start gap-2.5 rounded-md border-none bg-transparent px-1.5 py-0.5 text-left text-[12px] text-muted transition-colors hover:bg-bg-hover hover:text-text focus-ring-accent [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-3 [@media(pointer:coarse)]:after:content-['']"
+          data-testid="pinned-memory-open"
+        >
+          {body}
+          <ChevronRight size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
+        </button>
+      ) : (
+        <p className="m-0 inline-flex max-w-full items-start gap-2.5 text-[12px] text-muted">{body}</p>
+      )}
     </div>
   )
 }

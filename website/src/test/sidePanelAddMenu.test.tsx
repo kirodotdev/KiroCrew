@@ -264,18 +264,24 @@ describe('side panel Crew tab in a build without conductor mode (LTS)', () => {
 
 describe('newMenuSections', () => {
   const DIAGNOSTICS = new Set(['logs', 'context', 'crewlog'] as const)
-  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean }) =>
+  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean; hasPinnedMemory?: boolean }) =>
     newMenuSections({ summaryEnabled: true, hasWorkflowRuns: true, ...o }).map(g => g.items.map(i => i.kind))
 
   it('partitions every catalogued view exactly once', () => {
     // Both gates open, so nothing is filtered but the auto-pinned views. Any
     // view added to NEW_MENU_LABEL_KEY without being placed in a group — or
     // placed in two — fails here instead of quietly vanishing from the menu.
-    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true }).flat()
+    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true, hasPinnedMemory: true }).flat()
     const pinned = ['changes', 'files', 'artifacts']
     const catalogued = Object.keys(NEW_MENU_LABEL_KEY).filter(k => !pinned.includes(k))
     expect([...flat].sort()).toEqual([...catalogued].sort())
     expect(new Set(flat).size).toBe(flat.length)
+  })
+
+  it('offers Pinned memory only while the chat pins a memory', () => {
+    // With none, the item could only show an empty list.
+    expect(kinds({ terminalEnabled: true }).flat()).not.toContain('pinned-memory')
+    expect(kinds({ terminalEnabled: true, hasPinnedMemory: true }).flat()).toContain('pinned-memory')
   })
 
   it('offers Workers only on a Crew Mode root or one of its workers', () => {

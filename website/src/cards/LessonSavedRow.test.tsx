@@ -10,9 +10,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { store as reduxStore } from '../store'
-import '../api/client'
+import { api } from '../api/client'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
+import { panelStripOf } from '../hooks/usePanelTabs'
+import { PINNED_MEMORY_VIEW } from '../pages/chat/PinnedMemoryTab'
 import ConversationCard, { readLessonSavedRef, readPinnedMemoryRef } from './ConversationCard'
 import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
 import { LESSONS_ROUTE, lessonsRoute } from './LessonSavedRow'
@@ -193,6 +195,40 @@ describe('a pinned memory change, a plain line', () => {
     fireEvent.mouseEnter(row)
     fireEvent.focus(text)
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('a pin the chat still holds opens the side panel at it', () => {
+  const whole = 'Every command a person has to run by hand (post scripts, override scripts, sign-ins) goes in a run card.'
+  const quoted = `${whole.slice(0, 79)}\u2026`
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('is a button that opens the Pinned memory item with that pin in view', async () => {
+    vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: whole }] })
+    renderRow(pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } }))
+    const open = await screen.findByTestId('pinned-memory-open')
+    expect(open.tagName).toBe('BUTTON')
+    expect(open).toHaveAccessibleName(i18nT('components.pinnedMemoryChanged.pinned', { text: quoted }))
+    fireEvent.click(open)
+    expect(panelStripOf(SLOT).activeId).toBe(PINNED_MEMORY_VIEW)
+    expect(reduxStore.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('finds the pin by the text an older row quoted', async () => {
+    vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: whole }] })
+    renderRow(pinnedRow({ text: quoted }))
+    expect(await screen.findByTestId('pinned-memory-open')).toBeInTheDocument()
+  })
+
+  it('stays a plain line once the chat no longer pins it, or for an unpin', async () => {
+    const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.2', pinned_at: 1, text: 'another' }] })
+    renderRow(pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } }))
+    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByTestId('pinned-memory-open')).toBeNull()
+    renderRow(pinnedRow({ status: 'unpinned', text: 'another', memory: { kind: 'lesson', id: 'lesson.2' } }))
+    await act(async () => {})
+    expect(screen.queryByTestId('pinned-memory-open')).toBeNull()
   })
 })
 

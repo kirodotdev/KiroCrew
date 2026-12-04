@@ -6483,11 +6483,23 @@ where it is off is not told to pin anything.
   same text; a fact edited since answers that it already exists, and nothing is pinned. Every pin and unpin appends one
   display-only `card` row of surface `pinned` for the person, `status` `pinned` or
   `unpinned` (and `expired`, which names the memory it still sends) and `text` the
-  memory's first 80 characters (through the live window on
+  memory's first 80 characters, and a pin or unpin row also `memory` (the pin's
+  `kind` and `id`) (through the live window on
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
-  (`cards/LessonSavedRow.PinnedMemoryRow`): nothing to press or focus, no hint, and
-  text that wraps, so the whole change reads on a phone. A bot's own chat draws a pin
+  (`cards/LessonSavedRow.PinnedMemoryRow`) with no hint and text that wraps. A
+  `pinned` row whose memory the chat still pins (matched by `memory`, or by the start
+  of its text on a row written before rows carried it) is a button that opens the
+  chat's side panel at its Pinned memory item with that pin in view and focused
+  (`pages/chat/PinnedMemoryTab`); every other row has nothing to press or focus. The
+  item, view kind `pinned-memory`, lists every pin of the chat whole, as it reads
+  now, newest first, with no controls; it reads `GET
+  /api/chat/slots/{slot}/pinned-memory` (`handlers/pinned_memory_panel.py`: past the
+  per-slot owner checkpoint, a dashboard person only, a 403 for an app token or an
+  internal caller; the chat's own pins from its own transcript and store, the
+  binding checked again before any text leaves; `{enabled: false}` while the preview
+  is off) and exists only while that answers at least one pin: otherwise the + menu
+  does not offer it and a stored tab is withheld. A bot's own chat draws a pin
   and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
   as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
   of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save

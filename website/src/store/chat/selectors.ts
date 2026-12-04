@@ -20,7 +20,10 @@ import { slotRowByKey } from '../slotIndex'
  *  global active mirror when the slot IS the currently-active one. */
 const EMPTY_MESSAGES: ChatMessage[] = []
 export const selectSlotMessages = (state: RootState, slot: string): ChatMessage[] =>
-  slot === state.chat.activeSlot ? state.chat.messages : (state.chat.slotMessages[slot] ?? EMPTY_MESSAGES)
+  slot === state.chat.activeSlot
+    ? state.chat.messages
+    // Own keys only: a chat named `__proto__` or `toString` must not read a prototype member.
+    : (Object.prototype.hasOwnProperty.call(state.chat.slotMessages, slot) ? state.chat.slotMessages[slot] : undefined) ?? EMPTY_MESSAGES
 /** Whether `slot`'s newest turn was opened by a background wake, not by the
  *  user: a monitor loop's cycle row (`nudge`) or a worker's completion row
  *  (`subagent`). The first such row, a user row or a dispatching inject row

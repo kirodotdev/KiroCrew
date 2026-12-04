@@ -29,7 +29,7 @@
  *
  * A fifth surface, `pinned`, is a change to the chat's pinned memory: a memory
  * pinned or unpinned, or one the chat is told about. The same quiet line
- * (`PinnedMemoryRow`), with nothing to press. The pins themselves live in the
+ * (`PinnedMemoryRow`); a pin the chat still holds opens the side panel at it. The pins themselves live in the
  * transcript's metadata line, never in a row.
  */
 import type { ChatMessage } from '../types'
@@ -129,7 +129,9 @@ export function readPinnedMemoryRef(m: Pick<ChatMessage, 'role' | 'meta'>): Pinn
   const status = PINNED_STATUSES.find(s => s === c.status) as PinnedStatus | undefined
   // A pin and an unpin name a memory; the notices a send gives name none.
   if (!id || !status || ((status === 'pinned' || status === 'unpinned') && !text)) return null
-  return { surface: 'pinned', id, slot: str(c.slot, 256), text, status }
+  const m0 = c.memory && typeof c.memory === 'object' ? c.memory as Record<string, unknown> : null
+  const memory = m0 && str(m0.kind, 16) && str(m0.id, 512) ? { kind: str(m0.kind, 16), id: str(m0.id, 512) } : undefined
+  return { surface: 'pinned', id, slot: str(c.slot, 256), text, status, ...(memory ? { memory } : {}) }
 }
 
 /** The row's card reference, or null when the row does not carry a usable one. */
@@ -257,7 +259,7 @@ export default function ConversationCard({ message, slot, shownAgainBelow = fals
   if (pinned) {
     return (
       <div className="min-w-0" data-testid="conversation-card" data-card-surface="pinned" data-card-id={pinned.id}>
-        <PinnedMemoryRow entry={pinned} />
+        <PinnedMemoryRow entry={pinned} slot={here} />
       </div>
     )
   }
