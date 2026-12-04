@@ -1425,7 +1425,7 @@ class TranscriptReadProjection:
         # cycle. By preview time the dashboard module is long since loaded.
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
         from kiro_crew.dashboard.state import is_stop_event_row
-        from kiro_crew.dashboard.system_notices import is_speech_row
+        from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
         from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
         path = self._log._path(key)
@@ -1481,6 +1481,10 @@ class TranscriptReadProjection:
                 if not isinstance(data, dict):
                     continue
                 if data.get("_type") == "metadata":
+                    continue
+                # A boot's row about the thread's Trust is nobody's: neither recency
+                # nor the newest real row, as the live roster writer treats it.
+                if is_restart_notice(data.get("role"), data.get("meta")):
                     continue
                 # A Stop press's card is a `system` row whose content IS the
                 # JSON stop payload (see the is_stop_event_row docstring), so
