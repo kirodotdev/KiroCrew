@@ -515,11 +515,11 @@ _SHIPPED_PINS = [
     {
         "name": "meetings",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-        "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
-        "version": "0.1.4",
-        "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
-        "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
-        "minAppSdkLevel": 21,
+        "commit": "f813756bd6b3a41fdc1b5775af72f558a4fda9aa",
+        "version": "0.1.6",
+        "treeSha256": "36c5aa50c8bbf59fa6a704716bc8ae2a5c6f6942acc09887637296c6ef6e1da1",
+        "archiveSha256": "d36f9f0be25a88a831f1b734e6dc0e394d223eca944df766d8d7aa2755d32450",
+        "minAppSdkLevel": 22,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
         # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
         # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
