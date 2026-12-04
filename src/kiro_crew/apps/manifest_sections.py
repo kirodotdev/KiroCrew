@@ -1,11 +1,12 @@
 """The typed ``app.json`` blocks other than ``contributes``.
 
 One dataclass per block -- ``crons``, ``ui``, ``backend`` and its ``hooks``,
-``permissions``, ``setup``, ``dependencies``, ``platform``, ``publishProvider``,
-``notifications`` and ``l10n`` -- each with the ``from_dict`` / ``to_dict`` pair ``AppManifest``
+``permissions``, ``setup``, ``dependencies``, ``platform``, ``publishProvider`` and
+``notifications`` -- each with the ``from_dict`` / ``to_dict`` pair ``AppManifest``
 composes and, where a block has rules of its own, a ``validate``. Parsing is defensive by
 contract: a wrong JSON type degrades to the field's empty value, and a value that would
-silently change meaning is recorded so validation can refuse it.
+silently change meaning is recorded so validation can refuse it. The ``l10n`` block is
+:mod:`kiro_crew.apps.manifest_l10n`, whose names are served from here as well.
 
 Served through :mod:`kiro_crew.apps.manifest`, which callers and tests import and patch;
 this module never imports it.
@@ -21,11 +22,25 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from kiro_crew.apps.app_hosts import frame_origin_refusal
 from kiro_crew.apps.desktop_capabilities import declared_capabilities
+from kiro_crew.apps.manifest_l10n import (  # noqa: F401 - served from here and the facade
+    _L10N_QUOTED_CHARS,
+    _L10N_QUOTED_KEYS,
+    L10N_LOCALE_RE,
+    L10N_TEXT_CAPS,
+    MAX_L10N_HIGHLIGHT_CHARS,
+    MAX_L10N_HIGHLIGHTS,
+    MAX_L10N_LOCALES,
+    MAX_L10N_WARNINGS,
+    L10nConfig,
+    L10nEntry,
+    _l10n_quoted,
+)
 from kiro_crew.apps.manifest_names import KEBAB_RE
 from kiro_crew.apps.user_session_reach import declared_verbs
 
 if TYPE_CHECKING:
     from kiro_crew.apps.chat_launch import ChatLaunch
+
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +274,19 @@ class UIPage:
     # ``UIConfig.entry`` below, because one static route serves both.
     entryPoint: str = ""  # noqa: N815
     mountFunction: str = "mount"  # exported function name  # noqa: N815
+    # The query parameter this page reads a file's absolute path from, so the file
+    # viewer's "Open in <app>" can hand it one (seam level 21; app-kit-platform.md).
+    opensPathParam: str = ""  # noqa: N815
+
+    def opens_path_param_errors(self) -> list[str]:
+        """``opensPathParam`` must sit in a link unencoded: ``website/src/apps/pathOpener.ts``.
+
+        The grammar is that file's ``PATH_PARAM_RE``, capped at 64 characters; the
+        dashboard re-checks it.
+        """
+        if not self.opensPathParam or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.opensPathParam):
+            return []
+        return [f"ui page opensPathParam must be 1-64 of A-Z a-z 0-9 _ -: {self.opensPathParam!r}"]
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -275,6 +303,8 @@ class UIPage:
             d["entryPoint"] = self.entryPoint
         if self.mountFunction != "mount":
             d["mountFunction"] = self.mountFunction
+        if self.opensPathParam:
+            d["opensPathParam"] = self.opensPathParam
         return d
 
     @classmethod
@@ -287,6 +317,7 @@ class UIPage:
             iconInactiveUrl=str(data.get("iconInactiveUrl", "")),  # noqa: N815
             entryPoint=str(data.get("entryPoint", "")),  # noqa: N815
             mountFunction=str(data.get("mountFunction", "mount")),  # noqa: N815
+            opensPathParam=str(data.get("opensPathParam", "")),  # noqa: N815
         )
 
 
@@ -377,12 +408,17 @@ class UIConfig:
     # supplies markup or styles. Empty means undeclared, which the dashboard
     # renders as "page", the skeleton every app had before the field existed.
     loading_layout: str = ""
+    loading_logo: str = ""  # ``loading.logo``: an image path in ``ui/`` drawn above the label
     # Exact ``https://host`` origins the app's pages may frame, from
     # ``"frameSources"``. The gateway adds them to the dashboard ``frame-src`` while
     # the app is enabled and trusted (``apps/frame_sources.py``).
     frameSources: list[str] = field(default_factory=list)  # noqa: N815
     #: ``frameSources`` present but not a list of strings. Not serialized.
     bad_frame_sources: bool = False
+    # ESM module, under the same ``ui/`` base as ``entry``, whose default export the
+    # dashboard mounts on every load once the owner approves it
+    # (``apps.startup_modules``). Empty means undeclared.
+    startup: str = ""
 
     # Names `ui.loading.layout` may take. Mirrors ``APP_LOADING_LAYOUTS`` in
     # ``website/src/components/AppLoadingFallback.tsx``.
@@ -410,10 +446,14 @@ class UIConfig:
         d: dict[str, Any] = {}
         if self.entry:
             d["entry"] = self.entry
-        if self.loading_layout:
+        declared = {"layout": self.loading_layout, "logo": self.loading_logo}
+        if loading := {k: v for k, v in declared.items() if v}:
             # Emitted only when declared, so a manifest without it keeps producing
             # the identical dict (and the identical signed payload).
-            d["loading"] = {"layout": self.loading_layout}
+            d["loading"] = loading
+        if self.startup:
+            # Only when declared, for the same signed-payload reason as `loading`.
+            d["startup"] = self.startup
         if self.pages:
             d["pages"] = [p.to_dict() for p in self.pages]
         if self.overlays:
@@ -454,8 +494,11 @@ class UIConfig:
             overlays=overlays,
             sidebar=sidebar,
             loading_layout=cls._parse_loading_layout(data.get("loading")),
+            loading_logo=cls._parse_loading_logo(data.get("loading")),
             frameSources=list(raw_frames) if frames_ok else [],
             bad_frame_sources=not frames_ok,
+            # A non-string (a hand-edited `null` or number) reads as undeclared.
+            startup=data["startup"] if isinstance(data.get("startup"), str) else "",
         )
 
     @classmethod
@@ -476,6 +519,14 @@ class UIConfig:
         if type(layout) is str and layout in cls.LOADING_LAYOUTS:
             return layout
         return ""
+
+    @staticmethod
+    def _parse_loading_logo(raw: Any) -> str:
+        """The declared logo, or ``""`` for a path ``handle_app_ui_file`` answers 400 for."""
+        logo = raw.get("logo") if isinstance(raw, dict) else None
+        if type(logo) is not str or logo.startswith("/") or ".." in logo:
+            return ""
+        return "" if "\\" in logo or ":" in logo else logo
 
 
 @dataclass
@@ -604,7 +655,9 @@ def _granted_list(value: Any) -> list[str]:
 
 
 #: The entries ``permissions.bots`` may hold; ``apps.bot_grants`` grants only these.
-BOT_SCOPE_NAMES = ("read", "wake")
+#: ``"tools"`` is read only behind the ``bot_chat_app_tools`` preview
+#: (``kiro_crew.bot_chat_app_tools``).
+BOT_SCOPE_NAMES = ("read", "wake", "tools")
 
 
 def _bot_scopes(value: Any) -> list[str]:
@@ -673,6 +726,11 @@ class Permissions:
     #: chat runner, its queue, stop, archive and AutoNudge loops on those slots.
     #: Shown at the trust prompt.
     chatSlots: bool = False  # noqa: N815
+    #: May start long-lived sandboxed children of its own through
+    #: ``ctx.start_sandboxed_child`` / ``backend_sdk.start_sandboxed_child``
+    #: (``apps/backend_sdk/children.py``): bounded, redacted output and a stop that
+    #: ends only that child's tree. Read on every start; shown at the trust prompt.
+    sandboxedChildren: bool = False  # noqa: N815
     #: Keeps the chats this app creates under its own id as their mode out of the
     #: session lists (``apps/hidden_sessions.py``). Shown on the app's detail page.
     #: Hides a list row only: approvals and questions still reach the owner.
@@ -710,6 +768,13 @@ class Permissions:
     kiroOperations: list[str] = field(default_factory=list)  # noqa: N815
     #: ``kiroOperations`` present but not a list of strings. Not serialized.
     bad_kiro_operations: bool = False
+    #: Fixed click steps on CSS selectors the gateway runs on the app's own agent's
+    #: browser tab, kept raw (``apps/browser_recipes.py`` parses them). Never approved
+    #: by an install: the owner approves them on the app's page. Validated by
+    #: ``AppManifest.validate``.
+    browserRecipes: list[Any] = field(default_factory=list)  # noqa: N815
+    #: ``browserRecipes`` present but not a list. Not serialized.
+    bad_browser_recipes: bool = False
     #: The verbs (``"view"``, ``"read"``, ``"act"``) the app may use on the browser
     #: tabs of its own slots through ``ctx.browser`` (``apps/browser_sdk.py``). Empty =
     #: none, which is the default. Never approved by an install: the owner approves
@@ -722,9 +787,52 @@ class Permissions:
     webhookSource: bool = False  # noqa: N815
     #: Bot scopes (``apps.bot_grants``): ``"read"`` lists the Bots the owner ticked
     #: for this app with their status and goals, ``"wake"`` sends one of them the
-    #: gateway's fixed wake line. Any other entry is dropped. A staged grant family,
+    #: gateway's fixed wake line, ``"tools"`` mounts the MCP servers the app offers in
+    #: ``contributes.botChatServers`` on that Bot's own chat (``bot_chat_app_tools``).
+    #: Any other entry is dropped. A staged grant family,
     #: so an update that adds a scope waits for the owner.
     bots: list[str] = field(default_factory=list)
+    #: May list the operator's MCP server and tool names, and probe one the operator turned
+    #: on, through ``ctx.mcp_inventory`` (``apps/mcp_inventory_sdk.py``). Shown at the trust
+    #: prompt.
+    mcpInventory: bool = False  # noqa: N815
+    #: The ``gh`` commands the gateway may run for the app with the person's ``gh``
+    #: login through ``ctx.github_cli`` (``apps/github_cli_sdk.py``): ids of the frozen
+    #: catalog (``apps/github_cli_commands.py``), unknown ones dropped. A staged grant
+    #: family: an install approves them, an update that adds one waits for the owner.
+    #: Shown at the trust prompt.
+    githubCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: The AWS CLI operations ``ctx.aws_cli`` may run (``apps/aws_cli_sdk.py``), each
+    #: ``"<service> <operation>"`` from the frozen table in ``apps/aws_cli_operations.py``:
+    #: the gateway's chokepoint, a window on a staging directory the gateway cut, and paid
+    #: calls only under the operator's recorded consent. Read on every call; shown at the
+    #: trust prompt.
+    awsCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``awsCli`` present but not a list of strings. Not serialized.
+    bad_aws_cli: bool = False
+    #: The Dynamic Workflows the app ships (``workflows/<id>.py``) and may run as itself
+    #: through ``ctx.workflows`` (``apps/workflows_sdk.py``): their ids, invalid ones and
+    #: repeats dropped (``apps/app_workflows.py``). A staged grant family: an install
+    #: approves them, an update that adds one waits for the owner. Shown at the trust
+    #: prompt.
+    workflows: list[str] = field(default_factory=list)
+    #: May create Bots of its own, run their turns and retire them, never another Bot,
+    #: through ``ctx.members`` (``apps/app_members_sdk.py``). A staged grant family
+    #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read on every call.
+    members: bool = False
+    #: May run a pooled agent task unattended through ``ctx.turns.pool().run(...,
+    #: unattended=True)`` (``apps/agent_turn_unattended.py``). A staged grant family
+    #: (``apps/unattended_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read before every unattended task.
+    unattended: bool = False
+    #: The gateway's own records the app reads or edits, each an entry of the frozen
+    #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
+    #: library). An explicit-only staged family; read on every call; shown at the trust
+    #: prompt.
+    hostData: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``hostData`` present but not a list of strings. Not serialized.
+    bad_host_data: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -760,6 +868,8 @@ class Permissions:
             d["agentTurns"] = True
         if self.chatSlots:
             d["chatSlots"] = True
+        if self.sandboxedChildren:
+            d["sandboxedChildren"] = True
         if self.hiddenSessions:
             d["hiddenSessions"] = True
         if self.chatLaunch is not None:
@@ -774,35 +884,39 @@ class Permissions:
             d["browserSites"] = list(self.browserSites)
         if self.kiroOperations:
             d["kiroOperations"] = list(self.kiroOperations)
+        if self.browserRecipes:
+            d["browserRecipes"] = list(self.browserRecipes)
         if self.browser:
             d["browser"] = list(self.browser)
         if self.webhookSource:
             d["webhookSource"] = True
         if self.bots:
             d["bots"] = self.bots
+        if self.mcpInventory:
+            d["mcpInventory"] = True
+        if self.githubCli:
+            d["githubCli"] = list(self.githubCli)
+        if self.awsCli:
+            d["awsCli"] = list(self.awsCli)
+        if self.workflows:
+            d["workflows"] = list(self.workflows)
+        if self.members:
+            d["members"] = True
+        if self.unattended:
+            d["unattended"] = True
+        if self.hostData:
+            d["hostData"] = list(self.hostData)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
 
     def list_errors(self) -> list[str]:
-        """Validation errors of the list-valued grants ``browserSites`` and ``kiroOperations``."""
-        # Deferred: both validators stay off an MCP server's pre-list import budget.
-        from kiro_crew.apps.browser_sites import browser_site_errors  # noqa: PLC0415
-        from kiro_crew.apps.kiro_operations import kiro_operation_errors  # noqa: PLC0415
+        """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``
+        and ``browserRecipes`` (``permission_list_errors``)."""
+        # Deferred: the validators stay off an MCP server's pre-list import budget.
+        from kiro_crew.apps.permission_list_errors import list_grant_errors  # noqa: PLC0415
 
-        bad = "permissions.{} must be an array of strings"
-        return [
-            *(
-                [bad.format("browserSites")]
-                if self.bad_browser_sites
-                else browser_site_errors(self.browserSites)
-            ),
-            *(
-                [bad.format("kiroOperations")]
-                if self.bad_kiro_operations
-                else kiro_operation_errors(self.kiroOperations)
-            ),
-        ]
+        return list_grant_errors(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Permissions:
@@ -822,13 +936,21 @@ class Permissions:
         # imports this module before it lists its tools but parses no manifest there,
         # and `test_mcp_listing_import_budget.py` caps the modules that listing loads.
         # The browser verb reader is deferred for the same reason.
+        from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
+        from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
         raw_sites = data.get("browserSites", [])
         sites_ok = isinstance(raw_sites, list) and all(isinstance(e, str) for e in raw_sites)
         raw_ops = data.get("kiroOperations", [])
         ops_ok = isinstance(raw_ops, list) and all(isinstance(e, str) for e in raw_ops)
+        raw_aws = data.get("awsCli", [])
+        aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
+        raw_host = data.get("hostData", [])
+        host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
+        raw_recipes = data.get("browserRecipes", [])
+        recipes_ok = isinstance(raw_recipes, list)
         return cls(
             api=_granted_list(data.get("api")),
             events=_granted_list(data.get("events")),
@@ -844,6 +966,7 @@ class Permissions:
             proposeCrewmate=data.get("proposeCrewmate") is True,  # noqa: N815
             agentTurns=data.get("agentTurns") is True,  # noqa: N815
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
+            sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
             chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
@@ -853,9 +976,20 @@ class Permissions:
             bad_browser_sites=not sites_ok,
             kiroOperations=list(raw_ops) if ops_ok else [],  # noqa: N815
             bad_kiro_operations=not ops_ok,
+            browserRecipes=list(raw_recipes) if recipes_ok else [],  # noqa: N815
+            bad_browser_recipes=not recipes_ok,
             browser=browser_verbs(data.get("browser")),
             webhookSource=data.get("webhookSource") is True,  # noqa: N815
             bots=_bot_scopes(data.get("bots")),
+            mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
+            githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
+            awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
+            bad_aws_cli=not aws_ok,
+            workflows=declared_workflows(data.get("workflows")),
+            members=data.get("members") is True,
+            unattended=data.get("unattended") is True,
+            hostData=list(raw_host) if host_ok else [],  # noqa: N815
+            bad_host_data=not host_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 
@@ -887,57 +1021,6 @@ def lifecycle_timeout_error(field_name: str, value: Any) -> str:
             f"(1-{LIFECYCLE_SCRIPT_TIMEOUT_MAX}), got {value!r}"
         )
     return ""
-
-
-def clamp_lifecycle_timeout(value: Any) -> tuple[int, str]:
-    """The seconds a lifecycle script gets for a manifest ``value``, and why it moved.
-
-    The reason is ``""`` when ``value`` is used as written (``60``, ``"60"``,
-    ``60.0``). Otherwise the seconds are clamped and the reason says how:
-
-    - ``int()`` refuses it (see :func:`lifecycle_timeout_error`): the default.
-    - a bool: the default, since ``int(True)`` is a 1-second timeout nobody meant.
-    - below 1 after ``int()``: the default, since a zero or negative timeout ends the
-      script before it starts.
-    - above ``LIFECYCLE_SCRIPT_TIMEOUT_MAX``: the cap.
-    - a fractional float: truncated, as ``int()`` always did, then the rules above.
-    """
-    if lifecycle_timeout_error("", value):
-        return LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT, "not a number"
-    if isinstance(value, bool):
-        return LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT, "a bool is not a duration"
-    seconds = int(value)
-    fraction = isinstance(value, float) and value != seconds
-    if seconds < 1:
-        return LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT, "below 1 second"
-    if seconds > LIFECYCLE_SCRIPT_TIMEOUT_MAX:
-        return LIFECYCLE_SCRIPT_TIMEOUT_MAX, f"above the {LIFECYCLE_SCRIPT_TIMEOUT_MAX}s cap"
-    return seconds, ("fraction dropped" if fraction else "")
-
-
-def lifecycle_timeout_seconds(value: Any, *, app_name: str = "", field_name: str = "") -> int:
-    """:func:`clamp_lifecycle_timeout` where a script is about to run, logging a clamp.
-
-    This is the only place the bound is applied. ``SetupConfig`` keeps the value as
-    ``int()`` read it, because ``setup`` is part of ``AppManifest.signing_payload``:
-    clamping it there would change the signed bytes of a manifest published with,
-    say, ``600``, and its signature would stop verifying. The enable route and the
-    disable teardown call this once per script run, so the warning is not repeated
-    by listings. ``None`` (the key is absent) is the default with no warning.
-    """
-    if value is None:
-        return LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT
-    seconds, reason = clamp_lifecycle_timeout(value)
-    if reason:
-        logger.warning(
-            "app %r setup.%s=%r: %s, running the script with a %ss timeout",
-            app_name,
-            field_name,
-            value,
-            reason,
-            seconds,
-        )
-    return seconds
 
 
 @dataclass
@@ -1454,136 +1537,3 @@ class NotificationsConfig:
                     f"one of {_CHANNEL_PRIORITIES}, got {ch.defaultPriority!r}"
                 )
         return errors
-
-
-#: A locale key: a 2-3 letter language, optionally one region or script subtag
-#: (``de``, ``pt-BR``, ``zh-CN``). The dashboard looks a locale up by this key and then
-#: by its base language, both without case, so a key outside the grammar could never
-#: be read.
-L10N_LOCALE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
-MAX_L10N_LOCALES = 32
-MAX_L10N_HIGHLIGHTS = 12
-MAX_L10N_HIGHLIGHT_CHARS = 300
-#: The string fields an ``l10n`` entry may carry, each with its length cap.
-L10N_TEXT_CAPS: dict[str, int] = {"displayName": 120, "description": 1000, "pageLabel": 60}
-#: Drop warnings kept per block; the drops past it are counted in one summary line.
-MAX_L10N_WARNINGS = MAX_L10N_LOCALES
-#: Longest app-supplied key quoted in a drop warning, and how many unknown keys it names.
-_L10N_QUOTED_CHARS = 40
-_L10N_QUOTED_KEYS = 3
-
-
-def _l10n_quoted(text: str) -> str:
-    """*text* cut to :data:`_L10N_QUOTED_CHARS`: app-supplied keys are quoted in warnings."""
-    return text if len(text) <= _L10N_QUOTED_CHARS else text[: _L10N_QUOTED_CHARS - 3] + "..."
-
-
-@dataclass
-class L10nEntry:
-    """One locale's translation of an app's listing copy. Every field is optional."""
-
-    displayName: str = ""  # noqa: N815
-    description: str = ""
-    pageLabel: str = ""  # noqa: N815
-    highlights: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        d: dict[str, Any] = {}
-        if self.displayName:
-            d["displayName"] = self.displayName
-        if self.description:
-            d["description"] = self.description
-        if self.pageLabel:
-            d["pageLabel"] = self.pageLabel
-        if self.highlights:
-            d["highlights"] = list(self.highlights)
-        return d
-
-    @classmethod
-    def parse(cls, raw: Any) -> tuple[L10nEntry | None, str]:
-        """``(entry, "")`` for a well-formed object, else ``(None, reason)``."""
-        if not isinstance(raw, dict):
-            return None, "must be an object"
-        unknown = sorted(str(k) for k in raw if k not in L10N_TEXT_CAPS and k != "highlights")
-        if unknown:
-            named = ", ".join(_l10n_quoted(k) for k in unknown[:_L10N_QUOTED_KEYS])
-            more = len(unknown) - _L10N_QUOTED_KEYS
-            return None, f"unknown key(s) {named}" + (f" and {more} more" if more > 0 else "")
-        values: dict[str, str] = {}
-        for key, cap in L10N_TEXT_CAPS.items():
-            value = raw.get(key, "")
-            if not isinstance(value, str):
-                return None, f"{key} must be a string"
-            if len(value) > cap:
-                return None, f"{key} is longer than {cap} characters"
-            values[key] = value
-        highlights = raw.get("highlights", [])
-        if not isinstance(highlights, list) or not all(isinstance(h, str) for h in highlights):
-            return None, "highlights must be an array of strings"
-        if len(highlights) > MAX_L10N_HIGHLIGHTS:
-            return None, f"highlights has more than {MAX_L10N_HIGHLIGHTS} items"
-        if any(len(h) > MAX_L10N_HIGHLIGHT_CHARS for h in highlights):
-            return None, f"a highlight is longer than {MAX_L10N_HIGHLIGHT_CHARS} characters"
-        return (
-            cls(
-                displayName=values["displayName"],  # noqa: N815
-                description=values["description"],
-                pageLabel=values["pageLabel"],  # noqa: N815
-                highlights=list(highlights),
-            ),
-            "",
-        )
-
-
-@dataclass
-class L10nConfig:
-    """An app's optional ``l10n`` block: listing copy per locale.
-
-    Content, not trust: the dashboard shows it in place of the English
-    ``displayName`` / ``description`` / page label / highlights for the reader's
-    locale, for an app of any origin. A malformed locale is DROPPED rather than
-    refused, so a translation mistake never blocks an install; each drop is kept
-    in ``warnings`` for the install path to report, up to :data:`MAX_L10N_WARNINGS`
-    of them plus one line counting the rest.
-    """
-
-    entries: dict[str, L10nEntry] = field(default_factory=dict)
-    warnings: list[str] = field(default_factory=list, compare=False, repr=False)
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for locale, entry in self.entries.items():
-            body = entry.to_dict()
-            if body:
-                out[locale] = body
-        return out
-
-    @classmethod
-    def from_value(cls, raw: Any) -> L10nConfig:
-        if raw is None:
-            return cls()
-        if not isinstance(raw, dict):
-            return cls(warnings=["l10n: must be an object; ignored"])
-        entries: dict[str, L10nEntry] = {}
-        warnings: list[str] = []
-        uncounted = 0
-        for locale, value in raw.items():
-            if not isinstance(locale, str) or not L10N_LOCALE_RE.fullmatch(locale):
-                warning = (
-                    f"l10n: locale key {_l10n_quoted(repr(locale))} is not a locale tag; dropped"
-                )
-            elif len(entries) >= MAX_L10N_LOCALES:
-                warning = f"l10n: more than {MAX_L10N_LOCALES} locales; {locale!r} dropped"
-            else:
-                entry, reason = L10nEntry.parse(value)
-                if entry is not None:
-                    entries[locale] = entry
-                    continue
-                warning = f"l10n.{locale}: {reason}; dropped"
-            if len(warnings) < MAX_L10N_WARNINGS:
-                warnings.append(warning)
-            else:
-                uncounted += 1
-        if uncounted:
-            warnings.append(f"l10n: {uncounted} more locale(s) dropped")
-        return cls(entries=entries, warnings=warnings)

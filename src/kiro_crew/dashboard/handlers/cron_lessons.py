@@ -26,7 +26,10 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers.cron_caller_session import _recognize_session
-from kiro_crew.dashboard.handlers.cron_lesson_supersede import _resolve_and_supersede
+from kiro_crew.dashboard.handlers.cron_lesson_supersede import (
+    _candidate_sweepable_source,
+    _resolve_and_supersede,
+)
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import is_incognito_transcript
@@ -75,6 +78,7 @@ from ._shared import (
     _redact_memory_field,
     guard_owner_surface_routes,
     read_bounded_json,
+    require_owner_for_dashboard_caller,
     resolve_lesson_memory_store,
 )
 
@@ -212,7 +216,13 @@ async def _prepare_member_lesson_store(store: str) -> web.Response | None:
 
 
 async def _surface_lesson_saved(
-    request: web.Request, state: DashboardState, sk: str, rule: str, outcome: str
+    request: web.Request,
+    state: DashboardState,
+    sk: str,
+    rule: str,
+    outcome: str,
+    key: str | None = None,
+    store: str = "",
 ) -> None:
     """Draw a lesson the AGENT just saved in the conversation it saved it from.
 
@@ -233,7 +243,7 @@ async def _surface_lesson_saved(
         if not slot_key:
             return
         await chat_cards.load_conversation_window(state, {"slot_key": slot_key})
-        chat_cards.record_lesson_saved(state, slot_key, rule, outcome)
+        chat_cards.record_lesson_saved(state, slot_key, rule, outcome, key=key, store=store)
     except Exception:
         logger.warning("could not draw a saved lesson in its conversation", exc_info=True)
 
@@ -279,6 +289,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     from kiro_crew.learn import Lesson, lesson_contains_injection  # noqa: F811
     from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
 
+    denied = await require_owner_for_dashboard_caller(request, "lessons.create")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Default cap: lesson fields are short strings (MAX_SHORT_STRING-bounded).
     body, body_err = await read_bounded_json(request)
@@ -388,10 +401,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             {"error": "an edit keeps its row's repo_scope", "code": "replaces_scope_mismatch"},
             status=400,
         )
-    # Who this write is attributed to, derived by the server (never the body):
-    # a person's own dashboard request, else the author of the session's latest
-    # user turn. Stored on the row as ``written_by`` and named in the
-    # memory-change notice and audit record when this write replaces lessons.
+    # Who this write is attributed to, derived by the server (never the body): a
+    # person's own dashboard request, else whoever started the session's running
+    # turn (``decisions.running_turn_initiator``). Stored on the row as ``written_by``
+    # and named in the memory-change notice and audit record when it replaces lessons.
     from kiro_crew.shared_crew import memory_changes
 
     writer = memory_changes.writer_principal(request, state, sk)
@@ -562,6 +575,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         outcome = result.outcome.value
         reason = result.reason
         stored = result.stored
+        # The row this write landed on, so the chat's saved-lesson row can open it.
+        saved_key = result.key
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate, session_key=sk)
         # Redacted through the SAME chain this handler already applies to a lesson's
@@ -613,10 +628,16 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             # than write_lesson's deterministic dedup scan, which may let a standing
             # submission retire a finding, because that scan decides on text while
             # this one decides on a guess.
+            #
+            # A finding a person saved on purpose (``user_explicit``, or a row whose
+            # writer is unknown) is protected too: the V2 store already gives such
+            # rows owner review rather than a model's delete, and a deletion here
+            # runs after learn_add returned, so its caller never hears of it.
             candidates = [
                 candidate
                 for candidate in candidates
                 if _candidate_applies(candidate) == LESSON_APPLIES_ON_TOPIC
+                and _candidate_sweepable_source(candidate)
             ]
             if candidates:
                 # Fire-and-forget via this module's _background_tasks
@@ -624,7 +645,11 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 # the one just written (self-match scores ~1.0, above the 0.85
                 # candidate ceiling), so deferring it is safe. No retry/queue: a
                 # missed sweep self-heals on the next learn_add touching the topic.
-                task = asyncio.create_task(_resolve_and_supersede(state, sk, rule, candidates, vs))
+                task = asyncio.create_task(
+                    _resolve_and_supersede(
+                        state, sk, rule, candidates, vs, announce=not _lesson_silo
+                    )
+                )
                 state._background_tasks.add(task)
                 task.add_done_callback(state._background_tasks.discard)
     else:
@@ -748,6 +773,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # This store never answers ``deduped``, so there is no winner to name.
         winner = None
         winner_repo_scope = None
+        # JSONL rows have no semantic key to open.
+        saved_key = None
     # Refreshed unconditionally, and deliberately so. Gating the push on the
     # write having landed would be wrong: a DECLINING
     # outcome can still have mutated the store. ``write_lesson``'s second pass
@@ -786,7 +813,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             logger.debug("memory change announcement failed", exc_info=True)
     # One chat row per write that changed the store; the recorder drops every
     # other outcome, and a caller with no chat of its own draws nothing.
-    await _surface_lesson_saved(request, state, sk, rule, outcome)
+    await _surface_lesson_saved(request, state, sk, rule, outcome, saved_key, store=_lesson_silo)
     # ``ok`` answers the question the caller actually asked -- is the lesson I
     # submitted in the store -- so it stays true for a no-op re-submit (it is stored,
     # there was simply nothing to write) and turns false when a dedup rule or
@@ -810,11 +837,22 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    # ``swept`` names what an EARLIER save's background sweep deleted after that save
+    # had answered: no other response can carry it. Stored text, redacted like
+    # ``superseded``.
+    from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
+
+    swept = _take_contradiction_notices(request, sk)
+    if swept:
+        response.update(_redact_memory_field(swept))
     return web.json_response(response)
 
 
 async def api_lessons_delete(request: web.Request) -> web.Response:
     """DELETE /api/lessons — remove lessons by substring."""
+    denied = await require_owner_for_dashboard_caller(request, "lessons.delete")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Require the SAME session recognition as ``api_lessons_create``, via the
     # shared ``_recognize_session`` gate. Before this gate, deleting a lesson
@@ -1054,6 +1092,9 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     JSONL fallback the route answers ``unsupported`` and a re-tier stays a delete
     plus an add.
     """
+    denied = await require_owner_for_dashboard_caller(request, "lessons.update")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
@@ -1272,8 +1313,9 @@ async def api_lessons(request: web.Request) -> web.Response:
     ``LESSON_LIST_LIMIT_MAX``) and ``offset`` (rows skipped from the NEWEST
     end, default 0). Body: ``lessons`` (the window), ``total`` (every live
     lesson in the store this caller is bound to), ``truncated`` (``True`` when
-    the body does not carry every one of them), and the effective ``limit`` /
-    ``offset``. The counts exist because this is the only lesson surface that
+    the body does not carry every one of them), the effective ``limit`` /
+    ``offset``, and ``swept`` / ``swept_dropped`` for the internal caller while a
+    contradiction-sweep notice is pending. The counts exist because this is the only lesson surface that
     ever omits rows without a reader that could notice: injection reports its
     omissions inline, the memory graph reads the population, the CLI is
     unbounded -- and ``learn_list`` renders this body verbatim, so a store past
@@ -1286,6 +1328,12 @@ async def api_lessons(request: web.Request) -> web.Response:
     window, so a workspace union is not strictly the newest rows across both
     stores.
     """
+    # Lessons steer the owner's agent turns: another dashboard session (one that
+    # is neither the owner nor a teammate) holds the same empty app claim and
+    # would otherwise pass as "the operator's browser" below.
+    denied = await require_owner_for_dashboard_caller(request, "lessons.list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     # Parsed before any store is resolved: a 400 should not have paid for a
     # silo's first ``init()``.
@@ -1294,7 +1342,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         return page
     limit, offset = page
 
-    def _page_body(data: list[dict], total: int, **extra: str) -> web.Response:
+    def _page_body(data: list[dict], total: int, **extra: Any) -> web.Response:
         return web.json_response(
             {
                 "lessons": data,
@@ -1570,7 +1618,10 @@ async def api_lessons(request: web.Request) -> web.Response:
             )
             for le, tier in tiered[max(0, end - limit) : end]
         ]
-    return _page_body(data, total)
+    from kiro_crew.dashboard.handlers.cron_lesson_supersede import _take_contradiction_notices
+
+    swept = _take_contradiction_notices(request, list_key)
+    return _page_body(data, total, **(_redact_memory_field(swept) if swept else {}))
 
 
 # Every other api_* handler in this module is an owner surface, so a private

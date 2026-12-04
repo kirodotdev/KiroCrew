@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import {
   crewmateBubbleClass,
   crewmateRunPosition,
@@ -350,6 +351,25 @@ describe('crewmateBubbleClass', () => {
       expect(crewmateBubbleClass(pos)).toMatch(/\bforced-colors:border\b/)
     }
   })
+
+  // The bubble fits its text like the user's bubble (`w-fit max-w-full`), and
+  // the content column the transcript row clamps to --mc-content-width
+  // (Settings → Chat → Content Width) is its only cap: a fixed measure
+  // (`max-w-[72ch]`) would stop every reply short of the column whatever the
+  // setting says. A widget frame, a mermaid diagram or a `[GRILL:]` card has no
+  // width of its own to fit to (`data-fills-bubble`), so a bubble that holds
+  // one spans the column instead of collapsing around it. The pixel widths are measured in a real browser
+  // by scripts/capture-crewmate-bubble-width.mjs.
+  it('fits its text up to the content column, and spans the column around a widget or diagram', () => {
+    for (const pos of ['single', 'start', 'cont', 'end'] as const) {
+      const cls = crewmateBubbleClass(pos)
+      expect(cls).toMatch(/(^|\s)w-fit(\s|$)/)
+      expect(cls).toMatch(/(^|\s)max-w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
+      expect(cls).toMatch(/(^|\s)has-\[\[data-fills-bubble\]\]:w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)w-(?!fit(\s|$))[^\s]*/)
+    }
+  })
 })
 
 /** The frontend half of the shared pin: the backend's `is_speech_row`
@@ -364,13 +384,23 @@ const isSpeechRow = (m: ChatMessage): boolean => (m.role === 'user' ? isCrewmate
 
 describe('speech twins agree (shared fixture)', () => {
   const FIXTURE = path.resolve(__dirname, '../../../../test/fixtures/crewmate_speech_rows.json')
-  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; frontend_only?: boolean }
+  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; status?: boolean; frontend_only?: boolean }
   const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
   it('has enough rows to mean something', () => { expect(cases.length).toBeGreaterThanOrEqual(10) })
   for (const c of cases) {
     it(c.name, () => {
       const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
       expect(isSpeechRow(row)).toBe(c.speech)
+    })
+  }
+  it('has status rows under every role the gateway writes them with', () => {
+    expect(new Set(cases.filter(c => c.status).map(c => c.role))).toEqual(new Set(['assistant', 'subagent', 'user']))
+  })
+  for (const c of cases) {
+    it(`isStatusRow: ${c.name}`, () => {
+      const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
+      expect(isStatusRow(row)).toBe(c.status === true)
+      if (c.status) expect(c.speech).toBe(false)
     })
   }
 })

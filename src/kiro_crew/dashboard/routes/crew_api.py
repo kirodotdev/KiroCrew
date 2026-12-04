@@ -1,6 +1,7 @@
 """Route registration for the Crew API (``/v1/``).
 
-Each route is served through :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
+Each route but ``/v1/crew/grant`` is served through
+:func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
 registered for the clients that still call it. The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
@@ -11,17 +12,71 @@ own routes do not have (``crew_api_approvals``).
 here, and ``test_crew_api_owner.py`` fails when a route and its description
 disagree.
 
-Public tier: ``/v1/models``, served by its own handler behind the same ``owner_route``
-gate while it serves the owner alone.
+Public tier: ``/v1/models``, ``/v1/responses``, ``/v1/responses/{response_id}``,
+``/v1/responses/{response_id}/input_items``,
+``/v1/responses/{response_id}/cancel``, ``/v1/conversations``,
+``/v1/conversations/{conversation_id}``,
+``/v1/conversations/{conversation_id}/items``, ``/v1/crew/events``,
+``/v1/crew/approvals``, ``/v1/crew/approvals/{approval_id}``,
+``/v1/crew/capabilities`` and
+``/v1/crew/info``, each served by its own handler behind the same ``owner_route``
+gate. ``/v1/models`` also serves a verified app
+credential with an empty list until a grant carries a Bot range or a route lets
+an app run an agent. The owner gets the full catalog; the four ``/v1/responses``
+routes, the six ``/v1/conversations`` routes, the event stream and the two read-only
+approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
+the machine owner and a verified app credential; the app's ``agents`` come from its
+grant alone.
+``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
+grant and answers a first-party session 404 (``crew_api_grant_self``).
+``/v1/crew/bots`` serves a verified app credential the Bots of its grant and the
+machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` and
+``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``).
+``/v1/crew/artifacts`` creates and lists artifacts and ``/v1/crew/artifacts/{artifact_id}``
+reads one, for the machine owner and for an app credential, which sees only what its
+own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one artifact and
+its ``/versions`` keep that rule (``crew_api_artifact_changes``).
 """
 
 from __future__ import annotations
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_approvals, crew_api_grant_requests, handlers
+from kiro_crew.dashboard import (
+    crew_api_approvals,
+    crew_api_conversations,
+    crew_api_grant_requests,
+    handlers,
+)
+from kiro_crew.dashboard.crew_api_artifact_changes import (
+    api_artifact_delete,
+    api_artifact_update,
+    api_artifact_versions,
+)
+from kiro_crew.dashboard.crew_api_artifacts import (
+    api_artifact_create,
+    api_artifact_list,
+    api_artifact_read,
+)
+from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
+from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_conversation_lists import (
+    api_conversation_items,
+    api_conversation_list,
+)
+from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
+from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
+from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
+from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
+from kiro_crew.dashboard.crew_api_response_reads import (
+    api_response_input_items,
+    api_response_read,
+)
+from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
+from kiro_crew.dashboard.crew_api_responses import api_responses
 
 
 def register(app: web.Application) -> None:
@@ -38,6 +93,10 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/grant-requests/{request_id}",
         owner_route(crew_api_grant_requests.get_grant_request, "crew_api.grant_requests.get"),
+    )
+    app.router.add_get(
+        "/v1/crew/owner/grants",
+        owner_route(crew_api_grant_requests.list_grants, "crew_api.grants.list"),
     )
     app.router.add_delete(
         "/v1/crew/owner/grants/{grant_id}",
@@ -60,3 +119,41 @@ def register(app: web.Application) -> None:
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
     app.router.add_get("/v1/models", api_models)
+    app.router.add_post("/v1/responses", api_responses)
+    # One store for the four response routes: the records and the running turns.
+    app[STORE_KEY] = ResponseStore()
+    app.router.add_get("/v1/responses/{response_id}", api_response_read)
+    app.router.add_get("/v1/responses/{response_id}/input_items", api_response_input_items)
+    app.router.add_post("/v1/responses/{response_id}/cancel", api_response_cancel)
+    # One store for the conversations and for the turns ``/v1/responses`` runs in them.
+    app[crew_api_conversations.CONVERSATIONS_KEY] = crew_api_conversations.ConversationStore()
+    app.router.add_post("/v1/conversations", crew_api_conversations.api_conversation_create)
+    app.router.add_get(
+        "/v1/conversations/{conversation_id}", crew_api_conversations.api_conversation_read
+    )
+    app.router.add_post(
+        "/v1/conversations/{conversation_id}", crew_api_conversations.api_conversation_update
+    )
+    app.router.add_delete(
+        "/v1/conversations/{conversation_id}", crew_api_conversations.api_conversation_delete
+    )
+    app.router.add_get("/v1/conversations", api_conversation_list)
+    app.router.add_get("/v1/conversations/{conversation_id}/items", api_conversation_items)
+    # The conversation store holds the streams; a request waiting on one ends at shutdown.
+    app.router.add_get("/v1/crew/events", api_events)
+    app.on_shutdown.append(close_event_waits)
+    # Read only: the Owner approval routes above keep the records and answer them.
+    app.router.add_get("/v1/crew/approvals", api_approval_list)
+    app.router.add_get("/v1/crew/approvals/{approval_id}", api_approval_read)
+    app.router.add_get("/v1/crew/capabilities", api_capabilities)
+    app.router.add_get("/v1/crew/info", api_info)
+    app.router.add_get("/v1/crew/grant", api_grant_self)
+    app.router.add_get("/v1/crew/bots", api_bots)
+    app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
+    app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
+    app.router.add_get("/v1/crew/artifacts", api_artifact_list)
+    app.router.add_post("/v1/crew/artifacts", api_artifact_create)
+    app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)
+    app.router.add_patch("/v1/crew/artifacts/{artifact_id}", api_artifact_update)
+    app.router.add_delete("/v1/crew/artifacts/{artifact_id}", api_artifact_delete)
+    app.router.add_get("/v1/crew/artifacts/{artifact_id}/versions", api_artifact_versions)

@@ -26,14 +26,28 @@ priority order, each at most once:
    bar is sent, so a refresh racing a turn start or end never sends a stale one)
 5. ONE pull-request slot: the channel's own PR with its CI (``PR #42 is open ·
    tests passing``); else, with no PR and commits on the channel's branch, the
-   ``create-pr`` action
+   ``create-pr`` action; else the newest open PR a helper agent opened (below)
 
 That is five at most, so the rest only ever take a slot nothing above wanted:
 the agent's own items (``code_channel_set_context_bar``), then ``dashboard``
 (Open in dashboard, a plain link, never a sign-in token). Without a board the
 workspace's own items take at most four slots, so it fits unless the agent's
 items fill the fifth; a conductor channel's board links the conductor's session
-itself. Each worker's PR is on the board, not here.
+itself.
+
+**A helper agent's PR.** In a conductor-led channel the PR is usually a
+worker's, and the channel has none of its own; Slack's partners found that PR's
+link buried in the reply text, with the bar left empty until someone asked the
+agent to set it. So with no PR (and no Create PR) of the channel's own, the slot
+shows the newest open (or draft) PR on the board: the highest number, since
+every row's PR is in the channel's own repository. It comes from the board
+snapshot alone, so it rides exactly where the Workers item does: a channel the
+board's scope refuses (shared, Off, Review, archived ...) is sent the bar
+without the board (:func:`..publishing.publish_bar`), and so without it. A PR
+in another repository never reaches a row (``WorkerPrs._fill_worker_prs``), nor
+does a number the forge could not confirm (no state). A merged or closed worker
+PR drops off the bar (the board keeps it); the channel's own PR, in any state,
+always takes the slot back.
 
 CI shares the PR's item because five slots cannot hold repo, branch, PR, CI and
 the actions the channel needs; the PR link still leads to its checks.
@@ -46,6 +60,7 @@ the actions the channel needs; the PR link still leads to its checks.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -178,14 +193,32 @@ def _pr_item(pr: PullRequest) -> dict[str, str]:
 def _pr_slot(state: BarState) -> dict[str, str] | None:
     """The bar's ONE pull-request item (see the module's budget), or None.
 
-    The channel's own PR only: each worker's PR is on the work board.
+    The channel's own PR, else its Create PR, else a helper agent's open PR.
     """
     pr = state.pr
     if pr is not None and pr.state in _PR_LABEL:
         return _pr_item(pr)
     if state.can_open_pr and state.branch and state.branch_has_commits:
         return _action(ACTION_CREATE_PR, CREATE_PR_LABEL, CREATE_PR_ICON)
-    return None
+    worker = _worker_pr(state.board)
+    return _pr_item(worker) if worker is not None else None
+
+
+def _worker_pr(board: BoardSnapshot | None) -> PullRequest | None:
+    """The newest open or draft PR on the board (the module's "A helper agent's PR")."""
+    from kiro_crew.slack.code_channels.board.model import CLOSED
+
+    if board is None:
+        return None
+    live = [
+        r
+        for r in board.rows
+        if r.pr_number > 0 and r.pr_state in {"open", "draft"} and r.state != CLOSED
+    ]
+    if not live:
+        return None
+    row = max(live, key=lambda r: r.pr_number)
+    return PullRequest(row.pr_number, row.pr_url, row.pr_state, row.pr_ci)
 
 
 def build_items(state: BarState) -> list[dict[str, str]]:
@@ -288,3 +321,41 @@ def pr_resource(number: int, url: str, title: str, state: str) -> dict[str, str]
         "title": name + suffix,
         "provider": "github",
     }
+
+
+#: Every value the channel-wide ``pr_status`` takes, exactly; ``""`` clears it.
+#: The client sends no other.
+PR_STATUS_VALUES = frozenset({"open", "draft", "blocked", "merged", "closed", ""})
+#: A PR's last-read CI when no read has settled it yet (an open PR with it sends nothing).
+PR_CI_UNREAD = "unread"
+
+
+def pr_status_for(state: str, ci: str = "", review: str = "", mergeable: str = "") -> str | None:
+    """The ``pr_status`` a PR gives the channel, from its real state; None: send nothing.
+
+    An open PR is ``blocked`` while its checks fail, a review asks for changes or
+    it conflicts with its base, else ``open`` (checks running or passed included).
+    Fields the read did not settle ("") count for nothing.
+    """
+    if state == "open":
+        if ci == "failed" or review == "changes_requested" or mergeable == "conflicting":
+            return "blocked"
+        return "open"
+    return state if state in {"draft", "merged", "closed"} else None
+
+
+#: Slack's order for rolling several pull requests up into the one ``pr_status``.
+_PR_STATUS_ORDER = ("blocked", "open", "draft", "merged", "closed")
+
+
+def pr_status_rollup(statuses: Iterable[str | None]) -> str | None:
+    """The one ``pr_status`` for several PRs, each given as :func:`pr_status_for`
+    reads it; None when none of them is known.
+
+    Slack's rule, first match: ``blocked`` when an open PR needs the user,
+    ``open`` when one is ready for review, ``draft`` when every open PR is a
+    draft, ``merged`` when none is open and one merged, ``closed`` when every
+    one was closed without merging.
+    """
+    found = set(statuses)
+    return next((value for value in _PR_STATUS_ORDER if value in found), None)

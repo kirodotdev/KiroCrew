@@ -13,6 +13,8 @@ built-in command shadows.
 
 from __future__ import annotations
 
+import logging
+import logging.handlers
 import os
 import platform as _plat
 import sys
@@ -93,7 +95,23 @@ def _doctor_vector_memory(issues: list[str]) -> None:
         _lib_path_from_startup_record = _lib_path_raw is not None
     _lib_path_override = cli_doctor.operator_lib_path_override() or ""
 
-    if cli_doctor._load_llama_class() is not None:
+    # The loader returns only None when it refuses the runtime; why is in the
+    # WARNING it logs. Held for this one call, so the row can say it too.
+    refusals = logging.handlers.BufferingHandler(capacity=64)
+    loader_log = logging.getLogger("kiro_crew.embeddings")  # embeddings_native's logger
+    saved_level, saved_propagate = loader_log.level, loader_log.propagate
+    if not loader_log.isEnabledFor(logging.WARNING):
+        # A quieter agent.log_level would drop it: record it for the buffer alone.
+        loader_log.setLevel(logging.WARNING)
+        loader_log.propagate = False
+    loader_log.addHandler(refusals)
+    try:
+        runtime_loaded = cli_doctor._load_llama_class() is not None
+    finally:
+        loader_log.removeHandler(refusals)
+        loader_log.setLevel(saved_level)
+        loader_log.propagate = saved_propagate
+    if runtime_loaded:
         print("  runtime:     ✅ vendored llama-cpp-python importable")
     elif cli_doctor._platform_libs_dirname() is None:
         # Designed degradation, not a defect: no vendored native libs exist for
@@ -130,6 +148,16 @@ def _doctor_vector_memory(issues: list[str]) -> None:
             print(f"               {cli_doctor._LIB_PATH_ENV} is set — the libs load from")
             print(f"               {_lib_path_override}, not the bundled tree.")
             print("               Verify that directory holds a complete llama.cpp closure.")
+        if not _absent:
+            # Missing files are named above; any other refusal is named only in
+            # the loader's record, so the row repeats it. Unwrapped: it can name a
+            # path, and a wrapped path pastes as two fragments.
+            for record in refusals.buffer:
+                if record.levelno >= logging.WARNING:
+                    reason = record.getMessage()
+                    if record.exc_info and record.exc_info[1] is not None:
+                        reason = f"{reason}: {record.exc_info[1]}"
+                    print(f"               {reason}")
         issues.append("embedding runtime")
 
     if _lib_path_raw is not None and not _lib_path_override:
@@ -199,6 +227,30 @@ def _doctor_vector_memory(issues: list[str]) -> None:
         cli_doctor._doctor_model_url_reachable(issues)
 
     print("  embeddings:  ✅ always-on")
+
+
+def _doctor_memory_index(cfg: KiroCrewConfig) -> None:
+    """One note under Vector Memory when the memory index is switched on but its
+    ``local`` backend cannot load usearch, so recall still reads every memory.
+
+    A note, never an issue: the full read is the correct answer, only slower. It
+    prints nothing while ``memory.index.mode`` is ``off`` or another backend is
+    chosen, since neither needs the extra.
+    """
+    index = cfg.memory.index
+    if index.mode == "off" or index.backend != "local":
+        return
+    try:
+        import usearch.index  # noqa: F401
+    except ImportError:
+        print(
+            f"  index:       ⏹ memory.index.mode is '{index.mode}' but the memory-index "
+            "extra is missing — recall reads every memory"
+        )
+        if cli_doctor.pip_install_channel_available():
+            print(f"               Install: {cli_doctor.pip_install_command('memory-index')}")
+        return
+    print(f"  index:       ✅ memory index '{index.mode}' (local backend)")
 
 
 def _doctor_speech_to_text(cfg: KiroCrewConfig, issues: list[str]) -> None:

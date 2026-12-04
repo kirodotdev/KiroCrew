@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import json
 import re
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterator
@@ -36,6 +37,8 @@ from kiro_crew import memory_record_metadata
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
 from kiro_crew.memory import INDEX_DB_FILE
+from kiro_crew.memory_graph_files import is_graph_layout_file
+from kiro_crew.memory_index import changelog as memory_index_changelog
 from kiro_crew.memory_stores import MEMORY_DB_FILE, named_store_product_file
 
 # Suffixes read as text. Everything else is either a database (handled through SQL) or
@@ -83,7 +86,12 @@ def _named_store_role(rel: str) -> str:
 
 
 def _is_derived_index(rel: str) -> bool:
-    return rel in _DERIVED_INDEXES or _named_store_role(rel) == INDEX_DB_FILE
+    # The memory graph's layout file is rebuilt from the store on the next graph read.
+    return (
+        rel in _DERIVED_INDEXES
+        or _named_store_role(rel) == INDEX_DB_FILE
+        or is_graph_layout_file(PurePosixPath(rel).parts)
+    )
 
 
 def _is_product_database(rel: str) -> bool:
@@ -316,17 +324,43 @@ def outbound_redaction_enabled() -> bool:
     )
 
 
+#: Set by :func:`for_app_policy` while a copy bound for an app's own folder is redacted:
+#: every scrub then also runs the active credential policy an app's text runs through
+#: (``apps.app_redaction``), a loaded companion's patterns included. Per call, never
+#: process state.
+_FOR_APP: ContextVar[bool] = ContextVar("snapshot_redact_for_app", default=False)
+
+
+@contextmanager
+def for_app_policy(enabled: bool = True) -> Iterator[None]:
+    """Within, :func:`redact_bundle_for_egress` also runs the active credential policy."""
+    token = _FOR_APP.set(enabled)
+    try:
+        yield
+    finally:
+        _FOR_APP.reset(token)
+
+
 def _scrub(text: str) -> tuple[str, int]:
     """Both mandatory outbound redactors, in the order the rest of the repo applies them.
 
     The shared pair runs first so its warnings stay the primary signal; the egress-only
-    pass then closes the shapes it does not recognise.
+    pass then closes the shapes it does not recognise. For an app's copy the active
+    credential policy runs last; a policy that cannot be composed raises, so the copy is
+    refused rather than handed over unredacted.
     """
     from kiro_crew.security import redact_with_findings
 
     cleaned, cred_warnings, url_warnings = redact_with_findings(text)
     cleaned, extra = _scrub_unrecognised(cleaned)
-    return cleaned, len(cred_warnings) + len(url_warnings) + extra
+    hits = len(cred_warnings) + len(url_warnings) + extra
+    if _FOR_APP.get():
+        from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+
+        composed = redacted_for_app(cleaned)
+        if composed != cleaned:
+            cleaned, hits = composed, hits + 1
+    return cleaned, hits
 
 
 # A text file that records its own extents cannot survive a variable-length rewrite: the
@@ -890,6 +924,9 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                 # The staged copy only: the startup reconcile's triggers would note every
                 # key this pass rewrites, and a restore of the copy rebuilds them anyway.
                 memory_record_metadata.strip_reconcile_state(conn)
+                # Same for the memory index's change log: a key rewrite would copy
+                # the original key into it, and the restored copy rebuilds its index.
+                memory_index_changelog.strip(conn)
                 conn.commit()
             _refuse_credential_in_schema(conn, rel)
             fts_tables, skip_tables = _fts_layout(conn)
@@ -1137,7 +1174,8 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     """Redact a staged bundle IN PLACE. *stage* must be a throwaway copy, never the original.
 
     Walks the staged tree rather than a declared file list: what leaves the host is exactly
-    what is on disk here, so the walk and the payload cannot disagree.
+    what is on disk here, so the walk and the payload cannot disagree. Inside
+    :func:`for_app_policy` every text it scrubs also runs the active credential policy.
     """
     report = RedactionReport()
     opaque: list[str] = []

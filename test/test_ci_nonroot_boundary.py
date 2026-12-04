@@ -104,9 +104,22 @@ def test_fast_gate_static_ratchets_run_behind_the_boundary():
         assert steps[index]["shell"] == _CI_SHELL
 
 
+#: Backend Lint's first step decides whether the diff needs the lint, and every
+#: later step carries this guard (test_backend_lint_scope.py).
+_LINT_SCOPE = "steps.scope.outputs.lint == 'true'"
+
+
 def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
-    for name in ("backend-test", "backend-lint", "bundle-size"):
+    for name in ("backend-test", "bundle-size"):
         assert jobs[name]["runs-on"] == _LARGE
+    # Backend Lint needs no job, so it takes the inline route `changes` runs on,
+    # at large compute (test_backend_lint_scope.py holds it to `changes`' own
+    # route, event by event).
+    inline_large = jobs["changes"]["runs-on"].replace(
+        "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
+        "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large'",
+    )
+    assert jobs["backend-lint"]["runs-on"] == inline_large != jobs["changes"]["runs-on"]
     backend = jobs["backend-test"]
     assert backend["strategy"] == {
         "max-parallel": "${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 8 || 4 }}",
@@ -114,11 +127,12 @@ def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
         "matrix": {"python-version": ["3.12"], "group": list(range(1, 9))},
     }
     assert backend["env"]["SHARD_COUNT"] == 8
-    # 60 on CodeBuild (admitted eight-shard runs finish in ~20 min); 70 on any
+    # 65 on CodeBuild (admitted eight-shard runs finish in ~20 min; 5 of the 65
+    # are for shard 1's measure step, which runs on the fleet only); 70 on any
     # non-fleet runner, where a run shards four-wide and a single shard needs
     # the longer budget to clear 120 seconds per test plus setup.
     assert backend["timeout-minutes"] == (
-        "${{ startsWith(needs.changes.outputs.linux_runner_large, " "'codebuild-') && 60 || 70 }}"
+        "${{ startsWith(needs.changes.outputs.linux_runner_large, " "'codebuild-') && 65 || 70 }}"
     )
     lint = next(
         s
@@ -129,7 +143,8 @@ def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
     assert lint["run"] == (
         "python3 scripts/ci_black_diagnostics.py scripts/check_black_formatting.py"
     )
-    assert "if" not in lint
+    # Its only condition is the job's own scope decision.
+    assert lint["if"] == _LINT_SCOPE
     assert "continue-on-error" not in lint
     # flake8 and mypy share one step, where each is the command a script line
     # hands to its `timed` wrapper rather than the whole `run:`.

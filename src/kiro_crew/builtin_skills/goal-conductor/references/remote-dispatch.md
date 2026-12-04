@@ -8,7 +8,8 @@ With it off, none of this applies and the gateway refuses `crew=`
 With it on, you can put a leaf item's worker on a connected crew (another
 machine). The session lives there, shows in that crew's sidebar group, and runs
 under that crew's own approvals and credentials. The crew must have the switch
-on too and run the same major.minor version; `agent.session_control` must be on
+on too; a different version only warns, and a call that crew does not know
+fails `crew_peer_incompatible` naming both versions. `agent.session_control` must be on
 here, as for every session tool.
 
 **Remote workers are visible sessions.** Dispatch a worker on another machine as
@@ -55,7 +56,8 @@ logins first. It is a snapshot; the crew's own gate still decides.
 The crew create reply ends with `patrol=` like a local `bind`: the hub arms
 your default work-ledger patrol when you have no active loop. When it says no
 patrol runs, arm `monitor_start` with `watch="work-ledger"` before you end the
-turn, or nothing pulls the worker's reports.
+turn, or nothing pulls the worker's reports; after `refused (user-stopped)` arm
+nothing, because that loop was stopped and is kept.
 
 **No room.** A named crew short on memory, CPU or disk answers `crew_busy` and
 creates nothing. With no `crew=`, placement skips crews that are busy,
@@ -63,6 +65,8 @@ unreachable, on another version or have the switch off, and answers
 `crew_none_available` when none admits the item. With `requires`, a refusal
 `crew_requirements_unmet` names what each crew lacked (`login gh (expired)`,
 `tag gpu`): tell the user which crew to sign in or tag rather than retrying.
+A crew named `could not be checked` is not a sign-in or tag fix: retry once in
+a later owner turn (`crew_list` shows that crew's state).
 A crew that already holds a session for this item (an earlier create whose reply was lost) is skipped and named under `skipped`; that leftover session stays on the crew, so tell the user to close it there.
 A login named `still checking` is not a missing sign-in: retry once in a later
 owner turn. Either way the item stays open

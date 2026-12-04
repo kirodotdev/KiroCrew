@@ -12,19 +12,52 @@
       "legacyNav": {
         "route": "/personal-shopper",
         "icon": "ShoppingBag"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/personal-shopper",
+            "/api/apps/personal-shopper/*"
+          ],
+          "storage": true,
+          "network": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/personal-shopper",
+            "/api/apps/personal-shopper/*"
+          ]
+        }
       }
     },
     {
       "name": "papyrus",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-papyrus",
-      "commit": "36e0bc725796e37240fc854eaf905948ab1c4c7a",
-      "version": "0.2.2",
-      "treeSha256": "86a7e60af8e5b6947fe9d4cc062d35a61908feac17a0cebbbc9cea48d79917ba",
-      "archiveSha256": "022184b4062cf639f0380aa339322fdd7be90a4dfc7228bb6701c5958dd533a6",
-      "minAppSdkLevel": 1,
+      "commit": "ffc0d1c247452018009353b796a78ae0d95b757a",
+      "version": "0.2.3",
+      "treeSha256": "d206cd24769a3a259b8ae45795df11eda9468dd4aacd69897f451a4135a4c8f2",
+      "archiveSha256": "60764a84feec50d500a3365e53f9a05096a1a707ba1e5ffb971ab857e05ba7fd",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/papyrus",
         "icon": "ScrollText"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/papyrus",
+            "/api/apps/papyrus/*"
+          ],
+          "storage": true,
+          "network": true,
+          "cron": false
+        },
+        "grants": {
+          "api": [
+            "/api/apps/papyrus",
+            "/api/apps/papyrus/*"
+          ]
+        }
       }
     },
     {
@@ -43,27 +76,115 @@
     {
       "name": "design-critique",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-critique",
-      "commit": "092451a698caad5708379bca5437c58d5cf6f1d9",
-      "version": "1.0.3",
-      "treeSha256": "c1314f219392fe4c3d82a3ee48da44af82a7bf6665193621a06c564b17eb0bc7",
-      "archiveSha256": "a373e0137f23375fca5ad85cdbd8279b956696df9e66803c2f125220c9d20e98",
-      "minAppSdkLevel": 1,
+      "commit": "0f54434d28a2fb8515d9b39878eef29bbd07646b",
+      "version": "1.0.4",
+      "treeSha256": "88196fcdb89c719ea9e33a018e8ef00b46cf6c1614f3f3785724cb5efdfee4cc",
+      "archiveSha256": "6b9699f166e0ae1ab77859f902cb41afadeffed8911800594191a9fed4eaae75",
+      "minAppSdkLevel": 18,
       "legacyNav": {
         "route": "/design-critique",
         "icon": "PencilRuler"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/chat",
+            "/api/chat/slots",
+            "/api/upload/file",
+            "/api/file-raw",
+            "/api/status",
+            "/api/apps/design-critique",
+            "/api/apps/design-critique/*"
+          ],
+          "events": [
+            "chat_chunk",
+            "chat_done",
+            "chat_message",
+            "chat_error",
+            "slots"
+          ],
+          "storage": false,
+          "cron": false,
+          "network": false
+        },
+        "grants": {
+          "api": [
+            "/api/chat",
+            "/api/chat/slots",
+            "/api/upload/file",
+            "/api/file-raw",
+            "/api/status",
+            "/api/apps/design-critique",
+            "/api/apps/design-critique/*"
+          ],
+          "events": [
+            "chat_chunk",
+            "chat_done",
+            "chat_message",
+            "chat_error",
+            "slots"
+          ]
+        },
+        "workerSlotModes": [
+          "design-critique"
+        ]
       }
     },
     {
       "name": "pptx-maker",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-      "commit": "f189ef631db6fea2c8331d6080f24d340963f2e6",
-      "version": "0.3.4",
-      "treeSha256": "409e75595ee8e75f3a3cb8dba664f5a568771f177a0865de067975e4eca78bc3",
-      "archiveSha256": "0605507264ba24052bdcec135f4f141e3d9681dab3d645b78c8181548e97fbd1",
-      "minAppSdkLevel": 1,
+      "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
+      "version": "0.3.8",
+      "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
+      "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/pptx-maker",
         "icon": "Presentation"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/pptx-maker",
+            "/api/apps/pptx-maker/*"
+          ],
+          "mcpTools": [
+            "@sdpm/analyze_template",
+            "@sdpm/apply_style",
+            "@sdpm/code_to_slide",
+            "@sdpm/generate_pptx",
+            "@sdpm/grid",
+            "@sdpm/import_attachment",
+            "@sdpm/init_presentation",
+            "@sdpm/list_asset_sources",
+            "@sdpm/list_guides",
+            "@sdpm/list_styles",
+            "@sdpm/list_templates",
+            "@sdpm/list_workflows",
+            "@sdpm/measure_slides",
+            "@sdpm/pptx_to_json",
+            "@sdpm/read_examples",
+            "@sdpm/read_guides",
+            "@sdpm/read_workflows",
+            "@sdpm/run_python",
+            "@sdpm/run_style_python",
+            "@sdpm/search_assets"
+          ],
+          "network": true,
+          "storage": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/pptx-maker",
+            "/api/apps/pptx-maker/*"
+          ]
+        },
+        "placeholderSpellings": {
+          "{ENGINE_ROOT}": "{APP_DATA}/vendor/sdpm",
+          "{ENGINE_MCP_DIR}": "{APP_DATA}/vendor/sdpm/mcp-local",
+          "{APP_PROMPTS}": "{APP_ROOT}/prompts",
+          "{TOOLS_PATH}": "{HOST_PATH}{PATH_SEP}{APP_DATA}/vendor/preview-tools/bin"
+        }
       }
     },
     {
@@ -95,41 +216,162 @@
     {
       "name": "design-tweak",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-      "commit": "deff125f4abf4657575f7c03f289bb25d3e37a8d",
-      "version": "0.10.1",
-      "treeSha256": "23affb46e3dc4db56aedd00f8b6338822507cd98b01eec10e0627da7d446f90c",
-      "archiveSha256": "b6093427ecfff4bea6811f7245567732e92f319baa62307dcf243c0023b16a5b",
-      "minAppSdkLevel": 8,
+      "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
+      "version": "0.10.2",
+      "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
+      "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+      "minAppSdkLevel": 22,
       "legacyNav": {
         "route": "/design-tweak",
         "icon": "Paintbrush"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/design-tweak/api",
+            "/apps/design-tweak/api/*",
+            "=/api/chat",
+            "/api/chat/slots"
+          ],
+          "storage": true
+        },
+        "grants": {
+          "api": [
+            "/apps/design-tweak/api",
+            "/apps/design-tweak/api/*",
+            "=/api/chat",
+            "/api/chat/slots"
+          ],
+          "agentTools": [
+            "design_tweak_update_thread@5a64bf635d64"
+          ]
+        },
+        "agentTools": {
+          "route": "agent-tools",
+          "tools": [
+            {
+              "name": "design_tweak_update_thread",
+              "title": "Update design-tweak thread",
+              "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` \u2014 the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "description": "The request's id (the `id` the request file is keyed by). Matches `^[A-Za-z0-9._-]+$`.",
+                    "maxLength": 200
+                  },
+                  "comment_id": {
+                    "type": "string",
+                    "description": "The `cid` of the specific comment to report against, so the note lands on that comment's bubble. Omit for a request-level note that spans the whole batch (e.g. 'rebuilding, one moment'). Matches `^[A-Za-z0-9._-]+$`.",
+                    "maxLength": 200
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "A single short progress line, e.g. 'Editing styles.css \u2014 uppercasing .section-title'. Required unless `status` is given.",
+                    "maxLength": 2048
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "done"
+                    ],
+                    "description": "Set `done` to mark the comment finished so its dot turns green. Only `done` is accepted. Required unless `text` is given."
+                  }
+                },
+                "required": [
+                  "request_id"
+                ]
+              },
+              "maxResultChars": 20000
+            }
+          ]
+        }
       }
     },
     {
       "name": "spec-builder",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-      "commit": "efd6cdae32c0dfdc5d68f1adbdf7f438db186f58",
-      "version": "0.1.2",
-      "treeSha256": "bee38b7c4098e38d75253f6d3e2db659085532bf0694051f02cce24a61285065",
-      "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
-      "minAppSdkLevel": 7,
+      "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
+      "version": "0.1.4",
+      "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
+      "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/spec-builder",
         "icon": "ClipboardList"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*",
+            "=/api/models",
+            "=/api/recent-projects"
+          ],
+          "storage": true,
+          "chatSlots": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*",
+            "=/api/models",
+            "=/api/recent-projects"
+          ]
+        },
+        "agentReadOnlyDirs": [
+          "trust"
+        ]
       }
     },
     {
       "name": "auto-research",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-      "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-      "version": "0.1.2",
-      "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-      "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-      "minAppSdkLevel": 2,
+      "commit": "294c180516082b746dabd79f77007f854f103786",
+      "version": "0.1.3",
+      "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+      "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+      "minAppSdkLevel": 37,
       "legacyNav": {
         "route": "/auto-research",
         "icon": "FlaskConical"
-      }
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/auto-research",
+            "=/api/knowledge/ingest",
+            "=/api/artifacts"
+          ],
+          "agentTurns": true,
+          "chatSlots": true,
+          "workerAutoApprove": true,
+          "workflows": [
+            "research"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/auto-research",
+            "=/api/knowledge/ingest",
+            "=/api/artifacts"
+          ],
+          "workerAutoApprove": [
+            "ownSlots"
+          ],
+          "workflows": [
+            "research"
+          ]
+        }
+      },
+      "legacySlotKeyPrefixes": [
+        "research-"
+      ]
     },
     {
       "name": "aws-control",
@@ -160,14 +402,36 @@
     {
       "name": "meetings",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-      "commit": "a1e710690930abc025f051a97e20fe9db502d7f7",
-      "version": "0.1.3",
-      "treeSha256": "3bb25cb8eb58fbc0373c5c5a61df768cdf43c0ebfef0c6f6444b181003b202e4",
-      "archiveSha256": "7514bb05c9924e2610cba97ac8b12bf46a7d85ec9b5534a15bc9421482fce30c",
-      "minAppSdkLevel": 7,
+      "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
+      "version": "0.1.4",
+      "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
+      "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/meetings",
         "icon": "CalendarClock"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/meetings",
+            "/api/apps/meetings/*",
+            "/api/ws/stt"
+          ],
+          "network": true,
+          "storage": true,
+          "agentTurns": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/meetings",
+            "/api/apps/meetings/*",
+            "/api/ws/stt"
+          ]
+        },
+        "agentReadOnlyDirs": [
+          "notes"
+        ]
       }
     },
     {
@@ -181,28 +445,63 @@
       "legacyNav": {
         "route": "/project-scaffolder",
         "icon": "FolderPlus"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/project-scaffold",
+            "/api/browse-dirs",
+            "/api/recent-projects",
+            "/api/favorite-projects"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/project-scaffold",
+            "/api/browse-dirs",
+            "/api/recent-projects",
+            "/api/favorite-projects"
+          ]
+        }
       }
     },
     {
       "name": "md-notebook",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-      "commit": "ad86662fc977fa3c459a4477021d9076d000d650",
-      "version": "1.0.2",
-      "treeSha256": "6cfe9309f1a6fb880d48f583358d9463dadf5151d66a2ed946df2af699cca0a6",
-      "archiveSha256": "43aa5172339927ceb03c1db7e853528c7ee054231d3d015f8a4d08785aad0bb7",
-      "minAppSdkLevel": 10,
+      "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
+      "version": "1.0.3",
+      "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
+      "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/md-notebook",
         "icon": "NotebookPen"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/md-notebook/api",
+            "/api/knowledge"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/apps/md-notebook/api",
+            "/api/knowledge"
+          ]
+        },
+        "credentialMasks": [
+          "state/"
+        ]
       }
     },
     {
       "name": "code-review-sage",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-      "commit": "711261d196f5ea4fa8027bbaa0e4991b11f3d402",
-      "version": "0.9.5",
-      "treeSha256": "f7ca3019c2768e8a1860a19c3b42f56b2772724611816606701dea06323103bd",
-      "archiveSha256": "10946e4f8263ae64f3a866b76e9fc045feaf2cfdc53c207c77937ee6910dcf32",
+      "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
+      "version": "0.9.6",
+      "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
+      "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
       "minAppSdkLevel": 10,
       "legacyNav": {
         "route": "/code-review-sage",
@@ -212,23 +511,47 @@
     {
       "name": "agent-worlds",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-agent-worlds",
-      "commit": "433c1e48900b816aa7ff87f400adc6d5dec2eff4",
-      "version": "1.0.2",
-      "treeSha256": "a8302b3b1464d9e9d15390b49b5e559d891f3081766289df11dd7a8273ceef6f",
-      "archiveSha256": "3cbed22f55671500fabc09c07ca8327131992390b3a23dbe506c0fd6ae894150",
+      "commit": "9ba160acbb485894f9a8e7dfbe4cc8da5cd36951",
+      "version": "1.0.3",
+      "treeSha256": "185cf086cb1c53baec7b2675199da95654a3f489f99e0b5bf8a8c7da0f74b7f7",
+      "archiveSha256": "788f0d744fecda3cdbeeb10a4c0e605f31144616c3791d134d9d912152afdc48",
       "minAppSdkLevel": 8,
       "legacyNav": {
         "route": "/worlds",
         "icon": "Gamepad2"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "=/api/chat",
+            "/api/chat/slots",
+            "/api/approvals",
+            "=/api/crons",
+            "=/api/spawn",
+            "=/api/config/default-agent",
+            "=/api/dashboard/config"
+          ]
+        },
+        "grants": {
+          "api": [
+            "=/api/chat",
+            "/api/chat/slots",
+            "/api/approvals",
+            "=/api/crons",
+            "=/api/spawn",
+            "=/api/config/default-agent",
+            "=/api/dashboard/config"
+          ]
+        }
       }
     },
     {
       "name": "ops-mission-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-      "commit": "92e26de80e09f5ce1cbb2051eab43bd5c919eb31",
+      "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
       "version": "0.1.2",
-      "treeSha256": "d87d3c89a5473ccacade61b1ccf6d8d6d0d936dd7f666309eaae850584bf310e",
-      "archiveSha256": "7c509880e56284bc7788d19e6562f514a6884bfc1686989a9d7bc12cdd028474",
+      "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
+      "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
       "minAppSdkLevel": 10,
       "legacyNav": {
         "route": "/ops-mission-control",
@@ -238,27 +561,127 @@
     {
       "name": "crew-companion",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-      "commit": "2eb2e98469149ea740d7f82b6df701dbf872c9a3",
-      "version": "1.0.1",
-      "treeSha256": "adc679f0cbaabed51d978a660303cb050076eb4ebb277f50600e644d854c5808",
-      "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
-      "minAppSdkLevel": 7,
+      "commit": "e84d68868399647b39fa837e935debe18041c9b4",
+      "version": "1.0.2",
+      "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
+      "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/crew-companion",
         "icon": "Ghost"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "storage": true,
+          "cron": false,
+          "network": true,
+          "events": [
+            "crew-companion:fire"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "events": [
+            "crew-companion:fire"
+          ]
+        }
       }
     },
     {
       "name": "mochi",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-      "commit": "5db17b967894c411621ea6dcfba294da262d4173",
-      "version": "0.1.1",
-      "treeSha256": "86986e6822b953c9fa77b0427f4e899b536233863d935474fcf2aff3881af76f",
-      "archiveSha256": "4e1fd8798ca469d02f698ecedf79c56d5352a4a2b96d95686e0847d5efa99b63",
-      "minAppSdkLevel": 7,
+      "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
+      "version": "0.1.2",
+      "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
+      "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+      "minAppSdkLevel": 28,
       "legacyNav": {
         "route": "/mochi",
         "icon": "Cat"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/mochi",
+            "/api/apps/mochi/*"
+          ],
+          "storage": true,
+          "events": [
+            "mochi:move",
+            "mochi:mood",
+            "mochi:notify",
+            "mochi:chat-push",
+            "mochi:quiet",
+            "mochi:peeking",
+            "mochi:idle",
+            "mochi:force-replan",
+            "mochi:watchlist-changed",
+            "mochi:gallery-packs-changed",
+            "mochi:color-map-changed",
+            "pet:state-change",
+            "pinned:files-changed",
+            "pinned:file-updated",
+            "pinned:file-deleted"
+          ],
+          "cron": true,
+          "spawn": true,
+          "mcpInventory": true,
+          "desktopCapabilities": [
+            "screenCapture",
+            "localFiles",
+            "gatewayChoice"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/mochi",
+            "/api/apps/mochi/*"
+          ],
+          "events": [
+            "mochi:move",
+            "mochi:mood",
+            "mochi:notify",
+            "mochi:chat-push",
+            "mochi:quiet",
+            "mochi:peeking",
+            "mochi:idle",
+            "mochi:force-replan",
+            "mochi:watchlist-changed",
+            "mochi:gallery-packs-changed",
+            "mochi:color-map-changed",
+            "pet:state-change",
+            "pinned:files-changed",
+            "pinned:file-updated",
+            "pinned:file-deleted"
+          ],
+          "desktopCapabilities": [
+            "screenCapture",
+            "localFiles",
+            "gatewayChoice"
+          ]
+        },
+        "mcpServers": {
+          "mochi": {
+            "command": "kirocrew",
+            "args": [
+              "app",
+              "mcp",
+              "mochi"
+            ],
+            "disabled": false
+          }
+        },
+        "agentNames": [
+          "mochi",
+          "mochi-bg"
+        ]
       }
     }
   ]

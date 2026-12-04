@@ -219,14 +219,14 @@ async def test_a_refused_session_is_sent_nothing_and_destroyed():
 
 
 @pytest.mark.asyncio
-async def test_image_paths_in_the_prompt_are_not_sent_as_attachments(tmp_path):
+async def test_image_paths_in_the_prompt_are_not_sent_as_attachments():
     """A one-liner quotes session history; a pasted screenshot's path in it must
     reach the builder as the history marker, never as a readable path it would
     inline as an image block (a text-only model rejects the whole request)."""
     from kiro_crew.image_refs import STRIPPED_IMAGE_MARKER
 
-    shot = tmp_path / "pasted-image-1.png"
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    # Nothing reads it: a fixed path, since a bare path holding a space is kept as prose.
+    shot = pathlib.Path(os.path.abspath(os.sep)) / "r" / "pasted-image-1.png"
     sent: list[str] = []
 
     class _Capturing(_FakeSession):
@@ -316,7 +316,7 @@ async def test_permission_denial_is_sel_logged_even_without_sel_source(monkeypat
             SimpleNamespace(kind=EVENT_COMPLETE, text=""),
         ]
     )
-    # No sel_source passed — mirrors chat_title / _summarize_one call sites.
+    # No sel_source passed: the generic default applies.
     out = await run_bg_oneliner(_FakeSessions(sess), "p")
     assert out == ""
     assert sess.rejected == ["r1"]
@@ -692,6 +692,72 @@ async def test_the_turn_duration_reaches_the_row(usage_shards):
         await run_bg_oneliner(_FakeSessions(sess), "p")
 
     assert [r["duration_ms"] for r in _usage_rows(usage_shards)] == [250]
+
+
+class _CutSession(_FakeSession):
+    """A handle whose backend bills a prompt only as it ends.
+
+    The prompt starts and is then cut the way ``timeout`` cuts it; the handle's
+    declared ``close_abandoned_turn`` ends it, delivering ``late_credits``.
+    """
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__([])
+        self._late_credits = late_credits
+        self._open = False
+        self.closes: list[tuple[bool, bool]] = []
+
+    async def prompt(self, _prompt, *, allow_image=True):
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        raise asyncio.TimeoutError
+        yield  # pragma: no cover - makes this an async generator, as prompt() is
+
+    async def close_abandoned_turn(self) -> None:
+        self.closes.append((self._open, self.destroyed))
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_bills_its_late_credits_once_before_destroy(usage_shards):
+    sess = _CutSession(late_credits=1.5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert sess.closes == [(True, False)], "the close ran after destroy(), or not at all"
+    assert [(r["surface"], r["credits"]) for r in _usage_rows(usage_shards)] == [("bg:tip", 1.5)]
+    assert sess.destroyed is True
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_still_records_the_row(usage_shards):
+    class _CancelledWhileClosing(_CutSession):
+        async def close_abandoned_turn(self) -> None:
+            await super().close_abandoned_turn()
+            raise asyncio.CancelledError
+
+    sess = _CancelledWhileClosing(late_credits=1.5)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert [(r["surface"], r["credits"]) for r in _usage_rows(usage_shards)] == [("bg:tip", 1.5)]
+    assert sess.destroyed is True
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_whose_close_reports_nothing_records_nothing(usage_shards):
+    sess = _CutSession(late_credits=0.0)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert sess.closes == [(True, False)]
+    assert _usage_rows(usage_shards) == []
+    assert sess.destroyed is True
 
 
 class _ClaudeSeamStats:

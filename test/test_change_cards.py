@@ -489,19 +489,6 @@ def test_crewmate_update_arms_an_approval_mode_write_against_a_newer_permission(
     assert body == {"description": "new"}
 
 
-def test_template_auto_approved_servers_reads_bare_grants_only(tmp_path, monkeypatch):
-    import kiro_crew.config.paths as paths
-
-    monkeypatch.setattr(paths, "kiro_agents_dir", lambda: tmp_path)
-    (tmp_path / "tpl.json").write_text(
-        json.dumps(
-            {"allowedTools": ["@slack-mcp", "@kirocrew-core", "@builder-mcp/read", "fs_read", "@"]}
-        )
-    )
-    assert cards.template_auto_approved_servers("tpl") == ["slack-mcp"]
-    assert cards.template_auto_approved_servers("missing") == []
-
-
 def test_undo_restores_the_prior_state_and_says_when_it_cannot():
     p = {"path": "chat.verbosity", "value": "ultra-brief"}
     undo, _ = catalog.build_undo("setting.change", p, {"value": "standard"}, [{}], 1)
@@ -734,6 +721,24 @@ def test_outcomes_are_reported_once_and_rendered_as_reference_data():
     assert block.count("[END CHANGE CARD RESULTS]") == 1
     assert "[CURRENT USER REQUEST]" not in block
     assert "change_card_results" in split_blocks(block, user_chars=0)
+
+
+def test_an_open_card_at_turn_start_tells_the_turn_to_read_its_status():
+    """A turn started before the user pressed a card must not state its status unread."""
+    store = CardStore(None, clock=Clock())
+    assert render_change_card_results([], open_cards=store.holds_open_card(SLOT)) == ""
+    rec = _propose(store)
+    assert store.take_unreported(SLOT) == [] and store.holds_open_card(SLOT)
+    block = render_change_card_results([], open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" in block and "get_change_status" in block
+    assert "none of the change cards you proposed ended" in block
+    assert block.count("[END CHANGE CARD RESULTS]") == 1
+    assert "change_card_results" in split_blocks(block, user_chars=0)
+    store.cancel(rec, revision=1)
+    out = store.take_unreported(SLOT)
+    assert not store.holds_open_card(SLOT)
+    block = render_change_card_results(out, open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" not in block and "cancelled" in block
 
 
 def test_store_survives_a_restart(tmp_path):

@@ -14,6 +14,15 @@ import { messageTextFor, readMessageText, truncateUnits } from './messageText'
 import { holdVisibleCodeText } from '../utils/visibleText'
 import { CodeBlock } from '../components/CodeBlock'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import UserMessage from '../pages/chat/UserMessage'
+import { prependQuote } from '../chat-core/composer/messageQuote'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+
+/** A lower Escape layer, as the sidebar flyout registers one (issue #25202). */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
+}
 
 const copyToClipboard = vi.fn(async (_text: string) => true)
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: (t: string) => copyToClipboard(t) }))
@@ -182,6 +191,21 @@ describe('message text: the visible text of the bubble', () => {
     expect(textOf(<p>outer <span data-message-body="">inner</span></p>)).toBe('outer inner')
   })
 
+  it('never reads a sent quote card, only the row\'s own words', () => {
+    const quote = { role: 'assistant' as const, text: 'the quoted reply', ts: '2026-09-29T09:12:00Z' }
+    const view = render(
+      <UserMessage
+        content={prependQuote('my own words', quote)}
+        meta={{ quote }}
+        renderContent={(c) => <div data-message-body="">{c}</div>}
+      />,
+    )
+    const card = screen.getByTestId('quote-card-sent')
+    expect(card.querySelector('[data-message-body]')).not.toBeNull()
+    expect(readMessageText(card.closest('.message-bubble'))).toBe('my own words')
+    view.unmount()
+  })
+
   it('refuses a bubble that is not on the page, has no content root, or shows nothing', () => {
     expect(readMessageText(null)).toBeNull()
     const detached = document.createElement('div')
@@ -255,6 +279,22 @@ describe('MessageActionPopover', () => {
     expect(screen.getByRole('alert').textContent).toContain("Couldn't read this message")
     expect(document.querySelector('iframe[data-message-action-frame]')).toBeNull()
     expect(mint).not.toHaveBeenCalled()
+  })
+
+  it('one Escape closes only the popover over a lower layer; once it is gone the next reaches that layer', () => {
+    const log: string[] = []
+    render(<FlyoutBelow log={log} />)
+    const anchor = document.createElement('div')
+    document.body.appendChild(anchor)
+    const reason: { current: CancelReason } = { current: 'closed' }
+    const onClose = vi.fn()
+    const view = render(<MessageActionPopover req={{ action, source: { markdown: 'Hi', text: null, role: 'assistant' }, anchor }} reasonRef={reason} onClose={onClose} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledWith('closed')
+    expect(log).toEqual([])
+    view.unmount()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
   })
 
   it('mints for this click: the role and the approved format go to the gateway to check', async () => {

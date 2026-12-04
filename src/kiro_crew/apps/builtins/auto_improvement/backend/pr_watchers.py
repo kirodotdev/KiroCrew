@@ -1469,10 +1469,11 @@ class PRWatcherRegistry:
 
         Callers configure a base as either ``main`` or ``origin/main``, and the clone
         holds it as a remote-tracking ref, so the configured string alone may not
-        resolve. ``origin/HEAD`` is the last resort.
+        resolve. ``origin/HEAD`` is the last resort. Both are named in full, so a
+        local branch or tag called ``origin/main`` cannot stand in for the remote's.
         """
         short = st.base_ref.split("/", 1)[1] if st.base_ref.startswith("origin/") else st.base_ref
-        return f"origin/{short}" if short else "origin/HEAD"
+        return f"refs/remotes/origin/{short}" if short else "refs/remotes/origin/HEAD"
 
     def _cleanup_clone(self, st: WatcherState, clone: str) -> None:
         """Remove this watcher's own clone. Compares real paths for an exact match so

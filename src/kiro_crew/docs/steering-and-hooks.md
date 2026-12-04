@@ -38,9 +38,12 @@ way kiro-cli does: a relative glob such as the shipped
 bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
-and the project's steering root and `AGENTS.md` when a project is bound. Codex
-reads the project's `AGENTS.md` itself from its working directory, so on Codex
-the gateway leaves that file out. A hit is
+and the project's steering root and `AGENTS.md` when a project is bound. Codex,
+OpenCode and Pi read the project's `AGENTS.md` themselves from their working
+directory, so there the gateway leaves that file out. On Claude Code it leaves it
+out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
+directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
+which a project that owns its `.claude/settings.local.json` turns off. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -206,10 +209,10 @@ audits calls sees a call that asks for approval twice there: once at the notice
 and once at its approval request.
 
 On every other event a non-zero exit is warn-only: the run is recorded against
-the hook with its error, and the turn continues. The gateway log also gets one
-WARNING, `Hook <name> (<event>) failed: <detail>`, where the detail is the
-hook's error, its stderr tail, or `exited with code N`, so a hook that fails
-without printing anything still shows up there.
+the hook with its error, and the turn continues. Any exit other than 0 or 2, on
+any event, also leaves one WARNING in the gateway log,
+`Hook <name> (<event>) failed: <detail>`, whose detail is the error, else the
+end of the hook's stderr, else `exited with code N`.
 
 **Exit 0 discards both streams except where the table says otherwise.** On
 `PostToolUse` and `Stop` a successful run surfaces nothing — stderr included — and
@@ -329,7 +332,11 @@ other; single quotes group nothing under `cmd.exe`.
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
-on `UserPromptSubmit`, `assistant_text` on `Stop`.
+on `UserPromptSubmit`, `assistant_text` on `Stop`. On `PostToolUse`,
+`tool_response.output` holds at most the first 2,000 characters of the redacted
+tool output: `truncated` says whether it was cut, and `output_length` is the
+length of the text it was cut from, which is no more than about 8,000 for a tool
+result Kiro Crew reads over ACP.
 
 In a dashboard chat, and on a channel turn that runs the Hooks page's hooks (your
 own conversation, such as a Slack 1:1 DM), `prompt` is your message, not the
@@ -351,6 +358,19 @@ chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
 
+In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
+attempt the prompt hooks already ran for did not finish the turn: it failed, was
+refused, or stopped early. The hooks fire again for the re-send, and that
+`UserPromptSubmit` carries `"replay": true`, so a hook can tell it from a new
+message and choose to skip it or still process the text. A continuation Kiro
+Crew writes to resume a turn is never marked, even when re-sent, and a queued
+re-send you edit is a new prompt and is not marked. The re-sent prompt is an earlier one from
+this chat that got no reply, not always the one just before it: a message sent
+while it waited can run first. The key is absent on every other prompt. Channel
+turns fire `UserPromptSubmit` once per message and never carry it. On kiro-cli's
+older v2 engine kiro-cli runs the agent's own hooks itself, and they do not get
+it.
+
 An agent spec's own `hooks` that Kiro Crew runs itself (for a chat session, a
 subagent or the task runner) also get the session's ACP id, as
 `KIRO_SESSION_ID` in the environment and as `session_id` on stdin, the same
@@ -371,6 +391,8 @@ get it.
 
 The agent spec hooks Kiro Crew runs in kiro-cli's place also read kiro-cli's own stdin names, so a script written for kiro-cli takes the same branch: `hook_event_name` in camelCase (`preToolUse`, `stop`), `tool_name` as kiro-cli names the tool (`shell`, `read`, `write`, or `@server/tool` for an MCP tool), `tool_tags`, and `assistant_response` on `stop`. `assistant_text` stays beside it. A `write` call's `tool_input` also carries kiro-cli's keys beside the KAS ones: `command` `create` with `content`, or `command` `strReplace` with `replaceAll`. Hooks-page hooks and `~/.kiro/hooks` files keep the names above.
 
+On `postToolUse` such a hook, and a `~/.kiro/hooks` file Kiro Crew runs beside it, gets the tool output uncut, as kiro-cli gives the hooks it runs, rather than its first 2,000 characters. A result longer than the about 8,000 characters Kiro Crew keeps of a tool result reaches it as the redacted result up to 30,000 characters, so an MCP result of one JSON object in that range still parses. `output_length` is the length it got, and `truncated` is `true` only when that 30,000 bound cut the result. The chat's tool row keeps the about 8,000 characters, and Hooks-page hooks keep the 2,000-character cut.
+
 **A hook does not inherit the gateway's environment.** The gateway process holds
 provider keys and tokens, so a hook subprocess gets an allowlisted slice instead
 — `PATH`, the home and temp directories, locale, TLS trust, and `KIROCREW_HOME`.
@@ -378,6 +400,15 @@ The practical consequence: a command that works in your terminal can fail as a
 hook because something like `VIRTUAL_ENV`, `PYTHONPATH`, `JAVA_HOME` or
 `AWS_PROFILE` is not forwarded. Set what you need inside the command, or use
 absolute paths.
+
+A hook's `PATH` also gets the user tool directories Crew adds for kiro-cli, such
+as `~/.local/bin` and Homebrew's, after the gateway's own entries. A CLI
+installed there is found even when the desktop app or a service started the
+gateway with a bare system `PATH`. The gateway's own `PATH` keeps its order and
+the added directories come after it, so a bare-name command resolves by that
+order. A guard that must run a specific system binary names it by absolute path.
+The gateway interpreter's own directory comes last, as for kiro-cli, so a bare
+`python` or `pip` with no other copy on the `PATH` runs the gateway's.
 
 A hook's fields:
 
@@ -480,7 +511,11 @@ dedup, same per-event and total caps. Fourteen triggers are accepted, each in
 kiro-agent's own PascalCase, its IDE camelCase spelling, its CLI alias, or the
 Open Plugins alias `afterFileEdit` — the whole table from kiro-agent's
 `packages/kiro-agent/src/hooks/trigger-names.ts`, plus `PreCompact` and
-`PostCompact` from the pinned engine, matched without regard to case. Five map onto the five kiro-cli event
+`PostCompact` from the pinned engine, matched without regard to case. The engine's
+`PermissionRequest` trigger (`permissionRequest`) is not one of them: on the engine a
+hook there can allow or deny the permission request itself, and Kiro Crew keeps that
+answer in its own approval flow, so such a hook is skipped with an
+`unknown trigger` warning; to refuse a tool call, use a `PreToolUse` hook. Five map onto the five kiro-cli event
 names: `PreToolUse` to `preToolUse`, `PostToolUse` to `postToolUse`,
 `UserPromptSubmit` to `userPromptSubmit`, `SessionStart` to `agentSpawn`, `Stop`
 to `stop`. Only those five reach kiro-cli; a hook on `SessionEnd`, `PreTaskExec`,
@@ -516,13 +551,30 @@ An agent spec's hook is named `<agent>/<Event>/<n>`, where `n` is the `#n` in
 the name the log gives it (`my-agent spec hook (PreToolUse #2)`). A Hooks-page
 hook is named by its name. The refusal prints the exact name to copy. A hook
 the list leaves out is refused, and a refused `preToolUse` hook blocks the
-call. With no `hooks` list every hook runs. The list only decides whether a
+call. While the row is off, every hook is refused, and the refusal the agent
+reads names the row and the hook; for any event but `preToolUse` it also says
+tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
 spec's hooks changes which one a name means. A `PreCompact` or `PostCompact`
 hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
 fires the hooks (Kiro Agent, goose, opencode, Strands); on the kiro-cli
 backend kiro-cli runs them itself.
+
+A hook document with a `name` of its own also answers to
+`<agent>/<Event>/<name>`, such as `my-agent/PreToolUse/read-guard`, which
+reordering does not change, and the refusal prints it beside the number. It
+names the hook, not its command: an update that keeps the name and changes the
+command is still admitted. A deny of either name refuses the hook. Each name
+is judged by the policy and the profile together, so when both carry a `hooks`
+list, name the hook the same way in both. These keep only the number: a
+document with no `name`, whose `<Trigger>-<n>` name is positional too, a name
+that is all digits or holds `/`, `\`, `*`, `?` or `[`, a name two of the
+agent's hook documents share, and every hook in the object form, which has no
+name. The list takes `fnmatch` globs: `my-agent/PreToolUse/*` lets
+every `preToolUse` hook of that agent run, including one a later update adds,
+and a glob meets these names too, so `*-guard` admits a document named
+`read-guard`.
 
 **On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
 session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
@@ -532,8 +584,9 @@ kiro-cli runs the agent spec's `userPromptSubmit` hooks itself, on the text Kiro
 Crew sends the model, with your message inside it. A session's first message
 carries the full session-start context: the agent prompt, the critical rules,
 memory and session context. The first message after a compaction carries part of
-it again (the agent prompt, the memory index, skills and lessons), and later
-messages carry Kiro Crew's per-turn context instead. A room or guest conversation
+it again (the agent prompt, the critical rules, the memory index, skills and
+lessons), and later messages carry Kiro Crew's per-turn context instead. A room or
+guest conversation
 gets less at both points, without the rules or memory. In every case that hook's
 stdin `prompt` is not the message you typed, and a hook that checks `prompt` for
 words also checks text you did not write. A Hooks-tab `UserPromptSubmit` hook
@@ -612,10 +665,21 @@ them, and there are two scopes:
 | Global | `~/.kiro/prompts` |
 | Local | `<project>/.kiro/prompts` |
 
-To use one, type `@` in the composer and pick it by name — the same mention
-syntax skills use. From the Prompts tab, **Send to** picks the destination
-instead: a new chat, or one of your open sessions. Either way the prompt's name
-lands in the composer as `@<name>` and sends.
+To use one, start a message with `@<name>`, then a space and anything you want
+to add, which reaches the agent after the prompt's text. The name is read only
+at the very start of the message; `@<name>` anywhere else is sent as plain
+text. The composer's `@` picker lists files, not prompts, so type the name in
+full. Three other routes reach the same prompt:
+
+- In a dashboard chat, `/prompts` lists the prompts that chat can see, and
+  `/prompts get <name>` runs one there.
+- From the Prompts tab, **Send to** picks the destination: a new chat, or one
+  of your open sessions.
+- The search palette's **Prompts** tab matches names as you type and puts
+  `@<name>` in the open chat's composer, or starts a new session with it when
+  no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
+  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  default the same keys open the Command Bar, which does not list prompts.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its
 frontmatter and `~/.kiro/prompts/review-cr.md` answers to `/review-cr`, with a row
@@ -657,7 +721,7 @@ should hold always is steering.
 ## Related docs
 
 - [Agents](agents.md): agent specs, and the resources a spec loads
-- [Skills](skills.md): markdown knowledge packs, and the `@` mention that loads one
+- [Skills](skills.md): markdown knowledge packs; `$<name>` in a message loads one
 - [Inbound webhooks](inbound-webhooks.md): the endpoint `register_hook` points at
 - [Memory and learning](memory-and-learning.md): the layer steering outranks
 - [Dashboard](dashboard.md): where the Steering files, Hooks and Prompts tabs sit

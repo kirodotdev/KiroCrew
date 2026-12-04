@@ -6,6 +6,7 @@ The full report (``TestDoctor``) is in ``test_cli.py``; the MCP section is in
 
 import contextlib
 import json
+import logging
 import os
 import sys
 import urllib.error
@@ -14,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _doctor_reads_current_tz_data,
+    _doctor_reads_no_installed_service,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
@@ -129,6 +131,9 @@ class TestDoctorStt:
         # is a note. The desktop arm is pinned by the bundled tests below, the
         # Windows arm in ``TestDoctor::test_doctor_stt_marker_arms_match_platform``.
         _floor_monkeypatch.setattr(_doc.platform_compat, "IS_WINDOWS", False)
+        # A source install whose interpreter has pip, so the install hints print.
+        # Left real, a test interpreter without pip (a uv venv) drops them.
+        _floor_monkeypatch.setattr(_doc, "pip_install_channel_available", lambda: True)
         # Unconfined: run from an agent's shell, a macOS miss would read as a skip.
         _floor_monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: False)
         # Left real, this prepends to the process PATH for every later test.
@@ -692,6 +697,7 @@ class TestDoctorEmbeddings:
         missing_libs: dict | None = None,
         lib_path_override: str | None = None,
         dropped_lib_path: str | None = None,
+        loader=None,
     ):
         """Run _doctor with the embedding and library-path state stubbed.
 
@@ -711,7 +717,9 @@ class TestDoctorEmbeddings:
             monkeypatch.setenv("LLAMA_CPP_LIB_PATH", lib_path_override)
 
         monkeypatch.setattr(doc, "dropped_inherited_lib_path", lambda: dropped_lib_path)
-        monkeypatch.setattr(doc, "_load_llama_class", lambda: object if runtime_ok else None)
+        monkeypatch.setattr(
+            doc, "_load_llama_class", loader or (lambda: object if runtime_ok else None)
+        )
         monkeypatch.setattr(
             doc, "_platform_libs_dirname", lambda: "macos_arm64" if platform_supported else None
         )
@@ -745,6 +753,67 @@ class TestDoctorEmbeddings:
         # A COMPLETE payload that still fails to load must not be blamed on
         # packaging — that would send the user reinstalling for nothing.
         assert "incomplete" not in out
+
+    def test_doctor_names_why_the_loader_refused_the_runtime(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """A refusal the loader states only in its log record is named in the row."""
+        from kiro_crew import embeddings_native
+
+        caplog.set_level(logging.WARNING, logger=embeddings_native.logger.name)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+
+    def test_doctor_names_the_refusal_under_an_error_log_level(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """``agent.log_level=ERROR`` neither hides the refusal nor logs it anywhere."""
+        from kiro_crew import embeddings_native
+
+        loader_log = embeddings_native.logger
+        # What _setup_cli_logging does with that setting: kiro_crew, the parent.
+        caplog.set_level(logging.ERROR, logger="kiro_crew")
+        # At NOTSET the handler shows any loader record that propagates to root.
+        caplog.handler.setLevel(logging.NOTSET)
+        before = (loader_log.level, loader_log.propagate)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+        assert [r for r in caplog.records if r.name == loader_log.name] == []
+        assert (loader_log.level, loader_log.propagate) == before
 
     def test_doctor_names_the_missing_native_libs(self, tmp_path, capsys, monkeypatch):
         """An incomplete shipped payload names the absent files.

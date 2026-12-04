@@ -25,6 +25,7 @@ import time
 from typing import Any, Coroutine
 
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.platform_compat_descendants import pinned_descendants
 from kiro_crew.platform_compat_identity import (
     _windows_process_handle_identity,
     get_process_start_id,
@@ -120,11 +121,17 @@ def _raise_taskkill_error(pid: int, rc: int, stderr: bytes) -> None:
     OSError with the stderr blob.
     """
     msg = (stderr or b"").decode("utf-8", "replace").strip() or f"taskkill rc={rc}"
+    exc: OSError
     if rc == 128:
-        raise ProcessLookupError(f"[taskkill rc=128] {msg}")
-    if rc in (1, 5):
-        raise PermissionError(f"[taskkill rc={rc}] {msg}")
-    raise OSError(f"[taskkill rc={rc}] {msg}")
+        exc = ProcessLookupError(f"[taskkill rc=128] {msg}")
+    elif rc in (1, 5):
+        exc = PermissionError(f"[taskkill rc={rc}] {msg}")
+    else:
+        exc = OSError(f"[taskkill rc={rc}] {msg}")
+    # The exit code as data, so an audit row records it without reading it
+    # back out of the message.
+    exc.taskkill_exit = rc  # type: ignore[attr-defined]
+    raise exc
 
 
 def kill_pid(pid: int, sig: int = SIGTERM) -> bool:
@@ -206,8 +213,12 @@ def _killpg(pgid: int, sig: int) -> None:
         raise
 
 
-def kill_process_tree(pid: int, sig: int = SIGTERM) -> bool:
+def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bool:
     """Kill *pid* and all descendants. Returns True on success.
+
+    *timeout* bounds the Windows ``taskkill /T`` run. It walks the whole tree,
+    so a gateway with about 1,500 descendants took 11.9 s; a caller that stops
+    one large tree on purpose passes a longer bound.
 
     POSIX: ``os.killpg(os.getpgid(pid), sig)``; **lets exceptions
     propagate** (``ProcessLookupError`` if already dead, etc.).
@@ -250,9 +261,13 @@ def kill_process_tree(pid: int, sig: int = SIGTERM) -> bool:
             [taskkill_bin, "/T", "/F", "/PID", str(pid)],
             check=False,
             capture_output=True,
-            timeout=5,
+            timeout=timeout,
             creationflags=_SUBPROCESS_NO_WINDOW,
         )
+    except subprocess.TimeoutExpired as exc:
+        # An OSError still, so every ``except OSError`` caller is unchanged; a
+        # caller that can say "still stopping" catches it first.
+        raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"taskkill /T invocation failed: {exc}") from exc
     if r.returncode != 0:
@@ -274,30 +289,60 @@ def kill_process_tree_pinned(
     """
     if not IS_WINDOWS:
         return kill_process_tree(pid, sig)
-    try:
-        key = (pid, int(expected_start_time))
-    except (TypeError, ValueError):
+    state = _pin_windows_tree_root(pid, expected_start_time)
+    if state is None:
         return False
-    state = reserve_windows_tree_cleanup(key)
     with state.lock:
         if state.retired:
             return state.root_pid > 0
-        if not state.handles:
-            try:
-                handle = open_process_termination_handle(pid, expected_start_time)
-            except BaseException:
-                release_windows_tree_reservation(state)
-                raise
-            if handle is None:
-                release_windows_tree_reservation(state)
-                return False
-            state.root_pid = pid
-            state.handles[pid] = handle
         state.retire_app_tracking |= app_tracking
         with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
-            _PENDING_WINDOWS_TREE_CLEANUPS[key] = state
+            _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
     drained, _ = _advance_owned_windows_tree(state)
     return drained
+
+
+def pin_windows_process_tree(pid: int, expected_start_time: str) -> bool:
+    """Admit *pid*'s Windows tree for cleanup with its root pinned, signalling nothing.
+
+    For a root that is still running: the admitted tree is what a Job handed to
+    ``apply_job_limits`` or ``assign_windows_tree_job`` is kept by, so a later
+    :func:`kill_process_tree_pinned` on the same identity reuses this pin and ends
+    the Job after its drain. The tree is NOT queued for maintenance retry, which
+    would drain a live root. Returns False on POSIX, when the identity cannot be
+    pinned, or when the cleanup reservation is refused (never raises for those).
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        state = _pin_windows_tree_root(pid, expected_start_time)
+    except OSError as exc:  # WindowsCleanupCapacityError included
+        logger.warning("pid %d tree not admitted for cleanup: %s", pid, exc)
+        return False
+    return state is not None and not state.retired
+
+
+def _pin_windows_tree_root(pid: int, expected_start_time: str) -> Any:
+    """Return the admitted cleanup state for *pid* with its root handle pinned, or None."""
+    try:
+        key = (pid, int(expected_start_time))
+    except (TypeError, ValueError):
+        return None
+    state = reserve_windows_tree_cleanup(key)
+    with state.lock:
+        if state.retired or state.handles:
+            return state
+        try:
+            handle = open_process_termination_handle(pid, expected_start_time)
+        except BaseException:
+            release_windows_tree_reservation(state)
+            raise
+        if handle is None:
+            release_windows_tree_reservation(state)
+            return None
+        state.root_pid = pid
+        state.handles[pid] = handle
+    return state
 
 
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:
@@ -351,8 +396,9 @@ def terminate_pids_pinned(
     is defense in depth for a shared runtime or another process the caller must
     never end. A call that delivered no SIGTERM returns 0 at once, with no grace
     wait and no SIGKILL. Otherwise it returns the number of distinct identities
-    that either disappeared after SIGTERM or accepted SIGKILL; a survivor for
-    which escalation is refused is not reported as terminated.
+    that either disappeared after SIGTERM (the SIGKILL attempt finding it gone
+    included) or accepted SIGKILL; a survivor for which escalation is refused
+    is not reported as terminated.
     """
     poll_secs = 0.05  # how often the grace re-reads the targets
     protected = {pid for pid in protected_pids if type(pid) is int and pid > 0}
@@ -375,7 +421,8 @@ def terminate_pids_pinned(
     term_sent: set[tuple[int, str]] = set()
     terminated: set[tuple[int, str]] = set()
 
-    def signal_matching(pid: int, start_id: str, sig: int) -> bool:
+    def signal_matching(pid: int, start_id: str, sig: int) -> bool | None:
+        """True when *sig* was delivered, None when the target is gone, False when refused."""
         if not IS_LINUX:
             return False
         # Imported here: a module-level binding would become a name the facade serves.
@@ -383,13 +430,17 @@ def terminate_pids_pinned(
 
         try:
             fd = _process_group_supervisor._pidfd_open(pid)
+        except ProcessLookupError:
+            return None
         except OSError:
             return False
         try:
             if get_process_start_id(pid) != start_id:
-                return False
+                return None
             try:
                 _process_group_supervisor._pidfd_send_signal(fd, sig)
+            except ProcessLookupError:
+                return None
             except OSError:
                 return False
             return True
@@ -398,7 +449,7 @@ def terminate_pids_pinned(
                 os.close(fd)
 
     for pid, start_id in ordered:
-        if signal_matching(pid, start_id, SIGTERM):
+        if signal_matching(pid, start_id, SIGTERM) is True:
             term_sent.add((pid, start_id))
     if not term_sent:
         return 0
@@ -415,7 +466,10 @@ def terminate_pids_pinned(
             if identity in term_sent:
                 terminated.add(identity)
             continue
-        if signal_matching(pid, start_id, SIGKILL):
+        # An exited target its parent has not reaped yet still reads as alive
+        # above; the SIGKILL then finds it gone, which counts as ended after a SIGTERM.
+        killed = signal_matching(pid, start_id, SIGKILL)
+        if killed or (killed is None and identity in term_sent):
             terminated.add(identity)
     return len(terminated)
 
@@ -516,6 +570,72 @@ def kill_popen_tree(proc: subprocess.Popen[Any]) -> None:
                 kill_process_tree(proc.pid)
     with contextlib.suppress(OSError):
         proc.kill()
+
+
+def _signal_pinned_pid(pid: int, start_id: str, sig: int) -> None:
+    """Send *sig* to *pid* only while it is still the process *start_id* names.
+
+    shortcut: the start id is read, then the pid is signalled, the probe-to-signal
+    window :func:`kill_pid_pinned` carries on POSIX too. It is the route for macOS,
+    which has no pidfd, and for a Linux host where :func:`terminate_pids_pinned`
+    could deliver nothing; a macOS equivalent of the held pidfd would retire it.
+    """
+    if get_process_start_id(pid) != start_id:
+        return
+    # Gone between the read and the signal, or not ours to signal: either way done.
+    with contextlib.suppress(OSError):
+        kill_pid(pid, sig)
+
+
+def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: float = 5) -> None:
+    """SIGTERM a POSIX ``Popen`` child and the descendants it has now; SIGKILL the survivors.
+
+    For a child that shares the caller's process group, where :func:`kill_popen_tree`'s
+    group signal would reach the caller's own siblings: this signals only pids read
+    from the child's own tree (:func:`pinned_descendants`), each one only while its
+    start id still matches, never a group. The child gets ``terminate()`` and the
+    descendants SIGTERM; *grace_secs* bounds the wait for all of them together, then
+    an unexited child gets ``kill()`` and a descendant whose start id still matches
+    gets SIGKILL. On Linux the descendants go through :func:`terminate_pids_pinned`,
+    which holds a pidfd across each identity check and signal, so a pid recycled in
+    between is never hit; a descendant that still matches its start id after that
+    route (it could not be pinned: no pidfd), and every one on macOS, is signalled
+    by pid right after its start id is re-read. A child already reaped is not inspected because
+    its pid may now name an unrelated process. A descendant read that fails or
+    raises stops the direct child alone, as a plain ``terminate()``/``kill()``
+    would. Raises what ``Popen.wait`` raises. POSIX only; a Windows caller uses
+    :func:`kill_popen_tree`.
+    """
+    poll_secs = 0.05  # how often the grace re-reads the descendants' start ids
+    try:
+        descendants = None if proc.returncode is not None else pinned_descendants(proc.pid)
+    except Exception:  # noqa: BLE001 - introspection must never break a kill path
+        descendants = None
+    deadline = time.monotonic() + grace_secs
+    wait_secs = grace_secs
+    proc.terminate()
+    if descendants and IS_LINUX:
+        # Leaf first, as that helper takes them; it waits only while one survives,
+        # and what it waited is taken off the child's own grace.
+        terminate_pids_pinned(list(reversed(descendants)), grace_secs=grace_secs)
+        wait_secs = max(0.0, deadline - time.monotonic())
+        # Whatever it could not pin (no pidfd, or one it could not open) still matches.
+        descendants = [(p, s) for p, s in descendants if get_process_start_id(p) == s]
+    for pid, start_id in descendants or ():
+        _signal_pinned_pid(pid, start_id, SIGTERM)
+    try:
+        proc.wait(timeout=wait_secs)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    if not descendants:
+        return
+    while time.monotonic() < deadline and any(
+        get_process_start_id(pid) == start_id for pid, start_id in descendants
+    ):
+        time.sleep(min(poll_secs, max(0.0, deadline - time.monotonic())))
+    for pid, start_id in descendants:
+        _signal_pinned_pid(pid, start_id, SIGKILL)
 
 
 #: Bound on collecting a timed-out child's output once its tree is killed. The same
@@ -620,9 +740,9 @@ def stdlib_run_killing_tree_on_timeout(
         proc.poll()
         raise
     except BaseException:
-        # The stdlib's own cleanup for any other interruption (a Ctrl-C).
-        with contextlib.suppress(OSError):
-            proc.kill()
+        # The stdlib's own cleanup for any other interruption (a Ctrl-C): the
+        # whole tree, as on a timeout, or a grandchild keeps running.
+        kill_popen_tree(proc)
         raise
     retcode = proc.wait()  # communicate() already waited; this reads the status
     if check and retcode:
@@ -651,6 +771,9 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
     (``proc.returncode is not None``) is skipped: its pid may have been
     recycled onto a different process, and the pid-scoped ``kill()`` below is
     harmless because the handle refers to a child that has already exited.
+    The pid-scoped ``kill()`` is only the fallback for a tree kill that was
+    skipped or failed; after a successful one it would race asyncio's child
+    watcher for the reap (see the comment at the call).
 
     The reap goes through ``communicate()`` rather than ``wait()`` so the
     pipes are drained: ``wait_for`` already cancelled the original
@@ -676,6 +799,7 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
         # reach a stranger's tree. A child that has not been reaped yet still
         # owns its pid. This is the same ``reaped=proc.returncode is not None``
         # test ``_isolated_group_of_live_child`` / ``terminate_and_reap`` use.
+        tree_killed = False
         if proc.returncode is None and not _shares_own_process_group(proc.pid):
             # Bare-name lookup resolves through this module's namespace at
             # call time, where a patch of ``kiro_crew.platform_compat.
@@ -683,8 +807,16 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
             # so tests still intercept the tree kill.
             with contextlib.suppress(Exception):
                 await kill_process_tree_async(proc.pid, SIGKILL)
-        with contextlib.suppress(Exception):
-            proc.kill()
+                tree_killed = True
+        # The pid-scoped kill runs only when the tree kill did not: a group
+        # SIGKILL that succeeded already reached the leader. ``proc.kill()``
+        # goes through ``Popen.send_signal``, which polls first, and that
+        # ``waitpid`` can reap the just-killed child before asyncio's own
+        # child watcher does; the watcher then logs "Unknown child process"
+        # and reports returncode 255 instead of -SIGKILL.
+        if not tree_killed:
+            with contextlib.suppress(Exception):
+                proc.kill()
         with contextlib.suppress(Exception, asyncio.TimeoutError):
             await asyncio.wait_for(
                 proc.communicate(),

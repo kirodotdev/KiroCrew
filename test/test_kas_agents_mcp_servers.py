@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from kas_agents_helpers import _spec
+from kas_agents_helpers import _spec, without_own_agents_deny
 
 from kiro_crew.acp import kas_agents
 from kiro_crew.acp.kas_agents import hoist_servers_for_session, to_client_custom_agent
@@ -167,10 +167,10 @@ class TestMcpServersProjection:
         assert out["mcpServers"]["kirocrew-core"] == {"command": "x"}
 
     def test_a_relayed_reference_reaches_a_third_party_server(self, relayed_names):
-        """KAS starts an MCP child with a minimal environment of its own, so a
-        launcher's per-process value reaches the child only through a reference
-        to a name the edition relays. The credential-keyed literal beside it, and
-        a reference wrapped in literal text, do not."""
+        """A reference to a name the edition relays stays on the wire, so KAS
+        fills it in from its own environment, where a launcher's per-process value
+        lives. The credential-keyed literal beside it, and a reference wrapped in
+        literal text, do not."""
         out = to_client_custom_agent(
             "a",
             _spec(
@@ -867,12 +867,21 @@ class TestRegistryGovernedEntries:
                 ),
                 "p",
             )
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert (
+            len(
+                [
+                    r
+                    for r in caplog.records
+                    if r.name == kas_agents.logger.name and r.levelname == "WARNING"
+                ]
+            )
+            == 1
+        )
 
     def test_an_ungoverned_install_is_silent(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_agents"):
             to_client_custom_agent("kirocrew", _spec(), "p")
-        assert caplog.text.strip() == ""
+        assert [r for r in caplog.records if r.name == kas_agents.logger.name] == []
 
     def test_the_registry_type_matches_the_spec_writer(self):
         """A rename in ``agent.py`` must not silently stop the readers matching.
@@ -1148,6 +1157,7 @@ class TestRuntimeSuppliesTheStubbedSet:
             forward_ssh_auth_sock=False,
             governance_app=None,
             scope_muted=None,
+            prereg_out=None,
         ):
             seen.append(stub_server_names)
             return [{"id": agent}]
@@ -1178,6 +1188,7 @@ class TestRuntimeSuppliesTheStubbedSet:
             forward_ssh_auth_sock=False,
             governance_app=None,
             scope_muted=None,
+            prereg_out=None,
         ):
             seen.append((session_key, member_dispatch))
             return [{"id": agent}]
@@ -1244,7 +1255,8 @@ class TestRuntimeSuppliesTheStubbedSet:
         from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
 
         assert [
-            {k: v for k, v in a.items() if k != CREW_SETTINGS_MCP_KEY} for a in out.custom_agents
+            {k: v for k, v in without_own_agents_deny(a).items() if k != CREW_SETTINGS_MCP_KEY}
+            for a in out.custom_agents
         ] == [{"id": "kirocrew"}]
 
 
@@ -1304,7 +1316,7 @@ class TestNativeManagedMcpIdentity:
         assert "env" not in unrelated["mcpServers"]["kirocrew-work"]
 
     def test_a_central_ceiling_puts_managed_stdio_children_in_cache_only_mode(self, monkeypatch):
-        """KAS gives managed children a minimal env; the gateway supplies the markers."""
+        """On KAS the gateway puts the markers on a managed child's entry itself."""
         from kiro_crew.platform import policy_distribution as pd
 
         monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
@@ -1747,6 +1759,34 @@ class TestHoistManagedServers:
         assert array[1] is user_remote, "a managed name with no command is not Crew's launch"
         assert "versionNegotiation" not in json.dumps(agents), "the block path carries no pin"
 
+    def test_a_pooled_stub_gets_its_servers_connect_timeout(self, tmp_path):
+        # KAS reads no top-level ``timeout`` on a session-level element: without
+        # one in ``_meta.kiro`` a pooled server's stub gets the engine's 60 s.
+        from kiro_crew.acp.kas_settings_mcp import stamp_settings_mcp
+        from kiro_crew.mcp_gateway import STUB_MODULE
+
+        settings = tmp_path / ".kiro" / "settings"
+        settings.mkdir(parents=True)
+        (settings / "cli.json").write_text(json.dumps({"mcp.initTimeout": 150_000}))
+        [stamped] = stamp_settings_mcp([self._projected()], "kirocrew", tmp_path)
+
+        def stub(name, **keys):
+            args = ["-m", STUB_MODULE, "--server", name, "--agent", "kirocrew"]
+            return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **keys}
+
+        slow = stub("slow", timeout=200_000)  # flake-ok: server spec data, not a wait
+        _, array = hoist_servers_for_session(
+            [stamped], "kirocrew", [slow, stub("aliased", timeoutMs=90_000), stub("plain")]
+        )
+        timeouts = {e["name"]: e.get("_meta", {}).get("kiro", {}).get("timeout") for e in array}
+        assert timeouts == {
+            "kirocrew-core": 120_000,
+            "slow": 200_000,
+            "aliased": 90_000,
+            "plain": 150_000,
+        }, "its own timeout, else the default the agent block gets"
+        assert "_meta" not in slow, "the caller's entry is copied, never mutated"
+
     def test_the_non_kas_path_returns_its_array_unpinned(self):
         # The kiro backend sends no custom agents; its array must stay as built.
         array = [{"name": "kirocrew-core", "command": "kc", "args": [], "env": []}]
@@ -1756,11 +1796,12 @@ class TestHoistManagedServers:
 
 
 class TestUserServersStayInTheBlock:
-    """A user-declared server is never hoisted, on session/new or session/load.
+    """Without ``user_servers`` a user-declared server is not hoisted, on new or load.
 
     KAS launches agent-block servers on a cold session/load too, and the block
-    carries a user server's ``timeout``: hoisted, it would get KAS's 60 s instead
-    of the 120 s the block is given.
+    carries a user server's ``timeout``: hoisted onto an engine that ignores
+    ``_meta.kiro.timeout``, it would get KAS's 60 s instead of the 120 s the block
+    is given. ``test_kas_user_servers_session_level`` covers the engines that read it.
     """
 
     def test_user_server_stays_and_managed_server_moves_with_its_token(self, monkeypatch):

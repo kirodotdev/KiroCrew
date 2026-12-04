@@ -89,13 +89,6 @@ class TestScriptText:
             launch_at = cmd.index(_VAULT_VERBS[name])
             assert sentinel_at < launch_at, name
 
-    def test_the_vault_login_takes_its_identity_from_flags_and_needs_no_pty(self):
-        """kiro-cli's IdC login prompts and needs the pty driver; the vault verb does
-        not, so the driver staging sits in the kiro-cli branch only."""
-        cmd = _SCRIPTS["device_idc"]
-        else_at = cmd.index("\nelse\n", cmd.index(_VAULT_VERBS["device_idc"]))
-        assert cmd.index("KC_DRIVER_DIR=") > else_at
-
     def test_the_vault_login_flags_are_shell_quoted(self):
         evil = "$(touch /tmp/pwned)"
         launch = login_vault.login_launch(

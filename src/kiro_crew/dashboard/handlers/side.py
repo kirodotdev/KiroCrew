@@ -1,10 +1,10 @@
 """HTTP handlers for /side: ephemeral Q&A attached to a parent slot.
 
 Sidecar buffer on ``slot._side``; isolated ``side:{slot.key}`` LLM session;
-read-only tool calls auto-approved and everything else hard-rejected via
-``READ_ONLY`` (the Reads approval mode's classifier with reject as the
-fallback instead of the approval card). Side messages never enter
-``slot.messages`` or any persistent store.
+read-only tool calls auto-approved (unless a spec PreToolUse hook refuses one)
+and everything else hard-rejected via ``READ_ONLY`` (the Reads approval mode's
+classifier with reject as the fallback instead of the approval card). Side
+messages never enter ``slot.messages`` or any persistent store.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     refresh_materialized_agents,
@@ -65,6 +66,7 @@ from kiro_crew.llm_helpers import (
 )
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import capacity_note, initiated_by, run_admitted
 from kiro_crew.start_priority import StartPriority
@@ -409,7 +411,9 @@ async def _run_side_turn(
     # the ``except`` clause has to name the exception.
     from kiro_crew.dashboard.chat_runner import (
         _AppAgentNotLoaded,
+        _commit_reveals,
         _recover_app_agent_binding,
+        _redact_segment_text,
     )
 
     # The sidecar this turn belongs to. Every later mutation is gated on the slot
@@ -443,6 +447,12 @@ async def _run_side_turn(
         """
         if slot._side is side_at_start:
             broadcast_side_result(state, slot_key=slot.key, run_id=run_id, **frame)
+
+    def _redact_answer(raw: str) -> tuple[str, list[dict], dict[str, str]]:
+        """The main chat's credential pass: ``redact(raw)``, its records, their removed values."""
+        pending: dict[str, str] = {}
+        text, records = _redact_segment_text(slot, raw, _reveal_pending=pending)
+        return text, records, pending
 
     def _on_chunk(text: str) -> None:
         chunks.append(text)
@@ -794,20 +804,22 @@ async def _run_side_turn(
                 app=slot._app or "",
                 on_chunk=_on_chunk,
                 on_steer_consumed=_on_steer_consumed,
+                # The session's spec PreToolUse hooks (on KAS the user's ``~/.kiro/hooks``
+                # files too), asked before that gate where Kiro Crew fires them.
+                spec_hooks=SessionSpecGate(provider, side_key),
             )
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
-            # LLM output on an external surface. redact() applies BOTH passes —
-            # redact_exfiltration_urls() then redact_credentials() (security.py)
-            # — so exfil URLs and credentials are both scrubbed here.
-            response_text = redact(response_text)
+            # LLM output on an external surface. A line that only quotes a
+            # directive tool's marker is protocol, not the answer.
+            response_text, redactions, reveals = _redact_answer(strip_quoted_markers(response_text))
         except PromptBusyExhaustedError:
             logger.warning(
                 "Side turn aborted (prompt busy exhausted): slot=%s run_id=%s",
                 slot.key,
                 run_id,
             )
-            response_text = redact("".join(chunks))
+            response_text, redactions, reveals = _redact_answer("".join(chunks))
             notice = "(side conversation interrupted — please retry)"
             # The partial answer stays in the history the model is handed; the
             # notice is stored after it, so a panel restored from ``GET .../side``
@@ -818,7 +830,10 @@ async def _run_side_turn(
             message_id = ""
             if slot._side is not None and slot._side.open and slot._side.last_run_id == run_id:
                 if response_text:
-                    partial_message_id = slot._side.append_assistant(response_text, run_id=run_id)
+                    _commit_reveals(slot, redactions, reveals)
+                    partial_message_id = slot._side.append_assistant(
+                        response_text, run_id=run_id, redactions=redactions
+                    )
                 message_id = slot._side.append_assistant(notice, run_id=run_id, is_error=True)
             if partial_message_id:
                 _broadcast(
@@ -826,6 +841,7 @@ async def _run_side_turn(
                     content=response_text,
                     final=True,
                     message_id=partial_message_id,
+                    redactions=redactions,
                 )
             _broadcast(
                 role="assistant",
@@ -863,7 +879,10 @@ async def _run_side_turn(
 
         message_id = ""
         if slot._side is not None and slot._side.open and slot._side.last_run_id == run_id:
-            message_id = slot._side.append_assistant(response_text, run_id=run_id)
+            _commit_reveals(slot, redactions, reveals)
+            message_id = slot._side.append_assistant(
+                response_text, run_id=run_id, redactions=redactions
+            )
 
         _broadcast(
             role="assistant",
@@ -871,6 +890,8 @@ async def _run_side_turn(
             ts=time.time(),
             final=True,
             message_id=message_id,
+            # Unstored (a turn admitted after a close and reopen): no value kept, no records.
+            redactions=redactions if message_id else None,
         )
     except asyncio.CancelledError:
         # A stop request (``api_side_stop``) cancels this task. The terminal
@@ -1049,7 +1070,7 @@ def _wire_side_row(entry: dict[str, Any], workspace: str | None = None) -> dict[
     """One stored side row as ``GET .../side`` returns it, redacted like its frame.
 
     An answer carries the blocked-link records of its text under the hosts allowed
-    in *workspace*, as its final frame does.
+    in *workspace*, and its bounded credential records, as its final frame does.
     """
     row: dict[str, Any] = {
         "id": entry.get("id", ""),
@@ -1059,11 +1080,15 @@ def _wire_side_row(entry: dict[str, Any], workspace: str | None = None) -> dict[
     }
     if row["role"] == "assistant":
         # Body-scope import, for the cycle ``api_side_turn`` explains.
-        from kiro_crew.dashboard.chat_utils import blocked_links_for_workspace
+        from kiro_crew.dashboard.chat_utils import (
+            blocked_links_for_workspace,
+            with_bounded_redaction_records,
+        )
 
         records = blocked_links_for_workspace(row["content"], workspace)
         if records:
             row["link_blocks"] = records
+        row.update(with_bounded_redaction_records({"redactions": entry.get("redactions")}))
     if entry.get("run_id"):
         row["run_id"] = entry["run_id"]
     if entry.get("steer"):

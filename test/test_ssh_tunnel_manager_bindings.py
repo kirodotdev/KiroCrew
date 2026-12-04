@@ -128,7 +128,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_restart_when_idle": ("function", True, "2cefb15d094d", "ssh_tunnel_manager_remote_ops"),
     "_retire_chained": ("function", True, "c4e68ce7224d", "ssh_tunnel_manager_tokens"),
     "_retry_recovery": ("function", False, "76aac80c9a77", "ssh_tunnel_manager_self_heal"),
-    "_run_remote_subcommand": ("function", True, "c89d1a190190", "ssh_tunnel_manager_remote_ops"),
+    "_run_remote_subcommand": ("function", True, "5540a4d6be84", "ssh_tunnel_manager_remote_ops"),
     "_schedule_chained_retirement": (
         "function",
         False,
@@ -142,7 +142,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_token_refresh_loop": ("function", True, "eebcbb982c22", "ssh_tunnel_manager_tokens"),
     "_track_recovery": ("function", False, "9feb5e629104", "ssh_tunnel_manager_self_heal"),
     "_update_then_restart": ("function", True, "9243d16c3e1e", "ssh_tunnel_manager_remote_ops"),
+    "_with_dialled_target": ("function", False, "61b04e077a5f", "ssh_tunnel_manager_transport"),
     "_with_parent": ("function", True, "1d092f289575", "ssh_tunnel_manager_transport"),
+    "_with_resolved_target": ("function", True, "61b04e077a5f", "ssh_tunnel_manager_transport"),
     "apply_config": ("function", False, "d2f0f43ef2a5", "ssh_tunnel_manager_lifecycle"),
     "connect": ("function", True, "c390b489e467", "ssh_tunnel_manager_lifecycle"),
     "diagnose": ("function", True, "0f4ffeaa2f07", "ssh_tunnel_manager_remote_ops"),
@@ -151,6 +153,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "hop_ownership_violations": ("function", False, "4dd1e5721cbf", "ssh_tunnel_manager_ports"),
     "last_error": ("function", False, "427800bb96d3", "ssh_tunnel_manager_lifecycle"),
     "last_error_code": ("function", False, "4304a34e8586", "ssh_tunnel_manager_lifecycle"),
+    "last_refresh_error": ("function", False, "6012ebfa42fb", "ssh_tunnel_manager_tokens"),
     "mint_embed_token": ("function", True, "15ed6cf0af6a", "ssh_tunnel_manager_tokens"),
     "peer_capability": ("function", True, "4fd9c60dcb9f", "ssh_tunnel_manager_peer"),
     "peer_version": ("function", True, "ca2073978776", "ssh_tunnel_manager_peer"),
@@ -513,7 +516,9 @@ def test_a_moved_class_annotations_still_resolve(name: str) -> None:
     namespace, which is the facade's: every name they spell is bound there."""
     cls = getattr(stm, name)
     hints = typing.get_type_hints(cls)
-    assert set(hints) == set(vars(cls).get("__annotations__", {}))
+    # The class's own annotations: ``inspect.get_annotations`` reads the namespace
+    # entry where there is one and evaluates CPython 3.14's deferred ones.
+    assert set(hints) == set(inspect.get_annotations(cls))
 
 
 def test_the_status_annotations_name_the_state_class() -> None:

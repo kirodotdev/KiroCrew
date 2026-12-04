@@ -32,6 +32,8 @@ counter                                        one increment per
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
 ``kirocrew.ui.control.clicked``                click on an agent-rendered control
+``kirocrew.onboarding.step``                   first-run step a person finished
+                                               (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
                                                (``action``, ``source``, ``feature``)
 ``kirocrew.feature_video.status``              saved feature-video status
@@ -66,6 +68,7 @@ import functools
 import logging
 import math
 import re
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +88,7 @@ APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
+ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
@@ -210,6 +214,7 @@ REPO_SKILL_IDS: tuple[str, ...] = (
 #: compares it with the package tree.
 BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "artifacts",
+    "best-of-n",
     "blocked-by-policy",
     "browser-auth",
     "browser-recording",
@@ -220,6 +225,7 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "debug-gateway",
     "explain-for",
     "feature-request",
+    "find-sources",
     "five-whys",
     "frontend-design-workflow",
     "goal-conductor",
@@ -235,15 +241,8 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "living-ui",
     "living-ui-blocks",
     "llm-council",
-    "meetings",
     "ops-mission-control",
-    "papyrus-diagnose-compilation",
-    "papyrus-latex-comments",
-    "papyrus-latex-suggestions",
-    "papyrus-make-fluent",
-    "papyrus-writing",
     "pipeline-conductor",
-    "pptx-maker",
     "remote-crew-microvm",
     "security-conductor",
     "session-summaries",
@@ -287,6 +286,74 @@ APP_PRIVATE = "private"
 #: first fill.
 _public_app_ids: dict[str, str] = {}
 
+#: Each personal app (installed, no public id) mapped to its ``personal.<16 hex>``
+#: id (:mod:`kiro_crew.metrics.personal_app_ids`). Filled with the public ids, and
+#: only while :func:`personal_ids_wanted`; empty otherwise.
+_personal_app_ids: dict[str, str] = {}
+
+#: Whether the running recorder has a destination that lists the ``personal``
+#: namespace and ``telemetry.personal_app_ids`` is on. Set by the recorder build.
+_personal_ids_wanted = False
+
+#: Whether this process has ever labelled personal apps with ``personal.<id>``.
+_personal_ids_ever_wanted = False
+
+#: Serializes the personal-install scan, record update, and in-memory publication.
+_personal_app_ids_refresh_lock = threading.Lock()
+
+
+def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
+    """Record whether personal apps are labelled ``personal.<id>`` (the recorder build).
+
+    Turning it on from off starts a daemon thread that refills the app ids, since a
+    refresh that ran while it was off left the personal map empty. The recorder
+    install calls this under its lock, maybe on the event loop, so the install
+    records are read on that thread. Returns the thread, or ``None`` when no refresh
+    starts.
+    """
+    global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
+    was_wanted = _personal_ids_wanted
+    _personal_ids_wanted = bool(wanted)
+    if not _personal_ids_wanted:
+        if _personal_app_ids:
+            _personal_app_ids = {}
+        return None
+    _personal_ids_ever_wanted = True
+    if was_wanted:
+        return None
+    thread = threading.Thread(
+        target=refresh_public_app_ids, name="personal-app-ids-refresh", daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def personal_ids_wanted() -> bool:
+    """Whether personal apps are labelled ``personal.<id>`` rather than ``private``."""
+    return _personal_ids_wanted
+
+
+def personal_ids_ever_wanted() -> bool:
+    """Whether this process has ever labelled personal apps with ``personal.<id>``."""
+    return _personal_ids_ever_wanted
+
+
+def _refresh_personal_app_ids(public: dict[str, str]) -> None:
+    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
+    global _personal_app_ids
+    with _personal_app_ids_refresh_lock:
+        if not _personal_ids_wanted:
+            # Rebound only when filled: a refresh with ids off leaves the module as it was.
+            if _personal_app_ids:
+                _personal_app_ids = {}
+            return
+        try:
+            from kiro_crew.metrics import personal_app_ids
+
+            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        except Exception:
+            logger.debug("personal app ids refresh failed", exc_info=True)
+
 
 def refresh_public_app_ids() -> dict[str, str] | None:
     """Re-read which apps have a public id. Reads the install records: call off the loop.
@@ -309,20 +376,30 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
     _public_app_ids = ids
+    _refresh_personal_app_ids(ids)
     return ids
 
 
 def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
     """*app*'s public id: a shipped built-in's or a store install's name, else ``private``.
 
-    Not a string is ``other``. Whether an install came from the store is read from
-    its install record, so an app the store later delists keeps its id. Reads only
-    memory. *ids* is a map :func:`refresh_public_app_ids` returned; default the last
-    one filled.
+    An app from a registry the edition named has ``<namespace>.<name>`` instead
+    (``store_origin.PublicAppIds.names``). A personal app is ``personal.<16 hex>``
+    instead of ``private`` while :func:`personal_ids_wanted`, once the last refresh
+    read its record. Not a string is ``other``. Whether an
+    install came from the store is read from its install record, so an app the
+    store later delists keeps its id. Reads only memory. *ids* is a map
+    :func:`refresh_public_app_ids` returned; default the last one filled.
     """
     if not isinstance(app, str):
         return OTHER
-    return app if app in (_public_app_ids if ids is None else ids) else APP_PRIVATE
+    known = _public_app_ids if ids is None else ids
+    if app not in known:
+        # A personal app's random id, while a destination asks for them; only a
+        # destination that lists ``personal`` is sent it (``destination_filter``).
+        return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE
+    names = getattr(known, "names", None)
+    return names.get(app, app) if isinstance(names, dict) else app
 
 
 #: A version an app with a public id sends as itself: three dot-separated numbers.
@@ -554,9 +631,10 @@ def record_app_present(
 # They count owner views, unlike ``session.started`` and ``turn.completed``,
 # which count every session.
 
-#: Where an app was opened: its routed page, its pop-out window, or its
-#: ``openCommand`` launched from the Library (``desktop``).
-APP_OPENED_SURFACE_VALUES: tuple[str, ...] = ("desktop", "page", "popout", OTHER)
+#: Where an app was opened: its routed page, its pop-out window, its
+#: ``openCommand`` launched from the Library (``desktop``), or one of its
+#: ``desktop.shortcuts`` pressed, which the desktop shell reports (``shortcut``).
+APP_OPENED_SURFACE_VALUES: tuple[str, ...] = ("desktop", "page", "popout", "shortcut", OTHER)
 
 #: Where a foreground span was measured. An ``openCommand`` app has no page here.
 APP_FOREGROUND_SURFACE_VALUES: tuple[str, ...] = ("page", "popout", OTHER)
@@ -567,7 +645,8 @@ APP_FOREGROUND_MAX_SECONDS = 24 * 3600
 
 
 def record_app_opened(app: object, surface: object) -> None:
-    """The owner opened *app*'s page (``page`` / ``popout``) or launched it (``desktop``)."""
+    """The owner opened *app*'s page (``page`` / ``popout``), launched it (``desktop``)
+    or pressed one of its desktop shortcuts (``shortcut``)."""
     _emit(
         APP_OPENED,
         {
@@ -667,6 +746,39 @@ def record_ui_control_clicked(control: object) -> None:
     _emit(UI_CONTROL_CLICKED, {"control": ui_control_label(control)})
 
 
+# -- onboarding.step ----------------------------------------------------------
+
+#: The first-run steps, in the order a new person meets them: the first page
+#: (sign in or skip), Import setup, the Customize tour, the first message sent.
+ONBOARDING_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour", "first_message", OTHER)
+
+#: The steps the dashboard reports (``POST /api/telemetry/onboarding-step``).
+#: ``first_message`` is counted by the gateway itself (``milestones``).
+ONBOARDING_REPORTED_STEP_VALUES: tuple[str, ...] = ("start", "import", "tour")
+
+#: How a step ended. The first page ends with a Kiro sign-in, Kiro CLI, another
+#: harness or a skip; every later step with ``done`` or ``skip``.
+ONBOARDING_ACTION_VALUES: tuple[str, ...] = (
+    "sign_in",
+    "kiro_cli",
+    "own_harness",
+    "skip",
+    "done",
+    OTHER,
+)
+
+
+def record_onboarding_step(step: object, action: object) -> None:
+    """One first-run step a person finished, and how."""
+    _emit(
+        ONBOARDING_STEP,
+        {
+            "step": _closed(step, ONBOARDING_STEP_VALUES),
+            "action": _closed(action, ONBOARDING_ACTION_VALUES),
+        },
+    )
+
+
 # -- tips.feedback ------------------------------------------------------------
 
 #: The ``POST /api/tips/feedback`` actions, the same list the route accepts.
@@ -682,9 +794,10 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
 )
 
 #: Where the tip came from: a hand-authored tip shipped in ``tips_curated.json``,
-#: a catalog tip built from a shipped doc, a tip the model wrote, or ``other``
-#: when the id matches none of them (an opt-out carries no tip id at all).
-TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", OTHER)
+#: a catalog tip built from a shipped doc, a tip the model wrote, a one-line tip
+#: shipped in ``tips_exploratory.json``, or ``other`` when the id matches none of
+#: them (an opt-out carries no tip id at all).
+TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", "exploratory", OTHER)
 
 
 @functools.lru_cache(maxsize=1)
@@ -704,18 +817,21 @@ def tip_feature_label(feature: object, edition_tip_ids: frozenset[str] = frozens
     """*feature* when it names a shipped tip or doc, else ``other``.
 
     Kept when it is a doc in ``TIP_DOC_ALLOWLIST`` (the shipped, user-facing
-    feature docs), the id of a tip shipped in ``tips_curated.json``, or one of
+    feature docs), the id of a tip shipped in ``tips_curated.json`` or
+    ``tips_exploratory.json``, or one of
     *edition_tip_ids*, the fixed ids an edition pool lists for its own curated
     tips (``TipsPool.metric_tip_ids``). All are lists a build ships, so a kept
     value names nothing the user wrote.
     """
     from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
+    from kiro_crew.tips_exploratory import exploratory_tip_ids
 
     if not isinstance(feature, str) or not feature:
         return OTHER
     if (
         feature in TIP_DOC_ALLOWLIST
         or feature in shipped_curated_tip_ids()
+        or feature in exploratory_tip_ids()
         or feature in edition_tip_ids
     ):
         return feature

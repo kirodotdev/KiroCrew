@@ -6,6 +6,7 @@ import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav
 import { Btn } from '../../components/ui'
 import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { FOLLOWUP_START_SENDS_KEY } from '../chat/followupStartSends'
 import { loadChatConfig, saveChatConfig, MIN_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, type ChatConfig, type ContentWidth, type DashboardConfig, type MemoryMode, type SendMode } from '../chat/ChatSettings'
@@ -23,15 +24,18 @@ import {
   asVerbosity, completionKeepLabels, COMPLETION_KEEP_CHARS_MIN, COMPLETION_KEEP_CHARS_MAX,
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
+  IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
+import { useIdleCompactionFields, idleCompactionPct } from './useIdleCompactionFields'
 import { chatPanelConfigOpts, useChatPanelFallbackModels, useChatPanelModelDefaults } from './useChatPanelModels'
 import { AppModelsSection } from './AppModelsSection'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
-import { KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
+import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
+import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
@@ -60,6 +64,10 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
   const provider = useProvider()
   const [chatCfg, setChatCfg] = useState<ChatConfig>(loadChatConfig)
+  // In the phone layout the chat fills the screen whatever Content Width says,
+  // so the row says on one visible line that the choice applies in the desktop
+  // layout (the form useIsMobile reports, not a screen width).
+  const phoneLayout = useIsMobile()
   const [saveError, rawSetSaveError] = useState('')
   // The failure banner is one shared slot written by every save on this panel,
   // so a pick may only auto-clear a failure that came from the SAME picker —
@@ -270,6 +278,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     keepModeMut, compactSelect, pickCompact, localCompactPct, editCompactPct, commitCompactPct,
     compactClampNotice, compactPctMut,
   } = useChatPanelTypedFields({ qc, setSaveError, setPathSaveError, clearOwnPathError, dashQ, mcQ })
+  const {
+    idleCompactionOn, idleToggleMut, localIdleMinPct, editIdleMinPct, commitIdleMinPct,
+    idleMinClampNotice, idleMinPctMut,
+  } = useIdleCompactionFields({
+    qc, setPathSaveError, clearOwnPathError, mcQ, overlay,
+    onSaveFailure: () => setChatSaveFailTick(t => t + 1),
+  })
 
   const {
     availableModelsQ, availableModels, selectedModelIds, modelPickerSummary, toggleVisibleModel,
@@ -281,7 +296,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     subagentModelMut, shownBackgroundEffort, shownSubagentEffort, bgEffortSupported,
     subEffortSupported, effortLabels, backgroundEffortMut, subagentEffortMut,
     memberEffortPinOverrides, showEffortPinNotice, resolvedEffortLabel, clearAgentEffortPinMut,
-    clearAgentEffortPinError,
+    clearAgentEffortPinError, shownOptimizerModel, optimizerModelOpts, optimizerModelLabels,
+    optimizerModelMut, shownOptimizerEffort, optimizerEffortLabels, optimizerEffortSupported,
+    optimizerEffortMut,
   } = useChatPanelModelDefaults({
     qc, setPathSaveError, clearOwnPathError, overlay, dashCfg, mcCfg, optimisticConfigOpts,
     fallbackModel, shownFallbackModel, refusalFallbackModel, shownRefusalFallbackModel,
@@ -546,7 +563,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               description: model.name === 'auto'
                 ? i18nT('pages.settings.chatPanel.auto_always_visible')
                 : model.description,
-              locked: model.name === 'auto',
+              locked: model.name === 'auto' || model.hiddenByAccount === true,
+              lockedReason: model.hiddenByAccount === true
+                ? {
+                    text: i18nT('pages.settings.chatPanel.kiro_account_hidden_model_row'),
+                    link: { label: i18nT('pages.settings.chatPanel.kiro_account_hidden_model_link'), href: KIRO_MODEL_SETTINGS_URL },
+                  }
+                : undefined,
             }))}
             selected={selectedModelIds}
             onToggle={toggleVisibleModel}
@@ -702,8 +725,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <div>
         <SettingsGroupHeader title={i18nT('pages.settings.chatPanel.refusal_fallback')} size="sm" />
         <div className="text-[12px] text-muted -mt-1 mb-2 px-4 max-w-[720px]">
-          {i18nT('pages.settings.chatPanel.refusal_fallback_desc')}{' '}
-          {i18nT('pages.settings.chatPanel.refusal_fallback_same_model_note')}
+          {i18nT('pages.settings.chatPanel.refusal_fallback_desc')}
         </div>
         <SettingsCard index={4}>
           <SettingsSelect
@@ -839,6 +861,49 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.idle_compaction')}
+            description={i18nT('pages.settings.chatPanel.idle_compaction_description')}
+            hint={i18nT('pages.settings.chatPanel.idle_compaction_hint')}
+            checked={idleCompactionOn}
+            onChange={v => idleToggleMut.mutate(v)}
+            disabled={!mcQ.isSuccess || idleToggleMut.isPending}
+            configKey="session.idle_compaction"
+          />
+          {/* SettingsInput draws a disabled field the same as an enabled one,
+              so this row takes the classes a disabled SettingsToggle row uses
+              while the switch is off. An in-flight save does not dim it, so a
+              save on blur does not make the row flash. The clamp notice sits
+              inside this row, under the field, so it reads as part of the
+              minimum row and not as another setting. */}
+          <div className={idleCompactionOn ? undefined : 'opacity-40 cursor-not-allowed'}>
+            <SettingsInput
+              label={i18nT('pages.settings.chatPanel.idle_compaction_min_context')}
+              // While the switch is off, the dimmed row says why it is locked.
+              description={idleCompactionOn
+                ? i18nT('pages.settings.chatPanel.idle_compaction_min_context_description', {
+                  min: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MIN),
+                  max: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MAX),
+                  default: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_DEFAULT),
+                })
+                : i18nT('pages.settings.chatPanel.idle_compaction_min_context_locked')}
+              hint={i18nT('pages.settings.chatPanel.idle_compaction_min_context_hint', { min: idleCompactionPct(IDLE_COMPACTION_MIN_PCT_MIN) })}
+              type="number"
+              value={localIdleMinPct}
+              min={IDLE_COMPACTION_MIN_PCT_MIN}
+              max={IDLE_COMPACTION_MIN_PCT_MAX}
+              step={1}
+              onChange={editIdleMinPct}
+              onBlur={commitIdleMinPct}
+              onKeyDown={e => { if (e.key === 'Enter') commitIdleMinPct() }}
+              // Disabled while idle compaction is off, because the minimum then
+              // gates nothing, and while a save is in flight, because its result
+              // rewrites the field and must never land on a newer draft.
+              disabled={!mcQ.isSuccess || !idleCompactionOn || idleMinPctMut.isPending}
+              configKey="session.idle_compaction_min_context_pct"
+            />
+            <FieldHint message={idleMinClampNotice} tone="neutral" />
+          </div>
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.compaction_wait_budget')}
             description={i18nT('pages.settings.chatPanel.compaction_wait_budget_description')}
@@ -949,7 +1014,26 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.inline_markdown_input')} hint={i18nT('pages.settings.chatPanel.inline_markdown_input_desc')} checked={chatCfg.inlineMarkdown} onChange={v => setChat('inlineMarkdown', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_optimize_prompt')} hint={i18nT('pages.settings.chatPanel.show_optimize_prompt_desc', { chord: platformShortcut('Cmd+Shift+Enter') })} checked={chatCfg.showOptimizePrompt} onChange={v => setChat('showOptimizePrompt', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.optimize_before_sending')} hint={i18nT('pages.settings.chatPanel.optimize_before_sending_desc', { chord: platformShortcut('Cmd+Z') })} checked={chatCfg.optimizeBeforeSend} onChange={v => setChat('optimizeBeforeSend', v)} disabled={!chatCfg.showOptimizePrompt} />
+          <SettingsSelect
+            label={i18nT('pages.settings.chatPanel.optimize_prompt_model')}
+            hint={i18nT('pages.settings.chatPanel.optimize_prompt_model_hint')}
+            value={shownOptimizerModel}
+            options={optimizerModelOpts}
+            optionLabels={optimizerModelLabels}
+            onChange={v => optimizerModelMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+          />
+          <SettingsSelect
+            label={i18nT('pages.settings.chatPanel.optimize_prompt_effort')}
+            hint={i18nT('pages.settings.chatPanel.optimize_prompt_effort_hint')}
+            value={shownOptimizerEffort}
+            options={[...EFFORT_LEVELS]}
+            optionLabels={optimizerEffortLabels}
+            onChange={v => optimizerEffortMut.mutate(v)}
+            disabled={!mcQ.isSuccess || !optimizerEffortSupported}
+          />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_pasted_text_in_full')} description={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc_summary')} hint={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.showFullPastes} onChange={v => setChat('showFullPastes', v)} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.paste_code_as_code_block')} hint={i18nT('pages.settings.chatPanel.paste_code_as_code_block_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.fencePastedCode} onChange={v => setChat('fencePastedCode', v)} />
           <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.follow_up_bar_layout')} hint={i18nT('pages.settings.chatPanel.multiline_wraps_suggestions_onto_multiple_rows_s')} value={chatCfg.followUpLayout} options={[{ value: "multiline", label: i18nT('pages.settings.chatPanel.multiline') }, { value: "scroll", label: i18nT('pages.settings.chatPanel.single_line') }]} onChange={v => setChat('followUpLayout', v as ChatConfig['followUpLayout'])} />
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.soft_stop_budget_seconds')}
@@ -972,7 +1056,6 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             }}
             disabled={!mcQ.isSuccess}
           />
-          <SettingsToggle label={i18nT('pages.settings.chatPanel.double_escape_to_stop')} hint={i18nT('pages.settings.chatPanel.double_escape_to_stop_desc')} checked={chatCfg.doubleEscapeToStop} onChange={v => setChat('doubleEscapeToStop', v)} />
         </SettingsCard>
           )
 
@@ -998,7 +1081,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               acts on this browser's clipboard. Default off, since it
               overwrites the clipboard on every drag. */}
           <SettingsToggle label={i18nT('pages.settings.chatPanel.copy_on_select')} hint={i18nT('pages.settings.chatPanel.copy_on_select_desc')} checked={copyOnSelect} onChange={setCopyOnSelect} />
-          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} hint={i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
+          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} description={phoneLayout ? i18nT('pages.settings.chatPanel.content_width_phone_desc') : undefined} hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
           <SettingsStepper
             label={i18nT('pages.settings.chatPanel.message_font_size')}
             hint={i18nT('pages.settings.chatPanel.message_font_size_desc')}
@@ -1068,6 +1151,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.mcp_apps_in_side_panel')} hint={i18nT('pages.settings.chatPanel.render_interactive_mcp_apps_in_the_right_side_pa')} checked={dashCfg.mcp_app_panel} onChange={v => setDash({ mcp_app_panel: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.auto_open_git_panel')} hint={i18nT('pages.settings.chatPanel.expand_the_side_panel_to_the_git_tab_each_time_yo')} checked={dashCfg.auto_open_git_panel} onChange={v => setDash({ auto_open_git_panel: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_always_open')} hint={i18nT('pages.settings.chatPanel.side_panel_always_open_hint')} configKey="dashboard.side_panel_always_open" checked={dashCfg.side_panel_always_open ?? false} onChange={v => setDash({ side_panel_always_open: v })} disabled={dashDisabled} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_swipe')} hint={i18nT('pages.settings.chatPanel.side_panel_swipe_hint')} checked={chatCfg.sidePanelSwipe} onChange={v => setChat('sidePanelSwipe', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_pin_summary')} description={pinSummaryNeedsSummaries ? i18nT('pages.settings.chatPanel.side_panel_pin_summary_needs_session_summaries') : undefined} hint={i18nT('pages.settings.chatPanel.side_panel_pin_summary_hint')} configKey="dashboard.side_panel_pin_summary" checked={dashCfg.side_panel_pin_summary ?? false} onChange={v => setDash({ side_panel_pin_summary: v })} disabled={dashDisabled} />
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.auto_open_conductor_board')} hint={i18nT('pages.settings.chatPanel.auto_open_conductor_board_hint')} configKey="dashboard.auto_open_conductor_board" checked={dashCfg.auto_open_conductor_board ?? true} onChange={v => setDash({ auto_open_conductor_board: v })} disabled={dashDisabled} />
@@ -1154,11 +1238,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.history_expanded')} hint={i18nT('pages.settings.chatPanel.expand_history_sidebar_by_default')} checked={chatCfg.historyExpanded} onChange={v => setChat('historyExpanded', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.confirm_before_closing_session')} hint={i18nT('pages.settings.chatPanel.show_a_confirmation_dialog_when_closing_a_sessio')} checked={chatCfg.confirmCloseSession} onChange={v => setChat('confirmCloseSession', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.sidebar_click_opens_tab')} hint={i18nT('pages.settings.chatPanel.sidebar_click_opens_tab_desc')} checked={chatCfg.sidebarClickOpensTab} onChange={v => setChat('sidebarClickOpensTab', v)} />
+          <ShowAllBotsSessionsRow />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.compact_empty_folders')} hint={i18nT('pages.settings.chatPanel.a_folder_with_no_chats_takes_one_row_instead_of')} checked={chatCfg.hideEmptyFolderBody} onChange={v => setChat('hideEmptyFolderBody', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.hide_empty_folders')} hint={i18nT('pages.settings.chatPanel.hide_empty_folders_description')} checked={chatCfg.hideEmptyFolders} onChange={v => setChat('hideEmptyFolders', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.folder_count_includes_subfolders')} hint={i18nT('pages.settings.chatPanel.folder_count_includes_subfolders_description')} checked={chatCfg.countSubfolderContents} onChange={v => setChat('countSubfolderContents', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.full_titles_on_scroll')} hint={i18nT('pages.settings.chatPanel.full_titles_on_scroll_description')} checked={chatCfg.fullTitlesOnScroll} onChange={v => setChat('fullTitlesOnScroll', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.needs_me_hover_card')} hint={i18nT('pages.settings.chatPanel.needs_me_hover_card_hint')} checked={chatCfg.needsMeHoverCard} onChange={v => setChat('needsMeHoverCard', v)} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.compact_session_cards')} description={i18nT('pages.settings.chatPanel.compact_session_cards_desc')} checked={chatCfg.compactSessionCards} onChange={v => setChat('compactSessionCards', v)} />
           <SettingsSelect
             label={i18nT('settings.chat.defaultMemoryMode.label')}
             description={i18nT('settings.chat.defaultMemoryMode.description_summary')}
@@ -1173,6 +1259,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} description={i18nT('pages.settings.chatPanel.new_chat_crew_mode_description')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_previous_project')} description={i18nT('pages.settings.chatPanel.new_chat_previous_project_description')} hint={i18nT('pages.settings.chatPanel.new_chat_previous_project_hint')} configKey="dashboard.new_chat_previous_project" checked={dashCfg.new_chat_previous_project ?? false} onChange={v => setDash({ new_chat_previous_project: v })} disabled={dashDisabled} />
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.session_folder_root')}
             description={i18nT('pages.settings.chatPanel.session_folder_root_desc')}
@@ -1203,6 +1290,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <DefaultSessionFolderSetting disabled={dashDisabled} />
           <SessionsPerCreatorSetting />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.tail_only_fork')} description={i18nT('pages.settings.chatPanel.fork_keeps_only_the_messages_after_the_chosen_po')} checked={dashCfg.tail_fork_enabled} onChange={v => setDash({ tail_fork_enabled: v })} disabled={dashDisabled} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_forks_of_pinned_sessions')} description={i18nT('pages.settings.chatPanel.pin_forks_of_pinned_sessions_desc')} checked={dashCfg.fork_inherits_pin} onChange={v => setDash({ fork_inherits_pin: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.restore_sessions')} hint={i18nT('pages.settings.chatPanel.re_open_recently_active_sessions_on_startup')} checked={dashCfg.restore_sessions} onChange={v => setDash({ restore_sessions: v })} disabled={dashDisabled} />
           {dashCfg.restore_sessions && (
             <SettingsSelect label={i18nT('pages.settings.chatPanel.restore_window')} hint={i18nT('pages.settings.chatPanel.time_window_for_session_restoration')} value={String(dashCfg.restore_window_minutes)} options={RESTORE_OPTIONS} optionLabels={restoreLabels()} onChange={v => setDash({ restore_window_minutes: Number(v) })} disabled={dashDisabled} />
@@ -1235,6 +1323,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_source_links')} hint={i18nT('pages.settings.chatPanel.session_card_source_links_desc')} checked={dashCfg.session_card_source_links} onChange={v => setDash({ session_card_source_links: v })} disabled={dashDisabled} />
           <SettingsSelect label={i18nT('pages.settings.chatPanel.session_title_lines')} hint={i18nT('pages.settings.chatPanel.session_title_lines_desc')} value={String(chatCfg.sessionTitleLines)} options={[...CARD_LINE_OPTIONS]} onChange={v => { const n = Number(v); if (isCardLineCount(n)) setChat('sessionTitleLines', n) }} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_agent_name')} hint={i18nT('pages.settings.chatPanel.session_card_agent_name_desc')} checked={chatCfg.showAgentNameOnCards} onChange={v => setChat('showAgentNameOnCards', v)} />
           <SettingsSelect label={i18nT('pages.settings.chatPanel.session_preview_lines')} hint={i18nT('pages.settings.chatPanel.session_preview_lines_desc')} value={String(chatCfg.sessionPreviewLines)} options={[...CARD_LINE_OPTIONS]} onChange={v => { const n = Number(v); if (isCardLineCount(n)) setChat('sessionPreviewLines', n) }} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.folder_suggestions')} description={i18nT('pages.settings.chatPanel.offer_to_file_a_new_session_into_a_matching_fold')} checked={dashCfg.folder_suggestions_enabled} onChange={v => setDash({ folder_suggestions_enabled: v })} disabled={dashDisabled} />
           {/* A refinement of the toggle above, shown only while it is on (the

@@ -40,14 +40,13 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import (
     dashboard_origin,
     resolve_dashboard_host,
 )
 from kiro_crew.dashboard.tailnet import is_governance_pinned_off, tailnet_origin
 from kiro_crew.dashboard.token_auth import parse_duration
-from kiro_crew.dashboard.urls import dashboard_socket_path
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER, dashboard_socket_path
 from kiro_crew.embeddings import (
     make_sync_embed_fn,
     model_file_present,
@@ -112,7 +111,6 @@ from kiro_crew.service.common import (
 from kiro_crew.session import SessionManager
 from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import SkillsLoader
-from kiro_crew.slack.gateway import run_gateway
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.vector_memory import VectorMemoryStore
@@ -121,6 +119,18 @@ from kiro_crew.vector_memory import VectorMemoryStore
 # pulls the manifest-verify / crypto path, and `kirocrew gateway` imports this
 # module on the boot path before the dashboard socket binds
 # (no-new-work-on-gateway-boot-path).
+
+
+async def run_gateway(*args, **kwargs):
+    """``slack.gateway.run_gateway``, imported when the gateway starts.
+
+    ``slack.gateway`` pulls the dashboard handlers, numpy and the channel adapters, which
+    ``kirocrew status``, ``stop``, ``logs``, ``token`` and the other commands that share this
+    module never use. The name stays a patch seam of this module.
+    """
+    from kiro_crew.slack.gateway import run_gateway as _run_gateway
+
+    return await _run_gateway(*args, **kwargs)
 
 
 def _status(args: argparse.Namespace) -> None:
@@ -192,6 +202,8 @@ def _status(args: argparse.Namespace) -> None:
     print(f"  Sessions:    {data.get('sessions', 0)}")
     if data.get("session_map_writes_refused"):
         print(f"  Session map: {data.get('session_map_remedy', '')}")
+    if data.get("entry_port_closed"):
+        print("  Entry port:  closed; restart the gateway to open it again")
     print(f"  Messages:    {data.get('messages', 0)}")
     print(f"  Tool calls:  {data.get('tool_calls', 0)}")
     print(f"  Subagents:   {data.get('subagents', 0)}")
@@ -559,6 +571,7 @@ async def _run_task(args: argparse.Namespace) -> None:
     task_name = getattr(args, "name", "")
     # Local: this module's top-level imports are a frozen facade inventory.
     from kiro_crew.hooks import FileTooLargeError
+    from kiro_crew.taskrunner_parts.run_reporting import live_error
 
     try:
         try:
@@ -575,10 +588,14 @@ async def _run_task(args: argparse.Namespace) -> None:
         if result.status == "completed":
             print(f"\n✅ Task completed — {label} ({len(result.tasks)} steps)")
         elif result.status == "failed":
-            print(f"\n❌ Task failed ({label}): {result.error}", file=sys.stderr)
+            print(f"\n❌ Task failed ({label}): {live_error(result)}", file=sys.stderr)
             sys.exit(1)
         elif result.status == "cancelled":
             print("\n⚠️  Task cancelled")
+            sys.exit(1)
+        elif result.status == "paused":
+            # A step ended by asking the user to choose; nothing here can answer it.
+            print(f"\n⏸️  Task paused ({label}): {live_error(result)}", file=sys.stderr)
             sys.exit(1)
     finally:
         await sessions.close_all()
@@ -593,13 +610,15 @@ def _service_cmd(args: argparse.Namespace) -> int:
     """
     action = getattr(args, "service_action", None)
     if action == "install":
-        rc = service_controller.install_service()
+        # True / False for --headless / --no-headless, None for neither (keep).
+        headless = getattr(args, "headless", None)
+        rc = service_controller.install_service(headless=headless)
         sel().log_api_access(
             caller="cli",
             operation="service_install",
             outcome="allowed" if rc == 0 else "error",
             source="cli",
-            resources=f"rc={rc}",
+            resources=f"rc={rc} headless={'keep' if headless is None else int(headless)}",
         )
         return rc
     if action == "uninstall":
@@ -900,13 +919,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _embed_query,
         _emit_session_urls,
         _logout,
+        _print_gateway_id_line,
         _probe_dashboard_health,
         _token,
         _token_refusal_message,
         _update_approve,
     )
     from kiro_crew.cli_server_restart import (  # noqa: F401
+        _POLL_EXITED,
+        _POLL_EXPIRED,
+        _POLL_HANDED_OFF,
+        _POLL_SERVED,
         _READY_DIED,
+        _READY_HANDED_OFF,
         _READY_OK,
         _READY_TIMEOUT,
         _READY_UNCONFIRMED,
@@ -923,13 +948,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESTART_STOP_TIMEOUT,
         _RESTART_TOKEN_TTL,
         _RESTART_TOKEN_WAIT,
+        _desktop_update_log,
         _died_replacement_message,
         _gateway_log_lines_since,
         _gateway_log_mark,
         _GatewayLogMark,
         _incumbent_from_lock_holder,
+        _now,
         _own_console_script,
+        _parent_pid,
+        _poll_until_serving,
+        _PollResult,
         _print_applying_update,
+        _print_resume_hint,
         _print_running_cron_runs,
         _print_still_starting,
         _print_token_url,
@@ -940,14 +971,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _restart,
         _signing_key_refusal_lines,
         _spawn_detached_gateway,
-        _wait_for_pids_exit,
         _wait_gateway_ready,
         _warn_restart_ready_override,
     )
     from kiro_crew.cli_server_stop import (  # noqa: F401
+        _HELD_OFF_ASK_TIMEOUT_SECS,
         _MAX_ECHOED_NAME_LEN,
         _SHUTDOWN_RESPONSE_MAX_BYTES,
+        _STOP_TREE_TIMEOUT_SECS,
         _SUPERVISOR_SEARCH_DEPTH,
+        EXIT_HELD_OFF,
+        HELD_OFF_WORK,
         _config_dir_owner,
         _desktop_supervisor_pid,
         _force_stop_command,
@@ -957,6 +991,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _process_path,
         _refuse_desktop_supervised,
         _refuse_if_gateway_outlived_service_stop,
+        _refuse_if_held_off,
         _refuse_if_lock_held,
         _refuse_lock_holder,
         _refuse_service_alias,
@@ -967,13 +1002,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_mcp_gateway_daemon,
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
+        _wait_for_pids_exit,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
         _detached_upstream_branch,
         _gateway_holds_update_lock,
+        _head_oid,
+        _is_release_tag,
+        _is_shallow_clone,
         _refresh_agent_config,
+        _release_tag_checkout,
+        _release_update_tag,
+        _remote_refs_present,
         _report_already_latest,
         _revalidate_gateway_update_check,
         _snapshot_memory_or_exit,
@@ -985,5 +1027,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.tailnet import POLICY_OFF_DETAIL, policy_off  # noqa: F401
     from kiro_crew.env import node_augmented_path, node_bin_dirs  # noqa: F401
     from kiro_crew.gateway_lock import LockHolder  # noqa: F401
+    from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS  # noqa: F401
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
+    from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
     from kiro_crew.platform import release_apply  # noqa: F401

@@ -12,7 +12,7 @@ from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
 
 from kiro_crew import platform_compat
-from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES, STORED_BACKEND_KIRO
 from kiro_crew.agent_spec_pins import coerce_spec_pins
 from kiro_crew.config import sections as _sections
 from kiro_crew.config.loader_document import (
@@ -220,6 +220,11 @@ _DEFAULT_MEMORY_MODES = frozenset({"persistent", "incognito", "temporary"})
 def _default_memory_mode_from(raw: object) -> str:
     """Normalize a stored dashboard default without failing open on corruption."""
     return raw if isinstance(raw, str) and raw in _DEFAULT_MEMORY_MODES else "temporary"
+
+
+def _default_approval_mode_from(raw: object) -> str:
+    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
+    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
 
 
 def _folder_sort_from(raw: object, default: str) -> str:
@@ -758,6 +763,7 @@ def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
 def _build_agent_config(agent_data: dict) -> AgentConfig:
     agent = _agent_section_fields(agent_data)
     mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
+    setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
     return agent
 
 
@@ -787,6 +793,11 @@ def mark_member_backend_inherited(agent: AgentConfig, inherited: bool) -> None:
     setattr(agent, MEMBER_BACKEND_INHERITED_ATTR, inherited)
 
 
+#: Whether a loaded agent section's ``agent.acp_backend`` is stored as the Kiro CLI
+#: pick: plain for the same reason as :data:`MEMBER_BACKEND_INHERITED_ATTR`.
+KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
+
+
 def _agent_section_fields(agent_data: dict) -> AgentConfig:
     section = _sections.SectionReader(AgentConfig, agent_data)
     return AgentConfig(
@@ -811,6 +822,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         ),
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
+        kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -845,6 +857,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         strands_model=_strands_str_or_empty(section.get("strands_model")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
+        # deepseek_env's type coercion (a str -> str map); the values are judged where
+        # they are read (``tool_gate.harness_sandbox_mode``).
+        harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -973,6 +988,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         subagent_spawn_stagger_secs=section.read("subagent_spawn_stagger_secs", _safe_float),
         windows_background_qos=section.read("windows_background_qos", _safe_bool),
         subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
+        subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
@@ -1194,6 +1211,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
             hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
         ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
+        ),
         worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for
         # "use the built-in budget" and any positive value is the wait, so a
@@ -1311,6 +1335,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
         # Shape only: a list of objects, else the field default. Each entry is
         # checked where destinations are resolved (metrics/otlp_endpoints.py),
@@ -1408,6 +1433,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
     )
     return DashboardConfig(
         url=section.get("url"),
+        # Unclamped integers reach the startup check. Shared validation warns and
+        # removes wrong types (default 0, off), but coerces "8443" and 8443.0 to 8443.
+        entry_port=section.read("entry_port", _safe_int),
         tailscale=_tailscale_config_from(
             dashboard_data.get("tailscale"),
             _degraded,
@@ -1420,6 +1448,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         feature_previews=section.read("feature_previews", _feature_previews),
         dynamic_dashboard_cards=section.read("dynamic_dashboard_cards", _safe_bool),
         audit_secret_reads=section.read("audit_secret_reads", _safe_bool),
+        sessionless_internal_calls=section.get("sessionless_internal_calls"),
+        unattested_session_keys=section.get("unattested_session_keys"),
         turn_cache_estimate=section.read("turn_cache_estimate", _safe_bool),
         qr_session_until_restart=section.read("qr_session_until_restart", _safe_bool),
         qr_session_persist_across_restart=section.read(
@@ -1492,9 +1522,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         auto_open_git_panel=section.read("auto_open_git_panel", _safe_bool),
         side_panel_always_open=section.read("side_panel_always_open", _safe_bool),
         side_panel_pin_summary=section.read("side_panel_pin_summary", _safe_bool),
+        show_bot_sessions_in_list=section.read("show_bot_sessions_in_list", _safe_bool),
         auto_open_conductor_board=section.read("auto_open_conductor_board", _safe_bool),
         session_card_source_links=section.read("session_card_source_links", _safe_bool),
         default_memory_mode=_default_memory_mode_from(section.get("default_memory_mode")),
+        default_approval_mode=_default_approval_mode_from(section.get("default_approval_mode")),
         new_chat_crew_mode=section.read("new_chat_crew_mode", _safe_bool),
         widget_density=section.get("widget_density"),
         browser_local_origins=_sections.coerce_browser_local_origins(
@@ -1504,12 +1536,14 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         preferred_language=section.get("preferred_language"),
         link_previews=section.read("link_previews", _safe_bool),
         tail_fork_enabled=section.get("tail_fork_enabled"),
+        fork_inherits_pin=section.get("fork_inherits_pin"),
         terminal=section.get("terminal"),
         default_project=section.get("default_project"),
         session_folder_root=_session_folder_root_or_empty(section.get("session_folder_root")),
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),
@@ -1520,7 +1554,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         recent_tint_count=section.read(
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
+        warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
+        expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
@@ -1544,10 +1580,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             dashboard_data.get("import_onboarded"),
             section.read("onboarded", _safe_bool),
         ),
-        # Falls back to `onboarded`: a user who finished first run before
-        # this chapter existed has already reached the product, and
-        # re-gating their heartbeat on a screen they will never be shown
-        # would suppress it forever.
+        # Falls back to `onboarded`: a user who finished first run before this chapter existed has
+        # already reached the product, and re-gating their heartbeat on a screen they will never be
+        # shown would suppress it forever.
         privacy_acked=_safe_bool(
             dashboard_data.get("privacy_acked"),
             section.read("onboarded", _safe_bool),
@@ -1610,11 +1645,41 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
 def _jira_auth_entry(raw: dict) -> JiraAuthEntry:
     """One ``dashboard.jira_auth`` row, read against :class:`JiraAuthEntry`'s defaults."""
     entry = _sections.SectionReader(JiraAuthEntry, raw)
+    custom_fields = raw.get("custom_fields")
     return JiraAuthEntry(
         host=str(entry.get("host")),
         # ``user`` is accepted as an alias; ``email`` wins when both are set.
         email=str(raw.get("email") or raw.get("user") or entry.default("email")),
+        # A list is kept even when empty: ``[]`` asks for no custom field,
+        # while an absent or non-list value loads the default set.
+        custom_fields=(
+            _jira_custom_field_list(custom_fields)
+            if isinstance(custom_fields, list)
+            else entry.default("custom_fields")
+        ),
     )
+
+
+def _jira_custom_field_list(raw: list) -> list[str]:
+    """The custom field ids of one ``jira_auth`` row's ``custom_fields``, de-duplicated.
+
+    Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
+    request's field list as they are, so nothing else can change what it asks
+    for. Any other entry (a display name, say) is dropped with a warning.
+    """
+    ids: list[str] = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        digits = text[len("customfield_") :]
+        if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
+            logger.warning(
+                "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
+                "(customfield_ and digits); it is ignored",
+                item,
+            )
+        elif text not in ids:
+            ids.append(text)
+    return ids
 
 
 def _registry_entry(raw: dict) -> ExternalRegistryConfig:

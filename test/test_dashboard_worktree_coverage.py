@@ -283,8 +283,10 @@ class TestRepoLock:
 
 class TestResolveBaseRefAndCommit:
     def test_origin_head_is_preferred(self, git):
-        git.table = {("rev-parse", "--verify", "--quiet", "origin/HEAD"): (0, "abc123\n", "")}
-        assert wt._resolve_base_ref("/srv/repo") == "origin/HEAD"
+        git.table = {
+            ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"): (0, "abc123\n", "")
+        }
+        assert wt._resolve_base_ref("/srv/repo") == "refs/remotes/origin/HEAD"
 
     @pytest.mark.parametrize(
         "reply",
@@ -512,9 +514,7 @@ class TestCheckoutFilter:
         """Extension on, config.worktree never created: the probe fails, the
         classifier confirms the empty scope, and the repo reads filter-free."""
         monkeypatch.setattr(wt, "_worktree_extension_on", lambda root: True)
-        monkeypatch.setattr(
-            wt, "_worktree_probe_failure_is_empty_scope", lambda root: True
-        )
+        monkeypatch.setattr(wt, "_worktree_probe_failure_is_empty_scope", lambda root: True)
         git.table = {
             ("config", "--worktree"): (128, "", "unable to read config file"),
             ("config", "--local"): (0, "core.bare\n", ""),
@@ -522,13 +522,9 @@ class TestCheckoutFilter:
         assert wt._checkout_filter("/srv/repo") == ""
         assert git.ran("config", "--worktree", "--includes", "--name-only", "--list")
 
-    def test_worktree_probe_failure_with_file_present_fails_closed(
-        self, git, monkeypatch
-    ):
+    def test_worktree_probe_failure_with_file_present_fails_closed(self, git, monkeypatch):
         monkeypatch.setattr(wt, "_worktree_extension_on", lambda root: True)
-        monkeypatch.setattr(
-            wt, "_worktree_probe_failure_is_empty_scope", lambda root: False
-        )
+        monkeypatch.setattr(wt, "_worktree_probe_failure_is_empty_scope", lambda root: False)
         git.table = {
             ("config", "--worktree"): (128, "", "bad config line 1"),
             ("config", "--local"): (0, "core.bare\n", ""),
@@ -608,8 +604,8 @@ class TestCleanupPartial:
             str(tmp_path / "proj"), str(dest), "feat/x", claimed=False, created=False
         )
         assert (dest / "marker.txt").is_file()
-        assert git.ran("worktree", "prune")
-        assert not git.ran("worktree", "remove")
+        # A folder still in place is not proven ours, so no git touches it.
+        assert not git.ran("worktree")
 
     def test_foreign_registration_is_spared(self, git, tmp_path, monkeypatch):
         dest = self._dest(tmp_path)
@@ -642,11 +638,40 @@ class TestCleanupPartial:
         )
         assert not dest.exists()
 
+    def test_a_surviving_destination_is_logged_with_its_branch_and_no_path(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        removed = self._dest(tmp_path, "proj-wt-gone")
+        stuck = self._dest(tmp_path)
+        fake = FakeGit({("worktree", "remove"): (1, "", "fatal: not a working tree")})
+        monkeypatch.setattr(wt, "_run_git", fake)
+        monkeypatch.setattr(wt, "_worktree_branches", lambda root: {})
+        real_unlink = os.unlink
+
+        def _refuse(path, *args, **kwargs):
+            if os.fspath(path).endswith("marker.txt"):
+                raise PermissionError(13, "denied", os.fspath(path))
+            return real_unlink(path, *args, **kwargs)
+
+        root = str(tmp_path / "proj")
+        with caplog.at_level("WARNING"):
+            wt._cleanup_partial(root, str(removed), "feat/x", claimed=False, created=True)
+            assert not removed.exists()
+            monkeypatch.setattr(os, "unlink", _refuse)
+            wt._cleanup_partial(root, str(stuck), "feat/x", claimed=False, created=True)
+        monkeypatch.setattr(os, "unlink", real_unlink)
+
+        assert (stuck / "marker.txt").is_file()
+        # The refused file, then the destination itself left non-empty.
+        assert [r.getMessage() for r in caplog.records] == [
+            "worktree cleanup could not remove 2 entries of the new worktree for branch feat/x"
+        ]
+
     def test_successful_remove_skips_the_rmtree(self, tmp_path, monkeypatch):
         dest = self._dest(tmp_path)
 
         def remove_it(args, cwd):
-            if args[:2] == ["worktree", "remove"]:
+            if args[:2] == ["worktree", "remove"] and dest.is_dir():
                 for child in dest.iterdir():
                     child.unlink()
                 dest.rmdir()
@@ -659,17 +684,19 @@ class TestCleanupPartial:
         )
         assert not dest.exists()
 
-    def test_claimed_branch_is_deleted_after_a_prune(self, git, tmp_path, monkeypatch):
+    def test_claimed_branch_is_deleted_after_its_own_registration_is_dropped(
+        self, git, tmp_path, monkeypatch
+    ):
+        """Only the destination's own registration goes, by path. A repository-wide
+        prune would also drop every worktree the sandboxed git cannot see, which is
+        other sessions' live scratch worktrees of the same repository."""
         monkeypatch.setattr(wt, "_worktree_branches", lambda root: {})
+        dest = str(tmp_path / "proj-wt-x")
         wt._cleanup_partial(
-            str(tmp_path / "proj"),
-            str(tmp_path / "proj-wt-x"),
-            "feat/x",
-            claimed=True,
-            created=False,
-            base_sha="abc",
+            str(tmp_path / "proj"), dest, "feat/x", claimed=True, created=False, base_sha="abc"
         )
-        assert git.ran("worktree", "prune")
+        assert git.ran("worktree", "remove", dest)
+        assert not git.ran("worktree", "prune")
         assert git.ran("update-ref", "-d", "refs/heads/feat/x", "abc")
 
     def test_claimed_branch_survives_when_another_worktree_holds_it(
@@ -719,7 +746,7 @@ class TestCleanupPartial:
         )
         assert git.ran("update-ref", "-d", "refs/heads/feat/x", "abc")
 
-    def test_delete_is_retried_once_after_a_second_prune(self, tmp_path, monkeypatch):
+    def test_delete_is_retried_once_after_a_second_deregistration(self, tmp_path, monkeypatch):
         attempts: list[int] = []
 
         def flaky(root, branch, base_sha):
@@ -739,8 +766,10 @@ class TestCleanupPartial:
             base_sha="abc",
         )
         assert len(attempts) == 2
-        prunes = [c for c, _ in fake.calls if c[:2] == ("worktree", "prune")]
-        assert len(prunes) == 2
+        dest = str(tmp_path / "proj-wt-x")
+        removes = [c for c, _ in fake.calls if c[:2] == ("worktree", "remove")]
+        assert removes == [("worktree", "remove", dest)] * 2
+        assert not fake.ran("worktree", "prune")
 
     def test_a_branch_surviving_both_attempts_is_logged(self, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(wt, "_worktree_branches", lambda root: {})
@@ -797,7 +826,7 @@ def sync_env(monkeypatch, tmp_path):
     monkeypatch.setattr(wt, "_resolve_commit", lambda r, ref: state.sha)
     monkeypatch.setattr(wt, "_claim_branch", lambda r, b, s: state.claim)
 
-    def fake_run(args, cwd):
+    def fake_run(args, cwd, **kw):
         if args[:2] == ["worktree", "add"]:
             if state.add_raises is not None:
                 raise state.add_raises
@@ -832,6 +861,7 @@ class TestCreateWorktreeSync:
         assert sync_env.cleanups == []
 
     def test_sensitive_destination_is_denied(self, sync_env, monkeypatch):
+        monkeypatch.setattr(wt, "is_sensitive_canonical_path", lambda p: True)
         monkeypatch.setattr(wt, "is_sensitive_path", lambda p: True)
         assert wt._create_worktree_sync(sync_env.root, "feat/x") == (
             {"error": "Access denied"},
@@ -948,9 +978,7 @@ class TestCreateWorktreeSync:
         assert "Branch already exists" in payload["error"]
         assert not os.path.exists(sync_env.dest)
 
-    def test_mkdir_race_unwinds_the_claim_without_owning_the_directory(
-        self, sync_env, monkeypatch
-    ):
+    def test_mkdir_race_unwinds_the_claim_without_owning_the_directory(self, sync_env, monkeypatch):
         def racing_mkdir(path, *a, **kw):
             raise FileExistsError(17, "File exists")
 
@@ -987,10 +1015,14 @@ class TestCreateWorktreeSync:
         sync_env.add_raises = subprocess.TimeoutExpired(["git"], wt._GIT_TIMEOUT)
         with pytest.raises(subprocess.TimeoutExpired):
             wt._create_worktree_sync(sync_env.root, "feat/x")
+        from kiro_crew.dashboard.handlers import worktree_leftovers
+
         assert sync_env.cleanups[0][2] == {
             "claimed": True,
             "created": True,
             "base_sha": "c0ffee",
+            # The directory this request's mkdir made, so a leftover can be recorded.
+            "made": worktree_leftovers.dir_identity(sync_env.dest),
         }
 
     def test_a_failing_add_is_a_400_with_gits_own_message(self, sync_env):
@@ -1045,7 +1077,7 @@ class TestCreateWorktreeSyncRealGit:
         )
         env.update(git_maintenance_off_entries(env))
 
-        def plain_git(args, cwd, *, stdout_decoder=None):
+        def plain_git(args, cwd, *, stdout_decoder=None, **kw):
             return subprocess.run(
                 ["git", *args],
                 cwd=cwd,
@@ -1142,7 +1174,7 @@ class TestWorktreeInUseIgnoresSubmodules:
         )
         env.update(git_maintenance_off_entries(env))
 
-        def plain_git(args, cwd, *, stdout_decoder=None):
+        def plain_git(args, cwd, *, stdout_decoder=None, **kw):
             return subprocess.run(
                 ["git", *args],
                 cwd=cwd,
@@ -1325,7 +1357,9 @@ class TestEndpointValidation:
             assert "must be strings" in (await resp.json())["error"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("body", [{"repo": "  ", "branch": "feat/x"}, {"repo": "/r", "branch": " "}])
+    @pytest.mark.parametrize(
+        "body", [{"repo": "  ", "branch": "feat/x"}, {"repo": "/r", "branch": " "}]
+    )
     async def test_blank_inputs_are_required_errors(self, audit, body):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.post("/api/worktree/create", json=body)
@@ -1375,7 +1409,7 @@ class TestEndpointValidation:
 
     @pytest.mark.asyncio
     async def test_sensitive_repo_is_audited_and_refused(self, repo_dir, audit, monkeypatch):
-        monkeypatch.setattr(wt, "is_sensitive_path", lambda p: True)
+        monkeypatch.setattr(wt, "is_sensitive_canonical_path", lambda p: True)
         async with TestClient(TestServer(_make_app(str(repo_dir)))) as client:
             resp = await client.post(
                 "/api/worktree/create", json={"repo": str(repo_dir), "branch": "feat/x"}
@@ -1511,25 +1545,23 @@ class TestEndpointGitBoundary:
             )
             assert resp.status == 403
             body = await resp.json()
-        assert body["error"] == (
-            "The repository root is outside this session's project directory."
-        )
+        assert body["error"] == ("The repository root is outside this session's project directory.")
         assert "git toplevel outside slot project directories" in _outcomes(audit)
 
     @pytest.mark.asyncio
-    async def test_a_sensitive_toplevel_is_audited_and_refused(
-        self, repo_dir, audit, monkeypatch
-    ):
+    async def test_a_sensitive_toplevel_is_audited_and_refused(self, repo_dir, audit, monkeypatch):
         """The SECOND sensitive-path screen: the grant is clean, the toplevel is not.
 
-        ``is_sensitive_path`` must reject only the resolved toplevel here --
+        ``is_sensitive_canonical_path`` must reject only the resolved toplevel here --
         rejecting the granted root as well short-circuits at the earlier screen,
         which answers the same 403 for a different reason and leaves this branch
         unexercised.
         """
         inner = os.path.realpath(str(repo_dir / "inner"))
         monkeypatch.setattr(wt, "_toplevel_probe", lambda p: (inner, ""))
-        monkeypatch.setattr(wt, "is_sensitive_path", lambda p: os.path.realpath(p) == inner)
+        monkeypatch.setattr(
+            wt, "is_sensitive_canonical_path", lambda p: os.path.realpath(p) == inner
+        )
         async with TestClient(TestServer(_make_app(str(repo_dir)))) as client:
             resp = await client.post(
                 "/api/worktree/create", json={"repo": str(repo_dir), "branch": "feat/x"}
@@ -1802,9 +1834,7 @@ class TestEndpointCreateOutcomes:
         assert "sandbox backend unavailable" in _outcomes(audit)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "exc", [OSError("disk full"), subprocess.SubprocessError("git died")]
-    )
+    @pytest.mark.parametrize("exc", [OSError("disk full"), subprocess.SubprocessError("git died")])
     async def test_an_unexpected_failure_during_create_is_a_500(
         self, repo_dir, audit, monkeypatch, exc
     ):

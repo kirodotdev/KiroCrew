@@ -348,6 +348,8 @@ class TestResponseShape:
             "webapp_metadata",
             "image",
             "content_token",
+            "created_by_grant",
+            "created_by_app",
         ]
         assert names(ArtifactPublication) == [
             "artifact_id",
@@ -367,6 +369,7 @@ class TestResponseShape:
             "notice",
             "notice_code",
             "last_synced_remote_hash",
+            "expires_at",
         ]
         assert names(ForkMetadata) == [
             "upstream_artifact_id",

@@ -1248,6 +1248,7 @@ describe('ArtifactsPage — dragging a card', () => {
     fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
 
     await waitFor(() => expect(screen.getAllByText('cr queue')).toHaveLength(1))
+    fireEvent.mouseUp(card, { clientX: 40, clientY: 40 })
   })
 
   it('raises a folder ghost carrying the folder glyph', async () => {

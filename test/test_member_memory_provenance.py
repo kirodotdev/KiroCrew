@@ -82,7 +82,33 @@ def test_an_exited_backend_is_not_owner_provenance(provenance, monkeypatch):
 
 def test_unknown_namespace_identity_never_grants_owner(provenance, monkeypatch):
     monkeypatch.setattr(pc, "process_namespaces_match", lambda *args: None)
+    monkeypatch.setattr(
+        pc, "process_mount_namespaces_match_without_user_namespaces", lambda *args: None
+    )
     assert not auth.local_owner_bootstrap_allowed(provenance.request)
+
+
+@pytest.mark.parametrize("fallback,expected", [(True, True), (False, False), (None, False)])
+def test_a_kernel_without_user_namespaces_admits_only_a_shared_mount_view(
+    provenance, monkeypatch, fallback, expected
+):
+    """The mount-only answer decides only when the full comparison is unknown."""
+    monkeypatch.setattr(pc, "process_namespaces_match", lambda *args: None)
+    calls = []
+
+    def mount_only(pid, other):
+        calls.append((pid, other))
+        return fallback
+
+    monkeypatch.setattr(pc, "process_mount_namespaces_match_without_user_namespaces", mount_only)
+    assert auth._verified_host_process(45) is expected
+    assert auth.local_owner_bootstrap_allowed(provenance.request) is expected
+    assert calls[0] == (45, 100)
+
+    monkeypatch.setattr(pc, "process_namespaces_match", lambda *args: False)
+    calls.clear()
+    assert not auth.local_owner_bootstrap_allowed(provenance.request)
+    assert calls == []
 
 
 @pytest.mark.parametrize("sandboxed,expected", [(True, False), (False, True), (None, False)])
@@ -137,6 +163,39 @@ def test_namespace_probe_failure_is_unknown(monkeypatch, failure):
 
     monkeypatch.setattr(pc, "Path", lambda name: SimpleNamespace(stat=stat))
     assert pc.process_namespaces_match(45, 42) is None
+
+
+@pytest.mark.parametrize(
+    "kernel,expected",
+    [
+        ("no-userns", True),
+        ("no-userns-other-mnt", False),
+        ("userns", None),
+        ("userns-denied", None),
+        ("recycled", None),
+    ],
+)
+def test_mount_only_fallback_needs_a_kernel_without_user_namespaces(monkeypatch, kernel, expected):
+    monkeypatch.setattr(pc, "sys", SimpleNamespace(platform="linux"))
+    starts = iter(["before", "reference", "after", "reference"])
+    monkeypatch.setattr(
+        pc, "get_process_start_id", lambda pid: next(starts) if kernel == "recycled" else "start"
+    )
+
+    def path(name):
+        def stat():
+            if name.endswith("/ns/user"):
+                if kernel == "userns-denied":
+                    raise PermissionError
+                if kernel != "userns":
+                    raise FileNotFoundError
+            inode = 2 if kernel == "no-userns-other-mnt" and name == "/proc/45/ns/mnt" else 1
+            return SimpleNamespace(st_dev=4, st_ino=inode)
+
+        return SimpleNamespace(stat=stat)
+
+    monkeypatch.setattr(pc, "Path", path)
+    assert pc.process_mount_namespaces_match_without_user_namespaces(45, 42) is expected
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "unsupported"])

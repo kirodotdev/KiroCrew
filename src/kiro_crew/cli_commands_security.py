@@ -82,14 +82,17 @@ def parse_time_selector(raw: str, *, now: datetime | None = None) -> datetime | 
     iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         parsed = datetime.fromisoformat(iso)
-    except ValueError:
+        # An offset at the edge of the date range (year 1 or 9999) cannot convert to UTC.
+        return (
+            parsed.replace(tzinfo=timezone.utc)
+            if parsed.tzinfo is None
+            else parsed.astimezone(timezone.utc)
+        )
+    except (ValueError, OverflowError):
         raise ValueError(
             f"cannot read {raw!r} as a time. Use a relative age (30m, 2h, 7d, 1w) "
             "or an ISO 8601 instant (2026-08-21, 2026-08-21T04:00:00Z)."
         ) from None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _security(args: argparse.Namespace) -> None:
@@ -256,6 +259,7 @@ def _security(args: argparse.Namespace) -> None:
 
         from kiro_crew import platform_compat
         from kiro_crew.owner_only_files import owner_only_opener
+        from kiro_crew.sel import sel_key_problem
         from kiro_crew.sel_filter import (
             CLI_SCAN_LIMIT,
             FIELD_KEYS,
@@ -279,8 +283,16 @@ def _security(args: argparse.Namespace) -> None:
             print("warning: --out applies to --format jsonl or csv; ignored", file=sys.stderr)
             out_name = ""
         export_all = fmt != "text" and not getattr(args, "limit_given", False)
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(
+                f"warning: {key_problem} Showing the live log only, unverified; "
+                "new events are not being recorded.",
+                file=sys.stderr,
+            )
         picked = select_events(
-            sel(),
+            log,
             limit=None if export_all else limit,
             filters=filters,
             since=since,
@@ -403,7 +415,14 @@ def _security(args: argparse.Namespace) -> None:
         # mid-verification) leaves the ROTATED segments unchecked, and the
         # command whose job is to surface tampering must not call that run
         # "intact" over the live log alone.
-        result = sel().verify_integrity(detailed=True)
+        from kiro_crew.sel import sel_key_problem
+
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(f"❌ {key_problem} The chain cannot be verified without it.", file=sys.stderr)
+            raise SystemExit(1)
+        result = log.verify_integrity(detailed=True)
         if not result.history_verifiable:
             # The live-log clause is derived from the SAME pass's counts, so
             # it can never claim "intact" over entries that did not verify.

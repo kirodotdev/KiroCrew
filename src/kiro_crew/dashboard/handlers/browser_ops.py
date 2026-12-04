@@ -90,6 +90,7 @@ from aiohttp import web
 from kiro_crew import browser_host_trust
 from kiro_crew.apps import browser_sites
 from kiro_crew.apps.browser_sites import app_browser_sites, browser_call_url, url_matches
+from kiro_crew.browser_harness import host_vet
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import run_budget, session_contexts
 from kiro_crew.browser_harness import sign_in as browser_sign_in
@@ -122,6 +123,7 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
+from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import IPC_LEAF, BrowserRestarted, HelperError
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
@@ -183,6 +185,26 @@ _OP_LOCK = LoopBoundLock()
 def _ledgered_targets(supervisor: Any) -> list[str]:
     relay = getattr(supervisor, "relay", None)
     return list(relay.agent_targets()) if relay is not None else []
+
+
+async def _browser_has_target(relay: Any, target_id: str) -> bool | None:
+    """Whether the browser itself lists *target_id* (``Target.getTargets``).
+
+    ``None`` when the browser cannot be asked: a relay with no ``send``, a closed
+    one, a CDP error or a reply past the relay's deadline. The caller treats that
+    as no proof the tab is gone.
+    """
+    send = getattr(relay, "send", None)
+    if not callable(send):
+        return None
+    try:
+        got = await send("Target.getTargets", {})
+    except (CdpError, RelayClosed, asyncio.TimeoutError):
+        return None
+    infos = got.get("targetInfos") if isinstance(got, dict) else None
+    if not isinstance(infos, list):
+        return None
+    return any(isinstance(t, dict) and t.get("targetId") == target_id for t in infos)
 
 
 def _own_targets(hub: LiveHub, supervisor: Any, key: str, targets: list[str]) -> list[str]:
@@ -328,13 +350,20 @@ class _GatedRelay:
         self._relay = relay
         self._caller_key = caller_key
 
-    async def send(self, method: str, params: dict[str, Any], sid: str) -> Any:
+    async def _check(self) -> None:
         if await browse_denied_async(HOST_KEY, audit=False) or await browse_denied_async(
             self._caller_key, audit=False
         ):
             stop_running_harness()
             raise BrowsingDenied()
+
+    async def send(self, method: str, params: dict[str, Any], sid: str) -> Any:
+        await self._check()
         return await self._relay.send(method, params, sid)
+
+    async def emulate(self, target_id: str, method: str, params: dict[str, Any]) -> None:
+        await self._check()
+        await self._relay.emulate(target_id, method, params)
 
 
 def build_context(
@@ -394,8 +423,40 @@ def build_context(
     def _frames() -> Any:
         return frame_ops(hub, session_key, caller_key=caller_key)
 
-    return harness_ops.OpContext(
-        helper=helper,
+    async def _emulate(target_id: str, method: str, params: dict[str, Any]) -> None:
+        # The relay the session's bind pinned (per-chat isolation), else the live one.
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        if relay is None:
+            raise HelperError("the browser is not running")
+        await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
+
+    async def _document_remote(host: str) -> Any:
+        # The tab the daemon is on now: the one whose landing is being judged.
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        read = getattr(relay, "document_remote", None)
+        if not callable(read):
+            return None
+        tab = await _helper("current_tab")
+        target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
+        return read(target, host) if isinstance(target, str) and target else None
+
+    url_allowed = (
+        _site_gate(sites, own_origins)
+        if sites
+        else lambda url: committed_url_allowed(url, own_origins)
+    )
+    guard_relay: list[Any] = []
+
+    async def _helper(name: str, **kwargs: Any) -> Any:
+        # Once a guard armed on a relay, every later helper of this op is pinned to
+        # it, in shared mode too: a daemon restart in between would otherwise run
+        # ``goto`` on a fresh browser no guard intercepts (``BrowserRestarted``).
+        if guard_relay:
+            kwargs.setdefault("relay", guard_relay[0])
+        return await helper(name, **kwargs)
+
+    op_ctx = harness_ops.OpContext(
+        helper=_helper,
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
@@ -403,24 +464,41 @@ def build_context(
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
         sleep=asyncio.sleep,
-        url_allowed=(
-            _site_gate(sites, own_origins)
-            if sites
-            else lambda url: committed_url_allowed(url, own_origins)
-        ),
+        sites=tuple(sites),
+        url_allowed=url_allowed,
+        check_host=host_vet.check_url,
+        landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,
         mark=_mark,
         record=_record,
         frames=_frames,
         report_changes=_report_changes(),
+        emulate=_emulate,
     )
+
+    def _nav_guard() -> Any:
+        # Read at the op, after the tab bind: the session's pinned relay when its
+        # op is isolated, else the daemon's. A missing relay or tab makes the guard
+        # refuse the navigation (fail closed), never skip the gate.
+        from kiro_crew.browser_harness.nav_guard import NavigationGuard
+
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        if relay is not None:
+            guard_relay[:] = [relay]
+        # Each hop meets the op's whole navigate gate, the host-name lookup included.
+        return NavigationGuard(
+            relay, hub.target_of(session_key), lambda url: harness_ops.url_passes(op_ctx, url)
+        )
+
+    op_ctx.nav_guard = _nav_guard
+    return op_ctx
 
 
 def _op_budget(op: str, ctx: harness_ops.OpContext) -> float:
     """The route's budget for *op*: its own, the hooks', the change report's, a sign-in's."""
     own = SLOW_OP_TIMEOUT_S if op in harness_ops.SLOW_OPS else OP_TIMEOUT_S
     report = CHANGE_REPORT_S if ctx.report_changes and op in harness_ops.REPORT_OPS else 0.0
-    # A navigate may go on to finish an edition sign-in (``browser_harness.sign_in``).
+    # A navigate may go on to sign a site in (``browser_harness.sign_in_guard``).
     sign_in = SIGN_IN_WORST_S if op == "navigate" else 0.0
     return own + DECISION_HEADROOM_S + report + sign_in
 
@@ -435,15 +513,18 @@ def _report_changes() -> bool:
         return False
 
 
-def _run_limits() -> tuple[int, int]:
-    """``browser.run.max_ops`` and ``max_repeats``, read fresh for each op. Off (0) when unreadable."""
+def _run_limits() -> tuple[int, int, int]:
+    """``browser.run`` ``max_ops``, ``max_repeats`` and ``max_minutes``, read fresh for each op.
+
+    Off (0) when unreadable.
+    """
     try:
         from kiro_crew.config import KiroCrewConfig
 
         run = KiroCrewConfig.load().browser.run
-        return run.max_ops, run.max_repeats
+        return run.max_ops, run.max_repeats, run.max_minutes
     except Exception:  # noqa: BLE001 - an unreadable setting leaves every op as it was
-        return 0, 0
+        return 0, 0, 0
 
 
 def frame_ops(hub: LiveHub, key: str, *, caller_key: str | None = None) -> Any:
@@ -732,9 +813,8 @@ async def _bind(hub: LiveHub, key: str, supervisor: Any, call: Any, *, context: 
         current = str(tab.get("targetId") or tab.get("target_id") or "")
     mine = hub.target_of(key)
     if mine and mine in ledgered:
-        if current != mine:
-            await call("switch_tab", target=mine, activate=False)
-        return mine
+        if current == mine or await _switch_to_bound(key, relay, call, mine, ledgered):
+            return mine
     opener = _live_opener(hub, key, getattr(supervisor, "relay", None), mine, ledgered)
     if opener:
         # The session was on a popup that closed (a sign-in window that finished):
@@ -754,6 +834,28 @@ async def _bind(hub: LiveHub, key: str, supervisor: Any, call: Any, *, context: 
         raise RuntimeError("the browser opened no tab for this session")
     hub.bind_target(key, target)
     return target
+
+
+async def _switch_to_bound(key: str, relay: Any, call: Any, mine: str, ledgered: set[str]) -> bool:
+    """Switch the daemon to *key*'s bound tab *mine*; ``False`` when the browser lost it.
+
+    The ledger drops a tab on ``Target.targetDestroyed``; a close that event never
+    reported leaves a tab the browser does not have, and a switch to it fails on
+    every op of this chat until the ledger is rebuilt. Only the browser's own
+    target list says the tab is gone: then the ledger forgets it, *ledgered* too,
+    and the caller binds the way an observed close does. Any other failure, and
+    one the browser cannot be asked about, is re-raised.
+    """
+    try:
+        await call("switch_tab", target=mine, activate=False)
+    except HelperError:
+        if relay is None or await _browser_has_target(relay, mine) is not False:
+            raise
+        logger.info("browser: %s's tab %s is gone from the browser; rebinding", key, mine)
+        relay.forget_target(mine)
+        ledgered.discard(mine)
+        return False
+    return True
 
 
 def _restarted() -> dict[str, Any]:
@@ -1185,8 +1287,9 @@ async def run_browser_op(
     _readable, wanted = browser_call_url({"op": op, "args": args})
     own = _own_origins(request)
     # Off the loop: the gate reads the operator's local-origins setting from disk.
-    if isinstance(wanted, str) and not await asyncio.to_thread(
-        committed_url_allowed, wanted.strip(), own
+    if isinstance(wanted, str) and (
+        not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
+        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
@@ -1263,10 +1366,12 @@ async def run_browser_op(
         return _held(request, hub, key, op, interrupted=False)
     from kiro_crew.dashboard.handlers import browser_card_ask
 
-    # An upload a person's act grant on this host covers runs with no card; its host
-    # goes down to the op, which re-reads the bound tab before the files go.
-    granted_host = "" if approval else browser_card_ask.upload_grant_host(state, session_key, op)
-    ctx.upload_grant_host = granted_host
+    # An upload or js a person's act grant on this host covers runs with no card; the
+    # host goes down to the op, which re-reads the bound tab before the op runs.
+    granted_host = (
+        "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
+    )
+    ctx.upload_grant_host = granted_host if op == "upload" else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
     slot = (getattr(state, "_slots", None) or {}).get(key)
     ctx.read_allowed = functools.partial(
@@ -1280,7 +1385,9 @@ async def run_browser_op(
     carded = (
         None
         if granted_host
-        else await browser_card_ask.gate(state, session_key, op, args, approval, ctx.read_allowed)
+        else await browser_card_ask.gate(
+            state, session_key, op, args, approval, ctx.read_allowed, request
+        )
     )
     if carded is None and op == "upload" and approval:
         if listed is None:
@@ -1635,19 +1742,26 @@ async def _bound_op(
             result = off_host
         else:
             # An app's op is not one of the chat's steps: ``browser.run`` counts the Bot's.
-            max_ops, max_repeats = (0, 0) if isinstance(request, GatewayCaller) else _run_limits()
+            limits = (0, 0, 0) if isinstance(request, GatewayCaller) else _run_limits()
             counted: tuple[Any, run_budget.RunCount] | None = None
-            if max_ops or max_repeats:
+            if any(limits):
                 sess = hub.get(key)
                 if sess is not None:
                     counted = (sess, dataclasses.replace(sess.run))
                     stopped = run_budget.check(
-                        sess.run, op, args, max_ops=max_ops, max_repeats=max_repeats
+                        sess.run,
+                        op,
+                        args,
+                        max_ops=limits[0],
+                        max_repeats=limits[1],
+                        max_minutes=limits[2],
                     )
                     if stopped is not None:
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
-            task = asyncio.ensure_future(browser_sign_in.run_op(op, args, ctx, supervisor))
+            task = asyncio.ensure_future(
+                browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
+            )
             hub.op_started(key, task)
             try:
                 result = await asyncio.wait_for(task, timeout=budget)

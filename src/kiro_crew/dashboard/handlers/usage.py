@@ -12,9 +12,9 @@
 #   ``usage_store`` -- the shard store, the reporting window, slot categories, row readers
 #   ``usage_spend`` -- a slot's spend, the per-day credits, one slot's per-turn usage
 #   ``usage_context`` -- context-window occupancy and a session's context trace
+#   ``usage_sessions`` -- the Usage page's kiro-cli and KAS session activity and its cached parse
 #   ``usage_cost`` -- the Telemetry panel's spend breakdown
 #   ``usage_history`` -- the Usage page's per-day token history
-#   ``usage_sessions`` -- the Usage page's kiro-cli and KAS session activity and its cached parse
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
@@ -97,13 +98,9 @@ def read_effective_agent(source: object) -> str:
     same "what actually ran" precedence used for the model. Never raises.
     """
     try:
-        for node in wrapper_chain(source):
-            candidate = getattr(node, "_agent", "")
-            if isinstance(candidate, str) and candidate:
-                return candidate
+        return _wrapper_chain.effective_agent(source)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def read_effective_model(source: object) -> str:
@@ -785,9 +782,9 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.usage_store",
     "kiro_crew.dashboard.handlers.usage_spend",
     "kiro_crew.dashboard.handlers.usage_context",
+    "kiro_crew.dashboard.handlers.usage_sessions",
     "kiro_crew.dashboard.handlers.usage_cost",
     "kiro_crew.dashboard.handlers.usage_history",
-    "kiro_crew.dashboard.handlers.usage_sessions",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -822,6 +819,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _COST_CACHE_TTL,
         _COST_MIN_GROWTH_TURNS,
         _COST_TOP_CONVOS,
+        _purpose_of,
         cost_breakdown,
     )
     from kiro_crew.dashboard.handlers.usage_history import (  # noqa: F401
@@ -833,6 +831,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.usage_sessions import (  # noqa: F401
         _BACKGROUND_CALL_SURFACE_PREFIX,
+        _KAS_MESSAGES,
         _SESSIONS_CACHE,
         _SESSIONS_CACHE_LOCK,
         _SESSIONS_CACHE_TS,
@@ -844,6 +843,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _count_row,
         _count_transcript,
         _empty_session_summary,
+        _kas_record,
         _kas_transcripts,
         _parse_sessions,
         _pin_listing_dir,
@@ -883,6 +883,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parse_bound,
         _parse_row_dt,
         _sessions_dir,
+        _shard_counted_harnesses,
         _token_usage_dir,
         is_session_slot,
         resolve_window,
@@ -891,18 +892,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import model_registry, platform_compat  # noqa: F401
-    from kiro_crew.agent_sdk.backends import (  # noqa: F401
-        ACP_BACKEND_ANTIGRAVITY,
-        ACP_BACKEND_CLAUDE,
-        ACP_BACKEND_CODEX,
-        ACP_BACKEND_COPILOT,
-        ACP_BACKEND_DEEPSEEK,
-        ACP_BACKEND_GOOSE,
-        ACP_BACKEND_MIMOCODE,
-        ACP_BACKEND_OPENCODE,
-        ACP_BACKEND_PI,
-        ACP_BACKEND_STRANDS,
-    )
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_KNOWN  # noqa: F401
+    from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
     from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE  # noqa: F401
     from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401
     from kiro_crew.constants import crew_log_enabled, env_file_display  # noqa: F401

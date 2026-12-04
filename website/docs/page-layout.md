@@ -165,7 +165,11 @@ exactly for content ON the gutter -- a heading, a row, a tab strip -- and a `Car
 then charges its own 8px on top, putting card text at 25px. The chat transcript runs
 the SAME 16px -- its message row and its composer are both `px-4` -- so a page's
 uncontained content and the agent's own text sit on one vertical line across the whole
-app, and only a `Card` steps inside it. That a card cannot also land on 16px under one
+app, and only a `Card` steps inside it. In the phone layout that 16px is the chat's
+whole side inset in every chat (a session, a worker's, a bot's own), whatever
+Settings → Chat → Content Width says: `chatColumnWidth` (`pages/chat/contentWidth.ts`)
+gives the column the full pane there, and the setting's percentages apply only off the
+phone layout, where they are a reading measure for a wide window. That a card cannot also land on 16px under one
 gutter is arithmetic, not an oversight: the card inset absorbs the difference, which is
 one more reason to reach for a `Card` less often on a phone (see below).
 
@@ -377,6 +381,15 @@ column a card notice (`ErrorNotice`'s framed default) stands on its own, and
 the frameless lines (an inline read failure, the offline readout, the rewind
 prompt) share one glass chip, so no text paints bare onto the rows passing
 under it.
+
+Every dock root carries two CSS variables, set by that same measurement, for a
+card in the dock that has to stay inside a short pane. `--chat-pane-h` is the
+pane's height: the smaller of the transcript scroller's box and the box the
+dock floats in. `--chat-dock-rest` is the height of everything in the dock
+other than the card that marks itself with `data-dock-card`. Such a card caps
+itself with `DOCK_CARD_MAX_H` (`composerDockMetrics.ts`), a share of the pane
+and never of the viewport: a pane of a stacked split is a fraction of the
+window. The security-rule override card does.
 
 The same reading applies at the TOP of a chat that a host crowns with a glass
 chip: the Members page's DM header (the Glass identity pill, the switcher, the

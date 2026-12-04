@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.acp import kas_wire
-from kiro_crew.acp._dispatch import parse_text_chunk, redact_text
+from kiro_crew.acp._dispatch import liveness_key, parse_text_chunk, redact_text
 from kiro_crew.acp.codex_subagent_wire import UPDATE_SUBAGENT_SPAWNED, UPDATE_SUBAGENT_STATE
 from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
@@ -57,6 +57,23 @@ NATIVE_CHILD_ROSTER_CAP = 4096
 #: Far above any real sub-agent name, so a clipped label means a hostile or
 #: broken payload rather than a long one.
 NATIVE_CHILD_LABEL_CAP = 512
+#: The status types a native child's card stays open on. The dashboard's roster sync
+#: closes a card on any other type, and a child's redactor is flushed on the same
+#: test (:func:`closed_child_sid`), so the two cannot drift apart.
+NATIVE_CHILD_RUNNING_STATUSES = ("working", "running", "pending", "queued", "in_progress", "")
+#: :attr:`AcpEvent.auto_reject_reason`: why the handle auto-rejected a child's request.
+AUTO_REJECT_STRANDED_BETWEEN_TURNS = "stranded_between_turns"
+AUTO_REJECT_MISSING_SECURITY_CONTEXT = "missing_security_context"
+#: The length a card shows of the task a KAS dispatch frame gave.
+NATIVE_CHILD_TASK_CAP = 2000
+#: How far past its display bound a KAS dispatch's shown string is kept on the row,
+#: and an asker's name on its request. The card cuts each for display
+#: (``dashboard.engine_subagent_cards.shown_cut``) and masks what that cut would
+#: split, which it can only tell by reading past the cut: this is how far it reads,
+#: the longest tail the stream redactor holds back for one credential. Kept as the
+#: engine sent it, so this module scans nothing and a session whose cards never show
+#: these strings pays for none of it.
+NATIVE_CHILD_SHOWN_LOOKAHEAD = 4096
 
 
 class NativeChildIds(Protocol):
@@ -134,17 +151,16 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                     "initialQuery": s_name,
                     "status": {"type": s_status, "message": ""},
                 }
-        return [
-            AcpEvent(
-                kind=EVENT_SUBAGENT_LIST,
-                subagents=list(self._kas_subagent_roster.values()),
-            )
-        ]
+        return _kas_roster_event(self)
 
     # Individual agent-subtask frame (kind == "agent-subtask") → PARENT.
     is_parent = kiro.get(kas_wire.FIELD_KIND) == kas_wire.KIND_AGENT_SUBTASK
 
     if is_parent:
+        from kiro_crew.acp.kas_engine_child_grants import note_start_frame
+
+        # Which sub-agent this call starts, for the gate's reading of who is above it.
+        note_start_frame(self, update)
         subtask_id = str(agent_subtask_id)
         status = _bounded_label(update.get("status") or "in_progress")
         title = _bounded_label(update.get("title") or "")
@@ -162,19 +178,83 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                 "agentName": name,
                 "initialQuery": title,
                 "status": {"type": status, "message": ""},
+                **_dispatch_details(update, status),
             }
-        return [
-            AcpEvent(
-                kind=EVENT_SUBAGENT_LIST,
-                subagents=list(self._kas_subagent_roster.values()),
-            )
-        ]
+        return _kas_roster_event(self)
 
     # Child nested tool_call/tool_call_update (has agentSubtaskId but NOT
     # kind:"agent-subtask" or pipeline) → return None so the caller falls
     # through to parse_session_update (populates caches + renders tool
     # events). The caller prepends the activity prefix separately.
     return None
+
+
+def _kas_roster_event(handle: AcpSessionHandle) -> list[AcpEvent]:
+    """The KAS roster, after the text each subtask it settles still holds."""
+    rows = list(handle._kas_subagent_roster.values())
+    return flush_closed_child_text(handle, rows) + [
+        AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows)
+    ]
+
+
+def _dispatch_details(update: dict, status: str) -> dict[str, str]:
+    """What a KAS dispatch frame says beyond its title, for the roster row.
+
+    ``dispatch_call`` is the frame's ``toolCallId``; ``target`` and ``prompt`` are the
+    agent and the task the parent named
+    (``rawInput.name`` / ``rawInput.prompt``); ``failure`` is the engine's reason on
+    a ``failed`` frame (``rawOutput``, a string there). Each is kept only when the
+    frame holds it as a string, and bounded for storage like every other row field.
+    Nothing but a KAS engine turn's card reads them (``dashboard.engine_subagent_cards``).
+
+    ``target``, ``prompt`` and ``failure`` are shown, each cut to its display bound by
+    the card, never here: a cut made here would split a credential before anything
+    could tell it was one. So each is kept as the engine sent it, to its display bound
+    plus :data:`NATIVE_CHILD_SHOWN_LOOKAHEAD`, and nothing here scans it.
+    ``dispatch_call`` is an id a request is matched by and is never shown, so it is
+    kept as its liveness key: a cut would merge two long ids and miss the request.
+    """
+    details: dict[str, str] = {}
+    call = update.get("toolCallId")
+    if isinstance(call, str) and call:
+        # The id the dispatch's own approval request names, so its card can show the task.
+        details["dispatch_call"] = liveness_key(call)
+    raw = update.get("rawInput")
+    if isinstance(raw, dict):
+        if isinstance(raw.get("name"), str) and raw["name"]:
+            details["target"] = _kept_to_show(raw["name"], NATIVE_CHILD_LABEL_CAP)
+        if isinstance(raw.get("prompt"), str) and raw["prompt"]:
+            details["prompt"] = _kept_to_show(raw["prompt"], NATIVE_CHILD_TASK_CAP)
+    reason = update.get("rawOutput")
+    if status == "failed" and isinstance(reason, str) and reason:
+        details["failure"] = _kept_to_show(reason, NATIVE_CHILD_LABEL_CAP)
+    return details
+
+
+def _kept_to_show(text: str, shown: int) -> str:
+    """*text* as the engine sent it, kept for a card that shows *shown* characters of it."""
+    return text[: shown + NATIVE_CHILD_SHOWN_LOOKAHEAD]
+
+
+#: The longest asking sub-agent's name a permission card shows.
+REQUESTER_NAME_CAP = 80
+
+
+def kas_requesting_subagent(params: object) -> str:
+    """The sub-agent a KAS ``session/request_permission`` names as its asker, or ``""``.
+
+    ``_meta.kiro.requester.subagent.agentName``: a child's call carries it; the
+    parent's own call and the dispatch of a child name only the session. An engine
+    that does not report it gives ``""``, and the card stays as it was. Display only:
+    nothing decides on it. The card shows :data:`REQUESTER_NAME_CAP` characters of it
+    and makes that cut itself, so it is kept like the row's own display fields
+    (:func:`_dispatch_details`).
+    """
+    kiro = kas_wire.kiro_meta(params) if isinstance(params, dict) else None
+    requester = kiro.get("requester") if kiro is not None else None
+    child = requester.get("subagent") if isinstance(requester, dict) else None
+    name = child.get("agentName") if isinstance(child, dict) else None
+    return _kept_to_show(name, REQUESTER_NAME_CAP) if isinstance(name, str) else ""
 
 
 def _handle_kas_subagent_chunk(self: AcpSessionHandle, update: dict) -> list[AcpEvent] | None:
@@ -203,13 +283,7 @@ def _handle_kas_subagent_chunk(self: AcpSessionHandle, update: dict) -> list[Acp
     # Observed child output: the wave did work, so the registration-throttle
     # window closes — the same closure the tool prefix builder applies.
     self._prompt_or_tool_seen = True
-    return [
-        AcpEvent(
-            kind=EVENT_SUBAGENT_ACTIVITY,
-            sub_session_id=subtask_id,
-            text=redact_text(text),
-        )
-    ]
+    return self._child_text_activity(subtask_id, text)
 
 
 def _build_child_tool_activity_prefix(self: AcpSessionHandle, update: dict) -> list[AcpEvent]:
@@ -355,22 +429,55 @@ def _handle_announced_subagent(
 def _child_text_activity(self: AcpSessionHandle, child_sid: str, text: str) -> list[AcpEvent]:
     """One chunk of a routed child's text as card activity.
 
-    An announced child's text goes through that child's own ``StreamRedactor``:
-    a chunk redacted alone would let a credential split across two chunks reach
+    A known child's text goes through that child's own ``StreamRedactor``: a
+    chunk redacted alone would let a credential split across two chunks reach
     the card, so the redactor holds back a tail that could still be the start of
-    one, and an empty list means it held the whole chunk. Only a child in this
-    turn's announced roster, or a claude child with a row
-    (``session_handle_claude_children``), gets a redactor, so the store is bounded by
-    ``NATIVE_CHILD_ROSTER_CAP``. Any other child's chunk passes as it came.
+    one, and an empty list means it held the whole chunk. Only a child this
+    handle admitted (``_note_native_child``), announced, or a claude child with a
+    row (``session_handle_claude_children``) gets a redactor, so the store is
+    bounded by ``NATIVE_CHILD_ROSTER_CAP``. Any other child's chunk is redacted
+    alone.
     """
-    if child_sid in self._announced_subagent_roster or child_sid in self._native_child_rows:
+    if (
+        child_sid in self._native_child_sids
+        or child_sid in self._announced_subagent_roster
+        or child_sid in self._native_child_rows
+    ):
         redactor = self._native_child_redactors.get(child_sid)
         if redactor is None:
             redactor = self._native_child_redactors[child_sid] = StreamRedactor()
         text = redactor.feed(text)
         if not text:
             return []
+    else:
+        text = redact_text(text)
     return [AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=child_sid, text=text)]
+
+
+def closed_child_sid(row: object) -> str:
+    """The child id of a roster *row* whose card the dashboard closes, else ``""``.
+
+    Read as ``dashboard.chat_turn.native_cards._native_subagent_sync`` reads it: a
+    dict row, a non-empty ``sessionId``, a status type outside
+    :data:`NATIVE_CHILD_RUNNING_STATUSES`. Never raises on a backend row.
+    """
+    if not isinstance(row, dict):
+        return ""
+    sid = str(row.get("sessionId") or "")
+    status = row.get("status")
+    stype = str((status if isinstance(status, dict) else {}).get("type") or "").lower()
+    return sid if sid and stype not in NATIVE_CHILD_RUNNING_STATUSES else ""
+
+
+def flush_closed_child_text(handle: AcpSessionHandle, rows: object) -> list[AcpEvent]:
+    """The text each child a roster closes still holds in its redactor, before that roster."""
+    out: list[AcpEvent] = []
+    redactors = getattr(handle, "_native_child_redactors", None) or {}
+    for row in rows if isinstance(rows, list) else []:
+        sid = closed_child_sid(row)
+        if sid and sid in redactors:
+            out.extend(handle._flush_announced_child_text(sid))
+    return out
 
 
 def _flush_announced_child_text(self: AcpSessionHandle, child_sid: str) -> list[AcpEvent]:

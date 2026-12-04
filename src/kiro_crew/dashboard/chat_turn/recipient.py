@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_utils import (
     slack_mirror_is_paused,
 )
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
 from kiro_crew.messaging.link import (
@@ -34,12 +35,15 @@ from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL, split_options_traile
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.mirror_admission import admission_required, verify_mirror_admission
 from kiro_crew.platform import redact_via_context
+from kiro_crew.span_rewrite import rewrite_spans
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _RECIPIENT_LOGGED,
         _RECIPIENT_LOGGED_CAP,
         SLACK_NAMESPACE,
+        STOP_REASON_CANCELLED,
+        _reply_by_voice,
         append_and_surface,
         code_channel_post_thread,
         logger,
@@ -617,16 +621,18 @@ async def _deliver_linked_slack_message(
     message: str,
 ) -> None:
     """Mirror one system message to a linked Slack thread."""
-    slack_client = getattr(state, "slack_client", None)
-    if slack_client is None:
-        return
-    if slack_mirror_is_paused(state, session_key):
-        return
     thread_ts = getattr(slot, "_slack_thread_ts", "")
     channel_id = getattr(slot, "_slack_channel", "")
     if (not thread_ts or not channel_id) and sessions is not None:
         thread_ts, channel_id = sessions.get_slack_link(session_key)
     if not (thread_ts and channel_id):
+        return
+    # A reconnect may have taken the client: post through the one it publishes.
+    await wait_for_slack_reconnect(state)
+    slack_client = getattr(state, "slack_client", None)
+    if slack_client is None:
+        return
+    if slack_mirror_is_paused(state, session_key):
         return
     try:
         # Top-level in a code channel, like every other post its session makes.
@@ -677,11 +683,11 @@ def _label_local_images(text: str) -> str:
     (``outbound_files.iter_local_refs``), so inline code, fences and remote
     destinations are left as written. Blocking; call it off the event loop.
     """
-    for ref in reversed(iter_local_refs(text)):
+    labels: list[tuple[int, int, str]] = []
+    for ref in iter_local_refs(text):
         name = _local_file_name(strip_url_syntax(ref.dest))
-        label = f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""
-        text = text[: ref.start] + label + text[ref.end :]
-    return text
+        labels.append((ref.start, ref.end, f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""))
+    return rewrite_spans(text, labels)
 
 
 async def _mirror_upload_roots(state: Any, session_key: str) -> tuple[str, str]:
@@ -838,8 +844,9 @@ def _notice_unsigned_mirror_refusal(state: Any, slot: Any, session_key: str, lin
 #: writes, and no session-resume pick can move the conversation, so one message from the
 #: DM links it to the session that answers there. Other channels get no notice: Discord,
 #: Teams and Webex spell the origin differently from the bound location, Telegram,
-#: Discord and Teams offer resume picks, WhatsApp, Weixin and iMessage bind nothing, and
-#: WeCom can push only into a conversation the user has written to.
+#: Discord and Teams offer resume picks, WhatsApp and iMessage bind nothing, WeCom can push
+#: only into a conversation the user has written to, and Weixin, which binds as Feishu
+#: does, has no notice of its own.
 _UNLINKED_ORIGIN_CHANNEL = "feishu"
 
 
@@ -1117,6 +1124,35 @@ _MIRROR_ECHO_LIMIT = 500
 #: The dashboard -> Slack mirror's working placeholder, posted under the prompt
 #: echo and deleted once the task stream, the answer or the turn's end takes over.
 _MIRROR_THINKING = "_Thinking…_"
+
+
+async def _speak_linked_reply(turn: Any, spoken: str) -> None:
+    """Speak *spoken*, the answer the linked-Slack mirror just posted, into that thread.
+
+    Only a turn that answers a message routed from the thread carries
+    ``_slack_voice`` (the session key the thread resolved to, the sender, and whether
+    it was a voice memo), and ``_reply_by_voice`` then applies the voice settings an
+    unlinked thread's answer gets. A cancelled turn has no finished answer to speak,
+    and a bound code channel's own session (posted top-level, ``mirror_post_thread``
+    gives None) stays text-only, a button answer as much as a typed message.
+    The clip reaches every member of the thread, so it is made in the CHANNELS seam,
+    as the thread's text is, not in the turn's own CHAT seam.
+    """
+    voice = turn._slack_voice
+    if voice is None or turn._mirror_post_ts is None or turn._stop_reason == STOP_REASON_CANCELLED:
+        return
+    thread_key, user_id, had_voice_input = voice
+    with redaction_seams.output_seam(redaction_seams.CHANNELS):
+        await _reply_by_voice(
+            turn.state.slack_client,
+            turn._mirror_chan,
+            turn._mirror_post_ts,
+            user_id,
+            thread_key,
+            spoken,
+            spoken,
+            had_voice_input,
+        )
 
 
 async def _retire_mirror_thinking(slack_client: Any, channel: str | None, ts: str) -> str:

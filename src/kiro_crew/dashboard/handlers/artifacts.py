@@ -10,6 +10,7 @@ Endpoints
 - ``GET    /api/artifacts/{slug}/versions``    list version numbers
 - ``GET    /api/artifacts/{slug}/versions/{n}``  read a specific version
 - ``GET    /api/artifacts/{slug}/events``      lifecycle event log
+- ``GET    /api/artifacts/{slug}/docx``        markdown or text as a Word file
 
 Authorization
 ~~~~~~~~~~~~~
@@ -122,6 +123,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_record_event,
         api_artifact_relocate,
         api_artifact_settle_blank,
+        delete_artifact,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.library_reads import (  # noqa: F401
         _CONTENT_CACHE_MAX_ITEM_BYTES,
@@ -148,6 +150,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _content_cache_key,
         _content_cache_lock,
         _context_snippet,
+        _docx_error,
         _load_content,
         _scan_artifacts,
         _snippet_cache,
@@ -155,6 +158,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _strip_content,
         api_artifact_asset,
         api_artifact_detail,
+        api_artifact_docx,
         api_artifact_events,
         api_artifact_version_detail,
         api_artifact_versions,
@@ -233,6 +237,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _run_off_loop,
         _session_key,
         _set_folder_and_reload,
+        creating_app,
         logger,
         sel,
     )
@@ -240,6 +245,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _collect_session_docs,
         _collision_report,
         _materialize_and_pin,
+        _PinnedSourcePaths,
         _recorded_doc_identities,
         _scan_session_docs,
         api_artifact_materialize,

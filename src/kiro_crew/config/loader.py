@@ -524,6 +524,19 @@ def _agent_tier_model(
     return _template_model(config, kiro_agent or "", in_scope)
 
 
+def resolve_agent_tier_model(
+    config: KiroCrewConfig, agent_name: str | None = None, *, backend: str | None = None
+) -> str:
+    """The model *agent_name* itself sets, or ``""`` when it leaves the choice to the tiers below.
+
+    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope, so a
+    non-empty answer is exactly the case where that resolver's answer came from the
+    agent (its crew ``model``, the user's ``templates.<name>.model``, or the template
+    file's own ``model``) rather than from an app setting or the Default Model.
+    """
+    return _agent_tier_model(config, agent_name, _model_scope_filter(config, backend))
+
+
 def _model_scope_filter(config: KiroCrewConfig, backend: str | None = None) -> Callable[[str], str]:
     namespace = capabilities_for(
         config.agent.acp_backend if backend is None else backend
@@ -748,6 +761,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _MEMBER_HARNESS_KEY,
         _POD_ENV,
         _SECURITY_BOUNDED_FIELDS,
+        KIRO_CLI_PICK_STORED_ATTR,
         MEMBER_BACKEND_INHERITED_ATTR,
         _agent_section_fields,
         _build_agent_config,
@@ -760,12 +774,14 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _clamp_compact_wait_secs,
         _clamp_security_bounds,
         _crew_mode_agent_or_default,
+        _default_approval_mode_from,
         _default_memory_mode_from,
         _default_session_folder_or_empty,
         _dict_or_default,
         _feature_previews,
         _folder_sort_from,
         _jira_auth_entry,
+        _jira_custom_field_list,
         _lane_weights_from,
         _load_background_hold_secs,
         _load_idle_exempt_keys,
@@ -965,6 +981,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         outbox_dir,
         overlay_entry,
         overlay_pins,
+        pending_saved_workspace_root,
         project_hooks_consent_path,
         read_config_text,
         read_endorsed_config_text,
@@ -1058,6 +1075,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         rescan_before_refusal,
         reset_dangling_default_agent,
         resolve_effective_agent,
+        retract_mate_agent,
         schedule_materialized_agents_refresh,
     )
     from kiro_crew.config.loader_writeback import (  # noqa: F401

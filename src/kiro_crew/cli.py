@@ -12,6 +12,7 @@ Commands:
     kirocrew spawn run "task"     Spawn a background subagent
     kirocrew spawn list           List subagents that no session started
     kirocrew learn add|list|remove Save and manage learned corrections
+    kirocrew skills list|show        Inspect skills without changing them
     kirocrew setup                Interactive setup wizard
     kirocrew doctor               Verify setup
 """
@@ -156,16 +157,9 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     # exits 2 with its usual message here too, before anything binds.
     gw = _resolve_gateway_args(args)
     cfg = KiroCrewConfig.load()
-    # Open a browser only when the normal gateway would: not with `--no-open` or
-    # `dashboard.auto_open_browser` off, and not on a headless SSH session, where
-    # a console browser would take over the terminal (service_boot.py).
-    is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    no_open = (
-        bool(gw["no_open"])
-        or not cfg.dashboard.auto_open_browser
-        or (is_ssh and not has_display and sys.platform != "darwin")
-    )
+    # Not with `--no-open` or `dashboard.auto_open_browser` off; the sign-in app
+    # also skips a headless remote shell when it opens the browser.
+    no_open = bool(gw["no_open"]) or not cfg.dashboard.auto_open_browser
     _host, port = parse_dashboard_url(cfg.dashboard.url)
     override = gw["port_override"]
     if override is not None:
@@ -594,11 +588,16 @@ def main() -> None:
 
     cli_parser_agent.register_knowledge_parser(sub)
     cli_parser_admin.register_secrets_parser(sub)
+    from kiro_crew.connected_computers.cli import register_parser as register_connected_computer
+
+    register_connected_computer(sub)
     cli_parser_admin.register_pod_parser(sub)
     cli_parser_gateway.register_update_parser(sub)
     cli_parser_gateway.register_stop_parser(sub)
     cli_parser_gateway.register_restart_parser(sub)
+    cli_parser_gateway.register_resume_parser(sub)
     cli_parser_gateway.register_gateway_pid_parser(sub)
+    cli_parser_gateway.register_mcp_parser(sub)
     cli_parser_gateway.register_service_parser(sub)
     cli_parser_gateway.register_sandbox_parser(sub)
     cli_parser_gateway.register_kas_parser(sub)
@@ -665,6 +664,7 @@ def main() -> None:
     cli_parser_agent.register_computer_parser(sub)
     cli_parser_agent.register_trace_parser(sub)
     cli_parser_agent.register_learn_parser(sub)
+    cli_parser_agent.register_skills_parser(sub)
     cli_parser_agent.register_artifact_parser(sub)
     cli_parser_agent.register_memory_parser(sub)
     cli_parser_agent.register_agent_parser(sub)
@@ -707,6 +707,12 @@ def main() -> None:
     arena_cap = platform_compat.MallocArenaCap()
     if args.command == "gateway":
         arena_cap = platform_compat.limit_malloc_arenas()
+        # Only the gateway keeps the full path-resolver pool, and before anything
+        # below can build it. A module setting, not an environment variable, so
+        # the processes the gateway starts keep the floor.
+        from kiro_crew.executors import size_path_resolver_for_gateway
+
+        size_path_resolver_for_gateway()
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
@@ -751,9 +757,19 @@ def main() -> None:
     # whenever there is no usable target, so a bad pointer can never leave the
     # host with no gateway. Gateway only: a plain CLI invocation must keep running
     # the install the user typed, not a worktree someone made live.
+    live_target_exec = False
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
-        maybe_reexec(sys.argv[1:])
+        live_target_exec = maybe_reexec(sys.argv[1:])
+        # numpy sizes its BLAS pool when it loads: one thread per core, each
+        # spinning after every product the gateway's vector scoring runs. Load
+        # it here with a one-thread pool, in the image that will serve, before
+        # the dispatch below imports it and before this process has a second
+        # thread or a child. Not an environment default like the mcp-* one
+        # above: the gateway's children would inherit it.
+        from kiro_crew.numpy_blas_pool import load_numpy_single_threaded
+
+        load_numpy_single_threaded()
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
@@ -890,14 +906,21 @@ def main() -> None:
             refuse_headless_flags_without_headless as _headless_stray,
         )
 
+        reopen = args.continue_chat or args.resume is not None
         if getattr(args, "headless", False):
-            if args.list_chats or args.continue_chat:
-                print("Error: --list and --continue are not --headless flags", file=sys.stderr)
+            if args.list_chats or reopen or args.or_new:
+                print(
+                    "Error: --list, --continue, --resume and --or-new are not --headless flags",
+                    file=sys.stderr,
+                )
                 sys.exit(_headless_usage)
             sys.exit(_headless_main(args))
         stray = _headless_stray(args)
         if stray:
             print(f"Error: {stray} needs --headless", file=sys.stderr)
+            sys.exit(_headless_usage)
+        if args.or_new and not reopen:
+            print("Error: --or-new needs --continue or --resume", file=sys.stderr)
             sys.exit(_headless_usage)
         if args.list_chats:
             cli_chat_runs.print_runs()
@@ -907,10 +930,10 @@ def main() -> None:
         except StdinMessageError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
-        run = cli_chat_runs.ChatRun(agent=args.agent or "")
+        run = cli_chat_runs.ChatRun(agent=args.agent or "", or_new=args.or_new)
         try:
-            if args.continue_chat:
-                run.resume = cli_chat_runs.choose_resume(args.agent)
+            if reopen:
+                cli_chat_runs.pick_resume(run, args.resume)
             _run_chat(message, args.model, agent=args.agent, run=run)
         except cli_chat_runs.CannotContinue as exc:
             print(f"\nError: {exc}", file=sys.stderr)
@@ -922,8 +945,8 @@ def main() -> None:
         # they surface at exit, stamped with the stop time, or never after a
         # kill or an in-app os.execv. One reconfigure here, before the first
         # status print, covers every launcher; a terminal is already
-        # line-buffered and is left alone. Gateway-only: no other subcommand
-        # is long-lived under a service manager.
+        # line-buffered and is left alone. The gateway and `doctor` are the
+        # only subcommands that take it (doctor's reason is at its branch).
         platform_compat.ensure_line_buffered_stdout()
         # Seam-supplied pre-launch checks (CPP IdentityProvider seam). Runs
         # HERE in the gateway dispatch — not in boot_platform (which runs for
@@ -1015,6 +1038,8 @@ def main() -> None:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
             _start_gateway_log_after_lock()
+            if live_target_exec:
+                logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         finally:
@@ -1028,11 +1053,19 @@ def main() -> None:
             whatsapp=getattr(args, "whatsapp", False),
         )
     elif args.command == "doctor":
-        _doctor(
-            platform_boot_error=_platform_boot_error,
-            bundle=getattr(args, "bundle", False),
-            reconcile_memory=getattr(args, "reconcile_memory", False),
-        )
+        # Doctor's rows are print() calls and its probes log WARNING records to
+        # stderr, which CPython writes at once. Captured (a pipe or a file),
+        # stdout is block-buffered, so a record lands inside a half-written
+        # row; written line by line, a record can fall only between rows.
+        platform_compat.ensure_line_buffered_stdout()
+        try:
+            _doctor(
+                platform_boot_error=_platform_boot_error,
+                bundle=getattr(args, "bundle", False),
+                reconcile_memory=getattr(args, "reconcile_memory", False),
+            )
+        finally:  # doctor ends in sys.exit(1) when it found an issue
+            print_doctor_held_back_line()
     elif args.command == "ledger-sweep":
         # Lazy on purpose, through ``importlib`` like ``secrets`` above: the
         # store modules behind the sweep are not part of the CLI's start-up cost.
@@ -1079,6 +1112,10 @@ def main() -> None:
         from kiro_crew.tracing.render import trace_show
 
         trace_show(args)
+    elif args.command == "skills":
+        from kiro_crew.cli_skills import _skills
+
+        _skills(args)
     elif args.command == "artifact":
         from kiro_crew.cli_commands import _artifact
 
@@ -1150,6 +1187,7 @@ def main() -> None:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
         from kiro_crew.agent_sdk.host_auth import for_terminal
         from kiro_crew.cli_commands import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
         from kiro_crew.terminal_safe import safe_terminal_line
 
         _eval_refusal = _eval_run_flag_refusal(args)
@@ -1160,11 +1198,17 @@ def main() -> None:
             sys.exit(_run_eval_tasks(args))
         try:
             asyncio.run(_run_eval(args))
-        except (AcpError, AcpRuntimeError) as exc:
-            # The backend refused to start a scenario or judge session (a signed-out
-            # kiro-cli, a KAS engine that cannot be installed). Its text names what
-            # failed, so that one line is the output; the traceback is logged at DEBUG.
-            logger.debug("eval: the backend refused to start a session", exc_info=True)
+        except (
+            AcpError,
+            AcpRuntimeError,
+            SandboxCeilingUnsealable,
+            SandboxUnavailableError,
+        ) as exc:
+            # A scenario or judge session could not start: the backend refused it (a
+            # signed-out kiro-cli, a KAS engine that cannot be installed) or the host
+            # cannot sandbox it. Its text names what failed, so that one line is the
+            # output; the traceback is logged at DEBUG.
+            logger.debug("eval: a session could not start", exc_info=True)
             print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "security":
@@ -1209,7 +1253,7 @@ def main() -> None:
         else:
             from kiro_crew.cli_server import _update
 
-            _update(force=args.force)
+            _update(force=args.force, release=args.release)
             # A manual update that finished is the fix for a failed boot apply.
             from kiro_crew import update_next_start
 
@@ -1239,6 +1283,11 @@ def main() -> None:
             kept_grants.run_user_stop(
                 lambda: _stop(args.port, expect_pid=args.expect_pid), via="cli"
             )
+            # A headless Windows desktop install installs an update armed for it
+            # once a person stops the gateway; on every other install this is a no-op.
+            from kiro_crew.cli_desktop_update import apply_after_stop
+
+            apply_after_stop()
     elif args.command == "restart":
         if args.max_wait is not None and not args.when_idle:
             print("❌ --max-wait applies only with --when-idle.", file=sys.stderr)
@@ -1251,10 +1300,20 @@ def main() -> None:
             from kiro_crew.cli_server import _restart
 
             _restart(args.port)
+    elif args.command == "resume":
+        from kiro_crew.cli_resume import resume_cmd
+
+        resume_cmd(args)
     elif args.command == "gateway-pid":
         from kiro_crew.cli_server import _gateway_pid
 
         _gateway_pid(args.port)
+    elif args.command == "mcp":
+        from kiro_crew.cli_commands_mcp import mcp_cmd
+
+        rc = mcp_cmd(args)
+        if rc:
+            raise SystemExit(rc)
     elif args.command == "service":
         from kiro_crew.cli_server import _service_cmd
 
@@ -1277,6 +1336,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "connected-computer":
+        from kiro_crew.connected_computers.cli import run as connected_computer_cmd
+
+        sys.exit(connected_computer_cmd(args))
     elif args.command == "open":
         from kiro_crew.cli_open import cmd_open
 
@@ -1284,7 +1347,14 @@ def main() -> None:
     elif args.command == "logout":
         from kiro_crew.cli_server import _logout, resolve_client_port
 
-        _logout(resolve_client_port(args.port))
+        # An omitted --link (None) revokes everything and a given one, blank
+        # included, is passed on for `_logout` to judge, so the two stay apart.
+        link = getattr(args, "link", None)
+        port = resolve_client_port(args.port)
+        if link is None:
+            _logout(port)
+        else:
+            _logout(port, link)
     elif args.command == "status":
         from kiro_crew.cli_server import _status
 
@@ -1367,7 +1437,11 @@ from kiro_crew.cli_gateway_boot import (  # noqa: E402
 )
 from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
 from kiro_crew.cli_knowledge import _consolidate_cmd, _knowledge  # noqa: E402
-from kiro_crew.cli_logging import _setup_cli_logging, _start_gateway_log_after_lock  # noqa: E402
+from kiro_crew.cli_logging import (  # noqa: E402
+    _setup_cli_logging,
+    _start_gateway_log_after_lock,
+    print_doctor_held_back_line,
+)
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
 from kiro_crew.cli_setup import (  # noqa: E402, F401
     _fix_shell_profiles,
@@ -1408,7 +1482,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_argv,
         _refuse_unjailed,
     )
-    from kiro_crew.cli_knowledge import _knowledge_stats  # noqa: F401
+    from kiro_crew.cli_knowledge import _PEER_LEASE_POLL_SECS, _knowledge_stats  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_OFF_LOOP_COMMANDS,
@@ -1426,10 +1500,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CliLogQueueHandler,
         _ConsoleQueueHandler,
         _ConsoleQueueListener,
+        _DoctorConsoleFilter,
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
         _forget_at_shutdown,
+        _kept_on_console,
         _move_console_echo_off_loop,
         _own_stream,
         _prune_older_boot_logs,
@@ -1442,4 +1518,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.messaging.tables import display_width  # noqa: F401

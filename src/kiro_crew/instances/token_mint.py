@@ -39,6 +39,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.security import redact
+from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,20 @@ class HopRetiredError(TokenMintError):
     the caller would have to infer "gone" from "failed" and would tear down a
     working chain on a network blip.
     """
+
+
+class SshAuthRefusedError(TokenMintError):
+    """ssh itself was refused the sign-in at the crew's host.
+
+    Exit status 255 (ssh's own failure, not the remote command's) with ssh's own
+    refusal in stderr, ``Permission denied (<methods>)``: the key or certificate
+    ssh offered was not accepted. A live forwarder keeps the session it opened
+    before, so the tunnel can still read connected while every mint meets this.
+    Retrying cannot fix it until the person renews the credential, and the remote
+    gateway is not the thing to check.
+    """
+
+    code = "ssh_auth_refused"
 
 
 def _validate_ttl(ttl: str) -> str:
@@ -585,7 +600,15 @@ _LEADER_SCRIPT = (
 )
 
 
-def under_group_leader(argv: list[str]) -> list[str]:
+# The same leader for a caller that writes ssh's stdin. An asynchronous list in
+# a shell without job control reads ``/dev/null``, so the caller's stdin is first
+# copied to fd 3 and handed to the backgrounded ssh explicitly.
+_LEADER_SCRIPT_STDIN = "exec 3<&0; " + _LEADER_SCRIPT.replace(
+    '"$@" & c=$!; ', '"$@" <&3 3<&- & c=$!; '
+)
+
+
+def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str]:
     """*argv* (an ssh command line) run under a POSIX shell that ends what ssh leaves.
 
     ssh runs a host's ``ProxyCommand`` in ssh's own process group, and on exit
@@ -611,7 +634,8 @@ def under_group_leader(argv: list[str]) -> list[str]:
     head = argv[0] if argv else ""
     if not (os.path.isabs(head) and os.path.isfile(head) and os.access(head, os.X_OK)):
         return list(argv)
-    return [_LEADER_SHELL, "-c", _LEADER_SCRIPT, _LEADER_NAME, *argv]
+    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
+    return [_LEADER_SHELL, "-c", script, _LEADER_NAME, *argv]
 
 
 async def spawn_one_shot_ssh(
@@ -621,14 +645,16 @@ async def spawn_one_shot_ssh(
     stdin: int | None = None,
     stdout: int | None = asyncio.subprocess.PIPE,
     stderr: int | None = asyncio.subprocess.PIPE,
+    keep_stdin: bool = False,
 ) -> asyncio.subprocess.Process:
     """Spawn a one-shot ssh run (mint, remote run, probe) under its group leader.
 
     *argv* and *env* come from :func:`ssh_spawn_argv_env`, so the ssh head and
-    the ``PATH`` are the ones resolved for ssh itself.
+    the ``PATH`` are the ones resolved for ssh itself. Pass *keep_stdin* when the
+    caller writes a request to ssh's stdin: without it ssh reads ``/dev/null``.
     """
     return await asyncio.create_subprocess_exec(
-        *under_group_leader(argv),
+        *under_group_leader(argv, keep_stdin=keep_stdin),
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
@@ -857,6 +883,16 @@ def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     return safe.strip()[-limit:]
 
 
+def output_tail_keeps(text: str) -> bool:
+    """Whether :func:`_redacted_output_tail` returns *text* exactly as it is.
+
+    For a remote CLI deciding what it may print on stdout for this hub to read:
+    a line that the tail's length or redaction would change could take the
+    lines after it with it.
+    """
+    return _redacted_output_tail(text) == text
+
+
 def _with_stdout_tail(primary: str, safe_stdout: str) -> str:
     """Append the redacted stdout tail to *primary* when there is one.
 
@@ -950,7 +986,18 @@ async def mint_remote_token(
         # 255 is ssh's OWN failure status. A remote command that is not found
         # exits 127 with the same "command not found" wording from the REMOTE
         # shell, which is not a ProxyCommand problem and must not be named one.
+        # The same gate keeps a remote shell's "Permission denied" (126, a
+        # launcher it cannot execute) from reading as a refused sign-in.
         low = stderr.lower()
+        # ssh's own refusal names the methods it tried, "Permission denied
+        # (publickey)", and an expired certificate ends in the same line. A bare
+        # "Permission denied", or one followed by "(os error 13)", is a ProxyCommand
+        # that could not run, and a stray "publickey" or "certificate has expired"
+        # can come from a verbose log or a proxy's TLS, none of which a new key fixes.
+        if proc.returncode == 255 and is_ssh_auth_refusal(shown_stderr.lower()):
+            raise SshAuthRefusedError(
+                f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}"
+            )
         if proc.returncode == 255 and any(sig in low for sig in PROXY_TOOL_MISSING_SIGNALS):
             refused = await asyncio.to_thread(refused_plugin_message)
             # Off the loop too: it waits for the trust lock a sweep may hold.

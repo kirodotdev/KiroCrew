@@ -3,8 +3,8 @@
  * keeps Tab inside, and gives focus back on close.
  *
  * Focus left on the page behind the scrim, or a Tab that walks out of the
- * dialog, reaches controls the dialog hides. Escape stays on the modal's own
- * window listener: it snoozes a voluntary prompt and does nothing on a
+ * dialog, reaches controls the dialog hides. Escape is the modal's layer on
+ * the Escape stack: it snoozes a voluntary prompt and does nothing on a
  * required one.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -99,7 +99,8 @@ describe('UpdateFoundModal focus', () => {
 
   it('pulls a Tab from behind the dialog back inside, and wraps Tab and Shift+Tab', async () => {
     await openDesktop()
-    const first = byName('components.updateFoundModal.dismiss')
+    // The title's info button is the dialog's first stop, ahead of Dismiss.
+    const first = byName('components.infoTip.more_information')
     const last = byName('components.updateFoundModal.download')
     trigger.focus()
     fireEvent.keyDown(trigger, { key: 'Tab' })
@@ -119,15 +120,18 @@ describe('UpdateFoundModal focus', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  it('keeps keystrokes inside the dialog from page shortcuts, but lets Escape through', async () => {
+  it('keeps keystrokes inside the dialog from page shortcuts, and answers Escape itself', async () => {
     const dialog = await openDesktop()
     const pageKeys = vi.fn()
     document.addEventListener('keydown', pageKeys)
     try {
       fireEvent.keyDown(dialog, { key: 'k', metaKey: true })
       expect(pageKeys).not.toHaveBeenCalled()
+      // The Escape stack hands the press to the dialog and consumes it, so a
+      // page listener never sees it.
       fireEvent.keyDown(dialog, { key: 'Escape' })
-      expect(pageKeys).toHaveBeenCalledTimes(1)
+      expect(pageKeys).not.toHaveBeenCalled()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     } finally {
       document.removeEventListener('keydown', pageKeys)
     }
@@ -135,7 +139,7 @@ describe('UpdateFoundModal focus', () => {
 
   it('still snoozes once on Escape', async () => {
     await openDesktop()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(mockedApi.patchConfig).toHaveBeenCalledTimes(1)
   })
@@ -145,7 +149,7 @@ describe('UpdateFoundModal focus', () => {
     trigger.focus()
     fireEvent.keyDown(trigger, { key: 'Tab' })
     expect(dialog.contains(document.activeElement)).toBe(true)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(screen.getByRole('dialog')).toBe(dialog)
     expect(mockedApi.patchConfig).not.toHaveBeenCalled()
   })

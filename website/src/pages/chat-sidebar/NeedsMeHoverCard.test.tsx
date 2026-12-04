@@ -15,6 +15,12 @@ const resolveAskAfterSend = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('../../lib/resolveAskAfterSend', () => ({ resolveAskAfterSend }))
 // No shared-Crew revision read in these tests: the press-time base is simply unknown.
 vi.mock('../../hooks/sharedCrew/sendRevisionSeed', () => ({ baseRevisionForPress: async () => undefined }))
+vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: vi.fn() } }))
+const announceSentIn = vi.hoisted(() => vi.fn())
+vi.mock('../../hooks/useTranscriptAnnouncement', async importActual => ({
+  ...await importActual<typeof import('../../hooks/useTranscriptAnnouncement')>(),
+  announceSentIn,
+}))
 
 const api = vi.hoisted(() => ({
   approveChatSlot: vi.fn(),
@@ -28,12 +34,14 @@ vi.mock('../../api/client', async importActual => {
   return { ...actual, api }
 })
 
+import mermaid from 'mermaid'
 import NeedsMeHoverLayer, { CLOSE_GRACE_MS, FINE_POINTER_QUERY, OPEN_DELAY_MS } from './NeedsMeHoverCard'
 import { collectAsks, pickRecap } from './needsMeCard'
 import { store } from '../../store'
 import { sseSlots } from '../../store/dashboardSlice'
 import { clearQuestionCard, setQuestionCard } from '../../store/chatSlice'
 import { sendRaceNoticeFor } from '../../api/sendRace'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 const LONG_COMMAND = "npx playwright test tests/auth --project=chromium --workers=2 --reporter=line --grep '@redirect' && git log --oneline -3"
 
@@ -81,9 +89,15 @@ function Sidebar() {
   )
 }
 
-function mount() {
+function mount(below?: string[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<Provider store={store}><QueryClientProvider client={qc}><Sidebar /></QueryClientProvider></Provider>)
+  return render(<Provider store={store}><QueryClientProvider client={qc}>{below && <FlyoutBelow log={below} />}<Sidebar /></QueryClientProvider></Provider>)
+}
+
+/** A lower Escape layer, as the sidebar flyout the rows sit in registers one. */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
 }
 
 function hover(key: string) {
@@ -361,6 +375,41 @@ describe('NeedsMeHoverCard', () => {
     expect((screen.getByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
   })
 
+  it('a press outside closes the card even while a draft holds it, and reopening brings the draft back', async () => {
+    mount()
+    hover('gate')
+    const box = await screen.findByTestId('needs-me-reply')
+    fireEvent.change(box, { target: { value: 'half typed' } })
+    box.focus()
+    fireEvent.pointerDown(screen.getByTestId('needs-me-card'))
+    // Let any exit animation finish: a closed card would be gone after this.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByTestId('needs-me-card')).toBeTruthy()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    hover('gate')
+    expect((await screen.findByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
+  })
+
+  it('a press inside a viewer the card opened in a portal keeps the card and the viewer', async () => {
+    vi.mocked(mermaid.render).mockResolvedValue({ svg: '<svg></svg>' } as never)
+    store.dispatch(setQuestionCard({ slot: 'ask', ask_id: 'a1', questions: [{ question: '```mermaid\ngraph TD;A-->B\n```', options: [] }] }))
+    mount()
+    hover('ask')
+    const card = await screen.findByTestId('needs-me-card')
+    // Chain: MermaidBlock.draw() -> dynamic import('mermaid') -> render -> SVG install. The wait sits behind that
+    // lazy boundary, so it carries an explicit ceiling instead of the 1000 ms default.
+    const figure = await waitFor(() => { const f = card.querySelector('figure.cursor-zoom-in'); expect(f).toBeTruthy(); return f as HTMLElement }, { timeout: 5000 })
+    fireEvent.click(figure)
+    const viewer = await waitFor(() => { const v = document.querySelector('[role="dialog"][aria-modal="true"]'); expect(v).toBeTruthy(); return v as HTMLElement })
+    // The viewer is portalled out of the card's DOM: only the React tree joins them.
+    expect(card.contains(viewer)).toBe(false)
+    fireEvent.pointerDown(viewer)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByTestId('needs-me-card')).toBeTruthy()
+    expect(viewer.isConnected).toBe(true)
+  })
+
   it('lists a question card in full with no action button', async () => {
     store.dispatch(setQuestionCard({ slot: 'ask', ask_id: 'a1', questions: [{ question: 'Which tone should the notes use for the release?', options: [{ label: 'Short list' }, { label: 'Paragraphs' }] }] }))
     mount()
@@ -383,6 +432,8 @@ describe('NeedsMeHoverCard', () => {
     await screen.findByText('Sent.')
     expect(sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'push after the tests pass', slot: 'gate' }))
     expect(typeof sendTurn.mock.calls[0][0].race.idempotencyKey).toBe('string')
+    // Spoken in that session's transcript, as a composer send is.
+    expect(announceSentIn).toHaveBeenCalledWith('gate', 'push after the tests pass')
   })
 
   it('keeps text typed while the send was in flight', async () => {
@@ -432,6 +483,34 @@ describe('NeedsMeHoverCard', () => {
     fireEvent.keyDown(box, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
     expect(row).toHaveFocus()
+  })
+
+  it('one Escape in the reply closes only the card over the flyout; the next reaches the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    const row = screen.getByTestId('row-gate')
+    row.focus()
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+    const box = await screen.findByTestId('needs-me-reply')
+    await waitFor(() => expect(box).toHaveFocus())
+    fireEvent.keyDown(box, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(row).toHaveFocus()
+    expect(log).toEqual([])
+    fireEvent.keyDown(row, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
+  })
+
+  it('one Escape outside the card closes only the card over the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    hover('gate')
+    await screen.findByTestId('needs-me-card')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(log).toEqual([])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
   })
 
   it('closes when the pointer leaves the sidebar', async () => {

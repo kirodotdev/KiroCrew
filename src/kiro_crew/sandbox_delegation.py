@@ -7,6 +7,8 @@ name here stays readable and patchable as ``kiro_crew.sandbox.<name>``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -28,7 +30,7 @@ from kiro_crew.sandbox_tiers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -245,13 +247,36 @@ def sandbox_init_remediation(layer: str, *, corroborated: bool) -> str:
     )
 
 
+#: The folder the gateway's own Connect helper is being spawned in, set only by
+#: :func:`connect_helper_spawn`; :func:`delegated_workspace_exposes_sealed_target` reads it.
+_CONNECT_HELPER_WORKSPACE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "kirocrew_connect_helper_workspace", default=None
+)
+
+
+@contextlib.contextmanager
+def connect_helper_spawn(work_dir: "str | os.PathLike[str]") -> "Iterator[None]":
+    """Mark the calling task's spawns as the Connect helper's, started in *work_dir*.
+
+    Scoped to the calling task, as ``contextvars`` are. What it changes:
+    :func:`delegated_workspace_exposes_sealed_target`.
+    """
+    token = _CONNECT_HELPER_WORKSPACE.set(os.fspath(work_dir))
+    try:
+        yield
+    finally:
+        _CONNECT_HELPER_WORKSPACE.reset(token)
+
+
 def delegated_workspace_exposes_sealed_target(
     work_dir: "str | os.PathLike[str] | None",
 ) -> str | None:
     """Reason a kiro-cli spawn must be refused because its workspace would leave a
     SEALED target writable, or ``None`` when it may proceed.
 
-    One guard over every sealed target. Each seal is a rule of Kiro Crew's OWN
+    One guard over the sealed targets a workspace could reach; the Bot-move ledger
+    seal is not guarded here, since any workspace holding it other than its own
+    folder also holds the kiro agents tree. Each seal is a rule of Kiro Crew's OWN
     launcher: the kiro agents tree (:func:`_resolved_kiro_agents_targets`), whose fork
     and template specs decide what the next spawn may do, plus every data-home leaf in
     :data:`_DELEGATED_OVERLAP_LEAF_REASONS`, each with its own stated reason -- for
@@ -270,6 +295,18 @@ def delegated_workspace_exposes_sealed_target(
     paths. Where Kiro Crew's launcher does wrap the child every seal holds
     regardless of workspace, so this returns ``None`` and keeps ``$HOME``-rooted
     workspaces working there.
+
+    One exception, for the gateway's own Connect helper: inside
+    :func:`connect_helper_spawn`, a workspace that IS the folder it names (one of the
+    workspace's spellings equals it exactly) is not refused for the default home's
+    ``run/``. That folder is the one the gateway created for the helper under
+    ``run/connections-warm``, and it holds no launcher or run-marker; every other target
+    still applies. The pass is keyed on the caller because no agent code runs in the
+    gateway's own context, while a pass keyed on a path or a marker file would be
+    forgeable: a delegated shell can learn the live folder's name. The tasks the helper's
+    spawn creates (reader, stderr, exit-watch, cleanup) keep the value after the ``with``
+    exits; exact equality with that folder is what keeps this harmless, so it must never
+    become a containment check.
 
     Deliberately NOT conditioned on what the config currently CONTAINS. An agent
     does not need to swap a field it can create: given a writable path and no
@@ -384,6 +421,9 @@ def delegated_workspace_exposes_sealed_target(
         raw_work = os.fspath(work_dir)
         work_spellings = _spellings(raw_work)
         work_disk = _disk_spellings(raw_work)
+        helper = _CONNECT_HELPER_WORKSPACE.get()
+        if helper is not None and _norm(helper) in work_spellings:
+            targets = [target for target in targets if target != default_run]
     except Exception:
         return _reason((targets or install_targets)[0], "workspace path could not be resolved")
     # The install directory refuses only a workspace AT or INSIDE it. A workspace that

@@ -12,6 +12,7 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
 import { TAB_ID_ATTR, useRevealActiveTab } from '../hooks/useRevealActiveTab'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 import {
   TAB_STATUS_COLOR,
   removeTabAt,
@@ -108,7 +109,7 @@ export default function EmbedTabStrip() {
     // tab is held by identity, not index: a drag reorder moves the user's tab
     // to another index but keeps the same object, and a Sessions tab has no
     // slug that tells it apart from another.
-    mutationFn: (_fromTab: Tab | undefined) => createChatForView(dispatch, store.getState, { crewModeDefault: true }),
+    mutationFn: (_fromTab: Tab | undefined) => createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true }),
     onSuccess: ({ slot, opened, shown: onSamePage }: CreatedChatView, fromTab: Tab | undefined) => {
       const key = slot?.key
       if (!key) return
@@ -479,7 +480,7 @@ export default function EmbedTabStrip() {
           of the scroller itself would travel with the scrolled content, so the
           fades anchor to this non-scrolling parent. It also owns the flex
           sizing so the scroller keeps filling the row. */}
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1" {...OWNS_SCROLL_X_PROPS}>
         <div
           ref={setStrip}
           className="flex items-center gap-1 overflow-x-auto relative"

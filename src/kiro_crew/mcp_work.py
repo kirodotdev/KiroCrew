@@ -66,6 +66,7 @@ import functools
 import importlib.util
 import json
 import logging
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,20 +74,20 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlencode
 
-# Same cross-module reuse as ``mcp_dashboard``: the authenticated loopback client
-# to the gateway lives in ``mcp_core``, and its heavy dependencies are
-# function-local so importing it here is cheap.
+# The authenticated loopback client to the gateway lives in ``mcp_core_parts``.
+# Import it from there, not from the ``mcp_core`` facade: the facade loads the
+# whole core server, about 460 more modules and 23 MB in every chat.
 from kiro_crew import work_preview, work_verify
-from kiro_crew.mcp_core import _get, _post, _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_core_parts.gateway import _get, _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.field_engine import clamp_report, validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import (
     MCP_WORK_SCHEMAS,
     WORK_REPORT_REMOTE_DISPATCH_SCHEMA,
-    clamp_report,
-    sanitize_string,
-    validate_tool_args,
 )
+from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 from kiro_crew.work_vocab import (
     ACCEPTANCE_SHAPES,
     WORK_ASK_LABEL_CHARS,
@@ -141,6 +142,30 @@ _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 
+#: The ``_READ_PATH`` GET's ceiling. ``_get``'s 10s default is sized for a
+#: telemetry read, and this route does real work behind it: it waits on the board
+#: lock the Crew board's build also takes, pulls remote items when remote dispatch
+#: is on, and reads every shown item's event tail. The value is the write path's
+#: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
+#: on the same board.
+_LEDGER_READ_TIMEOUT_S = 30.0
+
+#: The ledger read's refusals of the CALLER: this session owns no ledger, or is not
+#: a session that can reach one. Only these mean a check tool was called from the
+#: wrong session. Any other error is a read that did not complete (a timeout, an
+#: unreachable gateway, ``ledger_unreadable``, ``cache_dirty``), and the caller may
+#: well hold a ledger.
+_LEDGER_GATE_CODES = frozenset(
+    {
+        "no_ledger",
+        "unknown_session",
+        "missing_session_key",
+        "restricted_session",
+        "channel_session",
+        "internal_auth_required",
+    }
+)
+
 #: Fields ``work_ledger_record`` forwards. The action selects which of them it
 #: REQUIRES; a field an action has no use for is generally IGNORED rather than
 #: refused, so a caller cannot infer from a 200 that every field it sent was read.
@@ -163,6 +188,7 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "concurrency_cap",
     "new_goal",
     "reason",
+    "pending_wake_at",
 )
 
 #: Fields ``work_ledger_read`` forwards as a query string. Same defence as
@@ -402,12 +428,12 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Read the ONE work item this session was dispatched for: its title, its "
                 "acceptance condition, the round it belongs to, the conductor's latest "
-                "decision, and your own last reported status. Call it before starting "
-                "work and treat title + acceptance as the definition of done. Takes no "
-                "arguments — which item you are bound to is resolved from your own "
-                "session, not supplied. It does not return the conductor's goal or any "
-                "sibling item: you have neither. Answers 'not_bound' when no item is "
-                "bound to this session: the message you were given is then your whole "
+                "decision, your own last reported status, and your session_key. Call it "
+                "before starting work and treat title + acceptance as the definition of "
+                "done. Takes no arguments — which item you are bound to is resolved from "
+                "your own session, not supplied. It does not return the conductor's goal "
+                "or any sibling item: you have neither. Answers 'not_bound' when no item "
+                "is bound to this session: the message you were given is then your whole "
                 "task."
             ),
             "inputSchema": {"type": "object", "properties": {}},
@@ -775,6 +801,15 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                         ),
                     },
                     "reason": {"type": "string", "enum": list(WORK_CONDUCTOR_RETIRE_REASONS)},
+                    "pending_wake_at": {
+                        "type": "string",
+                        "description": (
+                            "verdict=pending only: when to recheck, an ISO-8601 time with "
+                            "a zone, in the future and at most 24 hours ahead. Your patrol "
+                            "wakes you once at its first tick at or after it while the item "
+                            "is still done and pending. Every verdict replaces it."
+                        ),
+                    },
                 },
                 "required": ["action"],
             },
@@ -803,7 +838,7 @@ _CHECK_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "accept_batch entries as items, after keeping only the entries whose "
             "status is done. Same "
             "kinds and refusals as the script: pr_checks, pr_merged, file, "
-            "human_approval, edition_check; a 'cmd' kind is refused. No argument "
+            "human_approval, edition_check, git_commit; a 'cmd' kind is refused. No argument "
             "names a command or a path to run. Read-only: settle a pass with "
             "work_ledger_record action=close state=accepted verdict=pass, and record "
             "any other answer with action=verdict, in a later step."
@@ -857,21 +892,36 @@ def _skill_script(name: str) -> ModuleType:
     return module
 
 
-def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
-    """A ``file`` item with its path screened, or the ``refused`` result in its place.
+#: The acceptance kinds whose spec names a local path, and that path's field.
+_SCREENED_PATH_FIELDS: dict[str, str] = {"file": "path", "git_commit": "repo"}
 
-    The evaluator stats a ``file`` path as given. Run as an auto-approved tool,
-    nobody reads that path first, so it goes through the same screen the
-    dashboard's file I/O uses before anything probes it: a sensitive path or an
-    untrusted UNC share (whose probe would open an SMB connection on Windows) is
-    refused, and the evaluator stats only the canonical path.
+
+def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
+    """An item with its local path screened, or the ``refused`` result in its place.
+
+    The evaluator stats a ``file`` path, and runs ``git -C`` on a ``git_commit``
+    repo, as given. Run as an auto-approved tool, nobody reads that path first,
+    so it goes through the same screen the dashboard's file I/O uses before
+    anything probes it: a sensitive path or an untrusted UNC share (whose probe
+    would open an SMB connection on Windows) is refused, and the evaluator reads
+    only the canonical path. A relative ``git_commit`` repo is left as given,
+    for the evaluator's own refusal.
     """
     accept = item.get("accept") if isinstance(item, dict) else None
-    if not isinstance(accept, dict) or accept.get("kind") != "file":
+    if not isinstance(accept, dict):
         return item, None
-    path = accept.get("path")
+    kind = accept.get("kind")
+    # A non-string kind (a list, say) is unhashable; it is the evaluator's own
+    # per-item error, and must not abort the batch here.
+    field = _SCREENED_PATH_FIELDS.get(kind) if isinstance(kind, str) else None
+    if field is None:
+        return item, None
+    path = accept.get(field)
     if not isinstance(path, str) or not path:
         return item, None  # the evaluator's own "needs a path" error
+    # The evaluator's own test, so every repo it would run on is screened here.
+    if field == "repo" and not os.path.isabs(path):
+        return item, None
     from kiro_crew import hooks
 
     canonical = hooks.validate_file_path(path)
@@ -883,7 +933,7 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
             "path or an untrusted network share); name a path in the workspace",
         }
         return None, refused
-    return {**item, "accept": {**accept, "path": canonical}}, None
+    return {**item, "accept": {**accept, field: canonical}}, None
 
 
 _ANSWERS_HINT = (
@@ -1052,10 +1102,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # come from, so the caller's own ledger gate admits the call and feeds it.
         from_ledger = name == "accept_eval" and args.get("items") is None
         if from_ledger:
-            resp = _get(_READ_PATH, session_key=caller_key)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         else:
-            resp = _get(f"{_READ_PATH}?compact=true", session_key=caller_key)
+            resp = _get(
+                f"{_READ_PATH}?compact=true",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
         if resp.get("error"):
+            if resp.get("code") not in _LEDGER_GATE_CODES:
+                return _refusal("could not read your work ledger", resp)
             return _refusal(f"{name} runs only for a session that holds a work ledger", resp)
 
     if name == "accept_eval":
@@ -1068,15 +1124,17 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # A code channel's conductor reads published fields only (a derived
             # state, no status and no bars), so its own read has nothing to
             # evaluate. The gateway evaluates the stored bars and answers verdicts.
-            # It runs each done item's checks in turn (up to two subprocesses, each
-            # bounded by the evaluator's own timeout), so the read waits for them all.
+            # It runs each done item's checks in turn (up to three subprocesses: a
+            # pr_checks bar reads the PR head around its check, and a pending draft
+            # adds a probe in place of the second read; each is bounded by the
+            # evaluator's own timeout), so the read waits for them all.
             # shortcut: capped at an hour; a board that needs longer is evaluated by
             # item_id, one item per call.
             rows = resp.get("items") or []
             done = sum(1 for row in rows if isinstance(row, dict) and row.get("state") == "done")
             if args.get("item_id") is not None:
                 done = 1
-            per_item = 2 * _skill_script("accept_eval").TIMEOUT_SECS
+            per_item = 3 * _skill_script("accept_eval").TIMEOUT_SECS
             wait = min(3600, 30 + per_item * max(done, 1))
             if args.get("item_id") is not None:
                 one = urlencode({"item_id": args["item_id"]})
@@ -1131,9 +1189,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # auth guard can resolve it; a bound variable would hide it.
         query = _read_query(args)
         if query:
-            resp = _get(f"{_READ_PATH}?{urlencode(query)}", session_key=caller_key)
+            resp = _get(
+                f"{_READ_PATH}?{urlencode(query)}",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
         # The ledger holds worker-authored prose written from untrusted work, and a
@@ -1257,6 +1319,12 @@ ADVERTISE_CALLER_IDENTITY = True
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # An enforced harness hands this server a one-time pickup in place of the secret
+    # it withholds (``agent_ipc_client``); redeem it before the first request, as
+    # ``kirocrew-dashboard`` does, since listing the tools already reads the tool policy.
+    from kiro_crew.agent_ipc_client import redeem_server_pickup
+
+    redeem_server_pickup()
     run_mcp_stdio_loop(
         SERVER_NAME,
         SERVER_VERSION,

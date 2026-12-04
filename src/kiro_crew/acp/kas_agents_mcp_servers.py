@@ -89,6 +89,7 @@ def _project_mcp_servers(
     engine_features: frozenset[str] = frozenset(),
     forward_ssh_auth_sock: bool = False,
     scope_muted: frozenset[str] | None = None,
+    prereg_out: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The spec's ``mcpServers``, minus stubbed names and minus two field classes.
 
@@ -97,7 +98,9 @@ def _project_mcp_servers(
     *forward_ssh_auth_sock* is whether the engine's own spawn kept the gateway's
     ssh-agent socket, which alone decides whether a launched server gets it.
     *engine_features* (:mod:`kas_engine_features`) sends ``oauth`` and registry
-    pointers to an engine that announced it accepts them.
+    pointers to an engine that announced it accepts them. *prereg_out*,
+    when given and the engine announced ``mcpOAuthClientSecret``, gets each
+    confidential client's secret by server name (``kas_engine_features.carry_oauth``).
 
     *withheld_out*, when given, maps each declared server Crew did not author that
     lost something to the credential filter onto ``(env key names, fields, stdio)``. Names
@@ -294,13 +297,15 @@ def _project_mcp_servers(
             logger.warning(
                 "agent %r: registry mode is on, and this backend's customAgents "
                 "wire schema has no slot for the %r marker Crew stamps on its own "
-                "MCP servers. The host therefore sees them as unmarked and its "
-                "catalog filter drops them, so this session starts with no Crew "
-                "control plane: spawn_run, cron_add, learn_add, artifacts, "
-                "knowledge and monitoring are all absent, with no error from the "
-                "host. Nothing on this side can carry the marker; the workaround "
-                "is `kirocrew config set agent.mcp_registry_mode false` on an "
-                "install whose profile is not actually registry-governed.",
+                "MCP servers. Under a registry the host therefore runs them only "
+                "when its catalog lists them at Crew's loopback site (the "
+                "enterprise MCP governance guide has the entries and what else "
+                "that needs); without those "
+                "this session starts with no Crew control plane: spawn_run, "
+                "cron_add, learn_add, artifacts, knowledge and monitoring are all "
+                "absent, with no error from the host. On an install whose profile "
+                "is not actually registry-governed, run "
+                "`kirocrew config set agent.mcp_registry_mode false`.",
                 agent_id,
                 MCP_REGISTRY_TYPE,
             )
@@ -327,7 +332,13 @@ def _project_mcp_servers(
             projected.pop(key, None)
         # Always, whatever the engine announces: 0.66.104 reads the block, and
         # older engines drop it without failing the server (kas_engine_features).
-        engine.carry_oauth(projected, agent_id=agent_id, name=name, logger=logger)
+        engine.carry_oauth(
+            projected,
+            agent_id=agent_id,
+            name=name,
+            logger=logger,
+            prereg_out=(prereg_out if engine.MCP_OAUTH_CLIENT_SECRET in engine_features else None),
+        )
         discarded = [k for k in _KAS_DISCARDED_ENTRY_KEYS if projected.get(k)]
         if discarded:
             # Read off the PROJECTED entry, not the spec's: a key this function
@@ -352,13 +363,13 @@ def _project_mcp_servers(
             projected, managed=managed, relayed=relayed, dropped_env=dropped_env
         )
         if managed and projected.get("command"):
-            # KAS starts managed stdio children with a minimal environment.
+            # On the entry, so the child adopts this gateway's policy cache
+            # whatever the engine's own environment holds.
             agent_facade.add_policy_markers(projected)
         stdio = bool(projected.get("command"))
         if managed:
-            # Native MCP children do not inherit the gateway's environment.
-            # Take the live listener from the gateway, never from an editable
-            # spec or process discovery.
+            # The live listener goes on the entry from the gateway itself, never
+            # from an editable spec, process discovery or the engine's environment.
             bound_port = gateway_bound_port()
             if bound_port:
                 projected.setdefault("env", {})["KIROCREW_PORT"] = bound_port

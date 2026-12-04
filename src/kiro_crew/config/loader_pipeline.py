@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -32,6 +32,7 @@ from kiro_crew.config.integration_sections import (
 )
 from kiro_crew.config.loader_agents import _crew_autocompact_pct
 from kiro_crew.config.loader_builders import (
+    KIRO_CLI_PICK_STORED_ATTR,
     _build_agent_config,
     _build_dashboard_config,
     _build_session_config,
@@ -162,7 +163,7 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
     The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
     yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
     """
-    from kiro_crew.members import is_single_path_component
+    from kiro_crew.path_component import is_single_path_component
 
     agents = data.get("agents")
     if not isinstance(agents, dict):
@@ -189,7 +190,8 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported.
+    reported. The read retries the Windows sharing-violation window, so only a read
+    still refused after it reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -206,7 +208,7 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(read_config_text(p).encode("utf-8"))
+        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 
     return _read
@@ -892,6 +894,7 @@ def build_config(
         # could not read what they configured". Carry the observation
         # through so the caller can tell them apart.
         cfg = config_cls(_degraded_sections=frozenset(_OBSERVED_DEGRADED_SECTIONS))
+        cfg._read_degraded_sections = frozenset()
         # An absent key, so an edition's ``default_stt()`` applies here too.
         cfg.stt.provider = _sections.default_stt_provider()
         agent_defaults = _sections.SectionReader(AgentConfig, {})
@@ -900,6 +903,7 @@ def build_config(
             agent_defaults, {}, "member_acp_backend", inherit=cfg.agent.acp_backend
         )
         mark_member_backend_inherited(cfg.agent, True)
+        setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
         if (
@@ -1073,6 +1077,19 @@ def build_config(
                 # Both stay as written and the resolvers refuse them;
                 # ``agent list`` renders a malformed ``memory_store``.
                 raw_worker_model = crew.get("worker_model")
+                # Imported here, as the other loader owners import a helper: a module-level
+                # import would change the names the loader facade serves.
+                from kiro_crew.member_starters import clean_starters
+
+                # No credential check here: it needs the platform's redactor, and an
+                # enterprise boot loads this config before the platform is composed.
+                # The roster row and the config view each leave a credential-shaped
+                # starter out on their own.
+                starters = clean_starters(crew.get("starters"), check_credentials=False)
+                # Named on a disk read only, as the misspelled-key warnings are, so a
+                # cached load does not repeat them.
+                for warning in starters.warnings if doc.disk_read else ():
+                    logger.warning("config: agents[%r].starters: %s", name, warning)
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1120,9 +1137,16 @@ def build_config(
                     star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
                     # Strictly a bool, like ``starred``: a stray string reads as off.
                     dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
+                    # The owner's switch for conducting workers: a stray string
+                    # reads as off, the way every other per-Bot bool does.
+                    worker_conducts=crew.read("worker_conducts", _safe_bool),
                     # Hand-editable, and a safety switch: only a real bool is
                     # honoured; anything else reads as the default (off).
                     dashboard_card_send=crew.read("dashboard_card_send", _safe_bool),
+                    show_sessions_in_list=crew.read("show_sessions_in_list", _safe_bool),
+                    # Hand-editable text a button will send: each value that does not
+                    # pass is left out with a warning, so a bad one never fails the load.
+                    starters=starters.kept,
                     # Same guard family as model/triggers: config.json is
                     # hand-editable, so a junk value must collapse to 0
                     # (inherit the global window), never crash the load.
@@ -1378,6 +1402,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 
 
@@ -1471,6 +1496,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             if carried is not None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)
                 pending.add(MIGRATE_STAR_DEFAULT_TEMPLATE)
+
+        # Shared Slack access that predates ``verify_with_slack`` keeps its Slack
+        # check (see MIGRATE_SHARED_ACCESS_VERIFY). Decided on the BASE document;
+        # skipped where the overlay names the key, which then wins. In memory at
+        # once: the move only keeps the stricter check this load already ran with.
+        if _migration.shared_access_verify_due(
+            data, overlay=local_data
+        ) is not None and _migration.base_shared_access_verify_due(path):
+            cfg.slack.shared_access.verify_with_slack = True
+            pending.add(_migration.MIGRATE_SHARED_ACCESS_VERIFY)
 
         # One-shot launch migration for ``connections_ui`` (see the marker
         # constant's docstring). Decided on the BASE document, not the

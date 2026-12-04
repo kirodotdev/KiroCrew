@@ -306,7 +306,9 @@ class TestProbeTeardownReporting:
         tunnel._monitor_task = asyncio.ensure_future(asyncio.sleep(0))
         with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
             await tunnel._probe_teardown()
-        assert caplog.records == []
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.instances.ssh_tunnel_manager"
+        ] == []
 
 
 @pytest.mark.asyncio
@@ -389,7 +391,11 @@ class TestWindowsSurvivorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
             await tunnel.stop()
         assert tunnel.status.state == TunnelState.STOPPED
-        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.instances.ssh_tunnel_manager" and r.levelno == logging.WARNING
+        ]
 
     @pytest.mark.asyncio
     async def test_open_pipes_after_stop_log_the_held_port(

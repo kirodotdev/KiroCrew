@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from stray_line_helpers import STRAY_LINES
+from unread_future_helpers import unread_failures
 
 from kiro_crew.imessage import rpc
 from kiro_crew.imessage.rpc import (
@@ -55,6 +56,20 @@ class FakeStdin:
         # the tests do not each pay the exit grace period.
         if not self.ignore_eof:
             self._proc.exit(0)
+
+
+class _StalledStdin(FakeStdin):
+    """A child that stopped reading: ``drain()`` parks until the pipe breaks."""
+
+    def __init__(self, proc: "FakeProc") -> None:
+        super().__init__(proc)
+        self.parked = asyncio.Event()
+        self.broken = asyncio.Event()
+
+    async def drain(self) -> None:
+        self.parked.set()
+        await self.broken.wait()
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
 
 
 class FakeProc:
@@ -418,6 +433,59 @@ class TestErrors:
         with pytest.raises(RpcTransportError):
             await task
         await peer.close()
+
+    @pytest.mark.asyncio
+    async def test_a_child_that_exits_while_a_call_drains_leaves_no_unread_failure(
+        self, proc: FakeProc
+    ) -> None:
+        """The child stopped reading, so the call's write parks in ``drain()``.
+
+        It then exits: its stdout ends first, and the reader fails every pending call,
+        this one included. The broken pipe reaches the drain next. The call ends with
+        :class:`RpcTransportError`, and the failure the reader set must have been
+        read, or asyncio reports it as never retrieved once the future is collected.
+        """
+        stdin = _StalledStdin(proc)
+        proc.stdin = stdin
+        peer = await _started(proc)
+        with unread_failures() as unread:
+            call = asyncio.ensure_future(peer.call("send", {"to": "+1", "text": "hi"}))
+            await await_until(stdin.parked, what="the call's write to park in drain")
+            unread.watch(next(iter(peer._pending.values())))
+            proc.exit(1)
+            await _until(lambda: not peer._pending)
+            assert not call.done(), "the call left its drain before the pipe broke"
+            stdin.broken.set()
+            with pytest.raises(RpcTransportError, match="write to bridge failed"):
+                await await_until(call, what="the call the child hung up on")
+            del call
+            assert unread.collect() == []
+        await peer.close()
+
+    @pytest.mark.asyncio
+    async def test_a_call_cancelled_while_it_drains_is_dropped_and_leaves_no_unread_failure(
+        self, proc: FakeProc
+    ) -> None:
+        """The caller cancels a call whose write is parked in ``drain()``.
+
+        The call must drop its registration on that exit too. Left registered, the
+        ``close()`` that follows fails it with nobody reading it, and asyncio reports
+        that failure as never retrieved once the future is collected.
+        """
+        stdin = _StalledStdin(proc)
+        proc.stdin = stdin
+        peer = await _started(proc)
+        with unread_failures() as unread:
+            call = asyncio.ensure_future(peer.call("send", {"to": "+1", "text": "hi"}))
+            await await_until(stdin.parked, what="the call's write to park in drain")
+            unread.watch(next(iter(peer._pending.values())))
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(call, what="the call cancelled in its drain")
+            del call
+            still_registered = list(peer._pending)
+            await peer.close()
+            assert (still_registered, unread.collect()) == ([], [])
 
 
 class TestLifecycle:

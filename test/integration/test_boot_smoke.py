@@ -487,6 +487,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.acp.kas_approve_for_me", "_owner_check"): "rebuilt by each boot",
     # Whether the engine sends its approve-for-me verdict: re-read by each boot.
     ("kiro_crew.acp.kas_approve_for_me", "_ENGINE_SUPPORT"): "re-read by each boot",
+    # The hidden-models listener: each boot binds one to its own dashboard state's
+    # ``models_changed`` broadcast (``dashboard.server``), replacing the last.
+    ("kiro_crew.agent_sdk.kas_model_catalog", "_hidden_models_changed"): "rebuilt by each boot",
     ("kiro_crew.platform.governance_profiles", "_PROFILE_GENERATION"): "counter",
     # Host facts re-probed on their own TTL or backoff: the user login session
     # behind cgroup scopes and the machine's own host names. A boot that
@@ -578,6 +581,8 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
+    ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",
+    ("kiro_crew.hook_fire_timing", "_prepare_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_resolve_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_probe_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_transfer_pool"): "lazy thread pool",
@@ -587,7 +592,6 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.vector_memory_lifecycle", "_loop_lock_sites"): "log-once warning dedup",
     # Task handles of loops the harness reaps at teardown (docstring, item 4);
     # only the dead handle remains.
-    ("kiro_crew.apps.builtins.auto_research.handlers", "_watchdog_task"): "reaped task handle",
     ("kiro_crew.apps.builtins.code_review_sage.backend.routes", "_TASKS"): "reaped task handles",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_task"): "reaped task handle",
     ("kiro_crew.sandbox_wrap", "_warm_thread"): "finished probe thread handle",

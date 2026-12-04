@@ -334,7 +334,9 @@ export function useReadingPositionEntry<T>(ctx: {
         devLog('LEAVE.flush', `stick=${stickRef.current ? 1 : 0} bot=${computeAtBottom(geom, bottomThreshold) ? 1 : 0} dist=${Math.round(geom.scrollHeight - geom.clientHeight - geom.scrollTop)}`)
         if (stickRef.current || computeAtBottom(geom, bottomThreshold)) {
           clearScrollAnchor(prevSession)
-        } else {
+        } else if (performance.now() - lastHardInputAtRef.current <= ANCHOR_SAVE_INTENT_WINDOW_MS) {
+          // Saved only when the reader's own input put them there, as the
+          // debounced save it replaces would (ANCHOR_SAVE_INTENT_WINDOW_MS).
           const a = captureTopAnchorFrom(el, elIndexRef.current.entries(), (idx) => {
             const it = ctx.items[idx]
             if (!it) return null
@@ -1044,6 +1046,9 @@ export function useReadingPositionRestore<T>(ctx: {
     }
     if (scrollerRef.current) devWatchScroller(scrollerRef.current, itemCount)
     if (slotPinDoneRef.current === sessionId) return
+    // Rows but no scroller yet (Split View): nothing can be placed, so keep the
+    // entry owed. `scrollerEl` re-runs this when the scroller mounts.
+    if (!scrollerRef.current && itemCount > 0) return
     const anchor = pendingRestoreRef.current
     if (anchor && readerMovedSinceEntry()) {
       // The reader moved while the restore was owed: their position wins. Drop
@@ -1152,8 +1157,19 @@ export function useReadingPositionRestore<T>(ctx: {
       if (el && el.scrollTop !== 0) writeScrollTop(el, 0, 'auto', 'pin', 'top')
       return
     }
+    if (itemCount === 0) {
+      // Wait for content; the effect re-runs when items arrive. The pin of the
+      // empty list runs on the next frame, still before paint: pinning reads
+      // `scrollHeight`, and in the commit that opens a session that forces a
+      // layout of the whole page. Following is armed now, as `forcePin` would.
+      stickRef.current = followOutput
+      const id = requestAnimationFrame(() => {
+        const el = scrollerRef.current
+        if (el && el.isConnected) forcePin()
+      })
+      return () => cancelAnimationFrame(id)
+    }
     forcePin()
-    if (itemCount === 0) return  // wait for content; effect re-runs when items arrive
     slotPinDoneRef.current = sessionId
     noteEntryBox(null)
     const id = requestAnimationFrame(() => {

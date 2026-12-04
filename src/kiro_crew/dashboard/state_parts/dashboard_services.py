@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import _raw_config, config_dir
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.dashboard_persistence import DashboardPersistenceCoordinator
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.notification_coordinator import (
@@ -48,7 +49,6 @@ from kiro_crew.dashboard.state_parts.notification_log import (
     sweep_expired_notifications,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
-from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
@@ -165,6 +165,10 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
         # platform would swap a banner still on screen without alerting. Only a
         # keyed note meant to announce reaches Web Push, so each one asks to.
         notification["renotify"] = True
+    if note.get("no_sound") is True:
+        # The producer asked for no sound: the banner still shows, without the
+        # platform's alert sound or vibration (NotificationOptions.silent).
+        notification["silent"] = True
     return {"web_push": 8030, "notification": notification}
 
 
@@ -280,7 +284,9 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
     could not track either constant. See :attr:`_ChatSlot.unattended` for
     why app-ownership is the detector.
     """
-    if slot.unattended:
+    # A local grant's session waits as an attended one does: its owner answers from
+    # another client (the Owner approval routes), not from a tab on this session.
+    if slot.unattended and not grant_of(slot):
         return float(self._BACKGROUND_APPROVAL_TIMEOUT_SECS)
     return float(self._APPROVAL_TIMEOUT)
 
@@ -350,6 +356,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     """
     if not slot.unattended:
         return await coro
+    # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
+    # keeps out of a fresh import of the dashboard state.
+    from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
+
     sema = self._background_turn_sema()
     queued = sema.locked()
     if queued:
@@ -446,13 +456,15 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    aws_first_use: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only* and
+    *aws_first_use*.
     """
     return await _approvals_for(self).request(
         self,
@@ -469,6 +481,7 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        aws_first_use=aws_first_use,
     )
 
 

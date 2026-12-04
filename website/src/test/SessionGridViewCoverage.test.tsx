@@ -24,6 +24,7 @@ import { renderWithProviders } from './helpers'
 import { api, ApiError } from '../api/client'
 import { emitSlotFocused } from '../hooks/useWebSocket'
 import type { GridNode, SplitDir } from '../hooks/useSessionGrid'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -48,6 +49,7 @@ vi.mock('../components/ChatPane', () => ({
     leading,
     onFileOpen,
     onFolderOpen,
+    noSignIn,
   }: {
     slotKey: string
     focused?: boolean
@@ -60,8 +62,9 @@ vi.mock('../components/ChatPane', () => ({
     leading?: { inset?: boolean; control?: React.ReactNode }
     onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void
     onFolderOpen?: (path: string) => void
+    noSignIn?: boolean
   }) => (
-    <div data-testid={`pane-${slotKey}`} data-focused={focused ? 'yes' : 'no'} data-ptt={pushToTalk ? 'yes' : 'no'} data-leading={leading ? (leading.inset ? 'inset' : 'control') : 'none'}>
+    <div data-testid={`pane-${slotKey}`} data-no-sign-in={noSignIn ? 'yes' : 'no'} data-focused={focused ? 'yes' : 'no'} data-ptt={pushToTalk ? 'yes' : 'no'} data-leading={leading ? (leading.inset ? 'inset' : 'control') : 'none'}>
       {leading?.control}
       {focused !== undefined && <PaneDim dimmed={!focused} />}
       <button type="button" aria-label={`focus ${slotKey}`} onClick={onFocus} />
@@ -512,7 +515,7 @@ describe('SessionGridView — dictation key ownership', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(ptt('a')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(ptt('a')).toBe('no'))
   })
@@ -806,6 +809,18 @@ describe('SessionGridView — picker controls', () => {
     expect(pickers()).toHaveLength(1)
   })
 
+  it('says why when the create is refused, instead of only stopping the spinner', async () => {
+    const m = seedApi([{ key: 'a' }])
+    m.createChatSlot = vi.fn().mockRejectedValue(new Error('Memory is still starting'))
+    renderGrid('a')
+
+    fireEvent.click(within(onlyPicker()).getByRole('button', { name: 'New session' }))
+
+    expect((await screen.findByTestId('grid-create-error')).textContent).toContain('Memory is still starting')
+    // The person's own New session asks for their stored start mode.
+    expect(m.createChatSlot.mock.calls[0][13]).toBe(true)
+  })
+
   it('disables the create button and shows a spinner while creating', async () => {
     const m = seedApi([{ key: 'a' }])
     let release: (v: { key?: string }) => void = () => {}
@@ -1011,7 +1026,7 @@ describe('SessionGridView — picker controls', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('no'))
   })
@@ -1053,5 +1068,17 @@ describe('SessionGridView — a session dropped on a pane (#36883)', () => {
     expect(screen.queryByTestId('pane-a')).toBeNull()
     expect(screen.getByTestId('pane-e').dataset.focused).toBe('yes')
     expect(screen.getByTestId('pane-c').dataset.focused).toBe('no')
+  })
+})
+
+describe('SessionGridView — Kiro sign-in on a signed-out row', () => {
+  it('lets every pane offer Sign in unless the host withholds it (embedded or popout)', async () => {
+    renderGrid('a')
+    expect((await screen.findByTestId('pane-a')).getAttribute('data-no-sign-in')).toBe('no')
+  })
+
+  it('hands the host\u2019s noSignIn to every pane', async () => {
+    renderWithProviders(<SessionGridView onClose={vi.fn()} onCollapse={vi.fn()} seedSlot="a" noSignIn />)
+    expect((await screen.findByTestId('pane-a')).getAttribute('data-no-sign-in')).toBe('yes')
   })
 })

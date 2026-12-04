@@ -26,6 +26,7 @@ import kiro_crew.env as env_mod
 from kiro_crew.env import augmented_path, emit_env, mcp_runtime_path, mcp_search_path
 from kiro_crew.mcp_gateway import gatewayd as gatewayd_mod
 from kiro_crew.mcp_gateway import manager as manager_mod
+from kiro_crew.mcp_gateway import rewriter_env
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
@@ -34,8 +35,8 @@ from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 def _same_dir(a: str, b: str) -> bool:
     """Compare two PATH entries as DIRECTORIES, not as strings.
 
-    ``_EXTRA_PATH_DIRS`` uses forward slashes, so on Windows the built value mixes
-    separators; ``normpath`` and ``normcase`` settle separators and case.
+    A built entry and a ``Path``-built expectation can differ in separators and
+    case; ``normpath`` and ``normcase`` settle both.
     """
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
@@ -54,6 +55,9 @@ def _captured_daemon_env(monkeypatch, tmp_path: Path, inherited_path: str) -> di
 
     monkeypatch.setenv("PATH", inherited_path)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+    # No agent.env: reading it from disk would load the real config, which
+    # publishes its own PATH dirs over the ones these tests published.
+    monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: {})
 
     manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
@@ -206,14 +210,18 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
 def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
     """The specific directory the field failure was missing.
 
-    ``~/.toolbox/bin`` holds the tool that every launcher wrapper exec's by bare
-    name. This is the assertion that goes red if someone narrows the
-    augmentation back to a hand-picked subset.
+    ``~/.toolbox/bin`` (``%LOCALAPPDATA%\\Toolbox\\bin`` on Windows) holds the
+    tool that every launcher wrapper exec's by bare name. This is the assertion
+    that goes red if someone narrows the augmentation back to a hand-picked subset.
     """
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
     env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
 
-    toolbox_bin = str(Path(os.path.expanduser("~")) / ".toolbox" / "bin")
+    home = os.path.expanduser("~")
+    if env_mod.platform_compat.IS_WINDOWS:
+        toolbox_bin = env_mod._windows_toolbox_bin_dir(home, None)
+    else:
+        toolbox_bin = str(Path(home) / ".toolbox" / "bin")
     assert any(_same_dir(entry, toolbox_bin) for entry in env["PATH"].split(os.pathsep))
 
 

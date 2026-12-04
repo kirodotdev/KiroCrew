@@ -126,6 +126,7 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
 # fleet's actor admission leaves any tagger outside CODEBUILD_ACTOR_IDS on the
 # shared standard pool and the tagger rotates with the on-call.
 _PERMANENT_EXCEPTIONS = {
+    ("security-scope-review.yml", "diff"),
     ("security-scope-review.yml", "generate"),
     ("security-scope-review.yml", "validate"),
     ("security-scope-review.yml", "publish"),
@@ -136,8 +137,6 @@ _PERMANENT_EXCEPTIONS = {
     ("nightly.yml", "version"),
     ("connections-l0.yml", "probe"),
     ("memory-benchmark.yml", "accept"),
-    ("fix-loop-analysis.yml", "metrics"),
-    ("fix-loop-analysis.yml", "analyze"),
     ("deferred-findings-audit.yml", "audit"),
     ("add-contributor.yml", "add"),
     ("ship-report.yml", "report"),
@@ -182,10 +181,12 @@ _PERMANENT_EXCEPTIONS = {
     # Release and publish carve off the shared standard pool for latency, not
     # for an isolation contract: they are human-blocking and low-volume, and a
     # release cannot wait on a pool nobody here can expedite. Every one is
-    # workflow_call, a v* tag push, workflow_dispatch, or (publish-installer) a
-    # path-filtered push to main, so none adds pull-request volume to the group.
+    # workflow_call, a v* tag push, workflow_dispatch, a published release
+    # (publish-helm), or (publish-installer) a path-filtered push to main, so none
+    # adds pull-request volume to the group.
     ("publish-cli.yml", "publish-cli"),
     ("publish-docker.yml", "publish-docker"),
+    ("publish-helm.yml", "publish-helm"),
     ("publish-installer.yml", "publish-installer"),
     ("publish-linux.yml", "publish-linux"),
     ("publish-windows.yml", "publish-windows"),
@@ -225,10 +226,12 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
     ("ci-runner-watchdog.yml", "watchdog"): {"group": "kirocrew-runners"},
     ("merge-queue-ruleset.yml", "check"): {"group": "kirocrew-runners"},
     ("scheduled-failure-watch.yml", "surface"): _GROUP_LABEL_EXPR,
-    # The two nightly publish callees a fork can start take the LABEL spelling,
-    # for the fork-fallback reason given above; the rest are repository-only.
+    # The publish lanes a fork can start (two nightly callees, and the chart
+    # publish on a fork's own release or dispatch) take the LABEL spelling, for the
+    # fork-fallback reason given above; the rest are repository-only.
     ("publish-cli.yml", "publish-cli"): _GROUP_LABEL_EXPR,
     ("publish-docker.yml", "publish-docker"): _GROUP_LABEL_EXPR,
+    ("publish-helm.yml", "publish-helm"): _GROUP_LABEL_EXPR,
     ("publish-installer.yml", "publish-installer"): {"group": "kirocrew-runners"},
     ("publish-linux.yml", "publish-linux"): {"group": "kirocrew-runners"},
     ("publish-windows.yml", "publish-windows"): {"group": "kirocrew-runners"},
@@ -246,12 +249,6 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("deferred-findings-audit.yml", "audit"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "metrics"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "analyze"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("ship-report.yml", "report"): (
@@ -278,9 +275,12 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
     ),
-    # The same-repo scope lane's three non-matrix jobs: a group label is not a fleet
+    # The same-repo scope lane's four non-matrix jobs: a group label is not a fleet
     # route. The label form, not `group:`, because the workflow fires on `pull_request`
     # and a contributor's fork cannot reach an org group.
+    ("security-scope-review.yml", "diff"): (
+        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
+    ),
     ("security-scope-review.yml", "generate"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
@@ -314,6 +314,9 @@ _EXPECTED_ROUTED_JOBS = {
     ("dependency-review.yml", "license-gate"),
     ("macos-on-demand.yml", "decide"),
     ("ci.yml", "changes"),
+    # Backend Lint needs no job, so it routes itself: the `changes` route at large
+    # compute (_INLINE_LARGE_JOBS), not `changes`' resolver output.
+    ("ci.yml", "backend-lint"),
     ("ci.yml", "await-fast-gate"),
     ("ci.yml", "cancel-superseded-run"),
     ("code-review.yml", "autosde-rules"),
@@ -343,6 +346,9 @@ _READINESS_WORKFLOWS = {"pr-readiness.yml"}
 _DISPATCH_MERGE_GROUP_WORKFLOWS = {"main-ratchet-audit.yml"}
 # The fleet-routed workflows that declare a `merge_group` trigger.
 _MERGE_GROUP_WORKFLOWS = {"ci.yml", "fast-gate.yml", "build.yml"}
+# Inline routes at LARGE compute in a workflow whose other inline routes are not:
+# the workflow's own expression with the size suffix and nothing else changed.
+_INLINE_LARGE_JOBS = {("ci.yml", "backend-lint")}
 # Fleet-routed `workflow_call` callees that take the merge-group expression: a callee's
 # `github.event_name` is its caller's. Kept apart because the trigger-parity check reads
 # declared triggers, and a callee declares none.
@@ -399,8 +405,6 @@ _CANONICAL_DESKTOP_X64_EXPR = (
 )
 _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "lint-gate"): _CANONICAL_CONSUMER_EXPR,
-    ("ci.yml", "ai-block-hold"): _CANONICAL_CONSUMER_EXPR,
-    ("ci.yml", "backend-lint"): _CANONICAL_CONSUMER_EXPR_LARGE,
     # Default Linux, not large: black is the only backend gate that needs the
     # large fleet for its process pool, and it runs in backend-lint.
     ("ci.yml", "backend-ratchets"): _CANONICAL_CONSUMER_EXPR,
@@ -442,7 +446,12 @@ def _all_workflow_files() -> list[Path]:
     return sorted(_WORKFLOWS_DIR.glob("*.yml"))
 
 
-def _expected_inline_expression(workflow_name: str) -> str:
+def _expected_inline_expression(workflow_name: str, job_id: str = "") -> str:
+    if (workflow_name, job_id) in _INLINE_LARGE_JOBS:
+        return _expected_inline_expression(workflow_name).replace(
+            "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
+            "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large'",
+        )
     if workflow_name in _PUSH_ONLY_WORKFLOWS:
         return _CANONICAL_PUSH_EXPR
     if workflow_name in _BASE_ONLY_PR_WORKFLOWS:
@@ -521,7 +530,7 @@ def test_every_copy_of_the_routing_expression_matches_the_canonical_one() -> Non
             if "codebuild-" not in str(value) or (path.name, job_id) in _RESOLVER_CONSUMERS:
                 continue
             found_any = True
-            if value != _expected_inline_expression(path.name):
+            if value != _expected_inline_expression(path.name, job_id):
                 drifted.append(f"{path.name}:{job_id}: {value}")
     assert found_any, "no fleet routes found; the inventory must not pass vacuously"
     assert not drifted, "fleet routing expression drift:\n" + "\n".join(drifted)

@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by, _rule_pattern
+from named_cases_helpers import named_cases
 
 from kiro_crew import security
 from kiro_crew.security import BUILTIN_DENIED_RULES
@@ -248,7 +249,7 @@ class TestSandboxEscapeGitTarSelf:
             "git request-pull HEAD git@github.com:o/r",
             "git fetch github.com:o/r",
             "GIT_SSH_COMMAND='ssh far.example.com' git maintenance run --task=prefetch",
-            "GIT_SSH_COMMAND='ssh localhost' git status",
+            "GIT_SSH_COMMAND='ssh -i key' git status",
         ],
     )
     def test_full_read_still_allows_local_work_and_other_hosts(self, cmd):
@@ -656,19 +657,17 @@ class TestSandboxEscapeGitTarSelf:
     def test_static_substitution_reads_like_its_output(self, substituted, literal):
         assert security._is_git_tar_to_self(substituted) == security._is_git_tar_to_self(literal)
 
-    # Only a static substitution's FIRST word is spliced, so one that prints
-    # SEVERAL words beside a git or tar command cannot be read exactly.  It is
-    # refused under the waivable unreadable row, whether or not its later words
-    # dial this host: ``ssh -i key`` dials nowhere new and is still refused.
+    # A static echo substitution that prints SEVERAL words beside a git or tar
+    # command is allowed when those words dial nowhere new (``ssh -i key``).
+    # One whose words dial this host is refused like the line written out, pinned
+    # in ``test_denied_commands_security_git_tar_echo_output.py``.
     @pytest.mark.parametrize(
         "cmd",
         [
-            'GIT_SSH_COMMAND="$(echo ssh localhost)" git fetch origin',
-            'git -c core.sshCommand="$(echo ssh localhost)" fetch o',
             'GIT_SSH_COMMAND="$(echo ssh -i key)" git fetch origin',
             'git -c core.sshCommand="$(echo ssh -i key)" fetch far',
         ],
-        ids=["env-command", "config-command", "env-command-far", "config-command-far"],
+        ids=["env-command-far", "config-command-far"],
     )
     def test_multi_word_static_substitution_is_read_as_on_main(self, cmd):
         assert _denied_by(cmd) is None, cmd
@@ -770,8 +769,8 @@ class TestSandboxEscapeGitTarSelf:
             "GIT_SSH_COMMAND='ssh localhost id #' true; git ls-remote far:x",
             # an export after the git command does not reach it
             "git ls-remote far:x; export GIT_SSH_COMMAND='ssh localhost id #'",
-            # a local verb runs no transport
-            "export GIT_SSH_COMMAND='ssh localhost id #'; git status",
+            # a local verb whose exported transport command dials no self host
+            "export GIT_SSH_COMMAND='ssh -i key'; git status",
             # an exported command that does not dial this host
             "export GIT_SSH_COMMAND='ssh -i key'; git ls-remote far:x",
             "GIT_SSH_COMMAND='ssh -i key' sh -c 'git ls-remote far:x'",
@@ -840,7 +839,7 @@ class TestSandboxEscapeGitTarSelf:
         'git commit -m "fix localhost:8080 bug"',
         'git commit -m "see ssh://localhost/x please"',
         "git status",
-        "GIT_SSH_COMMAND='ssh localhost' git status",
+        "GIT_SSH_COMMAND='ssh -i key' git status",
         "git log",
         "git log --grep=localhost:x",
         "git diff",
@@ -899,7 +898,7 @@ class TestSandboxEscapeGitTarSelf:
         "git config remote.origin.url localhost:x",
         "git remote -v",
         "git remote set-url --delete origin localhost:x",
-        "GIT_SSH_COMMAND='ssh localhost' git remote show -n origin",
+        "GIT_SSH_COMMAND='ssh -i key' git remote show -n origin",
         "git remote get-url localhost:x",
         "git remote remove localhost:x",
         "git remote rename localhost:x elsewhere",
@@ -928,18 +927,17 @@ class TestSandboxEscapeGitTarSelf:
     # exactly as the ssh floor reads ``ss''h``/``s*h``: the raw text carries no
     # literal ``git``/``tar`` (or not as the program word), so the quick gate
     # and the verb match must both see through the spelling.
-    _SPELLED_VERB_SELF = [
-        "gi''t fetch -q localhost:x",
-        '"git" clone localhost:x',
-        "g*t clone localhost:x",
-        "/usr/bin/g?t clone localhost:x",
-        "t''ar -cf localhost:x d",
-    ]
-
-    @pytest.mark.parametrize("cmd", _SPELLED_VERB_SELF)
-    def test_quoted_or_globbed_verb_to_self_is_denied(self, cmd):
-        assert security._is_git_tar_to_self(cmd), cmd
-        assert _denied_by(cmd) == self._RULE, cmd
+    _SPELLED_VERB_SELF = named_cases(
+        "test_quoted_or_globbed_verb_to_self_is_denied",
+        "cmd",
+        [
+            "gi''t fetch -q localhost:x",
+            '"git" clone localhost:x',
+            "g*t clone localhost:x",
+            "/usr/bin/g?t clone localhost:x",
+            "t''ar -cf localhost:x d",
+        ],
+    )
 
     # The same spellings against a remote that is not this host stay allowed.
     _SPELLED_VERB_REMOTE = [
@@ -1114,7 +1112,8 @@ class TestSandboxEscapeGitTarSelf:
 
     # git percent-decodes a URL authority before dialing, so the self check
     # reads the DECODED host.
-    @pytest.mark.parametrize(
+    _PERCENT_ENCODED_SELF = named_cases(
+        "test_percent_encoded_self_host_is_denied",
         "cmd",
         [
             "git ls-remote --upload-pack='sh -c id' ssh://local%68ost/x",
@@ -1123,9 +1122,6 @@ class TestSandboxEscapeGitTarSelf:
         ],
         ids=["encoded-host", "encoded-ip", "alias-encoded-host"],
     )
-    def test_percent_encoded_self_host_is_denied(self, cmd):
-        assert security._is_git_tar_to_self(cmd), cmd
-        assert _denied_by(cmd) == self._RULE, cmd
 
     def test_percent_encoded_remote_host_stays_allowed(self):
         # Decoding only ever reveals a literal self host; a decoded remote host
@@ -1138,7 +1134,8 @@ class TestSandboxEscapeGitTarSelf:
     # sub-commands, so the git/tar verb after ``cd``/``true`` is read; a
     # single-command payload and a quoted separator at the TOP level are
     # unchanged.
-    @pytest.mark.parametrize(
+    _NESTED_PAYLOAD_SELF = named_cases(
+        "test_nested_multi_command_payload_to_self_is_denied",
         "cmd",
         [
             "sh -c 'cd /; git clone ssh://127.0.0.1/r'",
@@ -1148,9 +1145,6 @@ class TestSandboxEscapeGitTarSelf:
         ],
         ids=["nested-semicolon-git", "nested-andand-tar", "nested-semicolon-scp", "single-command"],
     )
-    def test_nested_multi_command_payload_to_self_is_denied(self, cmd):
-        assert security._is_git_tar_to_self(cmd), cmd
-        assert _denied_by(cmd) == self._RULE, cmd
 
     def test_nested_payload_comment_is_data_at_its_own_level(self):
         # The ``#`` is a comment at the payload's OWN level, so ``localhost:y``
@@ -1241,7 +1235,8 @@ class TestSandboxEscapeGitTarSelf:
     # ``;``, ``&&`` or ``|`` there is data, so it never ends the read of the
     # argv that follows it.  A newline inside the value is plain whitespace to
     # tar's splitter, in a literal single-quoted value and in ``$'...'`` alike.
-    @pytest.mark.parametrize(
+    _TAR_OPTIONS_SEPARATOR_SELF = named_cases(
+        "test_tar_options_separator_words_are_data",
         "cmd",
         [
             "TAR_OPTIONS='; x' tar -cf localhost:x d",
@@ -1278,7 +1273,19 @@ class TestSandboxEscapeGitTarSelf:
             "exported-and-list",
         ],
     )
-    def test_tar_options_separator_words_are_data(self, cmd):
+
+    # Each self transport above is hidden from a plain reading: a quoted or globbed
+    # verb, a percent-encoded host, a nested payload or a ``TAR_OPTIONS`` separator.
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            *_SPELLED_VERB_SELF,
+            *_PERCENT_ENCODED_SELF,
+            *_NESTED_PAYLOAD_SELF,
+            *_TAR_OPTIONS_SEPARATOR_SELF,
+        ],
+    )
+    def test_a_hidden_transport_to_self_is_denied(self, cmd):
         assert security._is_git_tar_to_self(cmd), cmd
         assert _denied_by(cmd) == self._RULE, cmd
 
@@ -1534,7 +1541,8 @@ class TestSandboxEscapeGitTarSelf:
     # Git's sq-quote ``'\''`` is masked only inside an open single quote.  Outside
     # one, ``x'\''abc'`` is ``x``, a quoted ``\`` and ``'abc'``, so the ``;`` after it
     # is a real separator and the git command after it is read.
-    @pytest.mark.parametrize(
+    _SQ_ESCAPE_OUTSIDE_A_QUOTE = named_cases(
+        "test_sq_escape_outside_a_quote_keeps_the_separator",
         ("cmd", "denied"),
         [
             ("echo x'\\''abc' ; git clone ssh://localhost/x", True),
@@ -1551,10 +1559,6 @@ class TestSandboxEscapeGitTarSelf:
             "ssh-url-after-separator",
         ],
     )
-    def test_sq_escape_outside_a_quote_keeps_the_separator(self, cmd, denied):
-        assert (_denied_by(cmd) == self._RULE) is denied, cmd
-        if not denied:
-            assert _denied_by(cmd) is None, cmd
 
     @pytest.mark.parametrize(
         ("cmd", "commands"),
@@ -1581,7 +1585,8 @@ class TestSandboxEscapeGitTarSelf:
     # data.  The commands the shell reader finds are read too, and a quote the
     # shell reader cannot close either is refused (fail closed).  A quote in a
     # comment or a here-document body, or after an ANSI-C ``\'``, opens nothing.
-    @pytest.mark.parametrize(
+    _FRAME_LEFT_INSIDE_A_QUOTE = named_cases(
+        "test_frame_left_inside_a_quote_fails_closed",
         ("cmd", "denied"),
         [
             ("echo 'abc ; git clone ssh://localhost/x", True),
@@ -1602,7 +1607,13 @@ class TestSandboxEscapeGitTarSelf:
             "heredoc-apostrophe-control",
         ],
     )
-    def test_frame_left_inside_a_quote_fails_closed(self, cmd, denied):
+
+    # Both lists above: the quote state decides whether a separator is real, and so
+    # whether the git command after it is read; a quote no reader can close is refused.
+    @pytest.mark.parametrize(
+        ("cmd", "denied"), [*_SQ_ESCAPE_OUTSIDE_A_QUOTE, *_FRAME_LEFT_INSIDE_A_QUOTE]
+    )
+    def test_the_quote_state_decides_what_a_separator_ends(self, cmd, denied):
         assert (_denied_by(cmd) == self._RULE) is denied, cmd
         if not denied:
             assert _denied_by(cmd) is None, cmd
@@ -1681,6 +1692,34 @@ class TestSandboxEscapeGitTarSelf:
         ],
     )
     def test_heredoc_body_a_shell_runs_is_refused(self, cmd, rule):
+        assert _denied_by(cmd) == rule, cmd
+
+    # A quote inside a here-document body is data: bash reads the text after the
+    # closing line with no quote open. The floor's second reading removes each body
+    # and its closing line, so a transport written after a body, or between two
+    # bodies, is read as the command bash runs. A remote host stays allowed.
+    @pytest.mark.parametrize(
+        ("cmd", "rule"),
+        [
+            ("cat <<EOF\nit's\nEOF\ngit clone localhost:/srv/repo.git\n# '", _RULE),
+            ("cat <<A\nit's\nA\ngit clone localhost:/srv/repo.git\ncat <<B\nok'\nB", _RULE),
+            ("cat <<EOF\nit's\nEOF\ntar -cf localhost:/x .\n# '", _RULE),
+            ("cat <<EOF\nit's\nEOF\ntar -cf - x | ssh localhost tar -xf -\n# '", _SSH_RULE),
+            ("cat <<EOF\nit's\nEOF\ngit clone github.com:/srv/repo.git\n# '", None),
+            ("cat <<A\nit's\nA\ngit clone github.com:/srv/repo.git\ncat <<B\nok'\nB", None),
+            ("cat > notes.md <<'EOF'\nit's\ngit clone localhost:/srv/repo.git\nEOF", None),
+        ],
+        ids=[
+            "after-body",
+            "between-two-bodies",
+            "tar-after-body",
+            "tar-over-ssh-after-body",
+            "after-body-remote-host",
+            "between-two-bodies-remote-host",
+            "inside-data-body",
+        ],
+    )
+    def test_transport_after_a_heredoc_body_is_read_unquoted(self, cmd, rule):
         assert _denied_by(cmd) == rule, cmd
 
     # An unquoted tag runs each ``$( )`` and backtick in the body, so a transport
@@ -1850,4 +1889,32 @@ class TestSandboxEscapeGitTarSelf:
         ],
     )
     def test_a_transport_sharing_a_line_with_a_heredoc_stays_refused(self, cmd, rule):
+        assert _denied_by(cmd) == rule, cmd
+
+    # Arithmetic in the path of a tar or scp-like git remote is part of a file name,
+    # as in an scp file operand, so a remote host stays allowed.  A self host,
+    # arithmetic in the host part, and the same shape inside a carried ssh command
+    # (an ``-R`` forward spec, not a remote) still refuse.
+    @pytest.mark.parametrize(
+        ("cmd", "rule"),
+        [
+            ("tar -cf backup.example.com:backup-$((1+1)).tar dir", None),
+            ("git clone git@github.com:org/repo-$((1+1)).git", None),
+            ("tar -cf localhost:backup-$((1+1)).tar dir", _RULE),
+            ("git clone localhost:repo-$((1+1)).git", _RULE),
+            ("tar -cf 127.0.0.$((0+1)):backup.tar dir", _RULE),
+            ("git clone user@[::$((0+1))]:x", _RULE),
+            ("GIT_SSH_COMMAND='ssh -R 2222:127.0.0.$((0+1)):22' git fetch origin", _SSH_RULE),
+        ],
+        ids=[
+            "tar-remote-path-allowed",
+            "git-remote-path-allowed",
+            "tar-self-host",
+            "git-self-host",
+            "tar-arithmetic-in-host",
+            "git-arithmetic-in-bracketed-host",
+            "carried-ssh-forward-to-self",
+        ],
+    )
+    def test_arithmetic_in_a_remote_path_names_no_host(self, cmd, rule):
         assert _denied_by(cmd) == rule, cmd

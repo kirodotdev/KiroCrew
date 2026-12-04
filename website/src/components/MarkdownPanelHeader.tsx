@@ -284,8 +284,8 @@ const menuRowCls = 'flex items-center gap-2 w-full min-w-0 overflow-hidden px-3 
 
 /**
  * The in-dashboard app page the file under the ⋯ menu can be opened in, or
- * `null` when there is none to offer. Which page, and why only a natively routed
- * enabled one qualifies, is `pathOpenerTarget`'s rule.
+ * `null` when there is none to offer. Which page qualifies, a builtin's natively
+ * routed one or an installed app's declared one, is `pathOpenerTarget`'s rule.
  *
  * Costs no request: `useInstalledApps` observes the shell's own `['apps']`
  * query, which the sidebar fetches on every dashboard load.

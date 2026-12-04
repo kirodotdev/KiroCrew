@@ -28,10 +28,11 @@ from kiro_crew.dashboard.chat_utils import (
     _remove_queued_by_id,
     build_recovery_requeue,
     is_synthetic_payload_item,
+    payload_for_replay,
 )
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
-from kiro_crew.llm_helpers import acp_error_is_throttle
+from kiro_crew.llm_helpers import acp_error_is_throttle, acp_error_needs_sign_in
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -91,8 +92,9 @@ def _answer_text_only(segment_text: str, notice_chunks: list[str]) -> str:
     itself guarded on this same accumulator being non-empty, so a notice-only
     turn emitted nothing at all.
 
-    Only the post-compaction gate needs to distinguish a notice from the turn's
-    own ANSWER, so the subtraction happens here, at that single call site, and
+    The post-compaction gate and the record of a cron run a Continue finished
+    (``turn_stats._turn_context_usage``) need to tell a notice from the turn's
+    own ANSWER, so the subtraction happens here, for those two callers, and
     nowhere else. Each recorded chunk is removed ONCE: they are the exact
     strings that were appended, so this reconstructs what the turn contributed
     of its own rather than pattern-matching prose.
@@ -122,9 +124,13 @@ def _model_unentitled_meta(exc: BaseException) -> dict[str, object] | None:
     rejected = getattr(exc, "rejected_model", None)
     if not isinstance(rejected, str) or not rejected.strip():
         return None
-    # ONE shared predicate (see its docstring): an empty/None advertised list is
-    # "unknowable" and answers False, which is the None this path wants — the
-    # formatter treats that case as transient wording too, so no fix affordance.
+    # ``_raise_acp_error`` stamps the verdict its formatter used (``unentitled``):
+    # the backend's own entitlement token decides with no served list at all.
+    # Without the stamp, ONE shared predicate (see its docstring): an empty/None
+    # advertised list is "unknowable" and answers False, which is the None this
+    # path wants — the formatter treats that case as transient wording too.
+    if getattr(exc, "unentitled", False) is True:
+        return {"kind": MODEL_UNENTITLED_KIND}
     if not model_is_unusable(rejected, getattr(exc, "advertised", None)):
         return None
     return {"kind": MODEL_UNENTITLED_KIND}
@@ -295,6 +301,12 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
+    A sign-in failure on a harness that is neither KAS nor kiro-cli
+    (``llm_helpers.acp_error_needs_sign_in``: ``AcpAuthRequired``, a
+    ``sign_in_needed`` frame or an expired-token code) carries
+    ``sign_in_required`` right after the two sign-in kinds above, so every
+    signed-out row says what it is; its prose keeps the harness's own remedy.
+
     Ahead of all but the entitlement verdict, a start the declared-name resolver
     refused over contested specs (an ``AmbiguousAgentSpecError`` anywhere in the
     cause chain) carries ``agent_spec_ambiguous`` with the agent and its files
@@ -332,6 +344,12 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {**meta, **_kas_signed_out_notice(str(exc))}
     if getattr(exc, "auth_required", False):
         return {"kind": AUTH_REQUIRED_KIND, **_kas_signed_out_notice(str(exc))}
+    # Any other harness that says it is signed out, read from typed data only:
+    # the row keeps its own remedy, and the kind says what the row is.
+    if acp_error_needs_sign_in(exc):
+        from kiro_crew.dashboard.chat_utils_injected_rows import SIGN_IN_REQUIRED_KIND
+
+        return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:
@@ -786,11 +804,11 @@ async def _rearm_turn_episode(
         slot._refusal_fallback_attempted = False
     # The episode ends on a dispatch the drain did not re-queue as recovery.
     # `_synthetic_payload` is true for a CONTINUATION-tagged entry and for an untagged
-    # one (`is_synthetic_payload_item` falls through to the kind), which is why the
-    # auth-required and poisoned-conversation requeues count despite carrying the
-    # user's own text. It is false for an ORIGINAL-tagged verbatim replay, which only
-    # rung 1 queues -- and rung 1 needs the counter below 1 while the flag is only set
-    # with it at 2 or more, so the flag is already clear there.
+    # one (`is_synthetic_payload_item` falls through to the kind). It is false for an
+    # ORIGINAL-tagged verbatim replay of the person's words (rung 1, the
+    # poisoned-conversation and sign-in requeues among them), and each is queued by a
+    # turn that ran those words: rung 1 needs the counter below 1 while the flag is
+    # only set with it at 2 or more, and the others' own dispatch already cleared it.
     # Keyed here, not on the continuation bodies, because three controls discard a
     # queued continuation WITHOUT resetting the counter (the hard-kill Stop's queue
     # clear, a plan Cancel's owner-scoped discard, a rewind commit's rebuild).
@@ -897,11 +915,15 @@ async def _requeue_auth_retry(
     with its delivery provenance.
     """
     _auth_retry_kind = ""
+    _auth_retry_payload = ""
     if _synthetic_recovery_turn or (_synthetic_payload and message == SUBAGENT_SYNTHESIS_PROMPT):
         # A synthesis turn is runner-authored even though its ledger actor is
         # ``subagent``. Preserve inject provenance across login; classifying
         # from the broad actor would drain the internal prompt as user text.
         _auth_retry_kind = SYNTHETIC_RECOVERY_KIND
+        # Verbatim replay, tagged like its siblings: a recovery turn's re-send of
+        # the person's words stays theirs, a continuation or synthesis stays the runner's.
+        _auth_retry_payload = payload_for_replay(_synthetic_payload)
     elif _turn_actor == "subagent":
         _auth_retry_kind = SUBAGENT_COMPLETION_KIND
     if (
@@ -921,6 +943,7 @@ async def _requeue_auth_retry(
             0,
             message,
             kind=_auth_retry_kind,
+            payload=_auth_retry_payload,
             extra_meta=_current_meta,
         )
 

@@ -342,6 +342,12 @@ AUTH_REQUIRED_KIND = "auth_required"
 #: sign-in commands, read from the prerequisite status, instead of Crew's card.
 KIRO_CLI_SIGN_IN_KIND = "kiro_cli_sign_in"
 
+#: Row-level kind for the same signed-out turn on any other harness (Claude Code,
+#: Codex, Pi, ...), whose fix is that harness's own sign-in. The row keeps the
+#: harness's own remedy as its prose and gets no card of its own; the kind lets a
+#: consumer tell a sign-in stop from other errors without matching words.
+SIGN_IN_REQUIRED_KIND = "sign_in_required"
+
 #: Row-level kind for the terminal `error` row a SPENT PLAN ALLOWANCE produces
 #: ("The monthly usage limit has been reached"). Like the two above, no
 #: recovery is queued -- the allowance does not come back until it resets, so a
@@ -491,11 +497,10 @@ def app_inject_row(label: str) -> tuple[str, str, dict]:
 
     Both delivery paths (direct dispatch in ``handlers/mcp_apps.py`` and the
     queue drain in ``chat_runner.py``) call this, so the row cannot diverge
-    between them. ``cls`` is a plain CSS class — NEVER a JSON payload: a JSON
-    ``cls`` makes ``_prepare_messages`` replace the stored meta with the
-    cls-derived dict on the HTTP rebuild path, silently dropping
-    ``injectKind`` and with it the row's collapse/fold exemptions. The label
-    travels in ``meta`` only, and is never re-derived from the banner text.
+    between them. ``cls`` is a plain CSS class and the identity (``injectKind``,
+    the label) lives in ``meta``, which the HTTP rebuild sends for an
+    ``inject`` row merged over any ``cls`` meta. The label travels in
+    ``meta`` only, and is never re-derived from the banner text.
     """
     return "inject", "msg msg-inject", {"injectKind": "mcp_app", "appLabel": label}
 
@@ -634,6 +639,15 @@ STEER_POSSIBLY_DELIVERED_NOTE = (
 #: message behind them would leave the person unable to talk to their session.
 COMPOSER_SEND_META = "composer_send"
 
+#: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
+#: so the drain runs it with ``_text_injected`` and a picture it names stays a
+#: path. A recovery requeue carries it on, and so does the record Resume resends a
+#: failed turn from (``turn_failures._unsent_resend``); the row the drain writes
+#: keeps it for a regenerate of that row, and an edit that changes the text drops
+#: it. Like ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the
+#: durable queue keeps it across a restart, where the entry loses its kind.
+TEXT_INJECTED_META_KEY = "textInjected"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a
@@ -728,13 +742,17 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
     channel never carries another message with it, and where the channel challenge
-    mark changes (``channel_prompt``), so a typed message keeps its echo; an
-    entry that starts no run
+    mark changes (``channel_prompt``), so a typed message keeps its echo, and
+    where the expansions-off mark changes, so a typed message keeps its
+    expansions; an entry that starts no run
     pops alone.
     """
     if merge_enabled and len(slot._queue) > 1:
         # Local: a module-level import would serve the name through the chat_utils facade.
         from kiro_crew.dashboard.channel_prompt import entry_prompt_on_channel
+
+        # circular import: chat_delivery imports chat_utils, which loads this module.
+        from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -759,6 +777,11 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
                 break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):
+                break
+            # A tap's label keeps its mentions as text; typed words still expand.
+            if to_merge and ((item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True) != (
+                (to_merge[0].get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True
+            ):
                 break
             to_merge.append(item)
         if len(to_merge) > 1:

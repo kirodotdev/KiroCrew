@@ -54,6 +54,7 @@ vi.mock('../api/client', () => ({
     connectionsCancel: (...a: unknown[]) => connectionsCancel(...a),
     connectionsDisconnect: (...a: unknown[]) => connectionsDisconnect(...a),
     connectionsTest: (...a: unknown[]) => connectionsTest(...a),
+    connectionsAppManifests: () => Promise.resolve({ schema_version: 1, apps: {} }),
   },
 }))
 
@@ -76,6 +77,9 @@ import {
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
 import { ApiError } from '../api/client'
 import { renderWithProviders } from './helpers'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 beforeEach(() => {
   mcpServers.mockReset().mockResolvedValue([])
@@ -624,7 +628,7 @@ describe('relaying the loopback return address', () => {
     fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Paste the full http://127.0.0.1:PORT/…?code=… address from your browser.',
+      'Paste the full address from your browser. It starts with http://localhost or http://127.0.0.1.',
     )
     expect(relayInput()).toHaveAttribute('aria-invalid', 'true')
     expect(mcpOAuthRelay).not.toHaveBeenCalled()
@@ -1169,7 +1173,6 @@ describe('the authorization status feed', () => {
   })
 
   it('joins the shared-grant sentences the way the language does, with no space after 。 in Japanese', async () => {
-    const { i18next } = await import('../i18n/all')
     const { i18nT } = await import('../i18n/t')
     await i18next.changeLanguage('ja')
     try {

@@ -30,10 +30,12 @@ from kiro_crew.dashboard.kas_local_commands import (
     answer_kas_inspect_command,
 )
 from kiro_crew.dashboard.kas_local_commands import answers_locally as kas_answers_locally
+from kiro_crew.dashboard.mcp_typed_command import answer_typed_mcp, typed_mcp_origin
 from kiro_crew.dashboard.session_directive_apply import _reset_conversation
 from kiro_crew.dashboard.state import (
     HOOK_CONTINUATION_RECOVERY_PREFIX,
     MONITOR_WAKE_PREFIX,
+    REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.prompt_assembly import _expand_prompt_mention_off_loop
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
+    from kiro_crew.dashboard.chat_turn.recipient import _deliver_linked_slack_message
     from kiro_crew.dashboard.chat_turn.recovery import (
         _COMPACT_FAIL_REASON_MAX_CHARS,
         COMPACT_FRESH_SESSION_NOTICE,
@@ -540,6 +543,19 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         slot._hook_continuation_depth += 1
     else:
         slot._hook_continuation_depth = 0
+    # The same run count for refusal recoveries, on the same provenance gate: it
+    # bounds the recoveries owed for the transport's own refusals
+    # (``_fold_host_refusals``). A hook continuation keeps it: that turn resets
+    # the hook depth above, so if it reset this one too, a hook that blocks and a
+    # handle that refuses on every turn would take turns resetting each other's
+    # count and neither cap would hold. Every other turn resets it, the gateway's
+    # own too (a heartbeat, a workflow follow-up, a sub-agent synthesis), so on a
+    # slot no person types in the cap still counts recoveries in a row and not
+    # over the slot's whole life.
+    if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
+        slot._refusal_recovery_depth += 1
+    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+        slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
     # surfaces (Slack/Telegram) as if the user typed it — only the assistant reply
@@ -582,6 +598,37 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # opposite harness from the current factory defaults.
     if first_word in (_BLOCKED_SLASH_COMMANDS - _KIRO_ONLY_BLOCKED_SLASH_COMMANDS):
         _refuse_blocked_slash(turn)
+        return _Flow.END
+
+    # ── /mcp add|remove the person typed: an mcp.server card on every harness ──
+    # Only the person's own words: a wake, a synthetic prompt or an app's message
+    # keeps the existing path. A channel turn gets the MCP Servers page reply.
+    _typed_mcp = (
+        typed_mcp_origin(turn, message, synthetic=bool(_is_synthetic))
+        if first_word == "/mcp"
+        else None
+    )
+    if _typed_mcp is not None:
+        turn_exit.local_command = first_word
+
+        async def _reply_to_thread(text: str) -> None:
+            # The turn ends here, before the reply mirror, so the linked Slack
+            # thread is told directly, as the other early-ending notices are.
+            # shortcut: other linked channels see only the dashboard row; route
+            # them through the fenced cross-surface leg if one is ever needed.
+            await _deliver_linked_slack_message(
+                state, slot, getattr(state, "sessions", None), session_key, text
+            )
+
+        await answer_typed_mcp(
+            state,
+            slot,
+            session_key,
+            message,
+            channel=_typed_mcp == "channel",
+            reply_with=_append_command_reply,
+            reply_to_channel=_reply_to_thread,
+        )
         return _Flow.END
 
     # ── /goal: arm / clear a goal-driven self-verdict loop (v0) ──
@@ -657,6 +704,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
                     _card_origin=turn._card_origin,
                     _prompt_on_channel=turn._prompt_on_channel,
+                    _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
                 )
             elif status == "blocked":
@@ -914,6 +962,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._dispatch_lock_held = False
     _mirror_stream_ts: str = ""
     turn._mirror_stream_ts = _mirror_stream_ts
+    turn._mirror_stream_messages_noted = None
+    turn._mirror_stream_started_at = 0.0
+    turn._mirror_stream_lock = asyncio.Lock()
+    turn._mirror_stream_renewal = None
     # The task stream opens lazily on the first mirrored tool call; one attempt
     # per turn, so a stream Slack refuses is not re-requested on every tool.
     turn._mirror_stream_tried = False
@@ -921,12 +973,15 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._mirror_thinking_ts = ""
     # Whether this turn posted its prompt echo; a recovery requeue reads it.
     turn._mirror_echo_posted = False
+    # Whether the owner was told Slack did not reconnect (``slack_reply_client``).
+    turn._mirror_owner_told = False
     _mirror_chan: str | None = ""
     turn._mirror_chan = _mirror_chan
     _mirror_active_task = ""
     turn._mirror_active_task = _mirror_active_task
     _mirror_active_task_title = ""
     turn._mirror_active_task_title = _mirror_active_task_title
+    turn._mirror_refinable_call = None
     _mirror_thread: str | None = ""
     turn._mirror_thread = _mirror_thread
     # Where mirrored posts go: `_mirror_thread`, or None (top-level) for a Slack

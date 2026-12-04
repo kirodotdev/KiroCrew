@@ -527,10 +527,16 @@ def test_the_crewmate_records_a_reading_directly(_floor_monkeypatch) -> None:
     member_goals.set_goal(slug, ASSISTANT_MEMBER_NAME, "Ship", by="user")
     member_goals.set_key_results(slug, ASSISTANT_MEMBER_NAME, [{"text": "tests", "target": "yes"}])
     kid = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)["key_results"][0]["id"]
+    earlier = ["1 suite", "2 suites", "3 suites"]
+    for reading in earlier:
+        member_goals.record_key_result(slug, ASSISTANT_MEMBER_NAME, kid, reading)
     status, body = _call(state, KR, {"id": kid, "current": "no"}, slot.key)
     assert status == 200, body
     (kr,) = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)["key_results"]
-    assert kr["current"] == "no" and len(kr["readings"]) == 1
+    assert kr["current"] == "no"
+    assert [r["value"] for r in kr["readings"]] == [*earlier, "no"]
+    # The reply names what was saved; the history stays on disk for goal_read.
+    assert body["item"] == {k: v for k, v in kr.items() if k != "readings"}
 
 
 def test_a_report_is_filed_under_the_crewmates_reports_folder_and_linked(

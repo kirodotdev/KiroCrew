@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew import platform_compat
+from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, ChannelLink
@@ -1013,8 +1014,15 @@ class TestTaskStepCliDefaultModel:
         async def create_session(**kwargs):
             return handle
 
+        # A run engine at the pin: a KAS run runtime below the sharing floor gives
+        # each step its own process instead.
         runtime = SimpleNamespace(
-            create_session=create_session, acp_backend=backend, _work_dir="/work/run"
+            create_session=create_session,
+            acp_backend=backend,
+            _work_dir="/work/run",
+            _harness=SimpleNamespace(
+                bundle_engine_version=KAS_PIN_VERSION, relay_engine_version=""
+            ),
         )
         mgr._get_or_bootstrap_run_runtime = AsyncMock(return_value=runtime)
         read_dirs: list[object] = []

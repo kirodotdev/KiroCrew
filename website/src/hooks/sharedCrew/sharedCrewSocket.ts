@@ -13,14 +13,14 @@ import type { QueryClient } from '@tanstack/react-query'
 import { noteSendRevision, sendStateQueryKey } from '../../api/sendRace'
 import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
 import { requestRefresh } from '../../lib/pollRule'
-import { mergeDecision, mergeWork, type DecisionsResponse, type PresenceResponse, type WorkListResponse } from '../../api/sharedCrewUi'
+import { SHARED_CREW_MODE_KEY, mergeDecision, mergeWork, type DecisionsResponse, type PresenceResponse, type WorkListResponse } from '../../api/sharedCrewUi'
 
 export const sharedCrewKeys = {
   all: ['shared-crew'] as const,
   capabilities: ['shared-crew', 'capabilities'] as const,
   capacity: ['shared-crew', 'capacity'] as const,
   people: ['shared-crew', 'people'] as const,
-  mode: ['shared-crew', 'mode'] as const,
+  mode: SHARED_CREW_MODE_KEY,
   viewer: ['shared-crew', 'viewer'] as const,
   work: (sessionKey: string) => ['shared-crew', 'work', sessionKey] as const,
   presence: (sessionKey: string) => ['shared-crew', 'presence', sessionKey] as const,
@@ -149,10 +149,11 @@ export function setSharedCrewSender(next: Sender | null): void {
  * Report this tab's activity in one session. The frame names no principal and
  * carries no text: the server stamps the connection's verified actor.
  */
-export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false }: { draftEmpty?: boolean } = {}): boolean {
+export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false, draftOpen = false }: { draftEmpty?: boolean; draftOpen?: boolean } = {}): boolean {
   if (!sender || !sessionKey) return false
   const frame: SharedCrewActivityFrame = { type: 'shared_crew.activity', session_key: sessionKey, activity }
   if (draftEmpty) frame.draft = 'empty'
+  else if (draftOpen) frame.draft = 'open'
   sender(frame)
   return true
 }

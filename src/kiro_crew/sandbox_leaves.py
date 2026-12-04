@@ -164,14 +164,18 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # App data holding live credentials or owner-authorization bits. Whole DIRECTORY,
     # not the leaf file, because an atomic write renames a sibling temp into place.
     "apps/aws-control/data",
-    # Gateway-owned transfer staging for the aws-control app: the AWS CLI lands
-    # object bytes here before the gateway reads them back. Masked so a same-UID
-    # agent cannot swap a destination for a link between the gateway's create
-    # and the CLI's open; the CLI spawn that must write into it names its
-    # per-call directory in ``extra_visible_dirs``, which lifts the mask for
-    # that one fixed-argv child only. A TOP-LEVEL leaf rather than one under
-    # ``apps/aws-control/``: a mask covers the leaf, not its ancestors, and an
+    # Gateway-owned transfer staging (``deploy.transfer_staging.STAGING_DIR_LEAF``): the
+    # AWS CLI lands object bytes here before the gateway reads them back, and a snapshot
+    # build or restore holds its copy of the data home here in the clear
+    # (``snapshot_scratch``). Masked so a same-UID agent cannot swap a destination for a
+    # link between the gateway's create and the CLI's open, nor read that copy; a CLI
+    # spawn that must reach one per-call directory is shown that directory alone, for
+    # that one child. A TOP-LEVEL leaf: a mask covers the leaf, not its ancestors, and an
     # agent-writable ancestor could be renamed out from under it mid-transfer.
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, with exactly the
+    # disposition above, so a host that holds files there keeps them masked. It stays
+    # until a later change confirms no host still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -264,10 +268,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``data/state/`` and empties the PAT here; the registry and settings copies it keeps
     # for a rollback, and the marker that closes the copy, stay behind this mask.
     _MD_NOTEBOOK_STAGING_LEAF,
-    # Browser session material an earlier version's browser CLI wrote: a storage
-    # state (cookies), its extension token and three retired markers. No reader is
-    # left in the tree, and nothing creates them any more; they stay masked because
-    # a file left on disk from that version still holds the owner's sessions. The
+    # Browser session material from an earlier version's browser integration: a
+    # cookie jar, the storage state built from it, the extension token and two
+    # retired markers. No reader is left in the tree, and nothing creates them any
+    # more; they stay masked because a file left on disk from that version still
+    # holds the owner's sessions. The
     # live browser paths are the Harness leaves below; ``browser-snapshots`` (the
     # agent's own screenshots) is deliberately visible.
     "browser-cookies.txt",
@@ -433,8 +438,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     _AUTH_STORE_STAGING_LEAF,
     # The self-update engine's wheel download directory (see ``_UPDATE_STAGING_LEAF``).
     _UPDATE_STAGING_LEAF,
-    # Gateway-only import extraction: a sandboxed writer must not swap a directory
-    # between archive validation, path rewriting and installation into the data home.
+    # Gateway-only import spool and extraction: a sandboxed writer must not swap a
+    # directory between archive validation, path rewriting and installation into the
+    # data home, nor read the uploaded archive, a data home export, while it waits.
     "import-staging",
     "kas",
     "ops_mission_control_secrets.json",
@@ -484,6 +490,23 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
 #: does, runs outside it.
 _CREW_UNREADABLE_MASK_LEAVES: frozenset[str] = frozenset({"token_signing.key"})
 assert _CREW_UNREADABLE_MASK_LEAVES <= set(_CREW_HIDDEN_LEAVES)
+
+#: Hidden crew-home leaves whose Linux stand-in is sealed read-only, private windows
+#: included: the scratch root. A sandboxed process may write only in its windows there
+#: (its own directory and its session tree's), and any other name under the root reaches
+#: the empty stand-in, a tmpfs no other process sees and the mount-source sweep deletes
+#: after the writer exits. A write there (a stale ``$KIROCREW_SCRATCH``, another session's
+#: path) would report success and lose its bytes; sealed, it fails with EROFS. The
+#: windows are mounts of their own, so they stay read-write. The macOS backend already
+#: denies these writes, so this is the same answer on Linux. The gateway allocates the
+#: directories in it, and the cron allocator runs only in the gateway's cron executor
+#: (``kirocrew cron preview`` runs the function in-process and allocates nothing). A
+#: ``kirocrew chat`` started from an agent's shell allocates its agent's directory there
+#: and gets EROFS: ``acp.launch`` logs one warning and spawns with the inherited temp dir,
+#: the private-state allocator returns none, and the deepseek and strands gate probes
+#: refuse the session, as for any failed allocation. Each entry must also be in
+#: ``_CREW_HIDDEN_LEAVES``, which is what masks it.
+_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch",)
 
 #: Crew-home leaves masked at a RELOCATED data home on top of ``_CREW_HIDDEN_LEAVES``:
 #: the secret vault. The tier lists name the vault only at its two ``$HOME``-joined
@@ -595,6 +618,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as the consent records here: this kernel write-denial is the load-bearing
     # half, since the shell gate matches no paths.
     "chat_steering_off.json",
+    # The owner's acknowledgement of the YOLO confirmation (``yolo_ack``). A writable
+    # record lets an agent pre-satisfy the confirmation the owner's next YOLO pick
+    # would show; the gateway's owner-only route is the only writer.
+    "yolo_ack.json",
     # The owner's Shared Crew preview switch. A writable record lets an
     # auto-approved agent choose whether the Crew opens to other people on its
     # next start. The read-only mount is the load-bearing half; the shell gate
@@ -690,6 +717,13 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as ``browser-harness``: a write would choose code the gateway runs, so it is
     # sealed; the installer runs in the gateway, outside the sandbox.
     "extras",
+    # The computer-use driver runtime (``computer_use.driver_runtime.install``): the
+    # pinned desktop driver the unsandboxed gateway EXECUTES, the record that names
+    # it, its private home and the setup progress file. Same class as
+    # ``browser-harness``: a write would choose the program that drives the user's
+    # desktop, or forge a passed setup check. The installer runs in the gateway,
+    # outside the sandbox, and can still lay down a new version.
+    "computer-use",
     # The KAS engine bundles Kiro Crew installs itself (``acp.kas_bundle``): a
     # pinned ``@kiro/agent`` tree and the Node runtime that executes it. Same
     # class as ``browser-harness``: a sandboxed KAS process must read and execute
@@ -761,6 +795,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # the gateway port and a per-bridge token, no vendor credential. Sealed for the
     # ``kas-mcp-launch`` reason: a write would choose what a later bridge connects as.
     "crew-oauth-bridge",
+    # The AWS hand-out helper (``aws_vend.helper.HELPER_LEAF``): the script a session's
+    # AWS SDK runs as its ``credential_process``. It holds no secret. A session must
+    # run it and must never replace it: a write would choose what every later ``aws``
+    # command in every chat runs with that chat's hand-out bearer in its environment.
+    # Pre-created and no-follow for the ``pi-gate`` reasons above.
+    "aws-handout",
     # The app dev-mode AUTHORIZATION record (operator grants binding each dev
     # app to its resolved ui root — see apps/dev_mode.py). Sealing it makes
     # "operator, not agent" kernel-enforced: a sandboxed process cannot mint,
@@ -788,6 +828,16 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # name so core carries no app id (the app set lives in ``host_exec_grants``). A
     # TOP-LEVEL leaf, pre-created in ``sandbox_precreate`` so the seal has a target.
     "host-exec-grants",
+    # Receipts for a worktree directory the follow-up card's failed create could
+    # not delete (``dashboard/handlers/worktree_leftovers``). A receipt is what
+    # authorizes the next create for that branch to delete the directory at the
+    # derived path, so a writable receipt would let a prompt-injected agent name
+    # the user's own unregistered folder and have the gateway (outside the
+    # sandbox) delete it. READ-ONLY, not hidden: a receipt holds a path, a branch
+    # and an inode, no secret. The same shape as ``host-exec-grants``: a direct
+    # crew-home child that cannot be renamed around, pre-created so the seal has
+    # a target, and written only by the unsandboxed gateway.
+    "worktree-leftovers",
     # The settings-seed provenance record (``acp.seed_provenance``), an
     # AUTHORIZATION record on the same footing as the dev-mode grants above: an
     # entry in it is what lets Crew OVERWRITE and then DELETE
@@ -1097,6 +1147,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # The optional channel SDKs, withheld for the ``browser-harness`` reason: only the
     # gateway imports them, so no child needs to read them.
     "extras",
+    # The computer-use driver runtime, for the ``browser-harness`` reason: only the
+    # gateway executes anything out of it, so no harness's child needs to read it.
+    "computer-use",
     # KAS MCP launch snapshots hold MCP servers' env values, and only a KAS child
     # (not an enforced harness's) starts the launcher that reads them.
     "kas-mcp-launch",
@@ -1133,6 +1186,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # pin and an approval Crew's gate minted for that session, tool and arguments.
     # Read-gate fenced, so the agent's own file tools still cannot open it.
     "crew-oauth-bridge",
+    # The AWS hand-out helper. An enforced harness's child is exactly the session
+    # whose AWS files the mask hides, so its SDK must be able to run the helper. It
+    # is one script with no secret in it; the bearer it presents is in the child's
+    # own environment.
+    "aws-handout",
     # The KAS engine bundle a sandboxed KAS process must read and execute. The only
     # entry here the read gate also fences, so the only one whose exclusion changes
     # what an enforced child can open; the rest are already outside the mask. (The
@@ -1146,6 +1204,7 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # sealed for the same reason: a forged entry decides a later grant.
     "apps/.dev-grants.json",
     "host-exec-grants",
+    "worktree-leftovers",
     "seed-provenance",
     "settings_seeds.json",
     "config-provenance",
@@ -1178,6 +1237,10 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # nothing about the agent's own ceiling, and the gateway reads it outside the
     # sandbox. The risk is a write, answered by the read-only seal.
     "chat_steering_off.json",
+    # The owner's YOLO confirmation acknowledgement: one boolean, no credential, and
+    # the gateway reads it outside the sandbox. The risk is a write, answered by the
+    # read-only seal.
+    "yolo_ack.json",
     # The owner's MCP message-body fields: server, tool and field names, no
     # credential. The risk is a write, answered by the read-only seal.
     "mcp_body_fields.json",

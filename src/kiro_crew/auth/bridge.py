@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from kiro_crew.auth.provider import KasAuthProvider
@@ -103,6 +104,66 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
     if chosen.problem is not None:
         log("%s", chosen.problem)
     return True
+
+
+def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) -> bool:
+    """True when a spawn of Crew's own engine bundle signs in with ``KIRO_API_KEY``.
+
+    All four must hold: the operator turned ``agent.kas_api_key_sign_in`` on, KAS
+    machine mode is off (``kas_machine.configured_machine_auth``; it wins, as the
+    spawn strips the key there), the vault holds no identity
+    (:func:`vault_holds_identity`; a stored sign-in wins, as in
+    :class:`KasAuthProvider`), and the key is set in *environ* or the data home's
+    ``.env`` -- where ``config.loader.inject_kiro_cli_api_key`` reads it at launch.
+    The bundle route then plans the process cli-owned, so the key is handed to the
+    engine and the identity sweep counts it. Also read by ``kirocrew doctor``.
+    Blocking file IO -- call off the loop. Never raises: a failed read is ``False``,
+    which keeps the vault-only spawn. ``warn=False`` is for a caller that asks on a
+    timer (the dashboard's status poll), as in :func:`vault_holds_identity`.
+    """
+    try:
+        return _api_key_sign_in_offered(environ) and not vault_holds_identity(warn=warn)
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) -> bool:
+    """True when ``KIRO_API_KEY`` would sign the engine in, but a stored sign-in wins.
+
+    The other half of :func:`api_key_sign_in_applies`: the same opt-in, machine
+    mode and key, with a sign-in stored in the vault, usable or lapsed. The spawn
+    is then Crew-owned and the key is not handed over until that sign-in is
+    removed (``kirocrew kas logout``), so a sign-in message for that engine names
+    the sign-out. False on a workload-identity host, where no sign-out lets the
+    key in. Blocking file IO -- call off the loop. Never raises: a failed read is
+    ``False``, which adds nothing to a message.
+    """
+    try:
+        from kiro_crew import workload_identity
+
+        return (
+            _api_key_sign_in_offered(environ)
+            and not workload_identity.active()
+            and vault_holds_identity(warn=warn)
+        )
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def _api_key_sign_in_offered(environ: Mapping[str, str]) -> bool:
+    """The opt-in is on, KAS machine mode is off and the key is set: what
+    :func:`api_key_sign_in_applies` and :func:`api_key_waits_on_sign_out` share."""
+    from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return (
+        bool(KiroCrewConfig.load().agent.kas_api_key_sign_in)
+        and configured_machine_auth() is None
+        and kiro_cli_api_key_set(environ)
+    )
 
 
 #: The stored-identity fields that name WHICH account the vault is signed in as.
@@ -227,15 +288,19 @@ def describe_vault_identity() -> str | None:
     fields :func:`vault_holds_identity` decides on -- plus the date a lapsed
     SSO-OIDC client registration expired, so a vault that will fail
     its first callback is diagnosable before the first spawn. ``None`` when
-    nothing is stored or the vault cannot be read.
+    nothing is stored. A vault that cannot be read gets a line too: the shared
+    sign-in resolver (``lts_sign_in._vault_entry``) keeps it the spawn's owner,
+    and nothing else doctor prints says why that spawn will fail.
     """
     try:
         store = default_token_store()
         token = store.resolve()
+        if token is None and store.holds_no_identity():
+            return None
     except Exception:  # noqa: BLE001 - diagnostics never raise
-        return None
+        token = None
     if token is None:
-        return None
+        return "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
     now = datetime.now(timezone.utc)
     remaining = token.expires_at - now
     minutes = int(remaining.total_seconds() // 60)

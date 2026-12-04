@@ -809,8 +809,10 @@ class TestEnqueueDurability:
         }
         slot._deferred_notes.append(note)
         # The sibling's merge writer already committed the whole live list.
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
 
         def _boom(conversation_log, s, ensure, authorized_history_key):
@@ -867,8 +869,10 @@ class TestEnqueueDurability:
         key = slot_history_key(slot)
         note = _hold_note(slot, "persisted before the rebind was seen")
         note["id"] = "rebindsibling"
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
 
         def _rebound(conversation_log, s, ensure, authorized_history_key):

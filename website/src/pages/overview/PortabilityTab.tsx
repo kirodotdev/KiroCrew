@@ -6,7 +6,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 
 import { i18nT } from '../../i18n/t'
-import { fmtBytes, fmtDateTime, fmtList } from '../../i18n/format'
+import { fmtBytes, fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
 import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { adoptHostUiPrefsOnNextLoad, pauseUiPrefsSync, resumeUiPrefsSync } from '../../lib/uiPrefs'
@@ -134,6 +134,19 @@ export function unbundledTemplates(header: string | null): { names: string[]; mo
     return tail ? { names: names.slice(0, -1), more: Number(tail[1]) } : { names, more: 0 }
   } catch {
     return { names: [], more: 0 }
+  }
+}
+
+/**
+ * The export's `X-Kirocrew-Agents-Folder` header, sent beside the template header:
+ * a JSON string naming the folder those templates are copied from.
+ */
+export function agentsFolderHeader(header: string | null): string {
+  try {
+    const raw: unknown = JSON.parse(header || '""')
+    return typeof raw === 'string' ? raw : ''
+  } catch {
+    return ''
   }
 }
 
@@ -359,11 +372,12 @@ export default function PortabilityTab() {
     setExportAppsWarning('')
     setExportChatsSkipped('')
     const withChats = includeChats && !memoryOnly
+    const withTemplates = includeTemplates && !memoryOnly
     try {
       const exportParams = new URLSearchParams()
       if (memoryOnly) exportParams.set('components', 'memory')
       if (withChats) exportParams.set('include_sessions', 'true')
-      if (includeTemplates && !memoryOnly) exportParams.set('include_agent_templates', 'true')
+      if (withTemplates) exportParams.set('include_agent_templates', 'true')
       const query = exportParams.toString()
       const exportUrl = query ? `/api/portability/export?${query}` : '/api/portability/export'
       const resp = await fetch(exportUrl)
@@ -379,7 +393,14 @@ export default function PortabilityTab() {
       downloadBlob(blob, m ? m[1] : 'kirocrew-export.zip')
       setExportStatus({ type: 'ok', msg: i18nT('pages.overview.portabilityTab.download_started') })
       const { names, more } = unbundledTemplates(resp.headers.get('X-Kirocrew-Unbundled-Templates'))
-      if (names.length || more) setExportWarning(i18nT('pages.overview.portabilityTab.export_templates_not_included', { names: joinWithMore(names, more) }))
+      if (names.length || more) {
+        const leftBehind = { names: joinWithMore(names, more), folder: agentsFolderHeader(resp.headers.get('X-Kirocrew-Agents-Folder')) }
+        // Without the box, every template the crews use stays behind and ticking it
+        // carries them; with it, only the ones the bundle could not carry are named.
+        setExportWarning(withTemplates
+          ? i18nT('pages.overview.portabilityTab.export_templates_not_included', leftBehind)
+          : i18nT('pages.overview.portabilityTab.export_templates_not_asked_for', leftBehind))
+      }
       const apps = unbundledTemplates(resp.headers.get('X-Kirocrew-Unbundled-Apps'))
       if (apps.names.length || apps.more) setExportAppsWarning(i18nT('pages.overview.portabilityTab.export_apps_not_included', { names: joinWithMore(apps.names, apps.more) }))
       const skipped = withChats ? skippedChats(resp.headers.get('X-Kirocrew-Sessions-Skipped-Size')) : 0
@@ -477,7 +498,22 @@ export default function PortabilityTab() {
         if (missing.length) {
           const more: number = summary.missing_agent_templates_more || 0
           const crews = joinWithMore(missing.map(m => `${m.crew} → ${m.kiro_agent}`), more)
-          warnings.push(i18nT('pages.overview.portabilityTab.import_templates_missing', { crews }))
+          const folder = typeof data.agents_folder === 'string' ? data.agents_folder : ''
+          warnings.push(i18nT('pages.overview.portabilityTab.import_templates_missing', { crews, folder }))
+        }
+        // No archive carries an app: the apps the other machine had that this one
+        // has not set up. Two apps may share a name, so a repeat is kept.
+        const missingApps: string[] = Array.isArray(summary.missing_apps)
+          ? summary.missing_apps.filter((n: unknown): n is string => typeof n === 'string')
+          : []
+        if (missingApps.length) {
+          const names = joinWithMore(missingApps, summary.missing_apps_more || 0)
+          warnings.push(i18nT('pages.overview.portabilityTab.import_apps_missing', { names }))
+        }
+        // The apps past the archive's list: nothing here checked them, so only counted.
+        const unlistedApps: unknown = summary.missing_apps_unlisted
+        if (typeof unlistedApps === 'number' && Number.isSafeInteger(unlistedApps) && unlistedApps > 0) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_apps_unlisted', { number: fmtNumber(unlistedApps) }))
         }
         // A refused item is a failure, not a caveat: it renders as an error even
         // though the import as a whole succeeded.

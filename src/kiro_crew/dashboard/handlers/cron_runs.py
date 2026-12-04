@@ -19,15 +19,15 @@ from aiohttp import web
 from kiro_crew.cron import CronPauseNotSaved, CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
 from kiro_crew.dashboard.cron_inject import (
+    apply_cron_source_links_off,
     apply_cron_turn_timeout,
-    chat_folder_exists,
-    chat_folder_refuses_store,
     hydrate_slot_from_history,
     inject_cron_result_to_dashboard,
     prefetch_cron_dismissed,
     read_cron_tab_rows,
     restore_cron_turn_timeout,
-    stored_cron_folder,
+    seed_minted_cron_tab,
+    stored_cron_line,
 )
 from kiro_crew.dashboard.cron_note_ack import (
     cron_item_already_recorded,
@@ -49,10 +49,11 @@ from kiro_crew.dashboard.handlers.cron_shared import (
     _refuse_foreign_app_job,
 )
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
+from kiro_crew.dashboard.slot_persistence.metadata_values import _mark_source_links_off_unread
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin, note_crew_log_class
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-from ._shared import guard_owner_surface_routes, read_bounded_json
+from ._shared import guard_owner_surface_routes, owner_surface_guard, read_bounded_json
 
 
 async def _run_target_missing(state: DashboardState, job_id: str) -> web.Response:
@@ -162,7 +163,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     if app_denied is not None:
         return app_denied
     slot_name = f"cron-{job_id}"
-    # The job's tab key is held by an app's slot: it is not adopted (see
+    # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
         state, slot_name, "cron.to_chat", actor=str(request.get("app") or "dashboard")
@@ -188,7 +189,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             job.last_result or "",
             history=tab,
             dismissed=await prefetch_cron_dismissed(state, job.id),
-            stored_folder=await stored_cron_folder(state, job.id),
+            stored_line=await stored_cron_line(state, job.id),
             include_prompt=False,
         )
         await restore_cron_turn_timeout(state, job.id)
@@ -201,9 +202,9 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             else ([], (0, 0))
         )
         if history:
-            # Read before the mint, so the folder is on the tab before any await
-            # (a flush there would otherwise save the tab unfiled).
-            folder = await stored_cron_folder(state, job_id)
+            # Read before the mint, so the folder and marks are on the tab before
+            # any await (a flush there would otherwise save the tab without them).
+            stored_line = await stored_cron_line(state, job_id)
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
             if not slot.linked_session_key:
                 slot.linked_session_key = session_key
@@ -240,13 +241,11 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                 # The tab's own turn time limit is unread for the same reason:
                 # its saves carry the on-disk value until the read below lands.
                 mark_turn_timeout_unread(state, slot)
-                # The folder the closed tab was filed in, set before the read below
-                # so a flush during it keeps it; dropped when gone or refusing the store.
-                store = str(getattr(slot, "memory_store", "") or "")
-                if chat_folder_exists(state, folder) and not chat_folder_refuses_store(
-                    state, folder, store
-                ):
-                    slot.folder_id = folder
+                # So is its chips-off switch.
+                _mark_source_links_off_unread(slot)
+                # The folder the closed tab was filed in, and its pin, tags and
+                # colour, set before the read below so a flush during it keeps them.
+                seed_minted_cron_tab(state, slot, stored_line)
                 if state.conversation_log is not None:
                     try:
                         _meta, _readable = await asyncio.to_thread(
@@ -261,6 +260,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                         # another transcript takes nothing from this one.
                         if slot.linked_session_key == session_key:
                             apply_cron_turn_timeout(slot, _meta)
+                            apply_cron_source_links_off(slot, _meta)
         else:
             # No session log — fall back to notification body.
             notif = next(
@@ -484,5 +484,16 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
 
 
 # Every api_* handler in this module is an owner surface, so a private member's
-# internal call is refused before it runs.
-guard_owner_surface_routes(globals(), member_scoped=frozenset())
+# internal call is refused before it runs, and so is a dashboard session that is
+# neither the owner nor a teammate: a run's summary, trace and error are the owner's.
+# The writes ask the owner gate in their bodies, so a refusal keeps its own audit
+# name (``crons.run``, ``crons.ack``, ``crons.cancel``).
+guard_owner_surface_routes(
+    globals(),
+    member_scoped=frozenset(),
+    resource_scoped={
+        name: owner_surface_guard(name)
+        for name in ("api_cron_run", "api_cron_ack", "api_cron_cancel")
+    },
+    dashboard_owner_only=True,
+)

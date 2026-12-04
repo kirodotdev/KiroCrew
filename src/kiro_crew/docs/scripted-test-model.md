@@ -14,7 +14,9 @@ when `KIROCREW_FAKE_ACP_SCRIPT` names one. With neither set, nothing changes.
 
 ## Write a reply script
 
-A reply script is a JSON file holding one object with a `replies` list:
+A reply script is a UTF-8 JSON file holding one object with a `replies` list.
+One leading byte-order mark, which Windows editors write for "UTF-8 with BOM", is
+accepted:
 
 ```json
 {
@@ -125,3 +127,19 @@ def test_my_agent_refuses_to_deploy(tmp_path, monkeypatch):
 For a unit test that needs no gateway, call
 `kiro_crew.testing.scripted_replies.parse_script(text, name)` and ask the
 result's `reply_for(session_id, prompt)` what a prompt would get.
+
+## Resume a session after a restart
+
+The stand-in cannot resume a session unless you ask. Point
+`KIROCREW_KIRO_BIN` at `kiro_crew.testing.fake_acp_backend_resume` instead (the
+same launcher recipe, with that module name; in pytest,
+`fake_acp_backend_launcher(tmp_path, resume=True)`), or set
+`KIROCREW_FAKE_ACP_RESUME=1` for the stand-in itself. The stand-in then tells
+the host it can load a session, keeps each session as `<sid>.json` and
+`<sid>.jsonl` under `$KIRO_HOME/sessions/cli` (set `KIRO_HOME` to a throwaway directory,
+or they land in `~/.kiro`), and answers `session/load` by
+replaying the earlier turns. That works after the stand-in's own process was
+replaced, so a gateway restart followed by a follow-up to an earlier
+conversation or sub-agent can be tried with no sign-in. A launcher is the way to
+choose it on a `pod_up` throwaway instance, which takes only `KIROCREW_KIRO_BIN`.
+Without it nothing changes: the stand-in still says it cannot load a session.

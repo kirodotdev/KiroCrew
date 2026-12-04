@@ -6,7 +6,7 @@ created: 2026-11-08
 last-audited: 2026-11-20
 audited-at: c157748343
 doc-pr: null
-implementation-prs: [32788]
+implementation-prs: [44587]
 tracking-issues: [31629]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: Closing a conductor with open workers asks first
 
-- Status: `draft`. Acceptance is requested from a maintainer; the status flips to `accepted` when one records it on this line with the date. Nothing is on main. This document lands first because the change adds a confirmation to a close that has none by default, and the First Principles lane reads that decision off the base branch.
+- Status: `draft`. Acceptance is requested from a maintainer; the status flips to `accepted` when one records it on this line with the date. The decision is built on main by [#44587](https://github.com/kirodotdev/KiroCrew/pull/44587) (`aff8e7e330`, which builds on the closed [#32788](https://github.com/kirodotdev/KiroCrew/pull/32788)): every cascading close asks once, with the count from `GET /api/chat/slots/{slot}/close-preview` (`dashboard/chat_api/conductor_close.py`, `website/src/lib/closeConfirmPrompt.ts`). The design itself is not yet accepted.
 - Tracking issue: [#31629](https://github.com/kirodotdev/KiroCrew/issues/31629)
-- Implementation: [#32788](https://github.com/kirodotdev/KiroCrew/pull/32788)
+- Implementation: [#44587](https://github.com/kirodotdev/KiroCrew/pull/44587), merged (`aff8e7e330`)
 
 This amends [rfc-conductor-close-closes-workers.md](rfc-conductor-close-closes-workers.md), which chose option A and left "A confirm dialog or a 'keep workers' choice on close (option B)" under "Not decided here". That document is accepted and is not edited here; this one decides the confirm dialog half of option B and records its own acceptance separately.
 

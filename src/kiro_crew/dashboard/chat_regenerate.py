@@ -20,6 +20,7 @@ from kiro_crew.dashboard.chat_runner import (
 )
 from kiro_crew.dashboard.chat_utils import (
     GATEWAY_PROMPT_INJECT_KINDS,
+    TEXT_INJECTED_META_KEY,
     adopt_variant_text,
     effective_session_key,
     reject_if_slot_under_construction,
@@ -41,6 +42,8 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -106,11 +109,11 @@ def _crew_paused(slot: "_ChatSlot") -> bool:
     return crew_pause.holds_slot(slot)
 
 
-def _crew_paused_response() -> web.Response:
-    return web.json_response(
-        {"error": "this crew is paused; resume it from the Board", "code": "crew_paused"},
-        status=409,
-    )
+def _crew_paused_response(slot: "_ChatSlot") -> web.Response:
+    from kiro_crew import bot_pause
+
+    text = bot_pause.paused_text(slot, "turn")
+    return web.json_response({"error": text, "code": "crew_paused"}, status=409)
 
 
 def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
@@ -209,10 +212,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if busy is not None:
             return busy
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         msgs = slot.messages
         ai_idx = -1
+        echo_idx = -1
         for i in range(len(msgs) - 1, -1, -1):
             role = msgs[i].get("role")
             # A taken-back steer keeps its row, text cleared, inside the turn it
@@ -233,8 +237,15 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             # frontend's Regenerate scan runs the same skip.
             if is_system_notice("assistant", msgs[i].get("meta")):
                 continue
+            # A stored alternation placeholder is the target only when its turn has
+            # no other reply, so that turn re-runs (the dashboard offers no press there).
+            if is_stored_echo_row(msgs[i]):
+                echo_idx = i if echo_idx < 0 else echo_idx
+                continue
             ai_idx = i
             break
+        if ai_idx < 0:
+            ai_idx = echo_idx
         if ai_idx < 0:
             return web.json_response(
                 {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
@@ -287,7 +298,10 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
         current_entry = variant_from_row(ai_msg)
-        if not any(v.get("content") == current_entry["content"] for v in variants):
+        # The placeholder is not a reply, so it is not kept as a variant.
+        if not is_stored_echo_row(ai_msg) and not any(
+            v.get("content") == current_entry["content"] for v in variants
+        ):
             variants.append(current_entry)
         if len(variants) > _MAX_VARIANTS:
             variants = _cap_keeping_shown(
@@ -331,8 +345,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if _card_row:
             _regen_kwargs["_card_origin"] = True
         # A gateway prompt or the synthesis kick-off is the gateway's text: it re-runs
-        # as the synthetic payload it first ran as, never as words the person typed.
+        # as the synthetic payload it first ran as, never as words the person typed,
+        # and as injected context, so a picture it names stays a path.
         _gateway_prompt = opener_kind is not None
+        # A gateway prompt a restart handed back drained as a user row, which keeps the
+        # mark, so it re-runs as the gateway's text, the way its first run did. A card's
+        # row is a page's text whatever else its meta holds.
+        _text_injected = (
+            _gateway_prompt
+            or _card_row
+            or (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        )
+        # The person can send that kept card again with its words unchanged: the row
+        # keeps the mark and its first run was theirs, so the regenerate is theirs too.
+        _person_sent = (msgs[u_idx].get("meta") or {}).get(HUMAN_TURN_META_KEY) is True
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
@@ -346,8 +372,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 user_msg,
                 regenerate_hint=hint,
                 _synthetic_payload=_gateway_prompt,
+                _text_injected=_text_injected,
                 _directive_user_origin=(
-                    not bool(request.get("app", "")) and not _card_row and not _gateway_prompt
+                    not bool(request.get("app", ""))
+                    and not _card_row
+                    and (not _text_injected or _person_sent)
                 ),
                 # A regenerated row is not new typed text (it may be an API
                 # request's flattened prompt), so it never starts an MCP sign-in.
@@ -656,7 +685,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         if busy is not None:
             return busy
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         # The session whose native resume identity the discard below clears.
         # Resolved here because the two guards that follow are about THAT
@@ -680,7 +709,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # The probe awaited a store read: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
         if not kiro_turn:
             signed_out = refuse_rerun_after_signed_out_turn(slot)
             if signed_out is not None:

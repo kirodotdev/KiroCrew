@@ -17,3 +17,16 @@ export function isInstancesDisabledError(error: unknown): boolean {
   const { status, body } = error as { status?: unknown; body?: unknown }
   return status === 403 && typeof body === 'string' && parseErrorCode(body) === 'instances_disabled'
 }
+
+/**
+ * `refetchInterval` for the shared `['instances']` poll: once a minute, so
+ * token TTLs and connection dots stay current, and not at all while the
+ * feature is off. That 403 is an answer, not a failure, and each ask writes a
+ * denied row to the gateway's security event log. It is re-read where the
+ * answer can change: `RemoteCrewPanel`'s enable action and the reconnect in
+ * `hooks/websocket/serverState.ts` invalidate the key, and a reader mounting
+ * later still asks. The key's retry and focus rules are `instancesQueryDefaults`
+ * in `api/queryClient.ts`; the poll is the viewport's alone.
+ */
+export const instancesPollInterval = (query: { state: { error?: unknown } }): number | false =>
+  isInstancesDisabledError(query.state.error) ? false : 60_000

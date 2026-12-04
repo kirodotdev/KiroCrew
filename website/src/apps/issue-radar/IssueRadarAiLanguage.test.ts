@@ -88,6 +88,7 @@ function storePref(code: string) {
 
 beforeEach(() => {
   locale = 'en'
+  livePref = ''
   localStorage.clear()
   openSession.mockReset()
   openSession.mockResolvedValue(null as unknown as InvestigationRecord)

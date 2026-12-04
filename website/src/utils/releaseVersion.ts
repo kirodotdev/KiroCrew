@@ -42,6 +42,22 @@
  *   ...+local                      a build/local segment on any of the above
  */
 
+import type { StatusData } from '../types'
+
+/** Is `version` known to be below the minimum version `floor`? Unorderable
+ *  versions and an absent floor read as not below. */
+export function belowFloor(version: string, floor: string): boolean {
+  return !!floor && compareVersions(version, floor) === -1
+}
+
+/** Is a container's required prompt due? Only with an image that can be pulled
+ *  and reaches the minimum version. The one rule that mounts that prompt and
+ *  holds the desktop app's "Update ready" dialog behind it. */
+export function containerImagePromptDue(s?: Pick<StatusData, 'update_required' | 'update_image_version' | 'update_image_command' | 'update_min_version'> | null): boolean {
+  return s?.update_required === true && !!s.update_image_version && !!s.update_image_command
+    && !belowFloor(s.update_image_version, s.update_min_version || '')
+}
+
 /** A version split into its numeric release core and its prerelease tail. */
 type Parsed = {
   /** `[0, 6, 0]` for every spelling of 0.6.0. */
@@ -210,6 +226,27 @@ export function isNewSection(section: string, lastSeen: string, running: string)
  */
 export function baseRelease(version: string): string | null {
   return RELEASE_CORE_RE.exec(version.trim().replace(/\+.*$/, ''))?.[0] ?? null
+}
+
+/**
+ * Whether the build staged beside the gateway (`update_restart_ready_version`)
+ * stands in for `offered`, so a restart replaces the offer's install action:
+ * exactly when the two are the same version (`compareVersions` reads the tag
+ * and wheel spellings of one build as equal).
+ *
+ * Equality is the whole rule. Every writer of the note records the version that
+ * was on offer, so within a lane a staged build is never newer than that lane's
+ * offer; and across lanes a newer staged build is the one case that must NOT
+ * read as installed (an insider build staged, then Stable picked with an older
+ * offer: a restart would start the insider build and skip the switch). An older
+ * staged build leaves the offer installable, since a restart would start the
+ * older one. Unorderable staged versions never consume the offer. The About
+ * card's `useInstalledAndWaiting` answers the same question on the same frame
+ * with `staged === offered`: both strings there are the gateway's own raw
+ * spelling, so the two agree.
+ */
+export function stagedConsumesOffer(staged: string, offered: string): boolean {
+  return compareVersions(staged, offered) === 0
 }
 
 /**

@@ -241,6 +241,71 @@ class TestSessionDocs:
         resp = await h.api_artifact_session_docs(_req(conversation_log=log))
         assert _j(resp)["docs"][0]["saved"] is False
 
+    @staticmethod
+    def _count_meta_reads(store: ArtifactStore, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+        """Record every ``meta.json`` the store reads from here on."""
+        reads: list[Path] = []
+        original = store._read_meta_file
+
+        def _counting(path: Path) -> Any:
+            reads.append(path)
+            return original(path)
+
+        monkeypatch.setattr(store, "_read_meta_file", _counting)
+        return reads
+
+    @staticmethod
+    def _seed_pinned_library(store: ArtifactStore, tmp_path: Path, size: int) -> list[Any]:
+        """``size`` pinned artifacts, each backed by its own document file."""
+        pinned = []
+        for i in range(size):
+            doc = tmp_path / f"lib_{i}.md"
+            _write(doc, f"# {i}\n")
+            art = store.create(
+                name=doc.name, content=f"# {i}\n", kind="markdown", source_path=str(doc)
+            )
+            pinned.append(store.set_pinned(art.slug, True))
+        return pinned
+
+    @pytest.mark.asyncio
+    async def test_chat_without_documents_reads_no_artifact_meta(
+        self, store: ArtifactStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._seed_pinned_library(store, tmp_path, 5)
+        log = _FakeLog(
+            sessions=[{"key": "dashboard_chat-1", "title": "Plain", "modified": 1.0}],
+            messages={"dashboard_chat-1": [{"ts": "2026-01-01T00:00:00Z", "meta": {}}]},
+        )
+        reads = self._count_meta_reads(store, monkeypatch)
+        resp = await h.api_artifact_session_docs(
+            _req(conversation_log=log, query={"session": "chat-1"})
+        )
+        assert _j(resp) == {"docs": []}
+        assert reads == []
+
+    @pytest.mark.asyncio
+    async def test_chat_with_documents_gets_the_eager_saved_map_answer(
+        self, store: ArtifactStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pinned = self._seed_pinned_library(store, tmp_path, 4)
+        unsaved = tmp_path / "unsaved.md"
+        _write(unsaved, "u")
+        log = _FakeLog(
+            sessions=[{"key": "chat-1", "title": "T", "modified": 1.0}],
+            messages={"chat-1": [_doc_change(pinned[2].source_path), _doc_change(str(unsaved))]},
+        )
+        eager = {a.source_path: a.slug for a in store.list() if a.source_path and a.pinned}
+        expected = h._scan_session_docs(log, eager)
+        reads = self._count_meta_reads(store, monkeypatch)
+        resp = await h.api_artifact_session_docs(_req(conversation_log=log))
+        docs = _j(resp)["docs"]
+        assert docs == expected
+        by_path = {d["path"]: d for d in docs}
+        assert by_path[pinned[2].source_path]["saved"] is True
+        assert by_path[pinned[2].source_path]["slug"] == pinned[2].slug
+        assert by_path[str(unsaved)]["saved"] is False
+        assert len(reads) == len(pinned)
+
     @pytest.mark.asyncio
     async def test_session_query_scopes_the_scan(
         self, store: ArtifactStore, tmp_path: Path

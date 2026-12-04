@@ -106,22 +106,12 @@
       "layout": 0,
       "latent": 0
     },
-    "design-critique": {
-      "text": 138,
-      "layout": 0,
-      "latent": 0
-    },
     "issue-radar": {
       "text": 2,
       "layout": 0,
       "latent": 0
     },
     "dev-fleet": {
-      "text": 4,
-      "layout": 0,
-      "latent": 0
-    },
-    "auto-research": {
       "text": 4,
       "layout": 0,
       "latent": 0
@@ -143,31 +133,6 @@
     },
     "code-review-sage": {
       "text": 2,
-      "layout": 0,
-      "latent": 0
-    },
-    "papyrus": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "crew-companion": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "meetings": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "md-notebook": {
-      "text": 0,
-      "layout": 0,
-      "latent": 0
-    },
-    "worlds": {
-      "text": 222,
       "layout": 0,
       "latent": 0
     },

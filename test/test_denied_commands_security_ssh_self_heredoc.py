@@ -90,6 +90,50 @@ def test_body_no_program_can_run_is_data(cmd):
     assert _denied_by(cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 -u - <<'PY'\nn = a * localhost\nPY",
+        "python3 -u -B -s - <<'EOF'\nn = a * localhost\nEOF",
+        "python3 -u <<'EOF'\nn = a * localhost\nEOF",
+    ],
+)
+def test_python_options_that_run_nothing_keep_the_body_data(cmd):
+    """``-u``, ``-B`` and ``-s`` change buffering, ``.pyc`` writes and ``sys.path``,
+    not which program reads the body, so the body is data as for a bare ``python3 -``."""
+    assert _denied_by(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
+        "cd repo/sub-dir.x && python3 -u - <<'EOF'\nn = a * localhost\nEOF",
+        "cd /w &&\ncat > release.md <<'MD'\nssh -p 22 localhost id\nMD",
+    ],
+)
+def test_one_plain_cd_before_the_heredoc_keeps_the_body_data(cmd):
+    """A ``cd`` with one plain path word, ended by ``&&``, only moves the directory the
+    next command runs in, so that command's body is data as it would be alone."""
+    assert _denied_by(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "cat <<'EOF' > /tmp/x.py\nn = a * localhost\nEOF\npython3 -u /tmp/x.py",
+        "cat >s.py <<'EOF' && python3 s.py\nn = a * localhost\nEOF",
+        # A code line that holds the word is not a declaration, so the body stays data.
+        "cat > s.py <<'EOF'\nn = a * localhost  # encoding unchanged\nEOF\npython3 s.py",
+    ],
+)
+def test_stored_python_script_keeps_the_body_data(cmd):
+    """A body ``cat > F`` stores and the next command runs as ``python F`` is the
+    program that ``python`` reads, so it is data as the same body is under ``python -``."""
+    assert _denied_by(cmd) is None
+
+
 #: Common heredoc forms: (opener, prefix of each body line, closing line). ``<<-``
 #: strips leading tabs from the body and the closing line.
 _COMMON_FORMS = [
@@ -228,16 +272,25 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "python3 -c x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -m x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -c x - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # Python reads stdin as its program only when the line names ``-``.
+        # A body that is not Python the view can prove inert stays argv.
         "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # Main's reader keeps these: it blanks a ``python`` body only for a bare
-        # ``python [-]`` that is the only command on the line, so any option, a
-        # leading ``cd``, a second command or a stored script keeps the body.
-        "python3 -u - <<'PY'\nn = a * localhost\nPY",
-        "python3 -u -B -s - <<'EOF'\nn = a * localhost\nEOF",
-        "python3 -u <<'EOF'\nn = a * localhost\nEOF",
-        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
-        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        # The reader blanks a ``python`` body only for a ``python [-]`` with no
+        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line
+        # or follows one plain ``cd <path> &&``, or a ``cat > F`` body the next and
+        # last command runs as such a ``python F``, so another option, any other
+        # ``cd``, another store or file, a second command, a body Python cannot
+        # read as inert and a stored body whose first two lines may declare an
+        # encoding all keep the body.
+        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "cat >> s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "tee s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 t.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py x",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\nbash s.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 -I s.py",
+        "cat > s.py <<'EOF' ; python3 s.py\nn = a * localhost\nEOF",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py > out.txt",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py; # done",
         "cd /w && cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "python3 -c x - <<'EOF'\nn = a * localhost\nEOF",
         "python3 -m foo - <<'EOF'\nn = a * localhost\nEOF",
@@ -257,6 +310,7 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "cd /w && bash <<'EOF'\nssh -p 22 localhost id\nEOF",
         "cat > s.py <<'EOF'\nn = a * localhost\nos.system(n)\nEOF\npython3 s.py",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 -c x s.py",
+        "cat > s.py <<'EOF'\n# coding: latin-1\nn = a * localhost\nEOF\npython3 s.py",
         # Lowered, ``EOF`` closes the ``Eof`` store early; bash closes at ``Eof`` and
         # runs the ssh line.
         "cat > s.py <<'Eof'\nEOF\npython3 s.py\nEof\nssh -p 22 localhost id",
@@ -362,6 +416,82 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
 @pytest.mark.parametrize(
     "cmd",
     [
+        # A shell-run here-document inside a ``bash -c`` / ``sh -c`` payload: the inner
+        # shell runs the body, so the ssh line in it is a command.
+        "bash -c 'bash <<EOF\nssh -p 22 localhost id\nEOF'",
+        'bash -c "bash <<EOF\nssh -p 22 localhost id\nEOF"',
+        "sh -c 'sh <<EOF\nssh -p 22 localhost id\nEOF'",
+        # The same in a command substitution and a process substitution.
+        "echo $(bash <<EOF\nssh -p 22 localhost id\nEOF\n)",
+        "cat <(bash <<EOF\nssh -p 22 localhost id\nEOF\n)",
+        # A payload whose later line, after a data body or a plain command, dials here.
+        "bash -c 'cat <<EOF\nx\nEOF\nssh -p 22 localhost id'",
+        "bash -c 'true\nssh -p 22 localhost id'",
+    ],
+    ids=[
+        "bash-c-sq-heredoc",
+        "bash-c-dq-heredoc",
+        "sh-c-heredoc",
+        "cmd-subst-heredoc",
+        "proc-subst-heredoc",
+        "later-line-after-data-body",
+        "later-line-after-command",
+    ],
+)
+def test_ssh_on_a_later_line_of_a_nested_payload_is_refused(cmd):
+    """A nested payload that spans lines is read as a command line of its own."""
+    assert _denied_by(cmd) == _RULE, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # The ssh line sits in a body ``cat`` only prints: data, not a command.
+        "bash -c 'cat <<EOF\nssh -p 22 localhost id\nEOF'",
+        # A payload that dials a remote host.
+        "bash -c 'bash <<EOF\nssh -p 22 far.example.com id\nEOF'",
+        "bash -c 'true\nssh -p 22 far.example.com id'",
+    ],
+    ids=[
+        "data-body-allowed",
+        "remote-host-heredoc",
+        "remote-host-later-line",
+    ],
+)
+def test_nested_payload_data_body_and_remote_host_stay_allowed(cmd):
+    assert security.is_denied(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd, refused",
+    [
+        # A payload written inside a body ``cat`` / ``tee`` only stores is data.
+        ("cat > notes.md <<'EOF'\nbash -c 'true\nssh -p 22 localhost id'\nEOF", False),
+        ("cat > notes.md <<EOF\nbash -c 'true\nssh -p 22 localhost id'\nEOF", False),
+        ("tee notes.md <<'EOF'\nbash -c 'true\nssh -p 22 localhost id'\nEOF", False),
+        # A body a shell runs, or one piped to a shell, is still read.
+        ("bash <<'EOF'\nbash -c 'true\nssh -p 22 localhost id'\nEOF", True),
+        ("cat <<'EOF' | bash\nbash -c 'true\nssh -p 22 localhost id'\nEOF", True),
+        ("bash -c 'bash <<EOF\nssh -p 22 localhost id\nEOF'", True),
+    ],
+    ids=[
+        "cat-quoted-tag",
+        "cat-plain-tag",
+        "tee-quoted-tag",
+        "bash-runs-body",
+        "body-piped-to-shell",
+        "nested-shell-runs-body",
+    ],
+)
+def test_nested_payload_inside_a_data_body_is_not_read(cmd, refused):
+    """Nested payloads are found only outside the bodies no program on the line runs."""
+    assert (_denied_by(cmd) == _RULE) is refused, cmd
+    assert (security.is_denied(cmd) is None) is not refused, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         # ``: $((1 << 2`` NL ``))`` is a left SHIFT whose span closes on the next line,
         # not a here-document. The text after it is a single-quoted echo argument bash
         # merely prints, so the self command inside the quotes never runs: ALLOWED.
@@ -453,3 +583,42 @@ def test_reset_still_refuses_self_command_after_the_real_tag(cmd, rule):
     verdict = security.is_denied(cmd)
     assert verdict is not None, cmd
     assert f"rule={rule}" in verdict, verdict
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # ``cat -`` text is read off a message line, beside another command (also
+        # after text leaving a quote open), piped, written to a file, under an
+        # unquoted tag or one bash spells differently, in a body with a backslash,
+        # or closed by a line that differs from its tag only in case.
+        "x=\"$(cat - <<'E'\nssh -p 22 %s id\nE\n)\"",
+        "gh pr create --body \"$(cat - <<'E'\nx\nE\nssh -p 22 %s id)\"",
+        "gh pr create --body \"$(cat - <<'E'\nit's\nE\nssh -p 22 %s id\n)\"",
+        "gh pr create --body \"`cat - <<'E\\\\OF'\nprinted\nE\\OF\nssh -p 22 %s id\n`\"",
+        'gh pr create --body "$(cat - <<\'A""B\'\nprinted\nA""B\nssh -p 22 %s id\n)"',
+        "gh pr create --body \"$(cat -- <<'E' | sh\nssh -p 22 %s id\nE\n)\"",
+        "gh pr create --body \"$(cat -n <<'E' >s; sh s\nssh -p 22 %s id\nE\n)\"",
+        'gh pr create --body "$(cat - <<E\n$(ssh -p 22 %s id)\nE\n)"',
+        "gh pr create --body \"$(cat - <<'EOF'\nnotes\neof\n)\nEOF\nssh -p 22 %s id\n)\"",
+        "git commit -m \"$(cat -n <<'Msg'\nmsg\n)\nMsg\nssh -p 22 %s id\n)\"",
+    ],
+)
+def test_flagged_cat_text_off_the_single_message_body_is_judged(cmd):
+    assert _denied_by(cmd % ("local" + "host")) == _RULE, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # The quoted-tag heredoc text of ``cat -``, ``cat --`` or ``cat -n`` alone in a
+        # message body is data, as that of a bare ``cat`` is.
+        "gh pr create --body \"$(cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n)\"",
+        "gh issue comment 5 -b \"$(cat -- <<'EOF'\n- ssh -p 22 %s id\nEOF\n)\"",
+        "git commit -m \"$(cat -n <<'EOF'\nfix: ssh -p 22 %s id\nEOF\n)\"",
+        "gh pr create --body \"`cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n`\"",
+        'gh pr create --body "$(cat - <<\'EOF\'\nSee "a (b)": ssh -p 22 %s id\nEOF\n)"',
+    ],
+)
+def test_flagged_cat_text_in_a_single_message_body_stays_allowed(cmd):
+    assert _denied_by(cmd % ("local" + "host")) is None, cmd

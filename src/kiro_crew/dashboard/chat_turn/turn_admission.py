@@ -19,6 +19,15 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
+from kiro_crew.dashboard.effort_overlay_mark import (
+    effort_overlay_clear_kwargs,
+    settle_effort_overlay_clear,
+)
+from kiro_crew.dashboard.project_mcp_cards import (
+    offer_cards_for_refused_start,
+    offer_project_mcp_cards,
+)
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
@@ -28,11 +37,9 @@ from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
-        ACP_BACKEND_KIRO,
         MAX_PROMPT_BYTES,
         KiroCrewConfig,
         ResolvedBindings,
-        Routing,
         SessionBusyError,
         _AppAgentNotLoaded,
         _MemoryUnavailable,
@@ -50,7 +57,6 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
-        routing_for,
         save_slot_off_loop,
         sel,
         slot_switch_session_lock,
@@ -84,8 +90,10 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
+        _notice_crew_left_out_mcp,
         _notice_unresolved_control_plane,
         _publish_session_mcp_report,
+        _watch_mcp_consent_between_turns,
         _watch_session_mcp_report,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import (
@@ -100,6 +108,7 @@ if TYPE_CHECKING:
         _expand_prompt_mention_off_loop,
         _prewarm_startup_query,
     )
+    from kiro_crew.dashboard.chat_turn.prompt_file_notice import _notice_unread_prompt_file
     from kiro_crew.dashboard.chat_turn.recipient import _deliver_linked_slack_message
     from kiro_crew.dashboard.chat_turn.regenerate_swap import rows_before_regenerate_target
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
@@ -171,38 +180,21 @@ def _require_current_binding(turn, *, project_may_be_staged: bool = False) -> No
 def _check_owner(turn) -> tuple[str | None, str]:
     """The refusal of an app-owned turn (None when it may run) and the launch copy it runs as.
 
-    The copy's name is empty unless the turn runs on kiro-cli.
+    The copy's name is empty unless the turn runs on kiro-cli
+    (``apps.agent_launch.app_agent_launch_plan``, the plan an app's agent turn takes).
     """
     # Only kiro-cli and KAS launch the app's named spec; checked first,
     # since the name check below means nothing on another backend.
-    from kiro_crew.apps.agent_launch import AppAgentLaunchError, publish_app_agent_launch
-    from kiro_crew.apps.manager import (
-        app_agent_backend_refusal,
-        app_agent_launch_refusal,
-        app_command_agent_refusal,
-    )
+    from kiro_crew.apps.agent_launch import app_agent_launch_plan
+    from kiro_crew.apps.manager import app_agent_backend_refusal
 
-    _owner_backend = turn._owner_backend
-    _owner_host_allowed = turn._owner_host_allowed
-    owner_agent = turn.owner_agent
-    owner_app = turn.owner_app
-    if not _owner_host_allowed:
-        return app_agent_backend_refusal(owner_app), ""
+    if not turn._owner_host_allowed:
+        return app_agent_backend_refusal(turn.owner_app), ""
     # Reads the user-level specs. No checkout is consulted: on both allowed
     # backends the turn runs the app's registered file, never a checkout's
-    # same-named spec (apps.manager.app_command_agent_refusal).
-    refused = app_command_agent_refusal(owner_app, owner_agent)
-    if refused:
-        return refused, ""
-    if _owner_backend == ACP_BACKEND_KIRO:
-        try:
-            launch = publish_app_agent_launch(owner_app, owner_agent)
-        except AppAgentLaunchError as exc:
-            return app_agent_launch_refusal(owner_app, exc.detail), ""
-        # kiro-cli reads no checkout spec for the copy's name: it runs from the
-        # empty launch directory (apps.agent_launch.launch_process_cwd).
-        return None, launch
-    return None, ""
+    # same-named spec (apps.manager.app_command_agent_refusal); kiro-cli runs it as
+    # the copy, from the empty launch directory (apps.agent_launch.launch_process_cwd).
+    return app_agent_launch_plan(turn.owner_app, turn.owner_agent, turn._owner_backend)
 
 
 def _channels_judging_turn(turn, slot) -> tuple[str, ...]:
@@ -491,7 +483,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
 
     try:
-        cfg = KiroCrewConfig.load()
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
         loaded_cfg = cfg
         provider_name = cfg.agent.provider
         turn.provider_name = provider_name
@@ -621,6 +613,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # attached or a record is written.
     if _refuse_app_bot_turn(slot, bindings):
         return _Flow.END
+    # A local grant's session starts only on an engine that asks for every tool call.
+    from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
+
+    if await _grant_engine.refuse_turn(
+        state, slot, session_key, loaded_cfg, _retire_app_agent_session
+    ):
+        return _Flow.END
     # A session a palette command opened to run as its app's OWN agent runs the
     # app's registered spec and nothing else. Refuse the turn -- before any
     # app-authored prompt reaches the provider -- when that spec is not the one
@@ -650,9 +649,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if app_agent_binding_applies(slot):
         _owner_backend = await _app_agent_turn_backend(state, session_key, loaded_cfg)
         turn._owner_backend = _owner_backend
-        _owner_host_allowed = (
-            _owner_backend is not None and routing_for(_owner_backend) is Routing.AGENT_SPEC
-        )
+        from kiro_crew.apps.agent_launch import app_agent_backend_allowed
+
+        _owner_host_allowed = app_agent_backend_allowed(_owner_backend)
         turn._owner_host_allowed = _owner_host_allowed
 
         refusal, _app_launch_agent = await asyncio.to_thread(_check_owner, turn)
@@ -729,6 +728,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             from kiro_crew.dashboard.member_rebind_notice import surface_rebind_notice
 
             await surface_rebind_notice(state, slot, session_key, loaded_cfg, bindings)
+            if bindings.selection_kind == "member":
+                # A chat running a Bot keeps its own harness; it says so once
+                # when the Bot's own chat runs another.
+                from kiro_crew.dashboard.member_harness_notice import surface_harness_notice
+
+                await surface_harness_notice(
+                    state, slot, session_key, loaded_cfg, execution_context
+                )
         elif bindings.selection_kind == "member":
             execution_context = resolve_member_execution(
                 loaded_cfg,
@@ -819,6 +826,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             execution_context = tightened_execution
             turn.execution_context = execution_context
             bindings.execution_context = tightened_execution
+        # The member id is settled: the Bot list reads this turn as that Bot's.
+        from kiro_crew import running_bot_turns
+
+        running_bot_turns.begin(turn, execution_context)
         # A crewmate's conductor chat and each of its workers take the
         # crewmate's Profile Permissions before the provider is claimed, so a
         # session restored after a restart (slot trust is in memory only) does
@@ -835,6 +846,20 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # runs on the worktree, under the dispatch lock it still holds.
             selected_binding = _current_binding(turn)
             turn.selected_binding = selected_binding
+        # A worker whose session this turn starts, or runs for the first time, on
+        # the conducting kit holds no posture looser than its Profile's (never
+        # raised); checked again after the claim, once the start is known. Before the
+        # claim, only a start predicted to mount session control is held, read once
+        # the folder the start runs in is chosen.
+        from kiro_crew.dashboard.crewmate_approval import (
+            predicted_start_mounts,
+            tighten_for_conducting,
+        )
+
+        start_mounts = await predicted_start_mounts(state, slot, loaded_cfg)
+        tighten_for_conducting(
+            state, slot, loaded_cfg, execution_context, start_mounts=start_mounts
+        )
 
     # FAIL-LOUD: an app-owned slot whose agent STILL did not resolve after the
     # self-heal must NOT run the default agent — that generic-substitution is
@@ -986,6 +1011,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # which decides whether to send it, and the crew log's `session/opened`,
     # which records the choice.
     _requested_model = slot.model or agent_model or ""
+    _overlay_mark = effort_overlay_clear_kwargs(slot)
     _allocation_kwargs: dict[str, Any] = dict(
         agent=kiro_agent or slot.agent or None,
         # Same canonical crew identity as the eager-spawn path — the two
@@ -1002,6 +1028,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         channel_id=_provider_channel_id or None,
         reasoning_effort_override=slot.reasoning_effort or None,
         start_priority=_turn_priority,
+        **_overlay_mark,
         **_app_allocation_kwargs(slot),
         **_slot_backend_allocation_kwargs(slot),
     )
@@ -1051,7 +1078,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if _wait_if_busy
         else not state.sessions.resumable_hint(session_key)
     )
-    if _starts_fresh and not is_slash and not _message_rewritten_before_build(slot, message):
+    if _starts_fresh and not is_slash and not _message_rewritten_before_build(message):
         await _prewarm_startup_query(
             state,
             slot,
@@ -1145,6 +1172,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # claim consumed the one-shot resume, so every later exit owes it.
             turn._slim_resume_pending = bool(is_new and resumed)
             turn.client = client
+            settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=client)
+            if is_new:
+                # A Bot chat that just started on a harness without its app tools
+                # gets its one notice here, where the slot is in hand.
+                from kiro_crew.bot_chat_app_tools import deliver_harness_notice
+
+                await deliver_harness_notice(slot, session_key)
             break
         except SessionBusyError:
             if _wait_if_busy or _claim:
@@ -1152,9 +1186,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 raise
             _release_dispatch_lock(turn)
             _wait_if_busy = True
-        except BaseException:
+        except BaseException as exc:
             # A start that failed builds nothing: drop the memory read early for it.
             discard_memory_prefetch(slot.workspace or None, memory_store, message)
+            shown = await offer_cards_for_refused_start(state, slot, session_key, exc)
+            if shown is not None:
+                raise shown from exc
             raise
     # Registered: the switch handlers' busy scan sees this session from
     # here on, so the lock has done its job and the turn must not hold it.
@@ -1208,7 +1245,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Held but not yet marked acquired: release it if this await is cancelled, like
     # the reprojection above.
     try:
-        _fallback = await _fallback_turn_project(_turn_project, getattr(client, "cwd", None))
+        _fallback = await _fallback_turn_project(
+            _turn_project,
+            getattr(client, "cwd", None),
+            session_key,
+            _allocation_kwargs.get("backend_override"),
+        )
     except BaseException:
         state.sessions.release(session_key)
         raise
@@ -1262,10 +1304,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # app's launch copy and nothing else: the pre-claim read may have chosen
     # another backend, so this turn passed the bare name, which kiro-cli would
     # resolve project-first.
+    from kiro_crew.apps.agent_launch import app_agent_runs_as_copy
+
     _claimed_off_spec = app_agent_binding_applies(slot) and (
         not _app_agent_host_allowed(client)
         or (
-            _provider_backend(client) == ACP_BACKEND_KIRO
+            app_agent_runs_as_copy(_provider_backend(client))
             and not _runs_app_agent_launch(client, _app_launch_agent)
         )
     )
@@ -1305,6 +1349,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # arm above (app + agent names, several variants, some embedding another
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+        return _Flow.END
+    if _grant_engine.refuse_claimed(slot, session_key, client):
+        needs_session_reset = True
+        turn.needs_session_reset = needs_session_reset
         return _Flow.END
     # This turn holds the session now: the launch copy's skills and prompt are read
     # from the app's registered file, and every other turn of the key reads by name.
@@ -1423,6 +1471,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await deliver_kas_telemetry_note(state, client)
         await _notice_seed_declined(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
+        _notice_crew_left_out_mcp(state, slot, client)
+        await _notice_unread_prompt_file(state, slot, client, turn)
+        await offer_project_mcp_cards(
+            state, slot, client, session_key, kiro_agent or slot.agent or ""
+        )
     # A member DM's first turn carries the four-layer member section as
     # session-start context. Record that it is at stake HERE — the moment
     # the session client exists — not at the context build: every early
@@ -1670,16 +1723,29 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             },
         )
 
+    # The session's start is known now: a Bot's worker whose start took the
+    # conducting kit is held to its Profile here, before the policy below is stored
+    # from its posture, whatever the admission's config predicted.
+    if bindings is not None and loaded_cfg is not None:
+        from kiro_crew.dashboard.crewmate_approval import tighten_for_conducting
+
+        tighten_for_conducting(state, slot, loaded_cfg, turn.execution_context)
+
     # Propagate trust/YOLO to session so subagents inherit auto-approve.
     # A scoped grant is excluded on purpose — see _persistable_session_policy.
     # Assigned unconditionally (not only when granting) so a turn that starts
     # after a grant went away clears any policy an earlier turn stored.
     state.sessions.set_approval_policy(
         session_key,
-        _persistable_session_policy(
-            slot,
-            state.is_yolo_active()
-            and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+        # A local grant's session stores none: its turn takes no auto-approval.
+        (
+            ""
+            if grant_of(slot)
+            else _persistable_session_policy(
+                slot,
+                state.is_yolo_active()
+                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+            )
         ),
     )
 
@@ -1700,6 +1766,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     try:
         _publish_session_mcp_report(state, slot, client)
         _watch_session_mcp_report(state, slot, client)
+        # A KAS sign-in link the engine sends after this turn ends is drawn at once.
+        _watch_mcp_consent_between_turns(state, slot, client)
     except Exception:  # pragma: no cover
         logger.warning("Failed to publish the session MCP report", exc_info=True)
 
@@ -1762,7 +1830,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     turn._is_quick_prompt = _is_quick_prompt
     prompt_expanded = _is_quick_prompt
     turn.prompt_expanded = prompt_expanded
-    if message.startswith("@") and not is_slash and _prompt_depth < 1:
+    if message.startswith("@") and not is_slash and _prompt_depth < 1 and not turn._expansions_off:
         original = message
         # Off the loop, for the same reason the `$skill` expansion in _turn_dispatch_prep is:
         # this resolves and READS files — the project's prompt directory is

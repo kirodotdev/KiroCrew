@@ -1,6 +1,7 @@
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
+import { fenceCodePaste, onOwnLines, startsWithFence } from '../components/composerCodePaste'
 /**
  * Paste-token utilities.
  *
@@ -215,6 +216,20 @@ export function carryPastes(text: string, carried: PasteBlock[], kept: PasteBloc
   return { text: remapped, full, pastes: [...kept, ...blocks] }
 }
 
+/** The blocks the draft's tokens point at that `kept` lost, taken from `sent` by id, or by seq for a legacy token. Each keeps the
+ *  seq its token shows now, since applying the payload earlier may have renumbered it. */
+export function restoreMissingBlocks(text: string, kept: PasteBlock[], sent: PasteBlock[]): PasteBlock[] {
+  if (!text || !sent.length) return kept
+  const have = new Set(kept.map(b => b.id))
+  const out = kept.slice()
+  for (const { start, end, block } of findTokenRanges(text, sent)) {
+    if (have.has(block.id)) continue
+    have.add(block.id)
+    out.push({ ...block, seq: Number(new RegExp(PASTE_TOKEN_REGEX.source).exec(text.slice(start, end))![1]) })
+  }
+  return out.length === kept.length ? kept : out
+}
+
 /**
  * Put a carried payload back into a composer's text under the shared recovery
  * rule. The exact-duplicate test runs against the payload WITH its tokens
@@ -298,6 +313,13 @@ export function pruneBlocks(text: string, blocks: PasteBlock[]): PasteBlock[] {
   return next.length === blocks.length ? blocks : next
 }
 
+/** The text a token at [start, end) of `text` expands to: the block's
+ *  content, with a fenced block moved onto lines of its own. */
+export function blockExpansion(text: string, start: number, end: number, block: PasteBlock): string {
+  if (!startsWithFence(block.content)) return block.content
+  return onOwnLines(block.content, text.slice(Math.max(0, start - 1), start), text.slice(end, end + 1))
+}
+
 export function expandAll(text: string, blocks: PasteBlock[]): string {
   if (!text || !blocks.length) return text
   const ranges = findTokenRanges(text, blocks)
@@ -305,9 +327,24 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
   let out = text
   for (let i = ranges.length - 1; i >= 0; i--) {
     const r = ranges[i]
-    out = out.slice(0, r.start) + r.block.content + out.slice(r.end)
+    out = out.slice(0, r.start) + blockExpansion(out, r.start, r.end, r.block) + out.slice(r.end)
   }
   return out
+}
+
+/** The fenced form of `text` pasted after `before`, or null to paste it as it is.
+ *  The decision reads `before` with its chips expanded, as the draft is sent.
+ *  Returns null while `fencePastedCode` (Settings > Chat > Paste Code as a
+ *  Code Block) is off. */
+export function fenceCodePasteInDraft(
+  text: string,
+  before: string,
+  blocks: PasteBlock[],
+  editorData: string,
+  fencePastedCode: boolean,
+): string | null {
+  if (!fencePastedCode) return null
+  return fenceCodePaste(text, { editorData, draftBeforeCaret: expandAll(before, blocks) })
 }
 
 /**
@@ -815,9 +852,8 @@ function nextStoreSeq(store: Store): number {
 }
 
 function readStore(): Store {
-  if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORE_KEY)
+    const raw = safeGetItem(STORE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || !parsed) return {}
@@ -835,7 +871,6 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof localStorage === 'undefined') return
   // Bound the store on three axes, newest-first so the most recent pastes
   // always survive: (1) drop TTL-expired entries, (2) cap entry count, and
   // (3) cap total serialized bytes via a byte-aware LRU. The newest entry is

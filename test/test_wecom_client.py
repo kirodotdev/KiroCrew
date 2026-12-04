@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 from aiohttp import web
+from unread_future_helpers import unread_failures
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.wecom.client import (
     WeComClient,
     WeComInbound,
@@ -44,6 +45,7 @@ async def _wecom_ws_wire(
     """
     for var in _PROXY_VARS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
     real_getaddrinfo = socket.getaddrinfo
 
     def _loopback_only(host: Any, *args: Any, **kwargs: Any) -> Any:
@@ -110,6 +112,20 @@ class FakeWS:
             self._index += 1
             return FakeWSMessage(type=aiohttp.WSMsgType.TEXT, data=raw)
         raise StopAsyncIteration
+
+
+class _StalledWS(FakeWS):
+    """A socket whose send parks until the connection dies under it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked = asyncio.Event()
+        self.died = asyncio.Event()
+
+    async def send_json(self, data: dict) -> None:
+        self.parked.set()
+        await self.died.wait()
+        raise ConnectionResetError("Cannot write to closing transport")
 
 
 # ------------------------------------------------------------------
@@ -1120,6 +1136,31 @@ class TestUploadMedia:
             await client.upload_media(b"hi there", "file", "f.txt")
         # No pending upload waiter is left behind (leak-safe registration).
         assert not [r for r in client._pending_responses if r.startswith("aibot_upload_media-")]
+
+    async def test_a_close_while_an_upload_send_is_parked_leaves_no_unread_failure(self) -> None:
+        """``close()`` fails every upload waiter, whether or not its send went out.
+
+        The init frame's send is parked when the client closes, so its waiter is
+        failed while the send is in flight. The connection then dies under the send,
+        which raises. The failure ``close()`` set must have been read, or asyncio
+        reports it as never retrieved once the waiter is collected.
+        """
+        from kiro_crew.wecom.media_upload import WeComUploadError
+
+        stalled = _StalledWS()
+        client = _make_client()
+        client._ws = stalled  # type: ignore[assignment]
+        with unread_failures() as unread:
+            upload = asyncio.ensure_future(client.upload_media(b"hi there", "file", "f.txt"))
+            await await_until(stalled.parked, what="the init frame's send to park")
+            unread.watch(next(iter(client._pending_responses.values())))
+            await finished(client.close(), "the client to close")
+            assert not upload.done(), "the upload ended before its send failed"
+            stalled.died.set()
+            with pytest.raises(WeComUploadError, match="send failed"):
+                await await_until(upload, what="the upload the connection died under")
+            del upload
+            assert unread.collect() == []
 
     async def test_pending_responses_does_not_disturb_pending_acks(self) -> None:
         # A stream/proactive int-ACK still routes to _pending_acks even while an

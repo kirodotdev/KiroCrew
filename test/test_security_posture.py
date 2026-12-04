@@ -268,7 +268,6 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     # _format_acp_error's scrubbed-content warning, in the same gateway process as
     # the client owners' sites.
     "acp/transport_errors.py": 1,
-    "apps/builtins/pptx_maker/backend/routes.py": 1,
     "dashboard/chat_nav.py": 1,
     "dashboard/chat_title.py": 1,
     # The native sub-agent card sync's gate-side log, moved out of chat_runner.py with
@@ -1191,6 +1190,10 @@ class TestRedactionSinkRegistry:
             # The shared dashboard memory helper recursively runs the exfil
             # scanner followed by the credential scanner for every text value.
             "_redact_memory_field(",
+            # memory_graph_activity.py imports the graph routes' cached id redactor
+            # (dashboard/handlers/memory_graph_layout_api.py `_redacted`) under this
+            # name; it runs _redact_memory_field, so exfil then credential, per id.
+            "redact_graph_id(",
             # redact_mcp_error scrubs the exact configured header values first
             # (mcp_discovery_server_info.py), then runs redact_exfiltration_urls THEN
             # redact_credentials -- strictly more than either
@@ -1228,6 +1231,16 @@ class TestRedactionSinkRegistry:
             # redact_model_written (memory_provider/migration.py) runs
             # _redact_memory_field, both scanners, over an item's text and negative.
             "redact_model_written(",
+            # _texts_redacted (dashboard/crew_api_response_reads.py) runs the Crew API
+            # routes' _redact (redact_exfiltration_urls THEN redact_credentials) over
+            # every `text` and `message` string of what it is given.
+            "_texts_redacted(",
+            # redacted_for_app_off_loop (apps/app_redaction.py) runs redacted_for_app,
+            # redact_via_context under always_scan, in a worker thread.
+            "redacted_for_app_off_loop(",
+            # redacted_for_app (apps/app_redaction.py) is redact_via_context under
+            # always_scan, the same pass in the caller's thread.
+            "redacted_for_app(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")

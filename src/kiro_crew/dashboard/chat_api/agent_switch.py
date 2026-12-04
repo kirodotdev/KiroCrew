@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from aiohttp import web
@@ -15,7 +15,6 @@ from aiohttp import web
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         _TEARDOWN_INCOMPLETE_WARNING,
-        BOT_IDENTITY_DENIED,
         SESSION_SWITCH_KIND,
         DashboardState,
         KiroCrewConfig,
@@ -34,6 +33,7 @@ if TYPE_CHECKING:
         _subagents_attached_response,
         _switch_target_busy,
         _workspace_name_for_dir,
+        app_agent_refusal,
         audit_app_slot_denial,
         cached_project_agent_names,
         default_project_dir,
@@ -55,7 +55,6 @@ if TYPE_CHECKING:
         restore_agent_selection,
         schedule_eager_spawn,
         sel,
-        selects_bot_identity,
         session_agent_selection_name,
         session_switch_notice,
         slot_history_key,
@@ -63,6 +62,7 @@ if TYPE_CHECKING:
         switch_announcement,
         warm_project_agent_names,
     )
+    from kiro_crew.history import ConversationLog
 
 
 async def _append_session_switch_notice(slot: _ChatSlot, switch: str, value: str) -> None:
@@ -286,8 +286,30 @@ def _has_user_message(slot: _ChatSlot) -> bool:
     return any(isinstance(row, dict) and row.get("role") == "user" for row in slot.messages)
 
 
+def _transcript_has_user_message(log: ConversationLog, key: str) -> bool:
+    """Whether *key*'s chained transcript has a user row, its size-rotated archive included.
+
+    Blocking, so run off the loop. The live files are read first and the archive
+    only when they hold none: a rotation archives its rows before it rewrites the
+    live head, so one landing between the two reads is still seen. Raises
+    ``OSError`` when an archive segment cannot be read.
+    """
+
+    def has_user(rows: Iterable[dict]) -> bool:
+        return any(row.get("role") == "user" for row in rows)
+
+    return bool(
+        log.read_oldest_first(key, has_user, chained=True)
+        or has_user(log.read_rotated_messages_chained(key))
+    )
+
+
 def _crew_mode_lock_refusal(
-    slot: _ChatSlot, agent_name: str, agent_kind: Any, caller: SlotAgentSwitchCaller
+    slot: _ChatSlot,
+    agent_name: str,
+    agent_kind: Any,
+    caller: SlotAgentSwitchCaller,
+    transcript_has_user: bool = False,
 ) -> web.Response | None:
     """409 ``crew_mode_locked`` when *slot* is a Crew Mode root and this switch moves it.
 
@@ -300,6 +322,9 @@ def _crew_mode_lock_refusal(
     (``agent.crew_mode_agent``) in the template namespace, whoever asks: the Crew
     Mode migration, or a person moving a root the migration never visited. Read under
     the slot lock, so a switch that turned Crew Mode on just before this one is seen.
+    *transcript_has_user* is the conversation's transcript, size-rotated archive
+    included, read off the loop: a tab can hold none of its rows (the result tab of
+    a closed chat).
     """
     from kiro_crew import crew_mode
 
@@ -318,6 +343,7 @@ def _crew_mode_lock_refusal(
     if (
         agent_kind in ("", "template")
         and not crew_mode.stamp_for_switch(agent_name, "template")
+        and not transcript_has_user
         and not _has_user_message(slot)
     ):
         return None
@@ -390,6 +416,28 @@ async def switch_slot_agent(
     in-turn ``/agent <name>`` command. Answers the route's own responses, so a
     non-HTTP caller reads ``status`` and the JSON ``error``/``code`` body.
     """
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.session_control_parts.caller_access import code_channel_binding_of
+    from kiro_crew.slack import conductor_thread
+
+    bound = code_channel_binding_of(state, slot)
+    if getattr(bound, "thread", False) is True and agent_name not in crew_mode.conductor_agents():
+        # A Conductor thread's session keeps a conductor for good: the dispatch
+        # exemption keys on the thread's binding, so a non-conductor would inherit
+        # it. Moving to another conductor (the Crew Mode migration after
+        # ``agent.crew_mode_agent`` changes) keeps the thread what it is.
+        sel().log_api_access(
+            caller=caller.remote,
+            operation="chat.slot_agent",
+            outcome="denied",
+            source="conductor_thread",
+            resources=f"slot={slot.key}",
+            error="conductor thread agent is locked",
+        )
+        return web.json_response(
+            {"error": conductor_thread.LOCKED_TEXT, "code": "conductor_thread_agent_locked"},
+            status=409,
+        )
     if slot.mode == members_mod.DM_SLOT_MODE and not members_mod.is_dispatchable_member_name(
         slot.agent
     ):
@@ -547,7 +595,23 @@ async def switch_slot_agent(
                 },
                 status=503,
             )
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        # A root's window may hold none of its conversation's rows (the result tab
+        # of a closed chat), so the transcript itself is read too, its size-rotated
+        # archive included. Unread, the lock answers from the window alone.
+        transcript_has_user = False
+        if crew_mode.slot_is_crew_mode_root(slot) and not _has_user_message(slot):
+            try:
+                log = state.conversation_log
+                transcript_has_user = log is not None and await asyncio.to_thread(
+                    _transcript_has_user_message, log, slot_history_key(slot)
+                )
+            except Exception:
+                logger.warning(
+                    "agent switch: transcript of %s unread, so the lock reads its window alone",
+                    slot.key,
+                    exc_info=True,
+                )
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         owner_request = caller.owner
@@ -577,10 +641,11 @@ async def switch_slot_agent(
                 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 
                 return _store_unavailable_response(slot.memory_store, exc)
-            if caller.app and selects_bot_identity(choice):
+            named = not stamped_default  # the stamped default comes from defaults
+            if caller.app and (bot_reason := app_agent_refusal(choice_cfg, choice, named=named)):
                 # Owning a session is not being given a Bot (``app_names_bot``): an
                 # app's session switches among the app's own agents.
-                audit_app_slot_denial(caller.app, "chat.slot_agent", slot.key, BOT_IDENTITY_DENIED)
+                audit_app_slot_denial(caller.app, "chat.slot_agent", slot.key, bot_reason)
                 return slot_not_found()
             choice_store = choice_cfg.memory_stores.get(choice.memory_store_name)
             if choice_store is not None and choice_store.memory_version == 2:
@@ -884,7 +949,7 @@ async def switch_slot_agent(
         # above ran before agent resolution, and a send that lands while resolution
         # awaits (a slash command completes without either switch lock) gives an
         # empty root its first user message, which is what locks it.
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         # The channel pin, read again in this no-await window with the resolved
@@ -1334,7 +1399,7 @@ async def switch_slot_agent(
                     raise PermissionError("member memory needs the owner")
                 if slot.messages:
                     raise _MemberMemoryRequiresNewConversation(
-                        "Open a new conversation to choose member memory."
+                        "Open a new conversation to use this bot's memory."
                     )
                 await release_prewarmed_session(state, session_key, held_name, cfg)
                 await pin_private_agent_store(
@@ -1615,8 +1680,21 @@ async def switch_slot_agent(
         await adopt_crew_mode_board_on_switch(slot, agent_name, state)
     # The reset destroyed any eagerly created session; picking an agent is
     # itself a strong first-message intent signal (it also resets the
-    # project), so re-arm the speculative spawn for the new bindings.
-    schedule_eager_spawn(state, slot, start_priority=person_priority(caller.owner))
+    # project), so re-arm the speculative spawn for the new bindings. The reset
+    # keeps the resume sid of a chat with history, so that spawn opts into the
+    # resume prefetch; it would otherwise be refused and the next message would
+    # wait on the session/load. Only for a sid the map still resumes (the same
+    # on-loop lookup get_or_create makes): an unused prewarm's sid is dropped by
+    # the reset, and a new chat has none, so both keep the fresh spawn a resume
+    # prefetch would refuse. Not after an incomplete teardown, whose old process
+    # may still hold the conversation.
+    retained = not teardown_incomplete and bool(state.sessions.resumable_sid(session_key))
+    schedule_eager_spawn(
+        state,
+        slot,
+        allow_resume=retained,
+        start_priority=person_priority(caller.owner),
+    )
     # On a chat with no row the welcome page shows the new agent's greeting, and
     # the pick writes none there (the boundary notice above is withheld).
     from kiro_crew.dashboard.agent_welcome import refresh_welcome_preview

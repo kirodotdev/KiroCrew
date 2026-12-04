@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Callable, Iterator
 
 from kiro_crew.config.loader import read_config_text  # noqa: F401 - facade surface
 from kiro_crew.config.loader import config_local_path, config_path, read_merged_config_files
@@ -41,6 +41,10 @@ class EmbeddingWork:
     cancelled: threading.Event = field(default_factory=threading.Event)
     priority: int = 2
     phases: list[tuple[str, float]] = field(default_factory=list)
+    #: Whether a row scan under this work stops once it expired (:func:`stop_if_abandoned`).
+    #: Only an owner whose caller discards a late answer sets it: a thread cannot be
+    #: cancelled, so without the stop an abandoned scan keeps its worker to the end.
+    stop_scans: bool = False
 
     def expired(self) -> bool:
         return self.cancelled.is_set() or time.monotonic() >= self.deadline
@@ -61,6 +65,32 @@ def enter_work_phase(phase: str) -> None:
     work = embedding_work.get()
     if work is not None and work.phases:
         work.phases.append((phase, time.monotonic()))
+
+
+class ScanAbandoned(Exception):
+    """A row scan stopped because the work it served expired and nobody waits for it.
+
+    Not a ``TimeoutError``: on 3.11+ that is an ``OSError``, which store-read handlers
+    catch as an unreadable store. ``executors.run_with_recall_deadline``, the one owner
+    that sets ``stop_scans``, turns it into its own timeout.
+    """
+
+
+#: A scan looks at its deadline once per this many rows: often enough to free its worker
+#: within milliseconds of the deadline, rarely enough to cost nothing measurable.
+SCAN_CHECK_ROWS = 256
+
+
+def stop_if_abandoned(scanned: int) -> None:
+    """Raise :class:`ScanAbandoned` when the caller's work stops scans and has expired.
+
+    *scanned* is the row a scan is on; only every :data:`SCAN_CHECK_ROWS`-th row checks.
+    """
+    if scanned % SCAN_CHECK_ROWS:
+        return
+    work = embedding_work.get()
+    if work is not None and work.stop_scans and work.expired():
+        raise ScanAbandoned("the caller's deadline passed during the scan")
 
 
 @contextmanager
@@ -204,6 +234,12 @@ _SMALL_HOST_IDLE_EVICT_SECS = 600.0
 _MAX_BULK_PREEMPTS = 3
 # Longest the evictor sleeps between checks, so a config change is seen promptly.
 _EVICT_POLL_MAX_SECS = 60.0
+# Seconds without an embed before a loaded model rests: its weight pages (about
+# 600 MB) leave the process and the model stays loaded (kiro_crew.embeddings_rest).
+# A person opening, typing in or sending to a chat maps them back before their turn
+# asks for a vector (embeddings_shared.warm_embedder_for_person), and so does the
+# next embed's own start.
+_IDLE_REST_SECS = 120.0
 # How long a caller that can wait (an interactive or normal embed, off the event
 # loop) blocks for a load it triggered, instead of getting None and falling back
 # to keyword search. Bounded again by the caller's own EmbeddingWork deadline.
@@ -266,6 +302,11 @@ _DEFAULT_BULK_DUTY = 0.2
 # Floor on the duty cycle. A typo of 0.001 would otherwise turn a multi-hour
 # sweep into a multi-week one, which is indistinguishable from it never running.
 _MIN_BULK_DUTY = 0.05
+# Duty a big repair backlog may use while the host is idle (bulk_backlog_boost):
+# it drains about 2.5x faster than the default and still idles half the time.
+_BACKLOG_BULK_DUTY = 0.5
+# The idle test the active boost asks before each paced row, or None.
+_backlog_boost: "Callable[[], bool] | None" = None
 # Cap on a single pace sleep. This exists ONLY so one pathological row (a
 # 6,000-character blob whose inference takes seconds) cannot park the sweep for
 # minutes; it must stay well ABOVE the delay an ordinary row produces at the
@@ -285,6 +326,19 @@ PRIORITY_NORMAL = 1  # bounded explicit write (one lesson, one preference)
 PRIORITY_BULK = 2  # corpus loops: backfill, migration, ingestion, consolidation
 # Shutdown outranks everything so close() is not stuck behind a queued sweep.
 _PRIORITY_SENTINEL = -1
+
+# Embed roles. A document is embedded as given. A query is prefixed with the
+# instruction below, the asymmetric form Qwen3-Embedding was trained with: on the
+# session recall sets it lifts vector R@1 from 0.556 to 0.722. Only session
+# search's meaning leg sends a query; every other caller, memory recall
+# included, embeds bare, because its fixed cosine floors were set on bare
+# vectors and the prefix lowers every query-to-answer cosine.
+EMBED_ROLE_DOCUMENT = "document"
+EMBED_ROLE_QUERY = "query"
+SESSION_QUERY_INSTRUCTION = (
+    "Instruct: Given a search query, retrieve relevant passages from past "
+    "engineering conversations\nQuery: "
+)
 
 
 def _work_for_priority(priority: int) -> EmbeddingWork:
@@ -488,7 +542,39 @@ def bulk_duty_cycle() -> float:
         duty = _DEFAULT_BULK_DUTY
     if duty >= 1.0:
         return 1.0
+    # Only the shipped duty is raised; any other value the operator chose is kept.
+    # A config that spells out 0.2 reads the same as the default and is boosted.
+    if duty == _DEFAULT_BULK_DUTY and _backlog_boost_allowed():
+        return _BACKLOG_BULK_DUTY
     return max(_MIN_BULK_DUTY, duty)
+
+
+def _backlog_boost_allowed() -> bool:
+    allowed = _backlog_boost
+    if allowed is None:
+        return False
+    try:
+        return bool(allowed())
+    except Exception:  # noqa: BLE001 - an idle probe that fails reads as busy
+        logger.debug("Backlog boost idle probe failed; keeping the default duty", exc_info=True)
+        return False
+
+
+@contextmanager
+def bulk_backlog_boost(allowed: "Callable[[], bool]") -> Iterator[None]:
+    """Pace bulk work at :data:`_BACKLOG_BULK_DUTY` inside this block while *allowed*.
+
+    For a repair visit that found a big backlog. *allowed* is asked again on every
+    paced row (the sweep's own pause and the inference worker's pause between bulk
+    jobs), so the duty falls back to the default the moment the host gets busy.
+    Process-wide while active, so other bulk work paces the same way meanwhile.
+    """
+    global _backlog_boost
+    _backlog_boost = allowed
+    try:
+        yield
+    finally:
+        _backlog_boost = None
 
 
 def bulk_pace_delay(elapsed: float) -> float:

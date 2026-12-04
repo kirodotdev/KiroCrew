@@ -18,8 +18,12 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from kiro_crew.slack.code_channels.workspace import git_ops
-from kiro_crew.slack.code_channels.workspace.context_bar import BarState, build_items
+from kiro_crew.slack.code_channels.workspace import checkout_reads, git_ops
+from kiro_crew.slack.code_channels.workspace.context_bar import (
+    PR_CI_UNREAD,
+    BarState,
+    build_items,
+)
 from kiro_crew.slack.code_channels.workspace.pr import PullRequest
 from kiro_crew.slack.code_channels.workspace.remote import parse_remote
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord
@@ -153,12 +157,12 @@ async def bar_state(svc: WorkspaceService, record: WorkspaceRecord) -> BarState:
     cwd = svc._checkout_dir(record)
     if not cwd:
         return BarState(folder=record.project_dir, **(await svc._bar_extras(record, has_pr=False)))
-    branch = await asyncio.to_thread(git_ops.current_branch, cwd)
+    branch = await checkout_reads.current_branch(cwd)
     if not branch:
         head = await asyncio.to_thread(git_ops.short_head, cwd)
         branch = f"detached at {head}" if head else ""
-    repo = parse_remote(await asyncio.to_thread(git_ops.remote_url, cwd))
-    pushed = bool(repo) and await asyncio.to_thread(git_ops.has_remote_branch, cwd, branch)
+    repo = parse_remote(await checkout_reads.remote_url(cwd))
+    pushed = bool(repo) and await checkout_reads.has_remote_branch(cwd, branch)
     from kiro_crew.slack.code_channels.workspace.service import _pr_identity
 
     # The PR shown is only ever this checkout's (its repository and branch).
@@ -371,6 +375,128 @@ async def publish_resource(
         record.resource_hash = digest
 
 
+#: Channels (``record.key``) whose Slack refused ``pr_status`` itself: not asked
+#: again in this process. The rest of the channel carries on.
+_pr_status_held: set[str] = set()
+_MAX_HELD = 4096
+#: Slack's refusals of the value itself or of the request's shape: no retry cures
+#: them, so the channel is held. Every other answer (a rate limit, an outage,
+#: ``pr_link_failed``, an archive racing the pass, this gateway's own fences) is
+#: sent again on the next pass.
+_PR_STATUS_HOLD_CODES = frozenset({"invalid_pr_status", "invalid_arguments", "invalid_arg_name"})
+#: ``pr_status_hash`` after a write whose answer was lost: matches no digest, so
+#: the next pass sends again, and is not empty, so a pass with no PR still clears.
+_PR_STATUS_UNKNOWN = "unknown"
+
+
+def _with_workers(record: WorkspaceRecord, binding: Any) -> str:
+    """What ends ``pr_status_hash`` when a worker's PR was part of the value sent:
+    it names the channel's session, whose board those workers are on. A channel
+    bound to another session since then holds nothing for the old one's workers."""
+    return f"+workers:{getattr(binding, 'session_key', '') or record.session_key}"
+
+
+async def publish_pr_status(
+    svc: WorkspaceService,
+    record: WorkspaceRecord,
+    binding: Any = None,
+    board: Any = None,
+    *,
+    unread: bool = False,
+) -> None:
+    """Set the channel's ``pr_status`` from all its pull requests, when that changed.
+
+    The value is Slack's rollup (:func:`~.context_bar.pr_status_rollup`) of the
+    channel's OWN pull request (the workspace record's, the one ``agent_resource``
+    names) and its workers' on *board*, this pass's own PR-filled board. With no
+    board only the own PR counts: the channel has none, or the board's scope
+    refuses it. *unread* says the pass has no board for another reason (the scope
+    refused it only in passing, or the ledger could not be read): then a status
+    that counted a worker's PR of the channel's present session stays as it is,
+    so a failed read never drops a worker's ``blocked``. Nothing
+    is read for it. Each PR counts as :func:`~.context_bar.pr_status_for` reads
+    its real state: the own PR with its last-read CI, review and merge state, a
+    worker's with the checks its row carries. An open PR, the own one or a
+    worker's (its row's ``pr_ci_settled`` False), whose checks no read has
+    settled sends nothing, so a failed read never turns ``blocked`` into
+    ``open``; a worker's PR the forge did not answer for counts for
+    nothing. When a status was sent and the channel has no PR any more, ``""``
+    clears it, once. The write asks the channel's activation right before it is
+    sent, and the board's scope too when a worker's PR is part of the value.
+    Slack refusing the value itself (:data:`_PR_STATUS_HOLD_CODES`) holds it
+    for the channel; any other failure is sent again next pass.
+    """
+    from kiro_crew.slack.code_channels import surface
+    from kiro_crew.slack.code_channels.workspace.context_bar import (
+        PR_CI_UNREAD,
+        pr_status_for,
+        pr_status_rollup,
+    )
+
+    if record.slack_off or record.key in _pr_status_held:
+        return
+    # shortcut: a worker's PR is blocked only by failed checks (a row carries no
+    # review or merge state); upgrade when the board's rows carry them.
+    workers = [
+        pr_status_for(row.pr_state, row.pr_ci)
+        for row in (board.rows if board is not None else ())
+        if row.pr_number
+    ]
+    if board is not None and any(
+        row.pr_number and row.pr_state == "open" and not row.pr_ci_settled for row in board.rows
+    ):
+        return  # a worker's open PR whose checks no read has settled: the stored value stays
+    # No board this pass, or one whose PRs the forge did not answer for: the
+    # workers' PRs are unknown, so what they made the status stays.
+    unknown = unread or (bool(workers) and not any(workers))
+    counted = _with_workers(record, binding) if any(workers) else ""
+    if unknown and record.pr_status_hash.endswith(_with_workers(record, binding)):
+        return
+    statuses = list(workers)
+    if record.pr_number > 0 and record.pr_state:
+        if record.pr_state == "open" and record.pr_ci_read == PR_CI_UNREAD:
+            return  # an open PR whose checks no read has settled: the stored value stays
+        statuses.append(
+            pr_status_for(record.pr_state, record.pr_ci_read, record.pr_review, record.pr_mergeable)
+        )
+    value = pr_status_rollup(statuses)
+    if value is None:
+        if statuses or not record.pr_status_hash:
+            return  # no PR's state is known this pass, or no status was ever shown
+        value = ""  # a status was shown and the channel has no PR any more
+    digest = _digest(value, record.pr_url) + counted
+    if digest == record.pr_status_hash:
+        return
+    refused: list[str] = []
+    uncertain: list[bool] = []
+    answer = await call(
+        svc,
+        "set_pr_status",
+        record,
+        value,
+        fence=svc._write_fence(binding, board=any(workers)),
+        uncertain=uncertain,
+        refused=refused,
+    )
+    if answer is not None and answer is not _FENCED:
+        record.pr_status_hash = digest
+        return
+    if uncertain:
+        # Slack may have applied it (its answer was lost): what it shows is
+        # unknown, so the next pass sends again, a clear included.
+        record.pr_status_hash = _PR_STATUS_UNKNOWN + counted
+        return
+    code = refused[-1] if refused else ""
+    if code in _PR_STATUS_HOLD_CODES:
+        # Records Slack's own refusal; a Stop since then records nothing.
+        if not surface.commit_if_not_stopped(record.channel_id):
+            return
+        if len(_pr_status_held) >= _MAX_HELD:
+            _pr_status_held.clear()
+        _pr_status_held.add(record.key)
+        logger.info("code channel %s: pr_status held (%s)", record.channel_id, code)
+
+
 def write_fence(svc: WorkspaceService, binding: Any, *, board: bool) -> Callable[[], bool] | None:
     """The scope a write must still pass right before it is sent.
 
@@ -426,15 +552,14 @@ async def refresh_pr(svc: WorkspaceService, record: WorkspaceRecord) -> None:
     from kiro_crew.slack.code_channels.workspace.service import (  # read when run
         _clear_pr,
         _pr_identity,
-        git_ops,
         parse_remote,
     )
 
     cwd = svc._checkout_dir(record)
     if not cwd:
         return
-    branch = await asyncio.to_thread(git_ops.current_branch, cwd)
-    repo = parse_remote(await asyncio.to_thread(git_ops.remote_url, cwd))
+    branch = await checkout_reads.current_branch(cwd)
+    repo = parse_remote(await checkout_reads.remote_url(cwd))
     identity = _pr_identity(repo, branch)
     if not identity or repo is None:
         # Detached, or no forge remote: no PR can be this checkout's.
@@ -446,6 +571,13 @@ async def refresh_pr(svc: WorkspaceService, record: WorkspaceRecord) -> None:
         same = pr.number == record.pr_number and record.pr_for == identity
         record.pr_number, record.pr_url = pr.number, pr.url
         record.pr_state, record.pr_ci = pr.state, pr.ci
+        record.pr_review = pr.review
+        # GitHub answers UNKNOWN ("") while it recomputes: the last settled answer stays.
+        record.pr_mergeable = pr.mergeable or (record.pr_mergeable if same else "")
+        if pr.ci_settled:
+            record.pr_ci_read = pr.ci
+        elif not same:
+            record.pr_ci_read = PR_CI_UNREAD  # a new PR whose CI no read has settled
         record.pr_title = pr.title or (record.pr_title if same else "")
         record.pr_for = identity
     elif lookup.status == "none" or record.pr_for != identity:
@@ -465,12 +597,14 @@ async def call(
     room_for: str = "",
     fence: Callable[[], bool] | None = None,
     uncertain: list[bool] | None = None,
+    refused: list[str] | None = None,
     **kwargs: Any,
 ) -> Any:
     """One write through the core's client. Returns its answer, or None when it failed.
 
     *uncertain*, when given, gets ``True`` appended for a failure Slack may
-    have applied anyway (its answer was lost: ``maybe_applied``).
+    have applied anyway (its answer was lost: ``maybe_applied``). *refused*,
+    when given, gets Slack's error code appended for a write Slack answered with one.
 
     The core's client maps Slack's answer to :class:`CodeChannelApiError` and
     hands every refusal to the feature's process latch itself. Here a
@@ -478,7 +612,7 @@ async def call(
     publishing off for this channel, is SEL-recorded and is told to the
     dashboard once (:mod:`..notices`); anything else is logged and retried on
     the next turn, because no digest is advanced. A view write (*room_for* set)
-    refused at Slack's five-view cap removes the stalest view of
+    refused at Slack's view limit removes the stalest agent's view of
     ours and is sent once more (:func:`..views.make_room`).
 
     *fence*, when given, is asked right before the write goes out (and again
@@ -522,22 +656,20 @@ async def call(
             return _FENCED
         if uncertain is not None and exc.maybe_applied:
             uncertain.append(True)
+        if refused is not None:
+            refused.append(code)
         if code == "too_many_views" and room_for:
-            from kiro_crew.slack.code_channels.views import is_pr_tab, make_room
+            from kiro_crew.slack.code_channels.views import make_room
 
             removed = await make_room(
                 client,
                 record.channel_id,
-                # The Code tab is not in the view record: it is named so the
-                # channel's own PR tabs may give way to it after the agent's.
+                # The Code tab is not in the view record: it is named so an
+                # agent's view recorded under its key may give way to it too.
                 for_key=room_for,
                 admits=_view_gate(record.channel_id, fence),
             )
             if removed:
-                if is_pr_tab({"key": removed, "type": "pull_request"}):
-                    # A PR tab gave way: the board posted this pass may link
-                    # it, so one more pass re-renders it without that link.
-                    svc._again.add(record.key)
                 return await svc._call(
                     method, record, *args, fence=fence, uncertain=uncertain, **kwargs
                 )

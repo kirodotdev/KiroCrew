@@ -23,7 +23,7 @@
  * state + token auto-refresh countdown (host SSH expiry lives in the title bar,
  * not duplicated here).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, Fragment, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Fragment, type CSSProperties, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Home, Loader2, ChevronDown, Pin, Check, Lock, X } from 'lucide-react'
 import { api, type InstanceView } from '../api/client'
@@ -36,11 +36,15 @@ import { embeddedTeamCrewsGroups } from './embeddedTeamCrewsGroups'
 import { tokenTtlTotalSeconds } from '../lib/tokenTtl'
 import { crewTransportLabel, hasDashboardPane } from '../utils/remoteCrew'
 import { useSelectInstance } from '../hooks/useSelectInstance'
+import { CrewLetterBadge, crewBadgeLetters, stateLabel, stateTextCls } from './crewStateMark'
 import { isRelayHostOffline } from '../utils/relayHostOffline'
 import { useOutageFailure } from '../hooks/useOutageFailure'
 import ErrorNotice from './ErrorNotice'
+import { useLabelTip } from './InstantTip'
 import { errMessage } from '../utils/thunkError'
 import { safeSetItem } from '../utils/safeStorage'
+import { CrewGlyph, CrewIconInBadge, crewIconOf, ensureCrewIcons, useCrewIcons, type CrewIconKey } from './crewIcons'
+import { useCrewChipRowFit } from './crewChipRowFit'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -54,7 +58,7 @@ import {
 
 import { i18nT } from '../i18n/t'
 import { postToHost } from '../lib/hostRelay'
-import { quietNextFocus } from '../lib/quietFocusReturn'
+import { CrewAddButton, CrewMenuActions, type CrewAction } from './crewSwitcherActions'
 import { fmtDuration as fmtDurationParts, fmtUnit, fmtNumber } from '../i18n/format'
 /**
  * Crews that get a switcher entry: sticky connect intent (`was_connected`,
@@ -411,47 +415,6 @@ function fmtDuration(secs: number): string {
   return fmtDurationParts([[h, 'hour'], [m, 'minute']], { dropZero: true })
 }
 
-/**
- * Localized name for a live tunnel state. The raw values are backend enum
- * words, so they are mapped rather than interpolated: they reach the user in a
- * row's accessible name and its tooltip.
- */
-function stateLabel(state?: string): string {
-  if (state === 'connected') return i18nT('components.instanceTabBar.connected')
-  if (state === 'connecting') return i18nT('components.instanceTabBar.connecting')
-  if (state === 'error') return i18nT('components.instanceTabBar.tunnel_error')
-  // A stopped tunnel is not the same as one that was never opened: the crew's
-  // own machine may be running while the forward is down.
-  if (state === 'stopped') return i18nT('components.instanceTabBar.stopped')
-  return i18nT('components.instanceTabBar.disconnected')
-}
-
-/** Map a live tunnel state to its status-dot color. */
-function stateDotCls(state?: string): string {
-  return state === 'connected'
-    ? 'bg-[var(--ok)]'
-    : state === 'error'
-      ? 'bg-[var(--danger)]'
-      : state === 'connecting'
-        ? 'bg-[var(--warn)]'
-        : 'bg-[var(--muted)]'
-}
-
-/**
- * Text colour for the visible state word, mirroring :func:`stateDotCls`. The word
- * carries the state on its own — the colour is reinforcement, which is the point:
- * remove the colour and the row still says what it is.
- */
-function stateTextCls(state?: string): string {
-  return state === 'connected'
-    ? 'text-[var(--ok)]'
-    : state === 'error'
-      ? 'text-[var(--danger)]'
-      : state === 'connecting'
-        ? 'text-[var(--warn)]'
-        : 'text-muted'
-}
-
 /** Clamped badge text, so an unbounded count cannot stretch the trigger. */
 function badgeText(count: number): string {
   return count > BADGE_MAX ? `${fmtNumber(BADGE_MAX)}+` : fmtNumber(count)
@@ -498,6 +461,9 @@ export interface SwitcherEntry {
   title: string
   state?: string
   connecting?: boolean
+  /** The remote crew's icon (crewIcons). Absent for Local, a Relay Crew tab, and a
+   *  pane whose host relays none: those show the bare state mark. */
+  icon?: CrewIconKey
   unread: number
   /** How many crews this one is reached THROUGH: 0 for a direct crew, 1 or 2 for
    *  a chained one. Drives the switcher's indent; the tab chip stays flat. */
@@ -540,6 +506,7 @@ function SwitcherRow({
   onSelect,
   pinned,
   noRoom,
+  compact,
   onTogglePin,
 }: {
   entry: SwitcherEntry
@@ -548,6 +515,8 @@ function SwitcherRow({
   pinned: boolean
   /** Pinned, but the header cut its chip off — see `useClippedChipIds`. */
   noRoom: boolean
+  /** The Bots page phone bar's switcher: its cut is said on the row too. */
+  compact: boolean
   onTogglePin: () => void
 }) {
   const isLocal = entry.id === null
@@ -599,13 +568,8 @@ function SwitcherRow({
         ) : null}
         {isLocal ? (
           <Home className="lucide-inline shrink-0" />
-        ) : entry.connecting ? (
-          <Loader2 className="lucide-inline shrink-0 animate-spin" />
         ) : (
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotCls(entry.state)}`}
-            aria-hidden
-          />
+          <CrewGlyph icon={entry.icon} state={entry.state} connecting={entry.connecting} />
         )}
         <span className="flex flex-col min-w-0 flex-1">
           <span className="truncate">{entry.name}</span>
@@ -620,6 +584,14 @@ function SwitcherRow({
             </span>
           ) : entry.detail && entry.detail !== entry.name ? (
             <span className="truncate text-[12px] text-muted">{entry.detail}</span>
+          ) : null}
+          {/* The Bots page phone bar (`compact`) has no hover, so its cut is said
+              on the row too. Hidden from assistive tech, which already hears it
+              in the pin's name. */}
+          {compact && pinned && noRoom ? (
+            <span className="truncate text-[12px] text-muted" data-testid="crew-row-no-room" aria-hidden>
+              {i18nT('components.instanceTabBar.pinned_no_room')}
+            </span>
           ) : null}
         </span>
         {entry.unread > 0 ? (
@@ -645,7 +617,7 @@ function SwitcherRow({
         ) : null}
         </span>
       </DropdownMenuRadioItem>
-      <DropdownMenuItem
+      {isLocal ? <span className="shrink-0 w-[26px]" aria-hidden /> : <DropdownMenuItem
         className="shrink-0 px-1.5 justify-center"
         role={entry.close ? undefined : 'menuitemcheckbox'}
         aria-checked={entry.close ? undefined : pinned}
@@ -680,7 +652,7 @@ function SwitcherRow({
           className={`lucide-inline shrink-0 ${pinned ? 'text-accent fill-current' : 'text-muted'}`}
           aria-hidden
         />}
-      </DropdownMenuItem>
+      </DropdownMenuItem>}
     </div>
   )
 }
@@ -710,10 +682,10 @@ function SwitcherMenu({
   showStableOrderToggle,
   extraGroups,
   extraNew = false,
+  onAction,
   open,
   onOpenChange,
-  onInteractOutside,
-  onCloseAutoFocus,
+  compact = false,
 }: {
   entries: SwitcherEntry[]
   activeId: string | null
@@ -721,17 +693,18 @@ function SwitcherMenu({
   pinned: Set<string>
   onTogglePin: (id: string) => void
   clippedPinned: Set<string>
+  /** The Bots page phone bar's switcher (see `SwitcherChip`). */
+  compact?: boolean
   stableOrder: boolean
   onToggleStableOrder: () => void
   showStableOrderToggle: boolean
   extraGroups?: SwitcherExtraGroups
   /** An extra group holds something new (a Team Crew not seen yet): a dot on the caret. */
   extraNew?: boolean
-  /** Owned by `Switcher`, so the leading active chip opens this same menu. */
+  /** Add remote crew / Settings; `null` leaves them out (a pane whose host cannot open them). */
+  onAction?: CrewAction | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onInteractOutside: (event: Event) => void
-  onCloseAutoFocus: (event: Event) => void
 }) {
   // Unread the user cannot see: everything that is neither the active pane nor a
   // chip currently on screen. A pinned crew whose chip got cut off counts, since
@@ -748,16 +721,21 @@ function SwitcherMenu({
       : extraNew
         ? i18nT('components.instanceTabBar.switch_crew_new_team_crew')
         : i18nT('components.instanceTabBar.switch_crew')
+  // The caret and the chips sit in the desktop window's drag band, where a
+  // native `title` never paints, so their hint is drawn in the page. It gives
+  // way while the menu is open, which opens right under it.
+  const tip = useLabelTip(label)
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          title={label}
+          {...tip.handlers}
           aria-label={label}
-          className="relative flex items-center justify-center h-6 w-6 shrink-0 rounded-md border border-transparent text-muted transition-colors hover:bg-bg-hover hover:text-text focus-ring"
+          className="relative flex items-center justify-center h-6 w-6 shrink-0 rounded-md border border-border text-muted transition-colors hover:bg-bg-hover hover:text-text focus-ring"
         >
           <ChevronDown className="lucide-inline shrink-0" />
+          {open ? null : tip.bubble}
           {elsewhere > 0 ? (
             // Absolutely positioned so appearing cannot change the trigger's
             // width: the chip row is sized from the space this button leaves, so a
@@ -782,8 +760,6 @@ function SwitcherMenu({
         align="start"
         aria-label={i18nT('components.instanceTabBar.instances')}
         className="min-w-[240px] max-w-[340px]"
-        onInteractOutside={onInteractOutside}
-        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DropdownMenuRadioGroup value={activeId ?? LOCAL_VALUE}>
           {shownEntries.map((entry, i) => (
@@ -804,12 +780,14 @@ function SwitcherMenu({
                 onSelect={() => onSelect(entry.id)}
                 pinned={pinned.has(entry.id ?? LOCAL_VALUE)}
                 noRoom={clippedPinned.has(entry.id ?? LOCAL_VALUE)}
+                compact={compact}
                 onTogglePin={() => onTogglePin(entry.id ?? LOCAL_VALUE)}
               />
             </Fragment>
           ))}
         </DropdownMenuRadioGroup>
         {extraGroups ? extraGroups(() => onOpenChange(false), shownEntries.length > 1) : null}
+        {onAction === null ? null : <CrewMenuActions onAction={onAction} />}
         {/* A row-order preference, not a destination: it sits below the crew list
             behind a separator so it never reads as one more crew to switch to.
             `onSelect`'s preventDefault keeps the menu open — the user sees the
@@ -864,10 +842,19 @@ function SwitcherChip({
   shrinkable = false,
   buttonRef,
   menuOpen,
+  compact = false,
+  badge = '',
 }: {
   entry: SwitcherEntry
   active: boolean
   onSelect: () => void
+  /** The Bots page phone bar's form: icon-only. A remote crew shows its icon in
+   *  the badge's disc; one with no icon shows `badge` (see `crewStateMark.tsx`).
+   *  The name stays in `aria-label` and the hint. */
+  compact?: boolean
+  /** The crew's initials from `crewBadgeLetters`, used only when it has no icon;
+   *  `''` keeps the bare state mark. */
+  badge?: string
   /** Extra classes for the caller's own layout hooks (see `tb-crew-active-chip`). */
   className?: string
   buttonRef?: React.Ref<HTMLButtonElement>
@@ -890,9 +877,9 @@ function SwitcherChip({
    * name paints outside its border. An explicit floor is the only third option.
    *
    * The floor's non-name half is read off this chip's own classes: `px-2` (16) +
-   * `border` (2) + the `w-1.5` dot (6) + one `gap-1.5` (6) = 30px, plus, when an
-   * unread badge is present, a second gap (6) + `ml-0.5` (2) + the badge's
-   * `min-w-[16px]` (16) = 54px. Keep them in sync with the classes below;
+   * `border` (2) + the 1em glyph at the chip's 12px text (12) + one `gap-1.5` (6)
+   * = 36px, plus, when an unread badge is present, a second gap (6) + `ml-0.5` (2)
+   * + the badge's `min-w-[16px]` (16) = 60px. Keep them in sync with the classes below;
    * `capture-crew-chip-shrink.mjs` asserts the declared floor against the measured
    * one, so a drift cannot pass silently. A chip carrying a state WORD is never
    * shrinkable (see `CrewChipRow`), because that word's width is not fixed and
@@ -902,6 +889,9 @@ function SwitcherChip({
 }) {
   const isLocal = entry.id === null
   const hasBadge = entry.unread > 0
+  // On the button itself, not a wrapper: the pinned row measures and styles its
+  // chips as its direct children.
+  const tip = useLabelTip(entry.title)
   return (
     <button
       ref={buttonRef}
@@ -911,35 +901,42 @@ function SwitcherChip({
       aria-expanded={menuOpen}
       aria-current={active ? 'true' : undefined}
       aria-label={entry.title}
-      title={entry.title}
+      {...tip.handlers}
       className={
         className +
         ' ' +
         'flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] whitespace-nowrap transition-colors border focus-ring ' +
         // Both spellings are literal so Tailwind's content scan sees them.
         (shrinkable
-          ? (hasBadge ? 'min-w-[calc(5ch+54px)] ' : 'min-w-[calc(5ch+30px)] ')
+          ? (hasBadge ? 'min-w-[calc(5ch+60px)] ' : 'min-w-[calc(5ch+36px)] ')
           : 'shrink-0 ') +
         (active
           ? 'bg-accent-subtle text-accent font-bold border-transparent'
           : 'border-border text-text hover:bg-bg-hover')
       }
     >
+      {menuOpen ? null : tip.bubble}
       {isLocal ? (
         <Home className="lucide-inline shrink-0" />
       ) : entry.connecting ? (
         <Loader2 className="lucide-inline shrink-0 animate-spin" />
+      ) : compact && entry.icon ? (
+        // The icon-only form draws no state word, so the crew's icon goes in the
+        // badge's disc and keeps its outline styles, which name the state.
+        <CrewLetterBadge state={entry.state}>
+          <CrewIconInBadge icon={entry.icon} />
+        </CrewLetterBadge>
+      ) : compact && badge ? (
+        // A chip with no icon of its own (a Relay Crew tab) keeps its initials.
+        <CrewLetterBadge letters={badge} state={entry.state} />
       ) : (
-        <span
-          className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotCls(entry.state)}`}
-          aria-hidden
-        />
+        <CrewGlyph icon={entry.icon} state={entry.state} connecting={entry.connecting} />
       )}
       {/* `tb-drop-crew-name` is the topbar identity group's collapse hook: inside
           `.tb-left` a container rung hides the name so the chip goes icon-only
           rather than pushing the trailing dropdown out of the clip box on a phone.
-          The name stays in `aria-label`/`title`, so the chip keeps its accessible
-          name either way.
+          The name stays in `aria-label` and the hint, so the chip keeps its
+          accessible name either way.
 
           On a shrinkable chip the row squeezes the CHIP down to its declared floor
           and this span absorbs the difference: `truncate`'s `overflow:hidden` gives
@@ -956,8 +953,12 @@ function SwitcherChip({
           The crew's name is capped too, at the box minus the separator and its two
           gaps, so a name longer than the whole box ellipsises inside it. Uncapped,
           a `shrink-0` name overflows the 140px box and paints under the unread
-          badge and past the chip's border; its full text is in `title`. */}
-      {entry.pathParent ? (
+          badge and past the chip's border; its full text is in the hint.
+
+          The Bots page phone bar's form (`compact`) draws no name at all: that bar
+          shares one row with the page's controls and the Bot's identity stack, and
+          the badge stands in for the name. */}
+      {compact ? null : entry.pathParent ? (
         <span className="tb-drop-crew-name flex items-center gap-1 max-w-[140px] min-w-0">
           <span className="truncate min-w-0">{entry.pathParent}</span>
           {/* Inline, not a catalog key: a letterless value is not prose, and the
@@ -982,8 +983,10 @@ function SwitcherChip({
         />
       ) : null}
       {/* Only non-ok state gets a visible word, so a connected chip stays compact
-          while an errored/connecting one is spottable without colour or hover. */}
-      {entry.state && entry.state !== 'connected' ? (
+          while an errored/connecting one is spottable without colour or hover.
+          The phone form has no room for a word: its badge is filled only while
+          the tunnel is live, and the menu row names the state in words. */}
+      {!compact && entry.state && entry.state !== 'connected' ? (
         <span className={`shrink-0 text-[11px] ${stateTextCls(entry.state)}`}>
           {stateLabel(entry.state)}
         </span>
@@ -1107,22 +1110,30 @@ function useClippedChipIds(
  * width, so there the row contributes no width of its own (`width:0`) and grows
  * into the group's spare room up to its natural width (index.css,
  * `.topbar.tb-measured`): the pinned crews still give way before anything else
- * in the group collapses.
+ * in the group collapses. The phone Bots page is the exception: its centred
+ * identity stack has a floor no track knows of, so the page publishes a budget
+ * and the row keeps only the whole chips that fit it (`crewChipRowFit.ts`).
  */
 function CrewChipRow({
   chips,
   activeId,
   onSelect,
   onClippedChange,
+  compact,
+  badges,
 }: {
   chips: SwitcherEntry[]
   activeId: string | null
   onSelect: (id: string | null) => void
   onClippedChange: (clipped: Set<string>) => void
+  compact: boolean
+  badges: Map<string, string>
 }) {
   const rowRef = useRef<HTMLDivElement>(null)
   const ids = useMemo(() => chips.map(c => c.id ?? LOCAL_VALUE), [chips])
   const clipped = useClippedChipIds(rowRef, ids)
+  // On the phone Bots page the row stops short of the Bot's identity stack.
+  const fitWidth = useCrewChipRowFit(rowRef, ids.join('\u0000'), compact)
   useEffect(() => {
     onClippedChange(clipped)
   }, [clipped, onClippedChange])
@@ -1138,6 +1149,7 @@ function CrewChipRow({
       // offsetParent so useClippedChipIds can compare their offsetLeft against
       // this row's own clientWidth.
       className="crew-chip-row relative flex flex-nowrap items-center gap-1 min-w-0 overflow-hidden"
+      style={fitWidth === undefined ? undefined : { maxWidth: fitWidth }}
     >
       {chips.map(entry => (
         <SwitcherChip
@@ -1145,11 +1157,14 @@ function CrewChipRow({
           entry={entry}
           active={(entry.id ?? null) === activeId}
           onSelect={() => onSelect(entry.id)}
+          compact={compact}
+          badge={badges.get(entry.id ?? LOCAL_VALUE)}
           // A chip showing a state WORD ("error", "connecting") is not shrinkable:
           // that word is text of unknown width, so the chip's declared floor —
           // which is arithmetic over fixed parts — would not hold for it, and it is
-          // the chip a user most needs to read whole anyway.
-          shrinkable={!entry.state || entry.state === 'connected'}
+          // the chip a user most needs to read whole anyway. A phone chip has no
+          // name to give up, so it is not shrinkable either.
+          shrinkable={!compact && (!entry.state || entry.state === 'connected')}
         />
       ))}
     </div>
@@ -1175,14 +1190,23 @@ function Switcher({
   embedded = false,
   extraGroups,
   extraNew = false,
+  onAction,
+  onMenuOpen,
+  compact = false,
 }: {
+  /** Icon-only chips, for the Bots page phone bar (see `SwitcherChip`). */
+  compact?: boolean
   entries: SwitcherEntry[]
   activeId: string | null
   onSelect: (id: string | null) => void
+  /** Passed to the menu: the relay for a pane, `null` to leave the actions out. */
+  onAction?: CrewAction | null
   /** The Remote Crews group: the top bar's own, or in an SSH Crew's pane the rows its window relays. */
   extraGroups?: SwitcherExtraGroups
   /** Top-level bar only: an extra group holds something not seen yet. */
   extraNew?: boolean
+  /** Called each time the menu opens. */
+  onMenuOpen?: () => void
   /** When provided (embedded pane), the pin set is driven by the parent's relayed
    *  model instead of this realm's localStorage — a remote pane lives in a
    *  separate cross-origin iframe whose store the parent cannot reach, so without
@@ -1209,7 +1233,9 @@ function Switcher({
   embedded?: boolean
 }) {
   const [storePinned, storeTogglePin] = useCrewPins()
-  const pinned = pinnedProp ?? storePinned
+  // Local is always a tab (#41685): it is where every crew is reached from.
+  const pinnedRaw = pinnedProp ?? storePinned
+  const pinned = useMemo(() => new Set([LOCAL_VALUE, ...pinnedRaw]), [pinnedRaw])
   const togglePin = onTogglePinProp ?? storeTogglePin
   const [storeStableOrder, storeToggleStableOrder] = useCrewSwitcherStableOrder()
   // The stable-order preference is parent-owned. An embedded pane receives it as
@@ -1225,11 +1251,8 @@ function Switcher({
   const stableOrder = (stableOrderProp ?? (embedded ? false : storeStableOrder)) === true
   const toggleStableOrder = onToggleStableOrderProp ?? storeToggleStableOrder
   const [clippedPinned, setClippedPinned] = useState<Set<string>>(() => new Set())
-  // The leading active chip toggles the same menu as the caret. When the chip
-  // opened it, closing it hands focus back to the chip rather than the caret.
+  // Only the caret opens the menu; the crew tabs switch (#41685).
   const [menuOpen, setMenuOpen] = useState(false)
-  const chipRef = useRef<HTMLButtonElement>(null)
-  const chipOpened = useRef(false)
   const active = entries.find(e => (e.id ?? null) === activeId) ?? entries[0]
   // Two orderings for the always-visible chips:
   //  • Default: the crew on screen LEADS the row and is never also a pinned chip
@@ -1250,7 +1273,22 @@ function Switcher({
     [entries, pinned, activeId, stableOrder],
   )
   const activeIsChip = chips.some(e => (e.id ?? null) === activeId)
-  const showLeadingActive = !stableOrder || !activeIsChip
+  // On the Bots page phone bar the fit can cut the crew on screen out of a
+  // stable-order row. It then leads, as in the default order, so the bar always
+  // says where you are, and its menu row is not marked as cut.
+  const activeKey = activeId ?? LOCAL_VALUE
+  const activeCut = compact && stableOrder && activeIsChip && clippedPinned.has(activeKey)
+  const showLeadingActive = !stableOrder || !activeIsChip || activeCut
+  const menuClipped = useMemo(
+    () => (activeCut ? new Set([...clippedPinned].filter(id => id !== activeKey)) : clippedPinned),
+    [activeCut, clippedPinned, activeKey],
+  )
+  // Every remote crew the switcher lists, so a badge holds still when another connects.
+  const badges = useMemo(() => {
+    const remote = entries.filter(e => e.id !== null)
+    const letters = crewBadgeLetters(remote.map(e => e.name))
+    return new Map(remote.map((e, i) => [e.id as string, letters[i]]))
+  }, [entries])
   return (
     // `tb-crew-grow` is a top-bar layout hook, on every wrapper between the
     // identity group and the pinned row: the desktop top bar (index.css,
@@ -1260,13 +1298,10 @@ function Switcher({
         <SwitcherChip
           entry={active}
           active
-          onSelect={() => {
-            chipOpened.current = true
-            setMenuOpen(o => !o)
-          }}
+          onSelect={() => {}}
           className="tb-crew-active-chip"
-          buttonRef={chipRef}
-          menuOpen={menuOpen}
+          compact={compact}
+          badge={badges.get(active.id ?? LOCAL_VALUE)}
         />
       ) : null}
       {chips.length > 0 ? (
@@ -1275,6 +1310,8 @@ function Switcher({
           activeId={activeId}
           onSelect={onSelect}
           onClippedChange={setClippedPinned}
+          compact={compact}
+          badges={badges}
         />
       ) : null}
       <SwitcherMenu
@@ -1283,29 +1320,18 @@ function Switcher({
         onSelect={onSelect}
         pinned={pinned}
         onTogglePin={togglePin}
-        clippedPinned={clippedPinned}
+        clippedPinned={menuClipped}
         stableOrder={stableOrder}
         onToggleStableOrder={toggleStableOrder}
         showStableOrderToggle={!relayUnsupported}
         extraGroups={extraGroups}
         extraNew={extraNew}
+        onAction={onAction}
+        compact={compact}
         open={menuOpen}
-        onOpenChange={setMenuOpen}
-        onInteractOutside={e => {
-          // A press that reaches the chip (the menu is non-modal on touch devices)
-          // is the chip's own toggle, not a dismissal, or the menu would close on
-          // pointerdown and the chip's click reopen it. A modal menu blocks the
-          // press from reaching the chip and closes on it by itself.
-          if (chipRef.current?.contains(e.target as Node)) e.preventDefault()
-          else chipOpened.current = false
-        }}
-        onCloseAutoFocus={e => {
-          if (chipOpened.current && chipRef.current) {
-            e.preventDefault()
-            quietNextFocus(chipRef.current)
-            chipRef.current.focus()
-          }
-          chipOpened.current = false
+        onOpenChange={open => {
+          setMenuOpen(open)
+          if (open) onMenuOpen?.()
         }}
       />
     </div>
@@ -1360,6 +1386,7 @@ function EmbeddedInstanceTabBar({ variant }: { variant: 'strip' | 'inline' }) {
         title: `${t.name}${t.sshHost ? ` (${t.sshHost})` : ''} — ${rowStateLabel({ state: t.state, reachable: t.reachable, brokenAt: t.brokenAt })}`,
         state: t.state,
         connecting: t.state === 'connecting',
+        icon: t.icon,
         unread: t.unread,
         // The host already ordered its tabs as a tree and worked out each one's
         // depth and reachability, so the pane renders the same shape rather than
@@ -1395,6 +1422,9 @@ function EmbeddedInstanceTabBar({ variant }: { variant: 'strip' | 'inline' }) {
         onToggleStableOrder={onToggleStableOrder}
         embedded
         extraGroups={embeddedTeamCrewsGroups(host.relayCrews, host.relayCrewsFailed)}
+        onAction={host.crewActions ? (add => postToHost({ type: 'mc-open-remote-crews', v: 1, add })) : null}
+        // The Remote Crews rows are the host's: it re-reads them, as its own switcher's open does.
+        onMenuOpen={() => postToHost({ type: 'mc-relay-crews-watched', v: 1 })}
       />
     </div>
   )
@@ -1407,8 +1437,13 @@ export default function InstanceTabBar({
   extraNew = false,
   extraNotice,
   listedRelayCrews,
+  onMenuOpen,
+  compact = false,
 }: {
   variant?: 'strip' | 'inline'
+  /** Icon-only chips. Only the Bots page phone bar sets it: that bar shares its
+   *  one row with the Bot's identity stack. Every other surface keeps the name. */
+  compact?: boolean
   style?: CSSProperties
   /** Set only while those groups have something to show, which also keeps the bar up. */
   extraGroups?: SwitcherExtraGroups
@@ -1419,6 +1454,8 @@ export default function InstanceTabBar({
   extraNotice?: ReactNode
   /** Relay Crews those groups show a row for: an open one gets no second row here; any other keeps its row. */
   listedRelayCrews?: ReadonlySet<string>
+  /** Called each time the menu opens: the person is looking at the list. */
+  onMenuOpen?: () => void
 } = {}) {
   const activeId = useAppSelector(s => s.instances.activeId)
   const warm = useAppSelector(s => s.instances.warm)
@@ -1445,6 +1482,14 @@ export default function InstanceTabBar({
   // instead of vanishing and forcing the user back to Settings → Remote Crew.
   // A crew the owner turned Off there (or one reached through it) has no entry.
   const tabInstances = useMemo(() => visibleInstanceTabs(instances, warm), [instances, warm])
+  // Every crew with a dashboard gets its icon the first time it is listed. Before
+  // paint, so a new crew's chip never flashes the bare dot first. Only from a list
+  // that loaded: an empty fallback must not count as "these are all the crews".
+  const crewIcons = useCrewIcons()
+  useLayoutEffect(() => {
+    if (embedded || !instancesQuery.data) return
+    ensureCrewIcons(instancesQuery.data.instances.filter(hasDashboardPane).map(i => i.id))
+  }, [embedded, instancesQuery.data])
 
   // Select-and-maybe-reconnect semantics live in the shared useSelectInstance
   // hook — the SAME unit the ⌘/Ctrl+digit chord uses (useInstanceShortcuts) —
@@ -1496,6 +1541,7 @@ export default function InstanceTabBar({
           connecting:
             (connectMutation.isPending && connectMutation.variables === inst.id) ||
             st === 'connecting',
+          icon: crewIconOf(crewIcons, inst.id),
           unread: unread[inst.id] || 0,
           depth,
           reachable,
@@ -1513,7 +1559,7 @@ export default function InstanceTabBar({
     ],
     // `tabInstances` is derived per render; depending on it directly is what
     // keeps the menu in step with a status poll.
-    [tabInstances, instances, unread, connectMutation.isPending, connectMutation.variables, relayTabs, closeRelay, listedRelayCrews],
+    [tabInstances, instances, crewIcons, unread, connectMutation.isPending, connectMutation.variables, relayTabs, closeRelay, listedRelayCrews],
   )
 
   // Embedded panes render the parent-relayed switcher. Hooks above
@@ -1532,7 +1578,10 @@ export default function InstanceTabBar({
     ? (errMessage(instancesQuery.error) || i18nT('components.instanceTabBar.instances_load_failed'))
     : null
   // Team Crews keep the bar up on their own, even with the instances feature off.
-  if (!extraGroups && !extraNotice && relayTabs.length === 0 && (disabled || (tabInstances.length === 0 && !listFailure))) return null
+  if (!extraGroups && !extraNotice && relayTabs.length === 0 && (disabled || (tabInstances.length === 0 && !listFailure))) {
+    // Only once the list loaded: a crew list on its way, or the feature turned off, shows no `+`.
+    return disabled || !instancesQuery.isSuccess ? null : <div className={barCls(variant)} style={style}><CrewAddButton /></div>
+  }
 
   // Right-aligned tunnel-status cluster: the ACTIVE remote pane's connection
   // state + countdown to the next token auto-refresh. On the Local tab there is
@@ -1579,7 +1628,7 @@ export default function InstanceTabBar({
       aria-label={i18nT('components.instanceTabBar.instances')}
     >
       <div className={`tb-crew-grow flex items-center gap-1 min-w-0 ${variant === 'strip' ? 'flex-1' : ''}`}>
-        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} />
+        <Switcher entries={entries} activeId={relayActive ? `${RELAY_PREFIX}${relayActive}` : activeId} onSelect={onPick} extraGroups={extraGroups} extraNew={extraNew} onMenuOpen={onMenuOpen} compact={compact} />
         {/* Only a 403 (feature gated) used to be interpreted; every other
             listInstances failure was dropped and the bar simply showed no
             crews. askAgent on: the bar holds no draft. */}

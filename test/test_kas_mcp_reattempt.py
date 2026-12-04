@@ -1,4 +1,4 @@
-"""Re-attempt of an MCP server that failed to start for want of a credential.
+"""Re-attempt of an MCP server that failed to start for want of a credential or of time.
 
 A stdio MCP server whose signer resolves credentials lazily fails its first
 ``initialize`` when the session starts before a credential exists, and the engine
@@ -6,8 +6,9 @@ never initializes it again. On KAS, Crew asks the engine to connect it again wit
 ``_kiro/mcp/resetServer`` and ``startOAuth`` false, at a turn start, at most
 ``MAX_ATTEMPTS`` times per server per session. These tests pin which failures
 qualify, the budget and its bound on names, and that a re-attempt never shares
-the consent-URL slot with an OAuth sign-in. A server whose process exited, which
-KAS still lists connected while its calls fail "Not connected", shares the budget.
+the consent-URL slot with an OAuth sign-in. A server whose start ran out of time,
+and one whose process exited, which KAS still lists connected while its calls fail
+"Not connected", share the budget.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcM
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _NO_CREDS = "JSON-RPC error: -32603 No AWS credentials available"
+#: KAS's own error for a server that did not answer ``initialize`` within its ``timeout``.
+_START_TIMED_OUT = "MCP server 'aws' connection timed out after 20000ms"
 
 
 # ── which failures qualify ────────────────────────────────────────────────────
@@ -51,6 +54,10 @@ _NO_CREDS = "JSON-RPC error: -32603 No AWS credentials available"
         "AccessDeniedException: Invalid token",
         "status code 403",
         "HTTP 403: Forbidden",
+        "credentials.json not found",
+        "credentials are missing",
+        "error: credentials: not found",
+        "credentials not found in native keychain",
     ],
 )
 def test_a_credential_failure_is_recoverable(message):
@@ -82,6 +89,13 @@ def test_a_credential_failure_is_recoverable(message):
             [
                 "loaded credentials from profile default; server exited with code 1",
                 "ModuleNotFoundError: No module named 'credentials_helper'",
+                # A hyphen right after the word makes it part of a program name: a
+                # missing credential helper is a start failure, not a missing credential.
+                "sh: 1: vault-credentials-helper: not found",
+                "spawn vault-credentials-helper: command not found",
+                "/bin/sh: git-credential-manager: command not found",
+                'error getting credentials - err: exec: "docker-credential-desktop": '
+                "executable file not found in $PATH",
                 "using credential_process from config, then spawn uvx ENOENT",
                 "credentials ok; Connection closed",
                 "ModuleNotFoundError: authentication module not found",
@@ -119,6 +133,7 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
     handle._mcp_sign_in_spent = set()
@@ -152,6 +167,32 @@ def test_a_credential_failure_is_re_attempted_at_most_the_budget():
     assert handle._mcp_reattempt_counts == {"aws": MAX_ATTEMPTS}
 
 
+def test_a_start_that_ran_out_of_time_is_re_attempted_until_it_connects():
+    begun: list = []
+    handle = _handle(begun)
+    handle._note_mcp_sign_in_status(_status(_failed(error=_START_TIMED_OUT)), offer=False)
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    handle._note_mcp_sign_in_status(_status(_failed(error=_START_TIMED_OUT)), offer=False)
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")] * 2
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_completed == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")] * 2
+
+
+def test_a_start_that_never_finishes_in_time_spends_only_the_budget():
+    begun: list = []
+    handle = _handle(begun)
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._note_mcp_sign_in_status(_status(_failed(error=_START_TIMED_OUT)), offer=False)
+        handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")] * MAX_ATTEMPTS
+
+
 def test_a_refused_start_spends_no_attempt():
     begun: list = []
     handle = _handle(begun, accept=False)
@@ -163,11 +204,65 @@ def test_a_refused_start_spends_no_attempt():
 
 
 def test_a_non_credential_failure_is_never_re_attempted():
+    # The engine lists a server it starts for this session ``connecting`` first.
     begun: list = []
     handle = _handle(begun)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
     handle._note_mcp_sign_in_status(_status(_failed(error="spawn uvx ENOENT")), offer=False)
     handle._reattempt_failed_mcp_servers()
     assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_missing_credential_helper_program_is_never_re_attempted():
+    begun: list = []
+    handle = _handle(begun)
+    error = "sh: 1: vault-credentials-helper: not found"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=error)), offer=False)
+    for _ in range(MAX_ATTEMPTS):
+        handle._reattempt_failed_mcp_servers()
+    assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_failure_kept_from_another_session_is_re_attempted():
+    """A server whose first entry in this session is already ``failed`` is re-attempted.
+
+    KAS keeps one binding per identical declaration and never starts a failed one
+    again, and a launcher entry is the same declaration in every chat of its agent
+    (``kas_env_launch.SHARED_SESSION``). So one failed start on a shared engine
+    reaches every later chat as ``failed`` before this session ever saw it
+    ``connecting`` (measured on the bundled 0.66.117 engine): nothing started it
+    for this session, and its launch may start now.
+    """
+    begun: list = []
+    handle = _handle(begun)
+    handle._note_mcp_sign_in_status(
+        _status(_failed(error="Connection closed"), {"name": "ok", "status": "connected"}),
+        offer=False,
+    )
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_completed == {"aws"}
+
+
+def test_a_kept_failure_past_a_full_set_of_names_seen_starting_is_counted_and_logged(caplog):
+    begun: list = []
+    handle = _handle(begun)
+    started = [{"name": f"s{i}", "status": "connected"} for i in range(BUCKET_CAP)]
+    handle._note_mcp_sign_in_status(_status(*started), offer=False)
+    with caplog.at_level("WARNING", logger="kiro_crew.acp.session_handle"):
+        for _ in range(2):
+            handle._note_mcp_sign_in_status(
+                _status(*started, _failed(error="Connection closed")), offer=False
+            )
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_dropped == 1
+    warnings = [r for r in caplog.records if "skipped 1 status entry" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 def test_an_oauth_failure_goes_to_the_sign_in_not_the_re_attempt():
@@ -339,7 +434,8 @@ def test_an_unregistered_session_starts_nothing():
 
 
 @pytest.mark.asyncio
-async def test_the_turn_start_re_attempts_a_waiting_server():
+@pytest.mark.parametrize("error", [_NO_CREDS, _START_TIMED_OUT], ids=["credential", "timed_out"])
+async def test_the_turn_start_re_attempts_a_waiting_server(error):
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
     runtime._initialized = True
     queue: asyncio.Queue = asyncio.Queue()
@@ -353,7 +449,7 @@ async def test_the_turn_start_re_attempts_a_waiting_server():
     runtime.begin_mcp_sign_in = lambda *_: False
     runtime.begin_mcp_reattempt = lambda sid, name: begun.append((sid, name)) or True
     handle = AcpSessionHandle("s1", queue, runtime)
-    queue.put_nowait(_status(_failed()))  # read by the pre-turn drain
+    queue.put_nowait(_status(_failed(error=error)))  # read by the pre-turn drain
     with pytest.raises(_Written):
         async for _event in handle.prompt("hi", timeout=5):
             pass

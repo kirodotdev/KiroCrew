@@ -17,6 +17,13 @@
 // here driveable as real role="option" nodes.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
+// The phone-layout case flips this; every other case is a desktop window.
+const layout = vi.hoisted(() => ({ phone: false }))
+vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => layout.phone,
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -33,6 +40,7 @@ const BASE_DASH = {
   quick_send: false,
   session_grid: false,
   tail_fork_enabled: false,
+  fork_inherits_pin: true,
   link_previews: false,
   mcp_app_panel: false,
   folder_suggestions_enabled: true,
@@ -107,7 +115,7 @@ import { ApiError } from '../api/apiError'
 import { markModelsAuthRequired, markModelsDegraded } from '../providers/modelListHealth'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { resolveDefaultMemoryMode } from '../api/queryClient'
-import { MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
+import { CONTENT_WIDTH, MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
 import { DURABLE_PREF_KEYS } from '../lib/uiPrefs'
 import { useSettingHighlight } from '../hooks/useSettingHighlight'
 
@@ -462,6 +470,31 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().contentWidth).toBe('full'))
   })
 
+  it('in the phone layout keeps the Content Width control and shows the phone line under it', async () => {
+    layout.phone = true
+    try {
+      wrap()
+      const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
+      // The control stays: the choice still applies when this browser is in the desktop layout.
+      const widths = Object.keys(CONTENT_WIDTH)
+      expect(widths.length).toBeGreaterThan(0)
+      const radios = within(group).getAllByRole('radio')
+      expect(radios).toHaveLength(widths.length)
+      for (const width of widths) {
+        expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
+      }
+      expect(screen.getByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+    } finally {
+      layout.phone = false
+    }
+  })
+
+  it('off the phone layout shows no phone line', async () => {
+    wrap()
+    await screen.findByRole('radiogroup', { name: 'Content Width' })
+    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeNull()
+  })
+
   it('steps the message font size up and down from the default', async () => {
     wrap()
     await screen.findByText('Message Font Size')
@@ -587,6 +620,14 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
+  it('shows Swipe to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Swipe to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
+  })
+
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
     const label = 'Start New Chats in conductor mode'
     wrap('sessions')
@@ -598,6 +639,18 @@ describe('ChatPanel — Messages', () => {
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
+    )
+  })
+
+  it('offers the previous chat\'s working directory for New chats off by default, and persists turning it on', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
+    expect(within(row).getByText(/New opens in the working directory of the chat you last had open/)).toBeVisible()
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
     )
   })
 
@@ -790,6 +843,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['Split View (Session Grid)', 'session_grid', true],
     ['Tail-only Fork', 'tail_fork_enabled', true],
+    ['Pin forks of pinned sessions', 'fork_inherits_pin', false],
     ['Restore Sessions', 'restore_sessions', true],
   ])('persists %s through the dashboard config', async (label, key, expected) => {
     wrap('sessions')
@@ -1375,6 +1429,32 @@ describe('ChatPanel — per-role reasoning effort', () => {
       expect(patchConfigMock).toHaveBeenCalledWith('agent.role_efforts.background', 'low')
     )
   })
+})
+
+describe('ChatPanel — Optimize prompt model and effort', () => {
+  it.each([
+    ['Optimize Prompt Model', 'claude-opus-4.8', 'agent.role_models.optimizer', 'claude-opus-4.8'],
+    ['Optimize Prompt Effort', 'High', 'agent.role_efforts.optimizer', 'high'],
+  ])('%s PATCHes its own config path', async (label, option, path, value) => {
+    // A reasoning-capable Background model, so the effort row is live unset.
+    seedMc({ agent: { role_models: { background: 'claude-opus-4.8' } } })
+    wrap('composer')
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    await openSelect(label)
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
+  })
+
+  it.each([['Optimize Prompt Model'], ['Optimize Prompt Effort']])(
+    '%s labels its unset value Same as Background',
+    async label => {
+      seedMc({ agent: { role_models: { background: 'claude-opus-4.8' } } })
+      wrap('composer')
+      const opts = await openSelect(label)
+      expect(opts[0].textContent).toBe('Same as Background')
+      expect(screen.getByRole('combobox', { name: label })).toHaveTextContent('Same as Background')
+    }
+  )
 })
 
 describe('ChatPanel — About You and Power', () => {

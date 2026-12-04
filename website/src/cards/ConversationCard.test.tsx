@@ -292,6 +292,23 @@ describe('shared change card layout', () => {
     expect(screen.queryByText(L('reason_label', { name: 'Kiro Crew' }))).toBeNull()
   })
 
+  it('names the first Bot as the roster shows it, never by its key, when it has no display name', async () => {
+    server.use(http.get('*/v1/crew/owner/bots', () => HttpResponse.json({ members: [
+      { name: 'mate', slug: 'mate', slot_key: SLOT, running: false },
+    ] })))
+    pending = [card({
+      kind: 'crewmate.check_ins',
+      title: 'Set the check-ins for “Bot”',
+      reason: 'You asked for a daily nudge.',
+      changes: [{ field: 'daily', label: 'Daily Goal Reminder', before: false, after: true }],
+      params: { member: 'mate', daily: true },
+    })]
+    renderCards()
+    const shown = i18nT('components.assistantWelcome.default_name')
+    expect(await screen.findByText(L('reason_label', { name: shown }), {}, ROSTER_CHAIN)).toBeInTheDocument()
+    expect(screen.queryByText(L('reason_label', { name: 'mate' }))).toBeNull()
+  })
+
   it('keeps a typed secret when the proposer resolves after the card is drawn', async () => {
     let release!: () => void
     const gate = new Promise<void>(r => { release = r })
@@ -794,6 +811,18 @@ describe('result line', () => {
     expect(screen.getByTestId('change-card-undo-unavailable').textContent).toBe(L('undo_unavailable_overwrites'))
   })
 
+  it('says a gateway restart is needed only when the applied record says so', async () => {
+    const caps = { kind: 'crewmate.capabilities', status: 'applied' as const, title: 'Give Scout tiny', params: { member: 'Scout' } }
+    pending = [
+      card({ ...caps, id: 'a', gateway_restart_required: true, created_at: 1 }),
+      card({ ...caps, id: 'b', created_at: 2 }),
+    ]
+    renderCards()
+    const [waits, served] = await screen.findAllByTestId('change-card-result-body')
+    expect(within(waits).getByTestId('change-card-restart-required').textContent).toBe(L('gateway_restart_required'))
+    expect(within(served).queryByTestId('change-card-restart-required')).toBeNull()
+  })
+
   it('reads an undone card as restored, with no undo', async () => {
     pending = [card({ status: 'undone' })]
     renderCards()
@@ -1003,6 +1032,22 @@ describe('a card in the conversation', () => {
     renderCards([row(card({ status: 'applied' }))])
     expect(await screen.findByTestId('change-card-read-error')).toBeTruthy()
     expect(screen.getByTestId('change-card-record').getAttribute('data-card-status')).toBe('applied')
+  })
+
+  it('never flashes an unfinished proposal as expired while a failed read is re-read', async () => {
+    let settle = () => {}
+    server.use(
+      http.get('/api/cards/pending', () => HttpResponse.json({ error: 'card store unavailable', code: 'x' }, { status: 500 }), { once: true }),
+      http.get('/api/cards/pending', () => new Promise<Response>(resolve => { settle = () => resolve(HttpResponse.json({ cards: [card()] })) })),
+    )
+    renderCards([row(card({ status: 'pending' }))])
+    await screen.findByTestId('change-card-read-error')
+    void qc.refetchQueries({ queryKey: cardsQueryKey(SLOT) })
+    await waitFor(() => expect(screen.queryByTestId('change-card-read-error')).toBeNull())
+    expect(screen.queryByTestId('change-card-record')).toBeNull()
+    settle()
+    expect(await screen.findByTestId('change-card')).toBeTruthy()
+    expect(screen.queryByTestId('change-card-record')).toBeNull()
   })
 
   it('never flashes a live proposal as expired while the store is still answering', async () => {

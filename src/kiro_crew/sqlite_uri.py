@@ -1,6 +1,6 @@
-"""Build a read-only SQLite URI from a filesystem path.
+"""Build read-only and read-write SQLite URIs from a filesystem path.
 
-The one builder for this URI: two spellings of one URI is how they diverge.
+The one builder for these URIs: two spellings of one URI is how they diverge.
 """
 
 from __future__ import annotations
@@ -30,3 +30,11 @@ def read_only_uri(path: Path) -> str:
     ``sqlite3.connect(..., uri=True)``.
     """
     return f"{_with_empty_authority(path.absolute().as_uri())}?mode=ro"
+
+
+def read_write_uri(path: Path) -> str:
+    """A ``mode=rw`` SQLite URI for *path*: opens that existing file, never creates one.
+
+    Quoted and UNC-safe exactly as :func:`read_only_uri`.
+    """
+    return f"{_with_empty_authority(path.absolute().as_uri())}?mode=rw"

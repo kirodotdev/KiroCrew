@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
+from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
 from kiro_crew.config.loader import read_merged_config_files
@@ -195,6 +196,12 @@ def _get_sandbox_mode(config: Optional[dict] = None) -> str:
     return "auto"  # present but malformed -> fail secure, never silently unsandboxed
 
 
+def _get_harness_sandbox(config: Optional[dict] = None) -> object:
+    """The ``agent.harness_sandbox`` floors as stored; ``tool_gate.harness_sandbox_mode`` judges them."""
+    data = _read_config() if config is None else config
+    return _section(data, "agent").get("harness_sandbox")
+
+
 class KnowledgeHarnessUnavailable(RuntimeError):
     """An LTS knowledge pool would fall back to the Kiro CLI harness.
 
@@ -270,6 +277,11 @@ async def _kiro_cli_signed_out(exc: BaseException) -> bool:
 
     if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
         return True
+    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
+    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
+    error_type = getattr(exc, "kas_gateway_error", "")
+    if isinstance(error_type, str) and error_type:
+        return False
     if is_auth_failure_output(str(exc)):
         return True
 
@@ -1245,9 +1257,7 @@ class CCWorker(Worker):
             # mypy's Popen overload resolution on the build fleet.
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            # The agent enforcement point, passed exactly as the agent-CLI
-            # spawns in ``dashboard/handlers/sessions.py`` and
-            # ``sessions_parts/usage_scrape.py`` pass it. This worker
+            # The agent enforcement point. This worker
             # runs with its permission prompts disabled and its inputs are
             # knowledge documents, so gateway-owned credentials must not be
             # readable inside it. The tier does not cover this: no tier below
@@ -1645,8 +1655,10 @@ class LLMPool:
             sessions = self._session_manager()
             acp_backend = await asyncio.to_thread(_get_acp_backend, sessions=sessions)
             if capabilities_for(acp_backend).acp_client_spawnable:
+                floors = await asyncio.to_thread(_get_harness_sandbox)
                 worker = AcpWorker(
-                    sandbox_mode=sandbox_mode,
+                    # A chat session's rule: agent.sandbox raised to the harness's floor.
+                    sandbox_mode=harness_sandbox_mode(acp_backend, sandbox_mode, floors),
                     effort=self._effort,
                     acp_backend=acp_backend,
                 )

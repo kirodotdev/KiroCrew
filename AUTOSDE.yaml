@@ -325,8 +325,8 @@ custom-rules:
       - `test/conftest.py` adds ~40 MORE autouse fixtures, and it applies ONLY to
         `test/`. Tests under `src/kiro_crew/apps/builtins/**/tests/` see the
         rootdir conftest plus that app's own
-        `tests/conftest.py` where one exists (`auto_improvement`,
-        `code_review_sage`, `spec_builder` have one; the other apps do not), and
+        `tests/conftest.py` where one exists (`auto_improvement` and
+        `code_review_sage` have one; the other apps do not), and
         `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
@@ -586,6 +586,20 @@ custom-rules:
           `_can_take_ownership` in `test/crew_log_emit_helpers.py`, which
           drain the folder first, or drain it yourself (testing-conventions §
           Filesystem tests).
+      18. A fabricated pid whose test stubs the kill call but not every read
+          that picks the kill path (`pgroup_of`, `pgroup_of_leader`,
+          `pgroup_exists`, `pid_exists`, `process_start_time`). Those reads
+          answer from the real process table, so when a real process owns the
+          number the code takes a path the test never stubbed and signals a
+          stranger (#42561, red on four macOS PRs). Stub the branch-picking
+          reads too and make the unstubbed killer raise (testing-conventions §
+          Liveness tests with fabricated PIDs).
+      19. Several threads that each `print()` a line to one pipe the test reads
+          line by line. `print` writes the text and the newline as two writes,
+          so lines interleave; `flush=True` does not help (#42788). Write each
+          line with one `os.write(fd, (line + "\n").encode())`
+          (testing-conventions § Lines that several threads print to one
+          pipe).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -608,6 +622,22 @@ custom-rules:
       replaced by a NAMED lost-run ceiling sized from a cited measurement. FLAG
       the rest on every path this rule covers (`a-ratchet-may-only-tighten`
       covers the same loosening under `test/`).
+
+  - id: a-cross-file-check-reruns-on-latest-main
+    blocking: false
+    file-patterns:
+      - "test/**/*.py"
+      - "scripts/**/*.py"
+      - ".github/*baseline*"
+    rule: |
+      When the diff adds or edits a cross-file check (a baseline, an
+      allowlist, a declared-sites list, a facade name list, a route label
+      list) or the data it compares, leave ONE non-blocking note: rebase onto
+      the latest `main` and let CI run again right before merge. Two PRs that
+      are each green can be red together, and git sees no conflict (#41913,
+      #41830, #43931). Never block on it: the diff cannot show whether the
+      branch was rebased (testing-conventions § Some cross-file checks must
+      stay exact).
 
   - id: top-level-imports
     blocking: false
@@ -1262,8 +1292,9 @@ custom-rules:
       `test/test_process_cache_floor_ratchet.py` enforces the common shape, but
       only in a CI run whose checkout already contains it (a PR whose last green
       run is older than the ratchet merges without meeting it), and only for an
-      empty container whose name contains `cache`, `stores` or `memo`. This
-      rule is the review-time check for every shape, read from the base commit.
+      empty container whose name contains `cache`, `stores` or `memo`, or a
+      module-level `None` a function rebinds through `global`. This rule is the
+      review-time check for every shape, read from the base commit.
 
       FLAG a name the diff ADDS at MODULE scope in `src/kiro_crew/` (outside
       `tests/` and `*_tests/` trees) only when ALL three hold:

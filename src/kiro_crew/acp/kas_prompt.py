@@ -8,10 +8,12 @@ Which resolved paths may be read is :mod:`kiro_crew.acp.kas_prompt_paths`.
 from __future__ import annotations
 
 import os
+import string
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
+from kiro_crew.env import windows_twin_fills
 
 _PROMPT_FILE_SCHEME = "file://"
 
@@ -40,8 +42,22 @@ def expand_prompt_ref(ref: str) -> Path:
     """
     candidate = Path(ref)
     if not candidate.is_absolute():
-        candidate = Path(os.path.expandvars(ref)).expanduser()
+        candidate = Path(expand_ref_vars(ref)).expanduser()
     return candidate
+
+
+def expand_ref_vars(ref: str) -> str:
+    """*ref* with ``$VAR`` / ``${VAR}`` expanded; on Windows a missing ``HOME`` is ``USERPROFILE``.
+
+    A process on Windows may have no ``HOME``, so ``$HOME`` would stay literal. When
+    MCP args would fill it from its twin (:func:`kiro_crew.env.windows_twin_fills`),
+    the reference is respelled ``${USERPROFILE}`` in the text, never set in
+    ``os.environ``, and expanded once with every other name. An unset name stays
+    as written.
+    """
+    if windows_twin_fills(os.environ).get("HOME"):
+        ref = string.Template(ref).safe_substitute(HOME="${USERPROFILE}")
+    return os.path.expandvars(ref)
 
 
 def prompt_file_path(ref: str, agents_dir: Path) -> Path:
@@ -56,14 +72,49 @@ def prompt_file_path(ref: str, agents_dir: Path) -> Path:
     return (candidate if candidate.is_absolute() else agents_dir / candidate).resolve()
 
 
+def with_managed_stub(
+    custom_agents: list[dict[str, Any]],
+    agent: str,
+    spec: dict[str, Any],
+    prompt_unread: list[Path],
+) -> list[dict[str, Any]]:
+    """*custom_agents* with the session's own entry sent the managed stub, when *spec*
+    points at the managed contract file.
+
+    The session-start ``[AGENT SYSTEM PROMPT]`` block carries the resolved contract
+    for every spec whose prompt is the managed ``file://`` pointer, so that file's raw
+    text on the wire would be a second copy with its placeholders unresolved. The stub
+    is what the default agent and every healed fork send. Only the first entry, the
+    session's own agent: a sub-agent target or the engine's helper gets no block.
+    *prompt_unread* (the paths behind :func:`prompt_unread_notice`) is cleared when the
+    stub is sent, since the session does not run on the pointer's file.
+    """
+    prompt = spec_prompt(spec)
+    if not isinstance(prompt, str) or not prompt.startswith(_PROMPT_FILE_SCHEME):
+        return custom_agents
+    # call-time: ``kiro_crew.agent`` loads the config stack, needed only for a ``file://`` prompt.
+    from kiro_crew.agent import _NATIVE_PROMPT_STUB, is_managed_prompt
+
+    if not custom_agents or custom_agents[0].get("id") != agent or not is_managed_prompt(prompt):
+        return custom_agents
+    prompt_unread.clear()
+    return [{**custom_agents[0], "prompt": _NATIVE_PROMPT_STUB}, *custom_agents[1:]]
+
+
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
-    """The session-start notice for a ``file://`` prompt the session runs without, or ``""``."""
+    """The session-start notice for a ``file://`` prompt the session runs without, or ``""``.
+
+    One text for every backend. KAS refuses a session whose prompt path is not
+    allowed; the reader the other backends use skips such a file, so the text
+    names that case too.
+    """
     if not paths:
         return ""
     return (
-        f"ℹ Agent {agent}'s prompt file {paths[0]} is missing, unreadable or empty, "
-        "so this session runs on the backend's default prompt. Point the agent's "
-        "prompt at a readable file to use your own."
+        f"ℹ Agent {agent}'s prompt file {paths[0]} is missing, unreadable, empty or "
+        "in a place Kiro Crew does not read prompts from, so this session runs on "
+        "the backend's default prompt. Point the agent's prompt at a readable file "
+        "to use your own."
     )
 
 

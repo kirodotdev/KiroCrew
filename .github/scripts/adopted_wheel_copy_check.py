@@ -48,7 +48,10 @@ pin must equal), and the PR's own wheel-copy changes are what the
 table's row differs from the merge base table's row of the same name: the
 first PINS_FILE is the merge base, the last is the head. The base tip comes
 from the BASE_TIP environment variable, and the comparison reads git trees
-only (``git diff-tree``), so the named commit must be in the checkout.
+only (``git diff-tree``), so the named commit must be in the checkout. A
+changed row whose app has no non-test wheel-copy file at the base tip (the
+copy was deleted and the row kept) needs no line: there is no wheel copy left
+for the pinned commit to fall behind.
 
 Exit 0 = pass; 1 = fail.
 """
@@ -66,6 +69,9 @@ BUILTINS_DIR = "src/kiro_crew/apps/builtins/"
 WEBSITE_APPS_DIR = "website/src/apps/"
 BASE_PREFIX = "Wheel-copy base:"
 _HEX = frozenset("0123456789abcdef")
+# The escapes git's quote_c_style writes as one letter; any other quoted byte is
+# three octal digits.
+_C_LETTER_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
 _REPOSITORY_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})")
 MARKER_RE = re.compile(
@@ -112,6 +118,32 @@ def _is_test_path(path: str) -> bool:
     )
 
 
+def _unquoted(path: str) -> str:
+    """The name git spells as *path*: a C-quoted spelling decoded, any other as it is.
+
+    git quotes a name that holds a control character (a TAB among them, so the
+    columns still split on TAB), a double quote, a backslash or a non-ASCII byte:
+    ``"src/kiro_crew/apps/builtins/x/caf\\303\\251.py"``. This file runs alone
+    from the base tip, so it carries its own copy of the decoding.
+    """
+    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
+        return path
+    body, out, at = path[1:-1], bytearray(), 0
+    while at < len(body):
+        if body[at] != "\\":
+            out += body[at].encode("utf-8", "surrogateescape")
+            at += 1
+        elif body[at + 1 : at + 2] in _C_LETTER_ESCAPES:
+            out.append(_C_LETTER_ESCAPES[body[at + 1]])
+            at += 2
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[at + 1 : at + 4]):
+            out.append(int(body[at + 1 : at + 4], 8))
+            at += 4
+        else:
+            return path
+    return out.decode("utf-8", "replace")
+
+
 def changed_apps(name_status: str, pins: dict[str, str]) -> dict[str, list[str]]:
     """Pinned name -> the wheel-copy paths the diff adds or modifies."""
     hits: dict[str, list[str]] = {}
@@ -119,7 +151,7 @@ def changed_apps(name_status: str, pins: dict[str, str]) -> dict[str, list[str]]
         parts = line.split("\t")
         if len(parts) < 2 or parts[0].startswith("D"):
             continue
-        for path in parts[1:]:
+        for path in map(_unquoted, parts[1:]):
             if _is_test_path(path):
                 continue
             for name in pins:
@@ -216,14 +248,50 @@ def git_wheel_copy_drift(revision: str) -> Callable[[str, str], list[str]]:
     return compare
 
 
+def git_wheel_copy_ships(revision: str) -> Callable[[str], bool]:
+    """A probe: whether ``revision`` holds a non-test file of the app's wheel copy.
+
+    With no revision it answers True, so the row still needs its base line and the
+    comparer then fails closed as before.
+    """
+
+    def ships(name: str) -> bool:
+        if not revision:
+            return True
+        proc = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", "--name-only", f"{revision}^{{commit}}", "--"]
+            + list(wheel_copy_dirs(name)),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise CannotCompare(
+                f"{name}: cannot read the wheel copy at {revision} ({proc.stderr.strip()})"
+            )
+        return any(p and not _is_test_path(p) for p in proc.stdout.split("\0"))
+
+    return ships
+
+
 def check_bases(
-    pin_texts: list[str], body: str, compare: Callable[[str, str], list[str]]
+    pin_texts: list[str],
+    body: str,
+    compare: Callable[[str, str], list[str]],
+    ships: Callable[[str], bool] = lambda _name: True,
 ) -> list[str]:
-    """One error line per changed pin row whose wheel copy moved after its named base."""
+    """One error line per changed pin row whose wheel copy moved after its named base.
+
+    A row whose app ships no wheel copy at the base tip (*ships* answers False) is
+    held to nothing.
+    """
     pins = load_pins(pin_texts)
     bases = named_bases(body)
     errors = []
     for name in changed_rows(pin_texts):
+        if not ships(name):
+            continue
         shas = bases.get(name, set())
         if not shas:
             errors.append(
@@ -259,8 +327,9 @@ def main(argv: list[str]) -> int:
     body = os.environ.get("PR_BODY", "")
     try:
         errors = check(name_status, pin_texts, body)
+        tip = os.environ.get("BASE_TIP", "")
         base_errors = check_bases(
-            pin_texts, body, git_wheel_copy_drift(os.environ.get("BASE_TIP", ""))
+            pin_texts, body, git_wheel_copy_drift(tip), git_wheel_copy_ships(tip)
         )
     except ValueError as exc:
         print(

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 
 # SQLite's own verdicts that the FILE is damaged. Exact phrases: a bare substring
@@ -126,7 +127,8 @@ def quarantine_sqlite_file(path: Path, *, data_sidecars_must_move: bool = False)
     :class:`SidecarNotMovable` with every file back where it was: left beside
     a recreated database it would be overwritten, and its pages kept nowhere.
     Raises ``OSError`` also when the database itself cannot move (or no free
-    name exists); the reserved placeholder is removed first.
+    name exists); the reserved placeholder is removed first. On Windows that
+    move retries a short hold by another program before it gives up.
     """
     target = reserve_quarantine_name(path)
     result = Quarantine(target=target)
@@ -159,7 +161,7 @@ def quarantine_sqlite_file(path: Path, *, data_sidecars_must_move: bool = False)
     try:
         # Onto the placeholder this call created: the one replace that is ours
         # to make.
-        os.replace(path, target)
+        replace_with_retry(path, target)
     except OSError:
         _put_back(data_moved)
         try:

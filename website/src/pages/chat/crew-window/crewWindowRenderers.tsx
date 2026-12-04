@@ -93,6 +93,7 @@ export function createCrewWindowRenderers(o: {
           onEditResend={(_i, ts, content) => o.onRewind(ts, content)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />,
         true,
       ),

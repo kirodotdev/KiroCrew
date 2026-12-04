@@ -50,6 +50,12 @@ export const isTerminal = (j: LaunchJob) => TERMINAL.includes(j.status)
  *  rollback step active until AWS confirms the delete (or it fails). */
 export const isRemoving = (j: LaunchJob) => j.status === 'cancelled' && j.steps.some(st => st.state === 'active')
 
+/** A cancelled launch keeps its My Crews row while its instance is deleted, and
+ *  for LAUNCH_CARD_SHOWN_MS after the job's last write, so the row ends on how
+ *  the removal went instead of vanishing while AWS is still deleting. */
+export const cancelledRowShown = (j: LaunchJob, nowMs: number) =>
+  j.status === 'cancelled' && (isRemoving(j) || j.updated_at * 1000 + LAUNCH_CARD_SHOWN_MS > nowMs)
+
 /** The connect (register) step ran — the crew exists under My Crews, so a
  *  sign-in can be re-run against it rather than provisioning anything. */
 export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'connect' && st.state === 'done')

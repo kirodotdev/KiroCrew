@@ -261,6 +261,9 @@ class AcpClient:
         # (harness-parity H13). None = not resolved yet; cleared on reset so the
         # next spawn re-reads the spec. See _session_mcp_servers.
         self._session_mcp_cache: list[dict[str, Any]] | None = None
+        # The broker stubs that array was built with, none in a session marked
+        # per chat (``acp/session_shared_stubs.py``).
+        self._placed_stubs: list[dict[str, Any]] = []
         # Launch snapshots of the Crew-owned Connection bridges this process's
         # arrays projected, removed with the process (``_reset_state``).
         self._crew_bridge_snapshots: list[str] = []
@@ -367,7 +370,8 @@ class AcpClient:
         # Length of the notification buffer when the routing write answered: the
         # config reports below it were superseded by that answer.
         self._routing_answer_floor = 0
-        # Mode reports the start's drain read, kept for the drift check after it.
+        # Mode reports the start's drain read, and the config reports naming another
+        # session it did not store, kept for the drift check after it.
         self._drain_mode_reports: list = []
         # Every server name that handoff carried (the member mounts AND the pooled
         # stubs), which is what a pi MCP tool title is spelled after.
@@ -435,6 +439,13 @@ class AcpClient:
         # descendant's exit. A work-directory reclaim reads this fail-closed
         # verdict after shutdown.
         self._process_tree_confirmed_dead = False
+        # True from this client's first spawn on (``client_start``): a client that
+        # never launched a process has nothing a close could leave running.
+        self._spawned = False
+        # The PIDs the last reset could not show gone (``client_lifecycle._reset_state``).
+        self._unreaped_pids: tuple[int, ...] = ()
+        # The Windows tree cleanup a reset left pending, retired once drained.
+        self._windows_cleanup_receipt: object | None = None
         self._start_time: str | None = None  # start identity for PID-recycle detection
         # Names THIS spawn of the child, not the session it serves: a resume
         # re-uses the session id on a brand-new process (see ensure_ready's
@@ -472,6 +483,11 @@ class AcpClient:
         #: How many pruned servers the last array build had past
         #: ``MCP_REPORT_BUCKET_CAP``; counted on the report, never listed.
         self._mcp_pruned_omitted = 0
+        #: Servers the spec writer dropped from this session's spec because their
+        #: command was not found, read with the spec snapshot at spawn
+        #: (``mcp_prune.spec_dropped_servers``). Recorded as failed on every
+        #: attempt's report, beside the pruned ones.
+        self._mcp_spec_dropped: tuple[PrunedServer, ...] = ()
         #: The MCP array a harness was given at LAUNCH rather than on the wire, or
         #: ``None`` when the wire array is the whole set. Strands' Python-project
         #: mode refuses a non-empty ``session/new`` array, so its servers ride the
@@ -684,6 +700,7 @@ class AcpClient:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
@@ -880,6 +897,7 @@ class AcpClient:
     _antigravity_session_mcp_servers = _client_mcp_array._antigravity_session_mcp_servers
     _pi_session_mcp_servers = _client_mcp_array._pi_session_mcp_servers
     _republish_pi_mcp_handoff = _client_mcp_array._republish_pi_mcp_handoff
+    _claim_stubs_before_session = _client_mcp_array._claim_stubs_before_session
     _discard_pi_mcp_handoff = _client_mcp_array._discard_pi_mcp_handoff
     _discard_copilot_mcp_config = _client_mcp_array._discard_copilot_mcp_config
     _invalidate_session_mcp_projection = _client_mcp_array._invalidate_session_mcp_projection
@@ -1000,6 +1018,12 @@ class AcpClient:
         """
         return getattr(self, "_member_dispatch_mounted", None)
 
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this session's harness loads the project's own memory files: not
+        known here, so False (the claude client overrides it)."""
+        return False
+
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
     # hook here is the behaviour every other backend keeps; that class overrides it. A
@@ -1067,6 +1091,10 @@ class AcpClient:
         """Why Crew's MCP tools are withheld for want of a governed settings file: never here."""
         return ""
 
+    def settings_withheld_reason(self, *, with_fix: bool = False) -> str:
+        """Why Crew's MCP tools are withheld for want of a governed settings file: never here."""
+        return ""
+
     async def _discard_settings_seed(self) -> None:
         """Remove the per-session settings file this session seeded: it seeded none."""
 
@@ -1103,6 +1131,11 @@ class AcpClient:
     async def _pin_starting_mode(self, resp: dict) -> None:
         """Move a session off a starting mode Crew does not allow. Reached only where
         ``_pins_starting_mode`` is True."""
+
+    def _unasked_call_attribution(self, kind: str) -> dict[str, Any]:
+        """What let a call of an ``auto`` session run without asking the host, for its
+        SEL row (``_maybe_audit_unasked_tool_call``): Claude's classifier here."""
+        return {"reason": "claude_auto_mode", "decided_by": "claude_classifier"}
 
     def _local_settings_exclusion(self) -> tuple[bool, dict[str, Any] | None]:
         """Whether this session leaves a project's settings file out of its setting
@@ -1260,6 +1293,7 @@ class AcpClient:
     _snapshot_process_tree = _client_lifecycle._snapshot_process_tree
     refresh_process_tree = _client_lifecycle.refresh_process_tree
     _kill_process = _client_lifecycle._kill_process
+    _kill_process_ending_leftovers = _client_lifecycle._kill_process_ending_leftovers
     _reset_state = _client_lifecycle._reset_state
     _classify_failed_start = _client_lifecycle._classify_failed_start
     _settle_stderr = _client_lifecycle._settle_stderr
@@ -1365,10 +1399,15 @@ class AcpClient:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
 
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
+
     _note_pi_gate_denied = _client_permissions._note_pi_gate_denied
     reject_tool = _client_permissions.reject_tool
     _handle_permission = _client_permissions._handle_permission
     _refuse_identity_drift = _client_permissions._refuse_identity_drift
+    _refuse_reused_call_id = _client_permissions._refuse_reused_call_id
     _foreign_mcp_identity = _client_permissions._foreign_mcp_identity
     _unclassified_tool_call = _client_permissions._unclassified_tool_call
     _tripwire_spec_disabled_tool = _client_permissions._tripwire_spec_disabled_tool
@@ -1455,6 +1494,7 @@ class AcpClient:
     stream_events = _client_turn.stream_events
     stream_unsolicited = _client_turn.stream_unsolicited
     _dispatch_events = _client_turn._dispatch_events
+    _dispatch_turn_events = _client_turn._dispatch_turn_events
     _forget_sent_images = _client_turn._forget_sent_images
     _send_prompt = _client_turn._send_prompt
     _read_prompt_response = _client_turn._read_prompt_response

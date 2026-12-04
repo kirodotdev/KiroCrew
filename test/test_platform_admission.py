@@ -926,7 +926,7 @@ class TestStrictBooleanFlagCoercion:
             AdmissionPolicy.from_dict(
                 {"require_signature": True, "require_policy_signature": False}
             )
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.platform.admission"]
 
 
 class TestNonAsciiSignature:

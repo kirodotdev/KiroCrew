@@ -113,6 +113,11 @@ import { __resetPaneDraftsForTests, readPaneDraft } from '../utils/chatPaneDraft
 import { holdComposerSend, isComposerSendHeld, releaseComposerSend } from '../utils/composerSendHolds'
 import { PASTE_DRAFTS_KEY } from '../utils/chatPasteDrafts'
 
+/** A staged tile's name, matched on the WHOLE label: a long name is drawn in
+ *  two spans (middle ellipsis), so a plain text match would miss it. */
+const tileName = (name: string) => (_: string, el: Element | null) =>
+  el?.getAttribute('data-testid') === 'attach-tile-label' && el.textContent === name
+
 function makeStore(activeSlot: string, platform = 'linux') {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
@@ -220,7 +225,7 @@ describe.each([
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
   })
 
-  it('keeps the cancel control up while a sibling upload still holds Send', async () => {
+  it('keeps the earlier upload\'s chip up while it still holds Send', async () => {
     const uploads = manualUploads()
     const { container } = renderHost(node(slot), slot)
     await waitFor(() => expect(container.querySelector('input[type="file"]')).toBeTruthy())
@@ -228,19 +233,85 @@ describe.each([
     await act(async () => { pasteImage(screen.getByLabelText('Message input'), 'second.png') })
     await waitFor(() => expect(uploads).toHaveLength(2))
     await act(async () => { fireEvent.change(screen.getByLabelText('Message input'), { target: { value: 'both' } }) })
-    // Two live, and one press aborts both: the label names the count (#13071).
-    expect(screen.getByRole('button', { name: 'Cancel 2 uploads' })).toBeInTheDocument()
+    // Two live, one chip each.
+    expect(screen.getByRole('button', { name: 'Cancel uploading first.txt' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel uploading second.png' })).toBeInTheDocument()
 
     // The LATER request settles first. Send is still held for the first one,
-    // so the user must still be able to see and abort it: a host feeding
-    // ChatInput's `uploading` from a single shared flag drops both here.
+    // so the user must still be able to see and abort it.
     await act(async () => { uploads[1]({ paths: ['/up/second.png'] }) })
     expect(sendButton()).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Cancel upload' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel uploading first.txt' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel uploading second.png' })).toBeNull()
 
     await act(async () => { uploads[0]({ paths: ['/up/first.txt'] }) })
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
-    expect(screen.queryByRole('button', { name: /^Cancel (\d+ uploads|upload)$/ })).toBeNull()
+    expect(screen.queryByTestId('composer-upload-chip')).toBeNull()
+  })
+
+  it('sends a picked set as one request per file and holds Send until the last settles', async () => {
+    const uploads = manualUploads()
+    const { container } = renderHost(node(slot), slot)
+    await waitFor(() => expect(container.querySelector('input[type="file"]')).toBeTruthy())
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    Object.defineProperty(input, 'files', {
+      value: [new File(['a'], 'one.txt', { type: 'text/plain' }), new File(['b'], 'two.txt', { type: 'text/plain' })],
+      configurable: true,
+    })
+    await act(async () => { fireEvent.change(input) })
+    await waitFor(() => expect(uploads).toHaveLength(2))
+    expect(vi.mocked(api.uploadFiles).mock.calls.map(c => (c[0] as File[]).map(f => f.name))).toEqual([['one.txt'], ['two.txt']])
+    expect(screen.getAllByTestId('composer-upload-chip').map(c => c.getAttribute('aria-label'))).toEqual(['one.txt', 'two.txt'])
+    await act(async () => { fireEvent.change(screen.getByLabelText('Message input'), { target: { value: 'both' } }) })
+
+    await act(async () => { uploads[0]({ paths: ['/up/one.txt'] }) })
+    expect(sendButton()).toBeDisabled()
+    await act(async () => { uploads[1]({ paths: ['/up/two.txt'] }) })
+    await waitFor(() => expect(sendButton()).not.toBeDisabled())
+  })
+
+  it('cancels one file of a set and lands the other', async () => {
+    const signals: AbortSignal[] = []
+    const resolvers: Array<(r: UploadResult) => void> = []
+    vi.mocked(api.uploadFiles).mockImplementation(
+      ((_files: File[], signal?: AbortSignal) => new Promise<UploadResult>((resolve, reject) => {
+        if (signal) signals.push(signal)
+        resolvers.push(resolve)
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })))
+      })) as unknown as typeof api.uploadFiles,
+    )
+    const { container } = renderHost(node(slot), slot)
+    await waitFor(() => expect(container.querySelector('input[type="file"]')).toBeTruthy())
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    Object.defineProperty(input, 'files', {
+      value: [new File(['a'], 'keep.txt', { type: 'text/plain' }), new File(['b'], 'drop.txt', { type: 'text/plain' })],
+      configurable: true,
+    })
+    await act(async () => { fireEvent.change(input) })
+    await waitFor(() => expect(signals).toHaveLength(2))
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel uploading drop.txt' })) })
+    expect(signals.map(sig => sig.aborted)).toEqual([false, true])
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel uploading drop.txt' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Cancel uploading keep.txt' })).toBeInTheDocument()
+
+    await act(async () => { resolvers[0]({ paths: ['/up/keep.txt'] }) })
+    await waitFor(() => expect(screen.getByRole('group', { name: '/up/keep.txt' })).toBeInTheDocument())
+    expect(screen.queryByTestId('composer-upload-chip')).toBeNull()
+    expect(screen.queryByText(/Upload failed/i)).toBeNull()
+  })
+
+  it('keeps the "+" menu and its Optimize prompt row reachable during an upload', async () => {
+    manualUploads()
+    const { container } = renderHost(node(slot), slot)
+    await waitFor(() => expect(container.querySelector('input[type="file"]')).toBeTruthy())
+    await act(async () => { pickFile(container, 'slow.txt') })
+    await act(async () => { fireEvent.change(screen.getByLabelText('Message input'), { target: { value: 'tidy this up' } }) })
+    expect(screen.getByRole('button', { name: 'Cancel uploading slow.txt' })).toBeInTheDocument()
+    const plus = screen.getByTitle('Add files & options')
+    expect(plus).toBeEnabled()
+    await act(async () => { fireEvent.click(plus) })
+    expect(screen.getByTestId('composer-menu-optimize')).toBeInTheDocument()
   })
 })
 
@@ -322,12 +393,12 @@ describe('ChatPage composer: which sends an attachment holds', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enter split view' })) })
     await waitFor(() => expect(screen.getByTestId('session-grid')).toBeInTheDocument())
     await act(async () => { uploads[0]({ paths: ['/up/late.txt'] }) })
-    expect(screen.queryByText('late.txt')).toBeNull()
+    expect(screen.queryByText(tileName('late.txt'))).toBeNull()
     expect(readPaneDraft(slot).files).toEqual([])
     expect(isComposerSendHeld(slot)).toBe(false)
 
     view.rerenderHost(<ChatPage key={`${slot}-return`} />)
-    await waitFor(() => expect(screen.getByText('late.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('late.txt'))).toBeInTheDocument())
     expect(sendButton()).not.toBeDisabled()
   })
 
@@ -372,7 +443,7 @@ describe('ChatPage composer: upload hold survives a remount', () => {
     expect(sendButton()).toBeDisabled()
 
     await act(async () => { uploads[0]({ paths: ['/up/pending.txt'] }) })
-    await waitFor(() => expect(screen.getByText('pending.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('pending.txt'))).toBeInTheDocument())
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
     await act(async () => { fireEvent.click(sendButton()) })
 
@@ -396,7 +467,7 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     expect(isComposerSendHeld(slot)).toBe(false)
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('arrived-away.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('arrived-away.txt'))).toBeInTheDocument())
     expect(sendButton()).not.toBeDisabled()
   })
 
@@ -408,7 +479,7 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     await act(async () => { pickFile(first.container, 'staged-first.txt') })
     await waitFor(() => expect(uploads).toHaveLength(1))
     await act(async () => { uploads[0]({ paths: ['/up/staged-first.txt'] }) })
-    await waitFor(() => expect(screen.getByText('staged-first.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('staged-first.txt'))).toBeInTheDocument())
     await act(async () => { pickFile(first.container, 'late-second.txt') })
     await waitFor(() => expect(uploads).toHaveLength(2))
     first.unmount()
@@ -416,8 +487,8 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     await act(async () => { uploads[1]({ paths: ['/up/late-second.txt'] }) })
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('late-second.txt')).toBeInTheDocument())
-    expect(screen.getByText('staged-first.txt')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText(tileName('late-second.txt'))).toBeInTheDocument())
+    expect(screen.getByText(tileName('staged-first.txt'))).toBeInTheDocument()
   })
 
   it('keeps a file for its own session after a switch and leaving the chat page', async () => {
@@ -436,11 +507,11 @@ describe('ChatPage composer: a completed upload survives an empty host interval'
     // Back on the other session: the file waits for its own session.
     const other = renderHost(<ChatPage key={`${slot}-other`} />, 'other-session')
     await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
-    expect(screen.queryByText('switched-away.txt')).toBeNull()
+    expect(screen.queryByText(tileName('switched-away.txt'))).toBeNull()
     other.unmount()
 
     renderHost(<ChatPage key={`${slot}-return`} />, slot)
-    await waitFor(() => expect(screen.getByText('switched-away.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('switched-away.txt'))).toBeInTheDocument())
   })
 })
 
@@ -504,19 +575,19 @@ describe('ChatPane composer: upload hold survives a remount', () => {
     await act(async () => { pickFile(view.container, 'landed.txt') })
     await waitFor(() => expect(uploads).toHaveLength(1))
     await act(async () => { uploads[0]({ paths: ['/up/landed.txt'] }) })
-    await waitFor(() => expect(screen.getByText('landed.txt')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(tileName('landed.txt'))).toBeInTheDocument())
     expect(isComposerSendHeld('collapse-whole')).toBe(false)
 
     view.rerenderHost(<ChatPage key="collapse-whole" />)
     await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
     await act(async () => { await Promise.resolve() })
-    expect(screen.queryByText('landed.txt')).toBeNull()
+    expect(screen.queryByText(tileName('landed.txt'))).toBeNull()
     expect(readPaneDraft('collapse-whole')).toMatchObject({ text: 'goes with the file', files: ['/up/landed.txt'] })
 
     // The next pane showing the slot gets text and file back together.
     view.rerenderHost(<ChatPane slotKey="collapse-whole" />)
     await waitFor(() => expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('goes with the file'))
-    expect(screen.getByText('landed.txt')).toBeInTheDocument()
+    expect(screen.getByText(tileName('landed.txt'))).toBeInTheDocument()
   })
 
   it('keeps Send disabled in a fresh pane until the pending upload settles', async () => {
@@ -563,13 +634,13 @@ describe('ChatPane composer: upload hold survives a remount', () => {
     await act(async () => { fireEvent.change(screen.getByLabelText('Message input'), { target: { value: 'after reopen' } }) })
     expect(sendButton()).toBeDisabled()
     // The reopened pane did not start the request, but it is where the user is.
-    const cancel = screen.getByRole('button', { name: 'Cancel upload' })
+    const cancel = screen.getByRole('button', { name: 'Cancel uploading stuck.txt' })
 
     await act(async () => { fireEvent.click(cancel) })
 
     expect(signal!.aborted).toBe(true)
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
-    expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel uploading stuck.txt' })).toBeNull()
     expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('after reopen')
     // A cancel the user asked for is not a failure.
     expect(screen.queryByText(/Upload failed/i)).toBeNull()
@@ -652,14 +723,14 @@ describe('ChatPage composer: Send waits for a snip in progress', () => {
     await screen.findByTestId('snip-surface')
     expect(isComposerSendHeld(slot)).toBe(true)
 
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(screen.queryByTestId('snip-surface')).toBeNull()
     expect(isComposerSendHeld(slot)).toBe(false)
     await waitFor(() => expect(sendButton()).not.toBeDisabled())
     // A second release for the same snip must not under-count another
     // producer's hold on the slot.
     act(() => { holdComposerSend(slot) })
-    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
     expect(isComposerSendHeld(slot)).toBe(true)
     act(() => { releaseComposerSend(slot) })
   })

@@ -10,7 +10,7 @@ stacks (open in speedscope / flamegraph.pl). See `docs/architecture/design-notes
 | Command | Description |
 |---------|-------------|
 | `KIROCREW_DEBUG=1 kirocrew perf sample --call mod:fn` | Profile that callable in-process (no extra dependency) |
-| `KIROCREW_DEBUG=1 kirocrew perf sample` | Attach to the running gateway (needs `pip install "kirocrew[perf]"`) |
+| `KIROCREW_DEBUG=1 kirocrew perf sample` | Attach to the running gateway (needs py-spy: `pip install "py-spy>=0.3,<1"`) |
 | `KIROCREW_DEBUG=1 kirocrew perf sample --pid 1234 --seconds 30` | Attach to a specific PID for N seconds (1-300) |
 | `... --interval 0.002` | Seconds between samples (0.001-1.0, default 0.005) |
 | `... --output /tmp/p.folded` | Where to write the profile (default `./kirocrew-profile.folded`) |
@@ -32,9 +32,9 @@ already-running app record -- restart it.
 | `kirocrew secrets import --apply` | Store the secrets and rewrite `.env` to `secret://` refs |
 | `kirocrew secrets authorize NAME https://api.example.com` | Authorize a Custom secret for one exact https origin, so agent write requests may carry it (`--header` sets the header, default `Authorization: Bearer`) |
 | `kirocrew secrets authorize NAME --remove` | Remove that authorization. `--reset` discards a policy that does not parse or verify; without it, `authorize` refuses rather than erase entries |
-| `kirocrew telemetry status` | Show exactly what the anonymous beacon sends, and whether it will |
-| `kirocrew telemetry disable` | Turn the anonymous beacon off permanently |
-| `kirocrew telemetry enable` | Turn the anonymous beacon back on |
+| `kirocrew telemetry status` | Show whether local metric recording is on, and exactly what the anonymous beacon sends and whether it will |
+| `kirocrew telemetry disable` | Turn local metric recording and the anonymous beacon off permanently |
+| `kirocrew telemetry enable` | Turn local metric recording and the anonymous beacon back on |
 | `kirocrew security audit` | Scan conversation history for suspicious tool usage |
 | `kirocrew security deny-list` | Show active deny patterns |
 | `kirocrew security events` | Show recent security event log entries (last 20) |

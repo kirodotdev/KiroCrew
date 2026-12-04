@@ -30,6 +30,7 @@ import { renderWithProviders } from './helpers'
 import Modal from '../components/Modal'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 beforeEach(() => {
   vi.spyOn(api, 'recentProjects').mockResolvedValue({ dirs: ['/home/u/projA'] })
@@ -86,7 +87,7 @@ async function renderHarness(onClose = vi.fn(), onPickerClosed = vi.fn()) {
 
 /** Switch the picker to its free-text Browse tab (the tab buttons use mouseDown). */
 async function openBrowseTab() {
-  fireEvent.mouseDown(screen.getByText('Browse'))
+  pressMouse(screen.getByText('Browse'))
   return screen.findByLabelText('Project directory path')
 }
 

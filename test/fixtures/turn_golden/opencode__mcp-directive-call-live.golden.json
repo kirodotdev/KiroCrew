@@ -24,6 +24,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -38,6 +39,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -59,6 +61,7 @@
             "unread_failed": false,
             "waiting_for_input": false,
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
@@ -88,6 +91,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -285,6 +289,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -299,6 +304,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -320,6 +326,7 @@
             "unread_failed": false,
             "waiting_for_input": true,
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
@@ -349,6 +356,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -417,6 +425,14 @@
         "data": {
           "kinds": [
             "turn_end"
+          ]
+        }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
           ]
         }
       }

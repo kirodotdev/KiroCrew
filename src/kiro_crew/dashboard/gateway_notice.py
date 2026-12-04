@@ -119,6 +119,10 @@ GATEWAY_NOTICE_ARCHIVE_FAILED_TURN_CANCELLED = "archive_failed_turn_cancelled"
 # (``member_rebind_notice``). ``notice_args``: ``bot``, ``agent`` (what a new
 # chat with the Bot runs) and ``recorded`` (what this chat keeps running).
 GATEWAY_NOTICE_MEMBER_REBIND_KEPT_AGENT = "member_rebind_kept_agent"
+# A chat running a Bot on another harness than the Bot's own chat
+# (``member_harness_notice``). ``notice_args``: ``bot``, ``bot_harness`` (where
+# the Bot's own chat runs) and ``chat_harness`` (where this chat stays).
+GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
@@ -133,6 +137,15 @@ GATEWAY_NOTICE_SEND_DISCARDED = "send_discarded"
 GATEWAY_NOTICE_EAGER_SPAWN_STOPPED = "eager_spawn_stopped"
 GATEWAY_NOTICE_TURN_FAILED_BEFORE_START = "turn_failed_before_start"
 GATEWAY_NOTICE_LOCAL_COMMAND_FAILED_BEFORE_START = "local_command_failed_before_start"
+# The ACP handle's auto-rejected sub-agent permission notice (``native_cards``).
+GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_STRANDED = "permission_auto_rejected_stranded"
+GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_NO_SECURITY_CONTEXT = (
+    "permission_auto_rejected_no_security_context"
+)
+
+# A turn the backend ended at its per-turn request cap (``chat_turn/turn_ending``).
+# Fixed text; no args.
+GATEWAY_NOTICE_TURN_STEP_LIMIT = "turn_step_limit"
 
 # Terminal turn-limit and never-started cards (``turn_dispatch``). Their numbers
 # (the limit, the wait) ride in ``notice_args``.
@@ -183,6 +196,10 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # category Claude Code named (``rate_limit``), empty when it named none, and
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
+
+# A turn whose stream sent no event for the first minute after the prompt went
+# out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
+GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"

@@ -95,13 +95,19 @@ _CONSOLIDATION_EMPTY = _ConsolidationRefusedSentinel()
 #: transcript changed) before the result could be written, so it was discarded.
 #: The window stays pending; the threshold caller waits before it tries again.
 _CONSOLIDATION_STALE = _ConsolidationRefusedSentinel()
+#: ``memory.defer_unattended_consolidation`` held an automatic pass back
+#: (:mod:`kiro_crew.consolidation_defer`): no person sent a row of the span, and it is
+#: under both caps. Nothing was prompted or charged; the rows wait for a pass that
+#: holds a message from the person.
+_CONSOLIDATION_DEFERRED = _ConsolidationRefusedSentinel()
 
 
 class PrefsWindow:
     """Where a preference-only pass starts, and where the one it ran stopped.
 
-    The preference-only window has no durable marker: the threshold caller
-    tracks it as an in-memory offset. It hands the offset in as ``start`` (an
+    The preference-only window does not move the history marker: the threshold
+    caller tracks its own offset, kept in memory and recorded on the metadata
+    line (``prefs_consolidated``). It hands the offset in as ``start`` (an
     absolute message count), and the pass prompts one budget-sized,
     message-aligned chunk from there and writes the absolute count it covered
     to ``end``. The caller advances its offset to ``end``, so a tail larger

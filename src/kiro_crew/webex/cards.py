@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.messaging.renderer import nonce_eq
 
 #: The attachment content type Webex (and Microsoft Teams) accept.
@@ -94,7 +95,9 @@ def _text(value: str, *, wrap: bool = True, weight: str = "") -> dict[str, Any]:
     return block
 
 
-def approval_card(tool: str, *, nonce: str, request_id: str) -> dict[str, Any]:
+def approval_card(
+    tool: str, *, nonce: str, request_id: str, identity: str = "", tool_input: str | None = ""
+) -> dict[str, Any]:
     """An Approve / Deny card for a tool-permission request.
 
     *tool* must already be neutralized by the renderer's ``_safe_tool_label``.
@@ -103,12 +106,27 @@ def approval_card(tool: str, *, nonce: str, request_id: str) -> dict[str, Any]:
     in a TextBlock" is NOT the safety property here; the sanitized input is. A tool
     title is model-influenced text, and this card is the one message the user is
     being asked to trust.
+
+    *identity* is the MCP server and tool line, neutralized the same way. Webex
+    treats a card message's text as the fallback for a client that cannot render
+    the card, so a client that can may show the card alone, and the card carries
+    the line too. ``""`` adds no block.
+
+    *tool_input* is the tool's arguments as the renderer shows them, with its
+    ``_card_tool_label`` word joiners: a monospace ``TextRun``, which renders no
+    markdown, so ``**x**`` or ``[a](b)`` stays literal. ``None`` puts the
+    :data:`INPUT_HIDDEN` line in its place; ``""`` adds no block.
     """
+    body = [_text("Approve this tool?", weight="Bolder"), _text(tool or "this tool")]
+    if identity:
+        body.append(_text(identity))
+    if tool_input is None:
+        body.append(_text(INPUT_HIDDEN))
+    elif tool_input:
+        run = {"type": "TextRun", "text": tool_input, "fontType": "Monospace"}
+        body.append({"type": "RichTextBlock", "inlines": [run]})
     return _card(
-        [
-            _text("Approve this tool?", weight="Bolder"),
-            _text(tool or "this tool"),
-        ],
+        body,
         [
             _submit("✅ Approve", KIND_APPROVAL, "approve", nonce, request_id),
             _submit("🚫 Deny", KIND_APPROVAL, "deny", nonce, request_id),

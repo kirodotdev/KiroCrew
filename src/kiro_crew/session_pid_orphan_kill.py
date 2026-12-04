@@ -1,8 +1,8 @@
 """Killing orphans a sweep has confirmed, and the security event log record of each kill.
 
 The unreachable gatewayd kill, the descendant walk and
-leaf-first kill of an MCP launcher's subtree, and the audit records of those kills and of
-a work orphan's tree kill.
+leaf-first kill of an MCP launcher's subtree, the audit records of those kills and of
+a work orphan's tree kill, and the Windows dead-parent arm's exact-handle kill.
 
 Split out of ``kiro_crew.session_pid``, which stays the import path and the patch target:
 every name here is reached as ``kiro_crew.session_pid.<name>``, and a patch through that
@@ -355,3 +355,82 @@ def _sel_orphan_work_kill(
         )
     except Exception:
         logger.debug("SEL orphan-work-kill audit failed", exc_info=True)
+
+
+#: How long the Windows dead-parent arm waits on a process it just terminated, so the
+#: session-row pass after it does not list that process as a possible child.
+_WINDOWS_ORPHAN_EXIT_WAIT_SECS = 2.0
+
+
+def _end_windows_orphan_children(
+    rows: list[tuple[str, int, int, str | None]],
+) -> tuple[int, set[str]]:
+    """The Windows dead-parent arm over ``(line, child, parent, token)`` rows: ``(ended, prune)``.
+
+    A child is ended only through a handle whose creation FILETIME is its recorded
+    token, when its parent is gone (dead, or held by a process created after the
+    child, which cannot be its ancestor) and its live parent, from one process-table
+    read, is the row's parent, a process this pass ended, or a pid gone by the same
+    test. A live parent left running vetoes. That parent needs no row of its own: a
+    Windows pid's parent never changes and the recorder only writes a process it
+    reached through the tree, so an exited intermediate whose row is gone (the
+    recorder drops an exited process, the sweep prunes a dead child) still links its
+    descendants. A token-less row, an unreadable identity and an unreadable table keep
+    the row and signal nothing; once the parent is gone, a token naming another process
+    prunes it without a signal.
+    """
+    from kiro_crew.pod._windows_job import wait_identity
+
+    def gone(pid: int, token: str) -> bool:
+        if not platform_compat.pid_exists(pid):
+            return True
+        holder = _pid_start_token(pid)
+        return holder is not None and platform_compat.created_after(holder, token)
+
+    prune: set[str] = set()
+    candidates: list[tuple[str, int, int, str]] = []
+    for line, child, parent, token in rows:
+        if not platform_compat.pid_exists(child):
+            prune.add(line)
+        elif token is not None and gone(parent, token):
+            live = _pid_start_token(child)
+            if live is not None and live != token:
+                prune.add(line)
+            elif live is not None:
+                candidates.append((line, child, parent, token))
+    if not candidates:
+        return 0, prune
+    try:
+        live_parents = platform_compat._windows_process_parent_map()
+    except Exception:
+        return 0, prune
+    ended: set[int] = set()
+    killed = 0
+    progress = True
+    while progress:
+        progress = False
+        for row in list(candidates):
+            line, child, parent, token = row
+            link = live_parents.get(child)
+            if link != parent and link not in ended:
+                if link is None or not gone(link, token):
+                    continue
+            candidates.remove(row)
+            progress = True
+            handle = platform_compat.open_process_termination_handle(child, token)
+            if handle is None:
+                # A console host leaves with its last client, often inside this pass.
+                if not platform_compat.pid_exists(child):
+                    prune.add(line)
+                continue
+            try:
+                terminated = platform_compat.terminate_process_handle(handle)
+                wait_identity(handle, timeout=_WINDOWS_ORPHAN_EXIT_WAIT_SECS)
+            except OSError:
+                continue
+            finally:
+                platform_compat.close_process_handle(handle)
+            ended.add(child)
+            prune.add(line)
+            killed += int(terminated)
+    return killed, prune

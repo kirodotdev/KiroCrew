@@ -108,6 +108,17 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "If arming is refused outright" in prompt
         assert "drive that one round with `wait`" in prompt
         assert "autonudge_stop" in prompt
+        assert "Patrol with `monitor_start`, never with `wait`" in prompt
+        assert "a worker's report cannot wake a busy turn" in prompt
+
+    def test_prompt_arms_nothing_over_a_kept_stop(self, tmp_path, monkeypatch):
+        """A kept stop refuses every re-arm, so the patrol rule must not ask for one."""
+        data = self._install(tmp_path, monkeypatch)
+        prompt = " ".join(data["prompt"].split())
+        assert (
+            "When it is `refused (user-stopped)`, your loop was stopped and is kept: "
+            "arm nothing and do not `wait` on the round" in prompt
+        )
 
     def test_prompt_names_the_tools_it_expects_to_be_used(self, tmp_path, monkeypatch):
         """The charter mounts whole servers, so the prompt must name what it wants.
@@ -123,7 +134,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "resource_status",
             "ask_question",
             "skill_search",
-            "tool_search",
+            "[TOOL NAMES]",
         ):
             assert named in prompt, named
         for forbidden in ("spawn_run", "spawn_sub_agents", "workflow_run", "task_run"):
@@ -195,6 +206,9 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             # unattended patrol cycle -- so gating it would put an approval prompt
             # in a loop with nobody at the keyboard.
             "session_status",
+            # A read of the caller's own next worker's server names, the check
+            # made before a dispatch.
+            "worker_capabilities",
         ):
             assert f"@kirocrew-dashboard/{verb}" in granted, verb
 
@@ -212,6 +226,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
         }
         # The bare server must never appear: it would grant every verb, including
         # the four the test above withholds.
@@ -337,16 +352,17 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         `web_fetch` serves the skill's worked example (reading an issue list
         during triage). `web_search`, `grep` and `glob` appeared in neither the
         prompt nor the skill and were dropped — `fs_read` covers every read the
-        charter describes. `tool_search` stays and is now NAMED in the prompt:
-        with MCP Tool Search active the session-control specs are deferred, so
-        without it the conductor cannot reach `session_create` at all.
+        charter describes. `tool_search` stays, and the prompt says to load a
+        deferred tool as the `[TOOL NAMES]` block says: with MCP Tool Search
+        active the session-control specs are deferred, so without it the
+        conductor cannot reach `session_create` at all.
         """
         data = self._install(tmp_path, monkeypatch)
         for absent in ("web_search", "grep", "glob"):
             assert absent not in data["tools"], absent
         assert "web_fetch" in data["tools"]
         assert "tool_search" in data["tools"]
-        assert "tool_search" in data["prompt"]
+        assert "[TOOL NAMES]" in data["prompt"]
 
     def test_mounts_no_tool_that_can_write_a_file(self, tmp_path, monkeypatch):
         """The no-write property must hold against the tool list, not the prose.
@@ -733,6 +749,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -776,6 +793,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "kirocrew-dashboard/session_create",
             "kirocrew-dashboard/session_read_message",
             "kirocrew-dashboard/session_status",
+            "kirocrew-dashboard/worker_capabilities",
         ]
         work_resources = [
             "kirocrew-work/accept_eval",
@@ -929,6 +947,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -1072,8 +1091,8 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_pr_checks_seed_may_name_the_prepare_pr_skill_by_path(self):
         """A ``pr_checks`` seed can point the worker at kirocrew-prepare-pr's SKILL.md.
 
-        ``kirocrew-worker`` gets no per-message trigger matching (``build_message`` gates
-        it on ``not is_custom``), so however a seed is worded nothing auto-loads
+        ``kirocrew-worker`` matches triggers only over a list its conductor passed
+        (``session_create(skills=...)``), so a seed cannot rely on its wording to load
         ``kirocrew-prepare-pr`` in the worker session. The conductor naming the file is
         what makes the worker follow it. Pinned as an OPTIONAL hint, not a mandate: a user
         who does not want kirocrew-prepare-pr must not have it forced on every worker.
@@ -1127,6 +1146,7 @@ class TestAcceptEvaluatorInvariant:
         mod = _load_evaluator()
         seen = []
         mod._pr_is_draft = lambda pr, repo=None: False
+        mod._pr_head = lambda pr, repo=None: None
         mod._run = lambda argv, cwd=None: (seen.append((argv, cwd)), ("pass", "ok"))[1]
         verdict, _ = mod._evaluate(
             {"accept": {"kind": "pr_checks", "pr": 123, "repo": "owner/name"}}
@@ -1170,15 +1190,15 @@ class TestAcceptEvaluatorInvariant:
     def test_run_refuses_a_command_it_did_not_build(self):
         """The internal guard fails closed if a handler ever leaks spec input."""
         mod = _load_evaluator()
-        verdict, evidence = mod._run(["git", "--version"])
+        verdict, evidence = mod._run(["python3", "--version"])
         assert verdict == "refused"
         assert "not a command this script builds" in evidence
-        assert mod._SELF_BUILT_COMMANDS == {"gh", "kirocrew"}
+        assert mod._SELF_BUILT_COMMANDS == {"gh", "kirocrew", "git"}
 
     def test_the_draft_probe_refuses_a_command_it_did_not_build(self):
         """Same guard, reached through the probe's own seam."""
         mod = _load_evaluator()
-        problem, proc = mod._exec(["git", "--version"])
+        problem, proc = mod._exec(["python3", "--version"])
         assert proc is None
         assert problem[0] == "refused"
         assert "not a command this script builds" in problem[1]
@@ -1335,6 +1355,8 @@ class TestDraftPullRequest:
         seen = []
 
         def _fake_run(argv, **kwargs):
+            if "headRefOid" in argv:  # the head probes: test_accept_eval_binding.py
+                return _proc(0, "a" * 40, "")
             seen.append(list(argv))
             return _proc(*script[len(seen) - 1])
 

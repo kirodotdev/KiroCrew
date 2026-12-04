@@ -80,7 +80,7 @@ function harness(activeFolder: string | undefined, folders: ChatFolder[] | undef
   )
   renderHook(() => useShellKeyboard({
     toggleFocusMode: () => {}, toggleNav: () => {}, terminalEnabled: false, isPopout: false,
-    isEmbed: false, terminalPoppedOut: false, activeSlotProject: undefined,
+    isEmbed: false, terminalPoppedOut: false,
   }), { wrapper })
   return store
 }
@@ -167,6 +167,14 @@ describe('Alt+Shift+N in a folder', () => {
   it('shows a new chat with no session folder of its own as an alert', () => {
     harness(undefined)
     act(() => { window.dispatchEvent(new Event(SESSION_FOLDER_UNAVAILABLE_EVENT)) })
+    expectAlertWithHandoff('could not get its own folder')
+  })
+
+  it('picks the sentence by the notice value: the previous chat\'s working directory has its own', () => {
+    harness(undefined)
+    act(() => { window.dispatchEvent(new CustomEvent(SESSION_FOLDER_UNAVAILABLE_EVENT, { detail: 'previous_project_unavailable' })) })
+    expectAlertWithHandoff("could not use the previous chat's working directory")
+    act(() => { window.dispatchEvent(new CustomEvent(SESSION_FOLDER_UNAVAILABLE_EVENT, { detail: 'session_folder_unavailable' })) })
     expectAlertWithHandoff('could not get its own folder')
   })
 })

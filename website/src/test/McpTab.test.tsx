@@ -93,6 +93,19 @@ describe('McpTab restructure', () => {
     expect(screen.getAllByRole('button', { name: 'Uninstall' })).toHaveLength(2)
   })
 
+  it('shows a cut-off command or URL in the tip on keyboard focus, never in a native title', async () => {
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('docs'), command: '', url: 'https://mcp.example.test/v1/mcp' }])
+    renderTab()
+    for (const text of ['alpha-cmd', 'https://mcp.example.test/v1/mcp']) {
+      const line = await screen.findByText(text)
+      expect(line).toHaveAttribute('title', '')
+      expect(line).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(line)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(text)
+      fireEvent.blur(line)
+    }
+  })
+
   it('badges a registry-managed remote server', async () => {
     mockApi.mcpServers.mockResolvedValue([{
       ...server('notion'),
@@ -874,6 +887,19 @@ describe('McpTab disabled-in-config rows', () => {
     expect(mockCopy).toHaveBeenCalledWith(SHARED_FILE)
     await waitFor(() => expect(chip).toHaveAttribute('data-copied', 'true'))
     expect(chip.getAttribute('title')).toBe('Copied')
+  })
+
+  it('shows a path holding markup or placeholders exactly as stored (#22834)', async () => {
+    // The path is stored text: <Trans> must never parse it as markup or fill
+    // its placeholders, in the line or in its plain-text title twin.
+    const odd = '~/<i>x</i>/{{file}}/mcp.json'
+    mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledInFile: odd })])
+    renderTab()
+    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
+    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    expect(where).toHaveTextContent(`Disabled in ${odd}. Editing this file lifts its disable`)
+    expect(within(where).getByTestId('mcp-disabled-in-config-path')).toHaveTextContent(odd)
+    expect(where.querySelector('i')).toBeNull()
   })
 
   it('names the shared MCP config when the backend cannot name the file', async () => {

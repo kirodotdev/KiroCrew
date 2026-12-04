@@ -14,7 +14,7 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``delete_delay_secs``,
-``keep_transcript``, ``memory_mode``.
+``keep_transcript``, ``memory_mode``, ``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -28,15 +28,14 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.client import (
-    AcpError,
     AcpProcessDied,
     AcpTimeoutError,
-    _jsonrpc_error_code,
     parse_slash_command,
     registration_rate_limited_error,
     registration_throttle_line,
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
+from kiro_crew.acp.session_handle_model_selection import raise_answer_error
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     METHOD_CANCEL,
@@ -233,6 +232,12 @@ def bind_session_key(self: AcpSessionHandle, session_key: str) -> None:
     claim are unreachable from the new key, and its next list answer replaces
     them.
     """
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer
+    # (see ``AcpClient.rekey``). A first claim, from no key, keeps it.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self._runtime)
     self._session_key = session_key
 
 
@@ -286,6 +291,18 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # This session's agent binding leaves with it. On a shared runtime the pid
+    # outlives the session, so the dead-pid eviction never fires for it; without
+    # this, ``_BOUND_AGENTS`` would grow for every ephemeral session the runtime
+    # hosts over its lifetime. A no-op when the session carried no stub token.
+    _stub_token = getattr(self, "stub_session_token", "")
+    if _stub_token:
+        from kiro_crew.mcp_gateway.claim import forget_agent_binding
+
+        forget_agent_binding(_stub_token)
+        from kiro_crew.kas_registry_loopback import forget as _forget_loopback
+
+        _forget_loopback(_stub_token)
     # Answers this session will never read again must not stay registered on a
     # runtime that outlives it. ``getattr``: a handle can be torn down before
     # (or without) ``__init__`` having run, and teardown must not raise then.
@@ -508,17 +525,24 @@ def cleanup_transcript_files(sid: str) -> None:
 
 
 async def _wait_for_response(
-    self: AcpSessionHandle, req_id: int, timeout: float = 30.0
+    self: AcpSessionHandle,
+    req_id: int,
+    timeout: float = 30.0,
+    *,
+    observe: Callable[[JsonRpcMessage], None] | None = None,
 ) -> JsonRpcMessage:
     """Drain queue until we get the response for req_id.
 
-    Non-matching frames are NOT dropped: a command/config call
-    (send_command / compact / set_config_option) can run concurrently with a
-    live prompt turn, and both read this shared queue. Silently discarding
+    Non-matching frames are NOT dropped: a command call (send_command /
+    compact) can run concurrently with a live prompt turn, and both read this
+    shared queue. Silently discarding
     non-matching frames here would steal the in-flight turn's text/tool
     frames (wedging its dispatch loop). Instead we buffer them and re-inject
     them in the finally so the turn's consumer still sees them (mirrors
     AcpClient.wait_for_compaction).
+
+    ``observe`` is shown each frame buffered on the way; one that raises is
+    logged and the wait goes on.
     """
     deadline = time.monotonic() + timeout
     buffered: list[JsonRpcMessage] = []
@@ -539,41 +563,7 @@ async def _wait_for_response(
                 raise self._died("Runtime process died while waiting for response")
             if msg.is_response_for(req_id):
                 if msg.error:
-                    # Delegate to the shared raise helper so this path gets
-                    # the SAME treatment as AcpClient: actionable prose from
-                    # _format_acp_error (model-unavailable / throttle / auth /
-                    # 5xx), credential+URL redaction, the transient= verdict
-                    # for the chat_runner / llm_helpers retry ladder, and the
-                    # AcpPromptBusy subclass for a concurrent in-flight
-                    # prompt. Raising a bare f"ACP error: {msg.error}" here
-                    # put the raw JSON-RPC dict in front of the user.
-                    # The advertised ids let the shared entitlement
-                    # discriminator tell "your plan lacks this model"
-                    # (terminal) from a capacity blip (retryable).
-                    #
-                    # The raw JSON-RPC code is re-attached on the way out:
-                    # the shared helper decides everything from the frame's
-                    # prose, and a bare ``-32602 Invalid params`` carries no
-                    # prose to decide from. A config-option write is the one
-                    # request whose shape is fixed and whose value is the
-                    # only variable, so for it that code IS a value refusal
-                    # rather than a malformed request. Nothing else branches
-                    # on ``code``, so setting it cannot change any other
-                    # path's outcome.
-                    # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                    try:
-                        raise_turn_error(
-                            self._runtime,
-                            msg.error,
-                            self._advertised_model_ids(),
-                            backend=self._runtime.acp_backend,
-                        )
-                    except AcpError as _exc:
-                        if getattr(_exc, "code", None) is None:
-                            _exc.code = _jsonrpc_error_code(msg.error)
-                        raise
+                    raise_answer_error(self, msg.error)
                 return msg
             # Not our response — buffer (do not drop) for re-injection,
             # and advance the ingress sequence for EVERY buffered frame:
@@ -596,6 +586,11 @@ async def _wait_for_response(
                 # The turn opened for it waits until this wait has put it back
                 # (``stream_unsolicited``), instead of reading an empty queue.
                 hold_end = self._agent_turn_hold_end = asyncio.Event()
+            if observe is not None:
+                try:
+                    observe(msg)
+                except Exception:
+                    logger.debug("a frame observer failed while awaiting a response", exc_info=True)
             buffered.append(msg)
         raise AcpTimeoutError(f"Timeout waiting for response to request {req_id}")
     finally:

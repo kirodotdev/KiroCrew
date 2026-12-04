@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -30,11 +31,14 @@ class TestFU1ReaperRemediation:
         # The script is named by ABSOLUTE path (resolved from the live skills
         # dir) because the bare name is on nobody's PATH, so a bare name is not
         # a command the user can run.
-        assert cmd.endswith("install-reaper.sh --profile personal --region us-west-2")
-        assert "artifact-deploy" in cmd
+        script, *flags = shlex.split(cmd)
+        assert script.endswith("install-reaper.sh")
+        assert flags == ["--profile", "personal", "--region", "us-west-2"]
+        assert "artifact-deploy" in script
 
     def test_omits_empty_parts(self):
-        assert h._reaper_remediation("", "").endswith("install-reaper.sh")
+        (script,) = shlex.split(h._reaper_remediation("", ""))
+        assert script.endswith("install-reaper.sh")
         assert "--profile" not in h._reaper_remediation("", "")
 
     def test_both_409_sites_attach_remediation(self):

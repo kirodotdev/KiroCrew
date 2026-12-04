@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Input, Badge } from '../../components/ui'
+import EmbeddingSetupStatus from './EmbeddingSetupStatus'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -178,6 +179,9 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
   // was SENT; a keystroke typed while the response is pending would otherwise be
   // overwritten by the configured path when it arrives.
   const touchedRef = useRef(false)
+  // Which blur check may still write: each check takes a number, and an edit
+  // takes the next one, so an answer for text the field no longer holds is dropped.
+  const checkSeq = useRef(0)
 
   const load = useCallback(async () => {
     try {
@@ -270,16 +274,19 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
 
   const check = useCallback(async () => {
     const p = path.trim()
+    const seq = ++checkSeq.current
     setChecked(null)
-    if (!p) { setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
+    if (!p) { setChecking(false); setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
     setChecking(true)
     try {
       const r = await api.vectorValidateEmbedModel(p) as { ok?: boolean; size_bytes?: number }
+      if (seq !== checkSeq.current) return
       const mb = Math.round((r.size_bytes ?? 0) / (1024 * 1024))
       setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.check_ok', { mb }) })
     } catch (e) {
+      if (seq !== checkSeq.current) return
       setChecked({ ok: false, msg: embedModelErrorMessage(e), code: embedModelErrorCode(e) })
-    } finally { setChecking(false) }
+    } finally { if (seq === checkSeq.current) setChecking(false) }
   }, [path])
 
   const apply = useCallback(async () => {
@@ -300,7 +307,9 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
     <>
       <Card data-testid="embed-model-card">
         <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')}</CardTitle>
-        <div className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</div>
+        {/* A <p>, so a grouped Settings frame lifts it out of the box beside the title. */}
+        <p className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</p>
+        <EmbeddingSetupStatus />
 
         {/* Active model */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-bg-elevated border border-border rounded mb-3">
@@ -328,7 +337,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
           value={path}
           placeholder={i18nT('pages.overview.embedModel.path_placeholder')}
           disabled={busy || applying}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; setTouched(true); setPath(e.target.value); setChecked(null) }}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; checkSeq.current++; setChecking(false); setTouched(true); setPath(e.target.value); setChecked(null) }}
           onBlur={check}
         />
         <div className="text-[11px] text-muted mt-1">{i18nT('pages.overview.embedModel.path_hint')}</div>

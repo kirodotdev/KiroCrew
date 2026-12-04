@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 
+from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
@@ -82,8 +83,8 @@ def _can_fire(command: str) -> bool:
     return bool(_CAN_FIRE_RE.search(command))
 
 
-#: The scratch root whose direct entries an ``rm`` may remove without the root row asking.
-_SCRATCH_ROOT = "/tmp"
+#: The scratch roots whose direct entries an ``rm`` may remove without the rm rows asking.
+_SCRATCH_ROOTS = frozenset({"/tmp", "/var/tmp", "~/.cache"})
 #: Characters that make a word more than its literal text (expansion, glob, brace, tilde).
 _NOT_LITERAL = frozenset("$`*?[]{}~\\'\"()")
 #: What may sit right before or after a plain command: nothing, a blank or a separator.
@@ -97,20 +98,21 @@ _RM_WORDS = frozenset({"rm", "rm.exe", "rm.cmd", "rm.bat"})  # Windows spellings
 
 
 def _is_scratch_entry(word: str) -> bool:
-    """*word* is ``/tmp/<name>``: ONE component directly under the scratch root. With no
-    folder on the way, no symlink an earlier command plants can redirect the delete,
-    and no trailing ``/`` follows a link at ``<name>`` itself."""
+    """*word* is ``<root>/<name>``: ONE component directly under a scratch root. With no
+    folder below the root, no symlink an earlier command plants there can redirect the
+    delete, and no trailing ``/`` follows a link at ``<name>`` itself."""
     root, _, name = word.rpartition("/")
-    return root == _SCRATCH_ROOT and name not in ("", ".", "..")
+    return root in _SCRATCH_ROOTS and name not in ("", ".", "..")
 
 
 def scratch_rm_view(command: str) -> "str | None":
     """*command* with the words of each plain ``rm`` whose every operand is a scratch
-    entry blanked, or ``None`` when there is none. Only the ``local-destructive-rm-rf-root``
-    row reads this view: its pattern matches any ``rm -rf /…``, and ``rm -rf /tmp/build``
-    is not the root. The ``rm`` must be the program word itself, unquoted, with literal
-    words only, no ``--``, and nothing glued on either edge; its redirections stay in
-    the text, and anything else stays for the row to judge."""
+    entry blanked, or ``None`` when there is none. Only the two ``local-destructive-rm-rf-*``
+    rows read this view: their patterns match any ``rm -rf /…`` or ``rm -rf ~…``, and
+    ``rm -rf /tmp/build`` is not the root. The ``rm`` must be the program word itself,
+    unquoted, with literal words only (a leading ``~/`` aside), no ``--``, and nothing
+    glued on either edge; its redirections stay in the text, and anything else stays
+    for the rows to judge."""
     if "rm" not in command:
         return None
     try:
@@ -136,7 +138,8 @@ def scratch_rm_view(command: str) -> "str | None":
             continue
         words = [w.raw for w in argv[1:]]
         operands = [w for w in words if not w.startswith("-")]
-        if not operands or "--" in words or any(set(w) & _NOT_LITERAL for w in words):
+        literal = not any(set(w.removeprefix("~/")) & _NOT_LITERAL for w in words)
+        if not operands or "--" in words or not literal:
             continue
         if all(_is_scratch_entry(w) for w in operands):
             spans.extend((w.start, w.end) for w in argv)
@@ -160,6 +163,9 @@ def _target_kind(word: str) -> "str | None":
     base = word[:-2] if word.endswith("/*") else word
     base = base.rstrip("/") if base.strip("/") else ""
     if word.startswith("/") and base == "":
+        return "root"
+    drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
+    if drive and platform_compat.IS_WINDOWS:  # Git Bash spells the C: drive root ``/c``
         return "root"
     return "home" if base in _HOME_WORDS else None
 
@@ -251,28 +257,6 @@ def _after_shell_verb(tokens: "list[str]", programs: "list[str]", index: int) ->
         return False  # a redirect target named ``eval`` is a file, not the verb
     verbs = _shell._NESTED_SHELL_VERBS
     return tokens[before] in verbs or _shell._program_basename(tokens[before]) in verbs
-
-
-def _command_lines(text: str) -> "list[str]":
-    """*text* without its heredoc bodies (data unless fed to a shell, see
-    :func:`_heredoc_payloads`), cut at each live newline, a comment cut off."""
-    text = _without_bodies(text)
-    lines: list[str] = []
-    pos = 0
-    while pos <= len(text):
-        rest, cut, end = text[pos:], len(text), len(text)
-        for step in _shell._iter_shell_chars(rest):
-            at = step.offset
-            if step.active and step.char == "#" and _shell._opens_comment(rest, at):
-                newline = rest.find("\n", at)
-                cut, end = pos + at, len(text) if newline < 0 else pos + newline
-                break
-            if step.active and step.char == "\n":
-                cut = end = pos + at
-                break
-        lines.append(text[pos:cut])
-        pos = end + 1
-    return lines
 
 
 def _without_bodies(text: str) -> str:
@@ -439,38 +423,37 @@ def _literal_shell_script(tokens: "list[str]") -> "str | None":
 
 
 def _command_tokens(text: str, pipelines: bool = False) -> "list[list[str]]":
-    """Dequoted argv of each command the shared reader finds in each line, read every
-    way so each reading only adds payloads; a command stopped at ``<<`` runs to the
-    line's end (a herestring is a payload). With *pipelines*, a pipeline whose later stage
+    """Dequoted argv of each command the shared reader finds in *text*, read every way
+    so each reading only adds payloads. The reader alone cuts lines, comments and
+    heredoc bodies, so a ``#`` or ``<<`` inside ``${…}`` / ``$[…]`` ends nothing (the
+    untracked reading still runs). With *pipelines*, a pipeline whose later stage
     is a shell reading its script from the pipe is also read as its ``echo`` / ``printf``
     stages and its shells joined, so the text printed into that shell is a payload
     (``echo '<script>' | sh``)."""
     out: list[list[str]] = []
-    for line in _command_lines(text):
-        for part in dict.fromkeys((line, _shell._fold_line_continuations(line))):
-            for plain in dict.fromkeys((part, _commands.without_substitutions(part))):
-                for track in (True, False) if "${" in plain or "$[" in plain else (True,):
-                    commands = _commands.read_commands(plain, track)
-                    for cmd in commands:
-                        words = " ".join(plain[word.start : word.end] for word in cmd.argv)
-                        if cmd.separator == "<<":  # the read stops there; the line runs on
-                            words = plain[cmd.steps[0].start if cmd.steps else 0 :]
-                        out.append(_shell._shell_tokens(words))
-                        if "<<<" in plain and (s := cmd.steps):  # its own words, herestring kept
-                            out.append(_shell._shell_tokens(plain[s[0].start : s[-1].end]))
-                    groups = _commands.pipelines(commands) if pipelines and "|" in plain else []
-                    if groups:  # a quoted substitution body's commands split no stage
-                        flat = _commands.read_commands(plain, track, nested=False)
-                        groups += _commands.pipelines(flat) if len(flat) < len(commands) else []
-                    for pipe in groups:
-                        if not any(_runs_shell(c) and not _stdin_redirect(c)[0] for c in pipe[1:]):
-                            continue  # no later stage is a shell reading its script from the pipe
-                        # the shell reads what a stage prints: ``echo`` / ``printf`` their own
-                        # words, a filter its input (``sed 's/^/rm -rf -- /'`` wipes no ``/``)
-                        kept = [c for c in pipe if _runs_shell(c) or _program(c) in _PRINTERS]
-                        argvs = [" ".join(plain[w.start : w.end] for w in c.argv) for c in kept]
-                        if len(argvs := [argv for argv in argvs if argv]) > 1:
-                            out.append(_shell._shell_tokens(" | ".join(argvs)))
+    for part in dict.fromkeys((text, _shell._fold_line_continuations(text))):
+        for plain in dict.fromkeys((part, _commands.without_substitutions(part))):
+            for track in (True, False) if "${" in plain or "$[" in plain else (True,):
+                commands = _commands.read_commands(plain, track, heredocs=True)
+                for cmd in commands:
+                    out.append(
+                        _shell._shell_tokens(" ".join(plain[w.start : w.end] for w in cmd.argv))
+                    )
+                    if "<<<" in plain and (s := cmd.steps):  # its own words, herestring kept
+                        out.append(_shell._shell_tokens(plain[s[0].start : s[-1].end]))
+                groups = _commands.pipelines(commands) if pipelines and "|" in plain else []
+                if groups:  # a quoted substitution body's commands split no stage
+                    flat = _commands.read_commands(plain, track, nested=False, heredocs=True)
+                    groups += _commands.pipelines(flat) if len(flat) < len(commands) else []
+                for pipe in groups:
+                    if not any(_runs_shell(c) and not _stdin_redirect(c)[0] for c in pipe[1:]):
+                        continue  # no later stage is a shell reading its script from the pipe
+                    # the shell reads what a stage prints: ``echo`` / ``printf`` their own
+                    # words, a filter its input (``sed 's/^/rm -rf -- /'`` wipes no ``/``)
+                    kept = [c for c in pipe if _runs_shell(c) or _program(c) in _PRINTERS]
+                    argvs = [" ".join(plain[w.start : w.end] for w in c.argv) for c in kept]
+                    if len(argvs := [argv for argv in argvs if argv]) > 1:
+                        out.append(_shell._shell_tokens(" | ".join(argvs)))
     return out
 
 
@@ -491,7 +474,7 @@ def _carrier_home(command: str) -> str:
                 spans.append((at, at + 7))
             elif command.startswith("$HOME", at) and not (after.isalnum() or after == "_"):
                 spans.append((at, at + 5))
-    for start, end in sorted(spans, reverse=True):
+    for start, end in sorted(set(spans), reverse=True):
         command = command[:start] + _EXPANDED_HOME + command[end:]
     return command
 

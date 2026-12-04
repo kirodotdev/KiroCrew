@@ -35,8 +35,9 @@ from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
+from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
-from .shell_commands import sharing_views
+from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -103,46 +104,13 @@ def _emit_push_allow_event(command: str) -> None:
         )
 
 
-def _strip_win_program_suffix(word: str) -> str:
-    return next((word[:-4] for s in (".exe", ".cmd", ".bat") if word.endswith(s)), word)
-
-
-def _cmd_line_args(args: "list[str]") -> "list[str] | None":
-    """The words after ``/c`` or ``/k`` in a ``cmd`` argv, past other ``/x`` switches.
-
-    cmd.exe also takes the switch glued to another switch or to the line (``/s/c``,
-    ``/c"dir"``); the rest of that word is then the first word of the line.
-    """
-    for i, arg in enumerate(args):
-        if not arg.startswith("/"):
-            return None
-        low = arg.lower()
-        for switch in ("/c", "/k"):
-            at = low.find(switch)
-            if at != -1:
-                tail = arg[at + 2 :]
-                return ([tail] if tail else []) + args[i + 1 :]
-    return None
-
-
-def _win_program_index(tokens: "list[str]") -> "int | None":
-    """Index of the program word, past ``sudo``/``env``-style wrappers and ``cmd /c``."""
-    start = 0
-    while (found := _submodule("argv_rules")._program_args(tokens[start:])) is not None:
-        program, args = found
-        rest = _cmd_line_args(args) if _strip_win_program_suffix(program) == "cmd" else None
-        if not rest:
-            return len(tokens) - len(args) - 1
-        start = len(tokens) - len(rest)
-    return None
-
-
 def _cmd_c_payload(tokens: "list[str]") -> "list[str]":
     """The quoted line of ``cmd /c "<line>"`` (or ``/k``), read as a nested command."""
-    found = _submodule("argv_rules")._program_args(tokens)
-    if found is None or _strip_win_program_suffix(found[0]) != "cmd":
+    rules = _submodule("argv_rules")
+    found = rules._program_args(tokens)
+    if found is None or rules._strip_win_program_suffix(found[0]) != "cmd":
         return []
-    rest = _cmd_line_args(found[1])
+    rest = rules._cmd_line_args(found[1])
     return rest if rest is not None and len(rest) == 1 and " " in rest[0].strip() else []
 
 
@@ -334,9 +302,11 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
                 candidates.append(stripped)
             # Windows resolves ``aws.exe`` / ``aws.cmd`` / ``aws.bat`` to the same
             # program as ``aws``; the program word only, appended, never substituted.
-            at = _win_program_index(tokens)
-            if at is not None and _strip_win_program_suffix(tokens[at]) != tokens[at]:
-                words = [*tokens[:at], _strip_win_program_suffix(tokens[at]), *tokens[at + 1 :]]
+            rules = _submodule("argv_rules")
+            at = rules._win_program_index(tokens)
+            strip = rules._strip_win_program_suffix
+            if at is not None and strip(tokens[at]) != tokens[at]:
+                words = [*tokens[:at], strip(tokens[at]), *tokens[at + 1 :]]
                 candidates.append(" ".join(words))
             for candidate in candidates:
                 if not (is_root and not emit_self) and candidate not in seen_views:
@@ -530,115 +500,6 @@ class _DenyWaiver:
         return verdict
 
 
-# Matches the ssh floor's _MAX_SSH_READING_DEPTH; unify the two once both are on main.
-_MAX_SUBSTITUTION_DEPTH = 32
-# Where a shell word starts, for a ``#`` comment and the ``case`` / ``esac`` words.
-_WORD_BREAK = frozenset(" \t\n;&|()<>`")
-_DEPTH_REFUSAL = f"substitution nesting deeper than {_MAX_SUBSTITUTION_DEPTH}"
-_DEPTH_NOTE = (
-    f"a command nested more than {_MAX_SUBSTITUTION_DEPTH} substitutions deep is refused;"
-    " flatten it"
-)
-
-
-def _nested_past_cap(text: str) -> bool:
-    """True once *text* nests command text more than ``_MAX_SUBSTITUTION_DEPTH`` deep.
-
-    One pass, linear in *text*. The floors re-walk every substitution body as its own
-    string, so their cost grows with depth times length; past the cap the command is
-    refused before any floor runs. Bash opens a FRESH quoting context inside each
-    ``$(``, so ``"$(echo "$(``... nests even though the quotes alternate: the scan keeps
-    a stack of contexts rather than one flat quote state. Only ``$(``, ``<(`` and
-    ``>(`` count. A bare ``(`` is tracked, so its ``)`` closes it, and so is a backtick
-    span, so a ``)`` or quote inside it reads right, but neither counts. An unescaped
-    backtick cannot open inside a backtick span (it closes it, even from inside a
-    double-quoted string there), so between two counted levels sits at most one
-    backtick level and the floors' work stays within about twice the cap. Not counting
-    them also keeps strings that are not posix shell from tripping the cap: PowerShell
-    escapes with a backtick (a backtick before a quote), and a non-shell tool string may nest parens.
-    A ``#`` comment runs to its newline, and between ``case`` and ``esac`` a ``)`` ends
-    a pattern rather than a frame, as the floors' own walk reads them.
-    """
-    stack = ["c"]  # c: substitution body, p: bare ( group, d: double quotes, b: backtick body
-    cases = [0]  # open ``case`` words per frame: a pattern's ``)`` closes nothing there
-    depth = 0  # open $( <( >( frames above the outermost command
-    escaped = -1  # index of the last character a backslash escaped
-    i, n = 0, len(text)
-    while i < n:
-        ch, top = text[i], stack[-1]
-        if ch == "\\":
-            escaped = i + 1
-            i += 2
-            continue
-        if top == "d":
-            if ch == '"':
-                stack.pop()
-                cases.pop()
-            elif ch == "$" and text.startswith("(", i + 1):
-                stack.append("c")
-                cases.append(0)
-                depth += 1
-                i += 1
-            elif ch == "`":
-                if stack[-2] == "b":  # bash closes the enclosing backtick span here
-                    del stack[-2:]
-                    del cases[-2:]
-                else:
-                    stack.append("b")
-                    cases.append(0)
-        elif ch == "'":
-            ansi = i > 0 and text[i - 1] == "$"
-            j = i + 1
-            while j < n and text[j] != "'":
-                j += 2 if ansi and text[j] == "\\" else 1
-            i = j + 1
-            continue
-        elif ch == "#" and (i == 0 or text[i - 1] in _WORD_BREAK):
-            newline = text.find("\n", i)
-            if newline < 0:
-                break
-            i = newline  # the comment's own quotes and parens are text
-            continue
-        elif ch in "ce" and (i == 0 or text[i - 1] in _WORD_BREAK):
-            word = text[i : i + 4]
-            j = i - 1  # each blank run is walked only by the word after it: linear
-            while j >= 0 and text[j] in " \t":
-                j -= 1
-            before = text[j] if j >= 0 else ""  # shortcut: reads no reserved-word chain
-            if (
-                word in ("case", "esac")
-                and text[i + 4 : i + 5] in _WORD_BREAK
-                and before in ("", "\n", ";", "&", "|", "(", "`")
-            ):
-                cases[-1] = cases[-1] + 1 if word == "case" else max(0, cases[-1] - 1)
-                i += 4
-                continue
-        elif ch == '"':
-            stack.append("d")
-            cases.append(0)
-        elif ch == "(":
-            if i > 0 and text[i - 1] in "$<>" and escaped != i - 1:
-                stack.append("c")
-                depth += 1
-            else:
-                stack.append("p")
-            cases.append(0)
-        elif ch == ")" and top in "cp" and len(stack) > 1 and not cases[-1]:
-            depth -= stack.pop() == "c"
-            cases.pop()
-        elif ch == "`":
-            if top == "b":
-                stack.pop()
-                cases.pop()
-            else:
-                stack.append("b")
-                cases.append(0)
-        if depth > _MAX_SUBSTITUTION_DEPTH:
-            return True
-        i += 1
-    return False
-
-
 #: The ``_self_protection_floor_hit`` read in progress: its row set, and the list
 #: the hit of a command it carries is kept in (``_reentered_floor_hit``).  Outside
 #: a read it is ``(None, None)``: every row-backed floor runs and nothing is kept.
@@ -650,7 +511,7 @@ _FLOOR_READ: "ContextVar[tuple[set[str] | None, list[tuple[str, str | None]] | N
 def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     """``_self_protection_floor_hit`` on a *command* another command runs.
 
-    A floor reading a carried command (``argv_floor_git_tar``) re-enters the
+    The git/tar floor's carried-command reader (``argv_floor_git_tar_carried``) re-enters the
     dispatcher here, with the row set of the read in progress, so a row the
     operator disabled stays off for carried commands too.  The hit is kept for
     that read, which reports it under the inner row's own id and pattern.
@@ -662,6 +523,75 @@ def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     return hit
 
 
+def _windows_line_ends(text: str) -> str:
+    """*text* with a newline after each backslash that escapes a newline outside single quotes,
+    where PowerShell and cmd end a statement and bash joins the lines. A body the joined reading
+    reads as data (``_heredoc_data_view``) is blanked; each body's quotes pair only inside it."""
+    held = "\r" in text or any("<<" in ln and ln.endswith("\\") for ln in text.split("\n"))
+    view = text if held else _submodule("argv_floor")._heredoc_data_view(text)
+    spans = sorted(heredoc_text_spans(text))
+    outside = list(text)
+    for start, end in spans:  # a nested body lies in its outer one
+        outside[start:end] = [c if c == "\n" else " " for c in text[start:end]]
+    parts = [(0, "".join(outside))] + [(start, text[start:end]) for start, end in spans]
+    walk, ends = _submodule("shell_normalizer")._iter_shell_chars, set()
+    for a, p in parts:  # appended to: bash reads a double-quoted ``$( )`` body in new quotes
+        for at, end, proven in _double_quoted_substitution_spans(p):
+            parts.append((a + at + 2, p[at + 2 : end - proven]))
+            p = p[: at + 2] + " " * len(parts[-1][1]) + p[end - proven :]
+        ends |= {a + s.offset for s in walk(p) if s.text == "\\\n" and s.state != 1}
+    return "".join(c + "\n" * (c == "\\" and i in ends) for i, c in enumerate(view))
+
+
+def _windows_ssh_self_hit(
+    lower: str, raw_text: str, floor_enabled: "set[str] | None"
+) -> "tuple[str, str] | None":
+    """The ssh-to-self floor's hit on the submitted command read by :func:`_windows_line_ends`,
+    on Windows only. A command another program runs (a git ``core.sshCommand`` the
+    dispatcher re-enters) is not read so: a POSIX shell runs it and joins its lines."""
+    from kiro_crew import platform_compat
+
+    pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
+    if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
+        return None
+    lines = _windows_line_ends(raw_text) if platform_compat.IS_WINDOWS and "\\\n" in lower else ""
+    reaches = _submodule("argv_floor")._reaches_self_over_ssh
+    if lines not in ("", raw_text) and reaches(lines.lower(), raw_text=lines):
+        return "sandbox-escape-ssh-self", pattern
+    return None
+
+
+#: Floors whose refusal can add ``CASE_NAME_HINT`` (``refused_for_case_names``).
+_CASE_NAME_HINT_RULES = frozenset({"sandbox-escape-ssh-self", "sandbox-escape-git-tar-self"})
+#: Text that names this machine anywhere in a command; such a refusal gets no hint.
+_SELF_HOST_TEXT = ("localhost", "127.", "::1", "0.0.0.0", "hostname")
+
+
+def refused_for_case_names(
+    rule_id: str, command: str, floor_enabled: "set[str] | None" = None
+) -> bool:
+    """True if *rule_id* refused *command* only because two of its shell names
+    differ only in case: with those names renamed apart, no argv floor refuses it.
+
+    Presentation only. It runs after the refusal is decided and picks the refusal's
+    wording; it never allows a command. A real self-dial stays refused with the
+    names renamed apart, so its refusal carries no rename hint.
+    """
+    if rule_id not in _CASE_NAME_HINT_RULES:
+        return False
+    lower = command.lower()
+    # A command that names this machine is a self-dial whatever its names are, so
+    # its refusal keeps the plain wording: no hint toward retrying it.
+    if any(host in lower for host in _SELF_HOST_TEXT):
+        return False
+    if _submodule("argv_floor")._value_names_literal_self(lower) is not False:
+        return False
+    renamed = _submodule("diagnostics").case_distinct_names(command)
+    if renamed is None:
+        return False
+    return _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled) is None
+
+
 def _self_protection_floor_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str | None] | None":
@@ -670,7 +600,7 @@ def _self_protection_floor_hit(
     The one dispatcher of every self-protection argv floor, in evaluation order: the
     row-backed floors first, each run only while its pattern is in *floor_enabled*,
     then the ungated subcommand floors, whose hit carries no pattern. *raw_text* is
-    the command as submitted, for the credential-mint, ssh and git/tar predicates. ``None`` for
+    the command as submitted, for the credential-mint, kill, ssh and git/tar predicates. ``None`` for
     *floor_enabled* runs every row-backed floor.  A floor refusing *lower* because a
     command it carries was refused on re-entry (``_reentered_floor_hit``) reports
     that inner hit, so the refusal names the row that matched.
@@ -698,12 +628,13 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).
+            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
                 in (
                     _argv._is_credential_mint,
+                    _argv._is_self_kill,
                     _argv._reaches_self_over_ssh,
                     _argv._is_git_tar_to_self,
                 )
@@ -724,8 +655,11 @@ def _self_protection_floor_hit(
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
+        ("self-protection-stop", _argv._is_self_stop),
+        ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
+        ("self-protection-cron-remove", _argv._is_self_cron_remove),
     ):
         if predicate(lower):
             return rule_id, None
@@ -898,7 +832,9 @@ def is_denied(
     # as git-publish, so a disabled row stays disabled.
     _argv_rules = _submodule("argv_rules")
     argv_enabled = {p for p in regex_patterns if p in _argv_rules.ARGV_RULE_PATTERNS}
-    regex_patterns = [p for p in regex_patterns if p not in _argv_rules.ARGV_RULE_PATTERNS]
+    # An operator's own copy of a row's text is not shipped-only, so it stays a regex.
+    stripped = argv_enabled & shipped if hasattr(denied_regexes, "shipped") else argv_enabled
+    regex_patterns = [p for p in regex_patterns if p not in stripped]
     # The two self-protection rules get an ADDITIONAL argv-structural floor
     # below, for the reason documented on ``_SELF_PROTECTION_FLOOR_PATTERNS``:
     # only a tokenized view can tell ``kirocrew "token"`` from
@@ -1063,6 +999,8 @@ def is_denied(
     # if its catalog row is still in the effective set, so an operator-disabled
     # rule stays disabled (``_self_protection_floor_hit``).
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
+    if floor_hit is None:
+        floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if floor_hit is not None:  # never waived: a self-guard rule (``_DenyWaiver``)
         rule_id, floor_pattern = floor_hit
         # The kill floor derives its matched target's offsets so the diagnostic
@@ -1071,7 +1009,7 @@ def is_denied(
         # (``İ`` U+0130 -> two) drops to the whole-command span.
         span: "tuple[int, int] | None" = None
         if rule_id == "self-protection-kill":
-            span = _argv._self_kill_span(lower)
+            span = _argv._self_kill_span(lower, raw_text=tool_name)
             if span is not None and len(lower) != len(tool_name):
                 span = None
         # A row-backed hit reports the rule's own pattern, exactly as the regex
@@ -1082,26 +1020,30 @@ def is_denied(
         # its id.
         refusal_key = floor_pattern if floor_pattern is not None else rule_id
         _emit_deny_event(tool_name, refusal_key, lower)
+        note = _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, "")
+        if refused_for_case_names(rule_id, tool_name, floor_enabled):
+            note += _diag.CASE_NAME_HINT
         return _reason(
             refusal_key,
-            _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, ""),
+            note,
             rule=rule_id,
             component="argv-floor",
             span=span,
         )
 
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
-    # The shipped ``rm -rf /.*`` row matches every absolute path. It reads a view where
-    # each plain ``rm`` of scratch entries only (``rm -rf /tmp/build``) is blanked, so it
-    # still judges every other rm and every other mention of the text. An operator's
-    # own copy of the pattern is not shipped-only and keeps reading the full text.
+    # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
+    # or home. They read a view where each plain ``rm`` of scratch entries only
+    # (``rm -rf /tmp/build``, ``rm -rf ~/.cache/pip``) is blanked, so they still judge
+    # every other rm and every other mention of the text. An operator's own copy of
+    # either pattern is not shipped-only and keeps reading the full text.
     _rm = _submodule("rm_floor")
-    rm_root = (_rm._RM_FLOOR_BY_KIND.get("root", ("", ""))[1], True)
-    scratch_view = (
-        _rm.scratch_rm_view(tool_name)
-        if rm_root in all_patterns and rm_root[0] in shipped
-        else None
-    )
+    rm_rows = [
+        (pattern, True)
+        for _rule_id, pattern in _rm._RM_FLOOR_BY_KIND.values()
+        if (pattern, True) in all_patterns and pattern in shipped
+    ]
+    scratch_view = _rm.scratch_rm_view(tool_name) if rm_rows else None
     if scratch_view is None:
         pattern_denial = _deny_pattern_passes(
             tool_name, lower, all_patterns, _reason, shipped, waive
@@ -1111,13 +1053,13 @@ def is_denied(
         pattern_denial = _deny_pattern_passes(
             tool_name,
             scratch_view.lower(),
-            [rm_root],
+            rm_rows,
             _reason,
             shipped,
             waive,
             match_text=scratch_view,
         ) or _deny_pattern_passes(
-            tool_name, lower, [p for p in all_patterns if p != rm_root], _reason, shipped, waive
+            tool_name, lower, [p for p in all_patterns if p not in rm_rows], _reason, shipped, waive
         )
     if pattern_denial is not None:
         return pattern_denial
@@ -1222,28 +1164,35 @@ def _deny_pattern_passes(
     # a destructive needle at any offset within a single un-separated segment is
     # caught here.  In ``is_denied``, ``_is_git_publish`` / the always-on floors
     # also run on the full string before this call.
-    for pattern, is_regex in all_patterns:
-        if _rules._deny_pattern_matches(pattern, lower, is_regex):
-            whole_string_exception_match = _rules._exception_applies(
-                lower, _rules._DENY_EXCEPTIONS.get(pattern, [])
-            )
-            if not whole_string_exception_match and (
-                _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
-                or _nc_redirect_narrows(pattern, text, shipped)
-            ):
-                # Same shape as the glob exception above: a whole-string carve-out
-                # only DEFERS to Pass 2, which re-judges each segment on its own,
-                # so an embedded real invocation is still denied there.  The audit
-                # is emitted here and GATES the carve-out.
-                if _emit_deny_exception_event(
-                    tool_name, pattern, _deny_exception_mechanism_for(pattern)
+    #
+    # Windows runs ``curl.exe`` as ``curl``, and a row that spans a separator
+    # (``curl .* \| sh``) is in no segment's view, so the full input is also matched
+    # with its program words unsuffixed, nested shell payloads included, after the raw
+    # string.  The narrowings still read the command as written, as Pass 2 does.
+    for whole in (lower, *_submodule("deny_gate_windows")._unsuffixed_whole_views(lower)):
+        for pattern, is_regex in all_patterns:
+            if _rules._deny_pattern_matches(pattern, whole, is_regex):
+                whole_string_exception_match = _rules._exception_applies(
+                    whole, _rules._DENY_EXCEPTIONS.get(pattern, [])
+                )
+                if not whole_string_exception_match and (
+                    _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
+                    or _nc_redirect_narrows(pattern, text, shipped)
+                    or _file_body_narrows(pattern, text, shipped)
                 ):
-                    whole_string_exception_match = True
-            if not whole_string_exception_match:
-                if waive is not None and waive(pattern):
-                    continue
-                _emit_deny_event(tool_name, pattern, lower)
-                return reason(pattern)
+                    # Same shape as the glob exception above: a whole-string carve-out
+                    # only DEFERS to Pass 2, which re-judges each segment on its own,
+                    # so an embedded real invocation is still denied there.  The audit
+                    # is emitted here and GATES the carve-out.
+                    if _emit_deny_exception_event(
+                        tool_name, pattern, _deny_exception_mechanism_for(pattern)
+                    ):
+                        whole_string_exception_match = True
+                if not whole_string_exception_match:
+                    if waive is not None and waive(pattern):
+                        continue
+                    _emit_deny_event(tool_name, pattern, whole)
+                    return reason(pattern)
 
     # ── Pass 2: per-segment (re-)evaluation ──
     # Split into segments and check each.  This runs UNCONDITIONALLY: besides
@@ -1308,6 +1257,7 @@ def _deny_pattern_passes(
                         _rules._exception_applies(view, _rules._DENY_EXCEPTIONS.get(pattern, []))
                         or _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
                         or _nc_redirect_narrows(pattern, text, shipped)
+                        or _file_body_narrows(pattern, text, shipped)
                     ):
                         # ``lower``, not ``view``: the s3 reading judges the WHOLE
                         # command, since a Pass 2 segment is not always a command.
@@ -1523,10 +1473,38 @@ def _deny_exception_mechanism_for(pattern: str) -> str:
         return _S3_DOWNLOAD_MECHANISM
     if pattern == _submodule("exfil_bash")._NC_FILE_REDIRECT_PATTERN:
         return _NC_REDIRECT_SCOPE_MECHANISM
+    if pattern == _submodule("exfil_bash")._FILE_BODY_PATTERN:
+        return _FILE_BODY_SCOPE_MECHANISM
     return "_DENY_EXCEPTIONS"
 
 
 _NC_REDIRECT_SCOPE_MECHANISM = "_NC_REDIRECT_SCOPE"
+
+_FILE_BODY_SCOPE_MECHANISM = "_FILE_BODY_SCOPE"
+
+
+def _file_body_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
+    """Whether the shipped ``-d @`` / ``--data @`` file-body row is narrowed away
+    on *raw*.
+
+    The catalog regex matches the flag text anywhere, so a ``curl --data-binary @``
+    written inside a search PATTERN is refused by the regex tier even though no
+    curl runs. True only when :func:`~.exfil_bash._file_body_line_is_inert` reads
+    the whole line as a benign search that reaches no HTTP client -- the same
+    carve-out the substring tier already applies. An operator's own copy of the
+    pattern is not shipped-only and keeps reading the full text.
+    """
+    exfil = _submodule("exfil_bash")
+    if pattern != exfil._FILE_BODY_PATTERN or pattern not in shipped:
+        return False
+    # False on Windows, like the nc-redirect narrower: a Windows script hook runs
+    # under cmd.exe, which reads `'` literally and splits on `&`, so the bash
+    # reading this carve-out relies on is the wrong shell. Gating the regex tier
+    # here keeps the row fail-closed on Windows without touching the substring
+    # tier's own behaviour.
+    if exfil.platform_compat.IS_WINDOWS:
+        return False
+    return exfil._file_body_line_is_inert(raw)
 
 
 def _nc_redirect_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:

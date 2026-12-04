@@ -59,15 +59,17 @@ def _clear_pins():
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(interpreter_root, monkeypatch):
     """A hermetic search path plus a stand-in for the system bin directories.
 
     Returns the tuple ``(system_dir, user_dir)``: ``user_dir`` comes FIRST on the
-    search path, which is the ordering the issue reports on a real host.
+    search path, which is the ordering the issue reports on a real host. Both sit
+    under ``interpreter_root`` because the interpreter-chain tests name their
+    programs on ``#!`` lines.
     """
 
-    system_dir = tmp_path / "usr" / "bin"
-    user_dir = tmp_path / "home" / ".local" / "bin"
+    system_dir = interpreter_root / "usr" / "bin"
+    user_dir = interpreter_root / "home" / ".local" / "bin"
     system_dir.mkdir(parents=True)
     user_dir.mkdir(parents=True)
 
@@ -257,12 +259,13 @@ class TestLoopSafety:
 
         entry = name_grant.refusal_for_command_off_loop
         assert inspect.iscoroutinefunction(entry)
-        assert "asyncio.to_thread(name_grant_refusal" in inspect.getsource(entry)
+        # Whitespace-folded: the call wraps once it carries the shell keyword.
+        assert "asyncio.to_thread(name_grant_refusal," in "".join(inspect.getsource(entry).split())
         # And it is the only thread dispatch in the module and its owners.
         from kiro_crew import name_grant_lookup, name_grant_refusals, name_grant_tables
 
         family = (name_grant, name_grant_refusals, name_grant_tables, name_grant_lookup)
-        source = "".join(inspect.getsource(module) for module in family)
+        source = "".join("".join(inspect.getsource(module).split()) for module in family)
         assert source.count("asyncio.to_thread(name_grant_refusal") == 1
 
     @pytest.mark.usefixtures("gate_world")
@@ -673,6 +676,7 @@ class TestNonRegularFiles:
         name_grant.pin_human_approval("tool run")
         refusal = name_grant.name_grant_refusal("tool run")
         assert refusal is not None
+        assert str(fifo) in refusal.detail
 
     def test_the_regular_file_predicate_rejects_a_fifo(self, world):
         _, user_dir = world
@@ -1361,9 +1365,11 @@ class TestInterpreterChain:
         name_grant.pin_human_approval("tool run")
         assert name_grant.name_grant_refusal("tool run") is None
 
-    def test_interpreter_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
+    def test_interpreter_inside_an_agent_tree_is_refused(
+        self, world, interpreter_root, monkeypatch
+    ):
         _, user_dir = world
-        checkout = tmp_path / "checkout"
+        checkout = interpreter_root / "checkout"
         planted = _program(checkout / "bin", "myrunner")
         script = user_dir / "tool"
         script.write_text(f"#!{planted}\n")

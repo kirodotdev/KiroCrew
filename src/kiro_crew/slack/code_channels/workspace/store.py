@@ -78,8 +78,16 @@ class WorkspaceRecord:
     #: checkout when it was found. Shown and kept only while that still matches.
     pr_for: str = ""
     pr_title: str = ""
+    #: The PR's review decision and mergeable state (:class:`.pr.PullRequest`).
+    pr_review: str = ""
+    pr_mergeable: str = ""
+    #: The CI the last read that settled it found for this PR (``pr_ci`` drops a
+    #: stale one for the bar); ``context_bar.PR_CI_UNREAD`` until one does.
+    pr_ci_read: str = "unread"
     #: Digest of the ``agent_resource`` last sent for the channel's PR.
     resource_hash: str = ""
+    #: Digest of the ``pr_status`` last sent (the value and the PR it came from).
+    pr_status_hash: str = ""
     #: A channel-specific Slack error that turned this channel's views off.
     slack_off: str = ""
     updated_at: float = field(default_factory=time.time)
@@ -98,7 +106,10 @@ _FIELDS = {f.name for f in fields(WorkspaceRecord)}
 _TYPES = {f.name: f.type for f in fields(WorkspaceRecord)}
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 #: The only base refs a bind records (see ``git_ops.create_or_adopt_worktree``).
-_BASE_REFS = frozenset({"", "origin/HEAD"})
+_BASE_REFS = frozenset({"", "refs/remotes/origin/HEAD"})
+#: What binds recorded before they named the ref in full: read as that full ref, which
+#: a local branch or tag called ``origin/HEAD`` cannot stand in for.
+_SHORT_BASE_REFS = {"origin/HEAD": "refs/remotes/origin/HEAD"}  # short-origin-ok: older records
 #: ``worktree_skipped`` on a loaded record whose diff base was malformed: the next
 #: turn start rebinds it, which re-adopts the same worktree and re-derives the base.
 REPAIRED = "record_repaired"
@@ -136,6 +147,8 @@ def _from_dict(raw: object) -> WorkspaceRecord | None:
         return None
     data = {k: v for k, v in data.items() if _typed(k, v)}
     sha = data.get("base_sha", "")
+    if data.get("base_ref") in _SHORT_BASE_REFS:
+        data["base_ref"] = _SHORT_BASE_REFS[data["base_ref"]]
     if data.get("base_ref", "") not in _BASE_REFS:
         data.pop("base_ref")
         sha = "-"  # the base is unknown either way

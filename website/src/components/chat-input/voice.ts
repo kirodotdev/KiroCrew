@@ -4,12 +4,12 @@ import { useTouchPushToTalk } from '../../hooks/useTouchPushToTalk'
 import { usePointerHoldToTalk } from '../../hooks/usePointerHoldToTalk'
 import { bindingAriaKeyshortcuts, bindingLabel, type PttBinding } from '../../lib/pushToTalk'
 import { useAppSelector } from '../../store'
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { i18nT } from '../../i18n/t'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
-import type { ComposerControl, ComposerSelection } from '../composerControl'
+import type { ComposerControl, ComposerSelection, PlaceCaret } from '../composerControl'
 import { anotherEscapeOwnerIsOpen } from './escapeOwners'
 import { slotRowByKey } from '../../store/slotIndex'
 
@@ -21,6 +21,8 @@ import { slotRowByKey } from '../../store/slotIndex'
    press-and-hold target. */
 
 type VoiceInput = Partial<ComposerVoiceInputProps>
+/** No Voice atom mounted: every dictation value at its idle default. */
+export const NO_VOICE: VoiceInput = {}
 /**
  * Whether the composer is in hold-to-talk mode (`'1'`) — the WeChat-style swap
  * where the textarea is replaced by a hold target. Persisted because using voice
@@ -33,11 +35,20 @@ const VOICE_MODE_LS_KEY = 'mc-voice-mode'
  *  `noopSelectDevice`, whose one parameter makes it unassignable to `() => void`. */
 const noopVoiceControl = () => {}
 
-/** The dictation bridge: the caret a transcript splices in at, the panel that
- *  replaces the textarea while recording, focus while a transcript lands, and
- *  Escape to discard. */
-export function useDictationControls({ composerControl, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel, voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing, onVoiceCancel, onVoiceToggle }: {
+/** The message box an event belongs to: the textarea or the rich editor's
+ *  root, else null. A picker's `<input>` has no dictated text under it. */
+const messageEditorOf = (target: EventTarget | null): HTMLElement | null =>
+  target instanceof HTMLTextAreaElement ? target
+    : target instanceof HTMLElement ? target.closest<HTMLElement>('[contenteditable="true"]')
+      : null
+
+/** The dictation bridge: the caret a transcript splices in at, the panel above
+ *  the persistent desktop editor, focus while a transcript lands, Escape to
+ *  discard, and the IME composition dictation waits out (`compositionRootRef`
+ *  goes on the element holding both editors). */
+export function useDictationControls({ composerControl, placeCaret, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel, voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing, onVoiceCancel, onVoiceToggle, onVoiceCompositionCheck, onVoiceUserInput, onVoiceValue, onVoiceComposing }: {
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   value: string
   autoFocusKey?: string | null
   /** Any of the composer's trigger pickers is open: they own Escape. */
@@ -55,6 +66,10 @@ export function useDictationControls({ composerControl, value, autoFocusKey, any
   voiceTranscribing: boolean
   onVoiceCancel: VoiceInput['onVoiceCancel']
   onVoiceToggle: VoiceInput['onVoiceToggle']
+  onVoiceCompositionCheck: VoiceInput['onVoiceCompositionCheck']
+  onVoiceUserInput: VoiceInput['onVoiceUserInput']
+  onVoiceValue: VoiceInput['onVoiceValue']
+  onVoiceComposing: VoiceInput['onVoiceComposing']
 }) {
   /** True while a pointer hold is down (`holdCaret`). */
   const caretHeldRef = useRef(false)
@@ -93,50 +108,116 @@ export function useDictationControls({ composerControl, value, autoFocusKey, any
   }, [recordCaret])
   // Restore the caret after a dictation transcript lands in `value`. The update
   // arrives via the parent (onChange → ChatPage setInput → value prop), so the
-  // parent can't set the DOM selection itself. rAF mirrors applyPickedToken:
-  // wait for the controlled value to commit before moving the caret. Cheap on
-  // ordinary edits — it no-ops unless a dictation splice armed a pending caret.
+  // parent can't set the DOM selection itself. It is set in this commit, before
+  // the browser handles the next keystroke: the textarea already holds `value`,
+  // and Lexical's controlled-value layout effect, a descendant, has applied it.
+  // Cheap on ordinary edits — it no-ops unless a dictation splice armed a
+  // pending caret. While the lazy rich editor has not mounted, `placeCaret`
+  // holds the selection and lands it on whichever editor mounts. The control is
+  // read through a ref so an engine switch (the rich editor's chunk failing
+  // over to the textarea) does not re-run this effect and cancel a held caret.
+  const composerControlRef = useRef(composerControl)
+  composerControlRef.current = composerControl
   useLayoutEffect(() => {
     const pendingRef = voicePendingCaretRef
-    const pos = pendingRef?.current
-    if (!pendingRef || pos == null) {
+    const pending = pendingRef?.current
+    if (!pendingRef || pending == null) {
       // No dictation restore pending: keep voiceCaretRef in sync with the live
       // selection, but ONLY once it has been established by a real interaction.
       // Guard on an already-non-null ref so an untouched textarea holding an
       // existing draft doesn't publish offset 0 here (which would make the next
       // batch transcript prepend at 0 instead of using the append fallback that
       // a null ref provides).
-      if (voiceCaretRef?.current) takeLiveCaret(composerControl()?.getSelection())
+      if (voiceCaretRef?.current) takeLiveCaret(composerControlRef.current()?.getSelection())
       return
     }
     pendingRef.current = null
-    const raf = requestAnimationFrame(() => {
-      const control = composerControl()
-      if (!control) return
-      const p = Math.min(pos, value.length)
-      control.setSelection(p, p)
-      if (voiceCaretRef) voiceCaretRef.current = { start: p, end: p }
-    })
-    // Cancel the frame if the slot switches (autoFocusKey) or value changes
-    // again before it fires — otherwise the callback would stamp this slot's
-    // caret onto whatever composer is mounted next.
-    return () => cancelAnimationFrame(raf)
-  }, [value, voicePendingCaretRef, voiceCaretRef, autoFocusKey, composerControl, takeLiveCaret])
-  // Dictation-panel gate. Three independent conditions must hold: the setting
-  // is on, the browser has WebGL2, and the OS is not asking for reduced motion
-  // (the hook covers the latter two). A mic error always falls through to
+    const start = Math.min(typeof pending === 'number' ? pending : pending.start, value.length)
+    const end = Math.min(typeof pending === 'number' ? pending : pending.end, value.length)
+    const control = composerControlRef.current()
+    if (control) {
+      control.setSelection(start, end)
+      if (voiceCaretRef) voiceCaretRef.current = { start, end }
+      return
+    }
+    // Cancelled if the slot switches (autoFocusKey) or value changes again
+    // before the editor mounts, so this slot's caret never lands on another
+    // slot's composer.
+    return placeCaret(start, end, { onPlaced: () => { if (voiceCaretRef) voiceCaretRef.current = { start, end } } })
+  }, [value, voicePendingCaretRef, voiceCaretRef, autoFocusKey, placeCaret, takeLiveCaret])
+  // The composer's IME composition, reported to dictation, which holds its
+  // writes while one is open: a write then would replace the text under the
+  // IME. One tracker on the composer container serves both editors. The end is
+  // reported a task after `compositionend` or after the final `input` that
+  // follows it (Safari, Firefox), once the committed text has rendered.
+  const onComposingRef = useRef(onVoiceComposing)
+  onComposingRef.current = onVoiceComposing
+  const onCompositionCheckRef = useRef(onVoiceCompositionCheck)
+  onCompositionCheckRef.current = onVoiceCompositionCheck
+  const onUserInputRef = useRef(onVoiceUserInput)
+  onUserInputRef.current = onVoiceUserInput
+  const [compositionRoot, setCompositionRoot] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!compositionRoot) return
+    let target: HTMLElement | null = null
+    let release: ReturnType<typeof setTimeout> | undefined
+    const end = () => {
+      if (!target) return
+      clearTimeout(release)
+      release = setTimeout(() => {
+        target = null
+        release = undefined
+        onCompositionCheckRef.current?.(null)
+        onComposingRef.current?.(false)
+      }, 0)
+    }
+    const onStart = (e: Event) => {
+      const editor = messageEditorOf(e.target)
+      if (!editor) return
+      clearTimeout(release)
+      release = undefined
+      if (!target) onComposingRef.current?.(true)
+      target = editor
+      onCompositionCheckRef.current?.(
+        () => editor.isConnected && editor.contains(document.activeElement),
+      )
+    }
+    const onUserInput = (e: Event) => {
+      if (messageEditorOf(e.target)) onUserInputRef.current?.()
+    }
+    const onInput = (e: Event) => {
+      onUserInput(e)
+      if (release !== undefined) end()
+    }
+    const onFocusOut = (e: Event) => { if (e.target === target) end() }
+    const onFocusIn = (e: Event) => { if (target && !(e.target instanceof Node && target.contains(e.target))) end() }
+    const listeners: [string, (e: Event) => void][] = [
+      ['compositionstart', onStart], ['compositionend', end],
+      ['beforeinput', onUserInput], ['input', onInput], ['paste', onUserInput], ['cut', onUserInput], ['drop', onUserInput],
+      ['focusout', onFocusOut], ['focusin', onFocusIn],
+    ]
+    for (const [type, fn] of listeners) compositionRoot.addEventListener(type, fn, true)
+    return () => {
+      for (const [type, fn] of listeners) compositionRoot.removeEventListener(type, fn, true)
+      clearTimeout(release)
+      onCompositionCheckRef.current?.(null)
+      if (target) onComposingRef.current?.(false)
+    }
+  }, [compositionRoot])
+  // Dictation-panel gate. Two independent conditions must hold: the setting
+  // is on and the OS is not asking for reduced motion (the hook covers
+  // both). A mic error always falls through to
   // VoiceStatusBar, which owns the dismissible error affordance — the panel
   // has no way to surface it. Resolves to the sample ref (not a boolean) so
   // the non-optional prop narrows without a cast.
   const dictationUsable = useDictationPanelUsable(voiceDictationPanel && voiceRecording)
   const showDictation =
     dictationUsable && voiceRecording && !voiceError && voiceSampleRef ? voiceSampleRef : null
-  // Focus the composer when the dictation panel is up (as before) OR while a
-  // batch transcript is landing (voiceTranscribing), so Enter sends and typing
-  // edits the result. Deliberately NOT keyed on bare voiceRecording: focusing
-  // during a STREAMING recording would invite mid-dictation typing that the
-  // next partial rebuilds away — the panel (showDictation) already handles the
-  // visible streaming case, where the user watches rather than types.
+  // Every committed value, whatever changed it, so dictation can tell the
+  // user's edits from its own writes the moment they land.
+  useLayoutEffect(() => { onVoiceValue?.(value) }, [value, onVoiceValue])
+  // Focus the composer while the panel is up or a batch transcript is landing,
+  // so the user can type straight away while the words arrive.
   useEffect(() => {
     if (showDictation || voiceTranscribing) composerControl()?.focus()
   }, [showDictation, voiceTranscribing, composerControl])
@@ -222,13 +303,13 @@ export function useDictationControls({ composerControl, value, autoFocusKey, any
     return () => document.removeEventListener('keydown', handler)
   }, [voiceRecording, voiceDrainCancellable, onVoiceCancel, onVoiceToggle, anyPickerOpenRef])
 
-  return { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain }
+  return { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain, compositionRootRef: setCompositionRoot }
 }
 
 /** Hold-to-talk: on a touch device the mic switches the composer between the
  *  keyboard and a press-and-hold target, and every label on those controls
  *  says what the next press actually does. */
-export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceCaptureActive, voiceRecording, voiceTranscribeActive, voiceTranscribing, voiceDownload, voiceSubmitOnRelease = false, voiceSlideToSend = false, voiceSendSteers = false, voicePttBinding = null, voiceBusyElsewhere, voiceBusyElsewhereSession, composerHasDraft, disabled, typingLocked = false, optimizing, placeholder, showDictation, holdCaret }: {
+export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceCaptureActive, voiceRecording, voiceTranscribeActive, voiceTranscribing, voiceDownload, voiceSubmitOnRelease = false, voiceEditedDuringCapture = false, voiceSlideToSend = false, voiceSendSteers = false, voicePttBinding = null, voiceBusyElsewhere, voiceBusyElsewhereSession, composerHasDraft, disabled, typingLocked = false, optimizing, placeholder, holdCaret }: {
   onVoiceStart: VoiceInput['onVoiceStart']
   onVoiceStop: VoiceInput['onVoiceStop']
   onVoiceCancel: VoiceInput['onVoiceCancel']
@@ -240,6 +321,8 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
   /** `stt.submit_on_release`: a deliberate finish sends, so the labels say so
    *  and the hold bar offers its sideways keep-as-draft zone. */
   voiceSubmitOnRelease?: boolean
+  /** The user edited during this capture, so a mic click keeps a draft. */
+  voiceEditedDuringCapture?: boolean
   /** `stt.slide_to_send`: the hold bar offers its up-right send zone. Opt-in,
    *  because with it off sliding up any way cancels, as it always has. */
   voiceSlideToSend?: boolean
@@ -260,7 +343,6 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
   typingLocked?: boolean
   optimizing: boolean
   placeholder: string
-  showDictation: VoiceInput['voiceSampleRef'] | null
   /** `useDictationControls`' `holdCaret`, driven by the pointer hold. */
   holdCaret?: (holding: boolean) => void
 }) {
@@ -281,7 +363,7 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
    * pointer class does not change under a mounted composer.
    */
   const voiceModeAvailable = !!onVoiceStart && !!onVoiceStop && !!onVoiceCancel && isTouchDevice()
-  const [voiceModePref, setVoiceModePref] = useState(() => localStorage.getItem(VOICE_MODE_LS_KEY) === '1')
+  const [voiceModePref, setVoiceModePref] = useState(() => safeGetItem(VOICE_MODE_LS_KEY) === '1')
   /**
    * A draft SUSPENDS hold mode instead of exiting it, so the preference survives.
    *
@@ -445,7 +527,7 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
   const voiceSettling = voiceHoldMode && touchPtt.bar === 'settling'
   /**
    * The textarea is PARKED: still mounted, but clipped out of layout by the
-   * `sr-only` box the hold bar and the dictation panel both put it in.
+   * `sr-only` box the hold bar puts it in.
    *
    * Anything that measures the textarea has to ask this first — see `applyHeight`
    * for what a 1px-wide measurement did to the composer's height. It also has to
@@ -453,7 +535,7 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
    * value that was streamed in while parked is exactly the value whose height was
    * never measurable.
    */
-  const textareaParked = !!showDictation || voiceHoldMode
+  const textareaParked = voiceHoldMode
   const toggleVoiceMode = useCallback(() => {
     setVoiceModePref(prev => {
       const next = !prev
@@ -490,8 +572,9 @@ export function useHoldToTalk({ onVoiceStart, onVoiceStop, onVoiceCancel, voiceC
         // With submit-on-release the click sends, so the label says so and
         // names the Shift-click way out. On touch the label is read by a screen
         // reader only; Shift does not exist there, and the hold bar's draft
-        // zone is the touch equivalent.
-        ? voiceSubmitOnRelease
+        // zone is the touch equivalent. Once the user edited the capture, the
+        // click keeps a draft, so the label no longer promises a send.
+        ? voiceSubmitOnRelease && !voiceEditedDuringCapture
           ? i18nT('components.chatInput.stop_and_send')
           : i18nT('components.chatInput.stop_recording')
         // Idle, it names the push-to-talk key too: the key does the same job,

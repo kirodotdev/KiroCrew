@@ -15,7 +15,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import time
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -70,7 +72,9 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
         report = provider.mcp_session_report()
         if report is None:
             return None
-        states = dict(report.not_ready())
+        states = _split_secret_withheld(
+            dict(report.not_ready()), getattr(report, "secret_withheld", ())
+        )
         unusable = {name for names in states.values() for name in names}
         ready = (report.payload() or {}).get("ready") or ()
         connected = tuple(n for n in ready if isinstance(n, str) and n not in unusable)
@@ -80,6 +84,31 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
     except Exception:
         logger.debug("MCP session report unreadable", exc_info=True)
         return None
+
+
+def _split_secret_withheld(
+    states: dict[str, tuple[str, ...]], held: Any
+) -> dict[str, tuple[str, ...]]:
+    """*states* with the ``disabled`` servers of *held* moved to ``secret_withheld``.
+
+    The spec rebuild mutes a server whose ``secret://`` env nothing would resolve
+    the way an owner switches one off, but its switches still read on, so telling
+    the user to switch it on fixes nothing. Only the chat's readers see this state;
+    the report's own payload keeps ``disabled``.
+    """
+    held = {n for n in held if isinstance(n, str)} if isinstance(held, (tuple, list)) else set()
+    off = states.get("disabled", ())
+    if not held or not any(n in held for n in off):
+        return states
+    split: dict[str, tuple[str, ...]] = {}
+    for state, names in states.items():
+        if state != "disabled":
+            split[state] = names
+            continue
+        if kept := tuple(n for n in names if n not in held):
+            split["disabled"] = kept
+        split["secret_withheld"] = tuple(n for n in names if n in held)
+    return split
 
 
 class TurnMcpStatesReader:
@@ -92,8 +121,10 @@ class TurnMcpStatesReader:
     and still waits on, a prompt that carries the mark goes out without waiting
     for them (``session_handle_mcp.hold_untold_first_turn``). A read alone
     records nothing, and a block that was built and never sent exempts no other
-    prompt. :meth:`not_tracked` is how many servers the session's report does
-    not track, which the block says once.
+    prompt. :meth:`block_built` is called with the block and the call that
+    builds it again, so the session can send what is true when it writes the
+    prompt (``acp.mcp_block_refresh``). :meth:`not_tracked` is how many servers
+    the session's report does not track, which the block says once.
     """
 
     def __init__(self, sessions: Any) -> None:
@@ -116,6 +147,22 @@ class TurnMcpStatesReader:
         except Exception:
             logger.debug("MCP session report unreadable", exc_info=True)
 
+    def block_built(self, session_key: str, block: str, again: Callable[[], str]) -> None:
+        """Hand *session_key*'s session the built *block* and the call that builds it again.
+
+        *again* answers the block for the session's states as they are when it
+        is called.
+        The session calls it when it writes the prompt that carries *block*.
+        Never raises: a provider whose report keeps no block sends it as built.
+        """
+        try:
+            provider = self._sessions.get_provider(session_key)
+            report = provider.mcp_session_report() if provider is not None else None
+            if report is not None:
+                report.note_turn_block(block, again)
+        except Exception:
+            logger.debug("MCP session report keeps no turn block", exc_info=True)
+
 
 #: How long one ``mcp_server_wait`` call waits for a server that is still
 #: connecting. Sized from measured starts: the largest healthy set measured (64
@@ -134,7 +181,8 @@ def mcp_server_state(provider: Any, name: str) -> dict[str, Any]:
 
     ``{"mcp_server_state": <state>}`` with the session report's own word
     (``connected``, ``connecting``, ``failed``, ``needs_sign_in``, ``disabled``,
-    ``registry_dropped``) or ``unknown``. A name that differs from one of the
+    ``registry_dropped``; :func:`session_mcp_states` adds ``secret_withheld``) or
+    ``unknown``. A name that differs from one of the
     session's servers only by case is read as that server when it can mean only
     one. ``unknown`` also carries ``mcp_server_names``: the servers the name could
     mean, else the names this session cannot use yet, so it can be corrected
@@ -183,26 +231,74 @@ def _reports_left_out(provider: Any) -> int:
     return left_out if isinstance(left_out, int) and left_out > 0 else 0
 
 
-async def wait_for_declared_mcp(provider: Any, timeout: float) -> None:
+def given_up_servers(provider: Any) -> tuple[str, ...]:
+    """The servers *provider*'s session has given up on, or ``()``.
+
+    ``SessionMcpReport.given_up``: failed, or still starting
+    :data:`MCP_SERVER_WAIT_SECS` after the session began, the point past which
+    a server is hung. Silent for no provider, one that keeps no report, and a
+    report that cannot be read.
+    """
+    if provider is None:
+        return ()
+    try:
+        report = provider.mcp_session_report()
+        names = report.given_up(MCP_SERVER_WAIT_SECS) if report is not None else ()
+    except Exception:
+        logger.debug("MCP session report unreadable", exc_info=True)
+        return ()
+    if not isinstance(names, (tuple, list)):
+        return ()
+    return tuple(name for name in names if isinstance(name, str) and name)
+
+
+async def wait_for_declared_mcp(provider: Any, timeout: float, *, seen_by: Any = None) -> None:
     """Hold an unattended run's first prompt until the spec's servers report.
 
     Best-effort and bounded by *timeout*: a provider without the capability, or
     one whose wait fails, lets the run go ahead, and :func:`declared_mcp_missing`
     then says what it lacks.
+
+    *seen_by* is another live session on the same host that already started
+    these servers (a sub-agent's parent). A server it has given up on
+    (:func:`given_up_servers`) is not waited for: the wait could only run to its
+    bound for it. Every other server is waited for as before, so one that comes
+    up within the bound is still in the first turn.
+
+    shortcut: matched by server name, not by config. A run whose spec gives a
+    name the other session also uses a different command is not held for it;
+    compare config digests if that is ever seen.
     """
     if provider is None or timeout <= 0:
         return
+    skip = given_up_servers(seen_by)
+    started = time.monotonic()
     try:
-        missing = await provider.wait_for_declared_mcp(timeout)
+        if skip:
+            missing = await provider.wait_for_declared_mcp(timeout, skip)
+        else:
+            missing = await provider.wait_for_declared_mcp(timeout)
     except Exception:
         logger.debug("declared MCP wait failed", exc_info=True)
         return
-    if missing:
-        # The run prompts anyway; this line is when and how long it waited.
+    if not missing:
+        return
+    unwaited = [str(name) for name in missing if name in skip]
+    waited_for = [str(name) for name in missing if name not in skip]
+    if unwaited:
         logger.warning(
-            "Unattended run prompting after a %gs wait without declared MCP server(s): %s",
+            "Unattended run not waiting for MCP server(s) a live session on this host gave up on: %s",
+            ", ".join(unwaited),
+        )
+    if waited_for:
+        # The run prompts anyway; this line is when and how long it waited. A
+        # server that failed or was dropped ends the wait early, so it is measured.
+        logger.warning(
+            "Unattended run prompting after a %.1fs wait (bound %gs) without declared "
+            "MCP server(s): %s",
+            time.monotonic() - started,
             timeout,
-            ", ".join(str(name) for name in missing),
+            ", ".join(waited_for),
         )
 
 

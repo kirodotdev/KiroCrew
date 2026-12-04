@@ -137,6 +137,37 @@ class TestUpdateTask:
             await runner.update_task("t1", 1, {"title": "x" * 501})
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "raw",
+        ["x" * 500 + "\n", "x" * 500 + " ", "  " + "x" * 499],
+        ids=["trailing-newline", "trailing-space", "leading-spaces"],
+    )
+    async def test_padded_title_that_fits_after_trim_is_saved(
+        self, tmp_path: Path, raw: str
+    ) -> None:
+        runner = self._make_runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
+        run.tasks = [Step(index=1, title="T", description="d")]
+        runner._runs = {"t1": run}
+        try:
+            saved = (await runner.update_task("t1", 1, {"title": raw}))["title"]
+        except ValueError as exc:
+            saved = f"refused: {exc}"
+        # A prefix and the length, so a refusal reads plainly instead of as a 500-character diff.
+        assert (saved[:30], len(saved)) == (raw.strip()[:30], len(raw.strip()))
+        assert run.tasks[0].title == raw.strip()
+
+    @pytest.mark.asyncio
+    async def test_reject_title_over_cap_after_trim(self, tmp_path: Path) -> None:
+        runner = self._make_runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
+        run.tasks = [Step(index=1, title="T", description="d")]
+        runner._runs = {"t1": run}
+        with pytest.raises(ValueError, match="title too long"):
+            await runner.update_task("t1", 1, {"title": " " + "x" * 501 + " "})
+        assert run.tasks[0].title == "T"
+
+    @pytest.mark.asyncio
     async def test_reject_long_description(self, tmp_path: Path) -> None:
         runner = self._make_runner(tmp_path)
         run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
