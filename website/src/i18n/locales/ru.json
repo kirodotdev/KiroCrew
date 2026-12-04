@@ -4824,6 +4824,7 @@
       "close_terminal": "Закрыть терминал",
       "focus_popout": "Перейти к отдельному окну",
       "hide_terminal_panel": "Скрыть панель терминала",
+      "hide": "Скрыть",
       "new_terminal": "Новый терминал",
       "pop_out_to_window": "Открыть в отдельном окне",
       "resize_terminal_panel": "Изменить размер панели терминала",
@@ -4836,7 +4837,6 @@
       "closing_terminal": "Закрытие терминала…",
       "fullscreen": "Полный экран",
       "exit_fullscreen": "Выйти из полноэкранного режима",
-      "fullscreen_shortcut": "Полный экран ({{shortcut}})",
       "exit_fullscreen_shortcut": "Выйти из полноэкранного режима ({{shortcut}})",
       "copy_all_output": "Копировать весь вывод",
       "find": "Найти"

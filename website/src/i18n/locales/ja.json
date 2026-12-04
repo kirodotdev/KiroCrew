@@ -4484,6 +4484,7 @@
       "pop_out_to_window": "別ウィンドウに切り離す",
       "close_terminal": "ターミナルを閉じる",
       "hide_terminal_panel": "ターミナルパネルを非表示",
+      "hide": "非表示",
       "new_terminal": "新規ターミナル",
       "resize_terminal_panel": "ターミナルパネルをリサイズ",
       "terminal": "ターミナル",
@@ -4494,7 +4495,6 @@
       "closing_terminal": "ターミナルを閉じています…",
       "fullscreen": "全画面",
       "exit_fullscreen": "全画面を終了",
-      "fullscreen_shortcut": "全画面 ({{shortcut}})",
       "exit_fullscreen_shortcut": "全画面を終了 ({{shortcut}})",
       "copy_all_output": "すべての出力をコピー",
       "find": "検索"

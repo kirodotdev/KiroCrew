@@ -4710,6 +4710,7 @@
       "close_terminal": "Fechar terminal",
       "focus_popout": "Focar janela destacada",
       "hide_terminal_panel": "Ocultar painel do terminal",
+      "hide": "Ocultar",
       "new_terminal": "Novo terminal",
       "pop_out_to_window": "Destacar em uma janela",
       "resize_terminal_panel": "Redimensionar painel do terminal",
@@ -4722,7 +4723,6 @@
       "closing_terminal": "Fechando terminal…",
       "fullscreen": "Tela cheia",
       "exit_fullscreen": "Sair da tela cheia",
-      "fullscreen_shortcut": "Tela cheia ({{shortcut}})",
       "exit_fullscreen_shortcut": "Sair da tela cheia ({{shortcut}})",
       "copy_all_output": "Copiar toda a saída",
       "find": "Localizar"

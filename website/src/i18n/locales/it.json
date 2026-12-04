@@ -4710,6 +4710,7 @@
       "close_terminal": "Chiudi il terminale",
       "focus_popout": "Metti a fuoco la finestra separata",
       "hide_terminal_panel": "Nascondi il pannello del terminale",
+      "hide": "Nascondi",
       "new_terminal": "Nuovo terminale",
       "pop_out_to_window": "Apri in una finestra",
       "resize_terminal_panel": "Ridimensiona il pannello del terminale",
@@ -4722,7 +4723,6 @@
       "closing_terminal": "Chiusura del terminale…",
       "fullscreen": "Schermo intero",
       "exit_fullscreen": "Esci da schermo intero",
-      "fullscreen_shortcut": "Schermo intero ({{shortcut}})",
       "exit_fullscreen_shortcut": "Esci da schermo intero ({{shortcut}})",
       "copy_all_output": "Copia tutto l’output",
       "find": "Trova"

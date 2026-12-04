@@ -4596,6 +4596,7 @@
       "close_terminal": "Terminal schließen",
       "focus_popout": "Ausgekoppeltes Fenster fokussieren",
       "hide_terminal_panel": "Terminal-Panel ausblenden",
+      "hide": "Ausblenden",
       "new_terminal": "Neues Terminal",
       "pop_out_to_window": "In ein Fenster auskoppeln",
       "resize_terminal_panel": "Größe des Terminal-Panels ändern",
@@ -4608,7 +4609,6 @@
       "closing_terminal": "Terminal wird geschlossen…",
       "fullscreen": "Vollbild",
       "exit_fullscreen": "Vollbild beenden",
-      "fullscreen_shortcut": "Vollbild ({{shortcut}})",
       "exit_fullscreen_shortcut": "Vollbild beenden ({{shortcut}})",
       "copy_all_output": "Gesamte Ausgabe kopieren",
       "find": "Suchen"
