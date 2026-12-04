@@ -14545,7 +14545,7 @@
         "decisions_provider_clear_saved": "সেটিংস থেকে মুছে দাও",
         "decisions_provider_saved_refused": "সংরক্ষিত, অনুমোদিত নয়",
         "decisions_provider_saved_unavailable": "সংরক্ষিত, উপলব্ধ নয়",
-        "decisions_entry_saved_unavailable": "{{name}} এখনও তোমার সেটিংসে সংরক্ষিত আছে, কিন্তু এটা এখন উপলব্ধ নয়, তাই এতে কিছুই পাঠানো হয় না। সিদ্ধান্ত মডেল ব্যবহার বন্ধ করতে এটা মুছে দাও, বা নিচে অন্য একটি মডেল বেছে নাও।",
+        "decisions_entry_saved_unavailable": "{{name}}-এ কিছুই পাঠানো হয় না: এটা এখনও তোমার সেটিংসে সংরক্ষিত আছে, কিন্তু এখন উপলব্ধ নয়। এটা মুছে দিলে তোমার সেটিংস থেকে শুধু {{name}} সরে যায় এবং কোনো সিদ্ধান্ত মডেল বেছে নেওয়া থাকে না, বা নিচে অন্য একটি মডেল বেছে নাও।",
         "decisions_entry_unavailable": "এখন উপলব্ধ নয়।",
         "decisions_provider_use_named": "{{name}} ব্যবহার করো",
         "decisions_provider_use_none": "কোনো মডেল ব্যবহার কোরো না",

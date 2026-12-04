@@ -14927,7 +14927,7 @@
         "decisions_provider_clear_saved": "Borrar de los ajustes",
         "decisions_provider_saved_refused": "Guardado, no permitido",
         "decisions_provider_saved_unavailable": "Guardado, no disponible",
-        "decisions_entry_saved_unavailable": "{{name}} sigue guardado en tus ajustes, pero ahora no está disponible, así que no se le envía nada. Bórralo para dejar de usar modelos de decisiones, o elige otro modelo abajo.",
+        "decisions_entry_saved_unavailable": "No se envía nada a {{name}}: sigue guardado en tus ajustes, pero ahora no está disponible. Al borrarlo solo se quita {{name}} de tus ajustes y no queda elegido ningún modelo de decisiones, o puedes elegir otro modelo abajo.",
         "decisions_entry_unavailable": "No disponible ahora.",
         "decisions_provider_use_named": "Usar {{name}}",
         "decisions_provider_use_none": "No usar ningún modelo",

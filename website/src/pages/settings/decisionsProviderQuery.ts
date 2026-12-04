@@ -72,6 +72,19 @@ export function savedEntryNotAnswering(data: { active: string; saved_entry?: str
     : null
 }
 
+/**
+ * The label of the listed edition entry *endpoint* names (`edition://<id>`), or `null`:
+ * the address is another kind, the read has not answered, or no entry with that id is
+ * listed. The id is not a host, so the "Sent to" line names the entry as the list does.
+ */
+export function sentToEntryLabel(
+  data: { entries?: { id: string; label: string }[] } | undefined,
+  endpoint: string | undefined,
+): string | null {
+  const address = (endpoint ?? '').trim()
+  return data?.entries?.find(e => `edition://${e.id}` === address)?.label ?? null
+}
+
 /** Whether the refused option is the configured SageMaker endpoint, not the hosted default. */
 export function isRefusedSageMaker(data: { configured_refused?: boolean; configured_endpoint?: string }): boolean {
   return data.configured_refused === true && (data.configured_endpoint ?? '').trim().startsWith('sagemaker://')

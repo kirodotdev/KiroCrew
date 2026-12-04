@@ -501,8 +501,8 @@ export function DecisionsProviderPicker({
   const totalGb = memQ.data
   const recommended = recommendedPreset(presets.filter(p => !blockedId(p.id)), totalGb)
   // A refused model still saved in the settings: the gateway reports `active: "none"`
-  // for it, but "No model" is not what is saved, so no option is drawn selected; the
-  // saved one is marked as saved and refused instead.
+  // for it, but "No model" is not what is saved, so no option is chosen; the saved one
+  // is marked as saved and refused instead (`drawnChosen` for what is drawn).
   const refusedDefault = isRefusedHostedDefault(data)
   const savedRefusedId = refusedDefault
     ? (savedEntryNotAnswering(data) ?? (isRefusedSageMaker(data) ? PRESET_SAGEMAKER : PRESET_JEV))
@@ -513,6 +513,13 @@ export function DecisionsProviderPicker({
   const configuredChoice =
     data.active === 'custom' || hiddenId(data.active) || refusedDefault ? '' : data.active
   const chosen = selected ?? configuredChoice
+  // Which option is DRAWN selected. An entry saved and not available now is still the
+  // owner's own pick, so its option stays drawn selected until another is picked; an
+  // empty list under a switch that reads on said nothing about what was picked. It is
+  // drawing only: `chosen` stays empty, so nothing is offered to write. A model the
+  // administrator refuses is not drawn so, as before.
+  const drawnChosen = (id: string) =>
+    chosen === id || (selected === null && savedUnavailable && id === savedRefusedId)
   // The hosted provider's key field: shown while that entry is chosen, and never for a
   // provider the policy refuses.
   const hostedKeyShown = chosen === PRESET_JEV && !blockedId(PRESET_JEV)
@@ -629,14 +636,14 @@ export function DecisionsProviderPicker({
       data-provider-unavailable={unavailableId(id) ? 'true' : undefined}
       className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 ${
         lockedId(id) ? 'cursor-not-allowed' : 'cursor-pointer'
-      } ${chosen === id ? 'border-accent bg-bg' : 'border-border bg-bg'}`}
+      } ${drawnChosen(id) ? 'border-accent bg-bg' : 'border-border bg-bg'}`}
     >
       <input
         type="radio"
         name={headingId}
         aria-label={name}
         className="mt-1"
-        checked={chosen === id}
+        checked={drawnChosen(id)}
         disabled={frozen || saveMut.isPending || (lockedId(id) && chosen !== id)}
         onChange={() => setSelected(id)}
       />

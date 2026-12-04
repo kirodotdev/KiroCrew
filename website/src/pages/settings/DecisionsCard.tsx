@@ -33,6 +33,7 @@ import {
   allModelsRefused,
   configuredModelRefused,
   isRefusedHostedDefault,
+  sentToEntryLabel,
   stillSendingSentence,
 } from './decisionsProviderQuery'
 import { i18nT } from '../../i18n/t'
@@ -484,6 +485,9 @@ export function DecisionsCard() {
   // administrator's policy refuses the model the config names. Only the first is told
   // to switch off and on again; under a refusal that advice cannot work.
   const consentInert = view.endpointMoved || view.withdrawn
+  // The label of the edition entry the config names, for the "Sent to" line; `null`
+  // for every other address.
+  const sentToEntry = sentToEntryLabel(providerQ.data, view.configuredEndpoint)
 
   // Controls once drawn stay MOUNTED, hidden, while governance withholds them, so what
   // the reader typed into them (the hosted API key, a SageMaker endpoint, a budget)
@@ -578,11 +582,19 @@ export function DecisionsCard() {
       )}
       {/* WHERE the messages go, as a fact beside the switch: consent is given for an
           address, and the gate holds the config to that address afterwards. Mono and
-          untranslated — it is a URL a reader may compare against their provider. */}
+          untranslated — it is a URL a reader may compare against their provider.
+          An edition entry's address (`edition://<id>`) is no URL and names no host, so
+          the line names the entry by its label, as the list below does; the entry's
+          own line there says where it sends. With no such entry listed (the read has
+          not answered, or nothing registers that id) the stored address stands. */}
       {view.supported && view.configuredEndpoint && (!noModel || configuredRefused) && (
         <p className="text-[12px] text-muted" data-testid="decisions-sent-to">
           {i18nT('pages.developer.featurePreviewsTab.decisions_sent_to')}{' '}
-          <span className="font-mono break-all">{view.configuredEndpoint}</span>
+          {sentToEntry !== null ? (
+            <span className="break-words">{sentToEntry}</span>
+          ) : (
+            <span className="font-mono break-all">{view.configuredEndpoint}</span>
+          )}
         </p>
       )}
       {/* Where an address set by hand is changed. `PATCH /api/config/kirocrew`

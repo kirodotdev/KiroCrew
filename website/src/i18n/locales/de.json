@@ -14545,7 +14545,7 @@
         "decisions_provider_clear_saved": "Aus den Einstellungen entfernen",
         "decisions_provider_saved_refused": "Gespeichert, nicht erlaubt",
         "decisions_provider_saved_unavailable": "Gespeichert, nicht verfügbar",
-        "decisions_entry_saved_unavailable": "{{name}} ist noch in deinen Einstellungen gespeichert, ist aber gerade nicht verfügbar, daher wird nichts dorthin gesendet. Entferne es, um keine Entscheidungsmodelle mehr zu verwenden, oder wähle unten ein anderes Modell.",
+        "decisions_entry_saved_unavailable": "An {{name}} wird nichts gesendet: Es ist noch in deinen Einstellungen gespeichert, aber gerade nicht verfügbar. Beim Entfernen wird nur {{name}} aus deinen Einstellungen gelöscht, und es ist dann kein Entscheidungsmodell ausgewählt. Du kannst auch unten ein anderes Modell wählen.",
         "decisions_entry_unavailable": "Gerade nicht verfügbar.",
         "decisions_provider_use_named": "{{name}} verwenden",
         "decisions_provider_use_none": "Kein Modell verwenden",

@@ -311,12 +311,18 @@ describe('a saved entry that nothing is sent to', () => {
     const save = vi.spyOn(api, 'saveDecisionsProvider').mockResolvedValue(providerOf('none'))
     // What the gateway lists for a saved entry whose check says "hidden".
     await renderPicker(saved({ ...ACME, available: false }))
-    expect(screen.getAllByRole('radio').filter(r => (r as HTMLInputElement).checked)).toEqual([])
+    // Drawn selected, because it is the owner's saved pick, and locked: it is the one
+    // option drawn so, and no button offers to write it.
+    const acme = screen.getByRole('radio', { name: 'Acme decision model' }) as HTMLInputElement
+    expect(screen.getAllByRole('radio').filter(r => (r as HTMLInputElement).checked)).toEqual([acme])
+    expect(acme.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /^Use / })).toBeNull()
     expect(screen.queryByText('In use')).toBeNull()
     expect(rowOf('Acme decision model').textContent).toContain('Saved, not available')
+    // The outcome first, then exactly what the button does.
     expect(
       screen.getByText(
-        'Acme decision model is still saved in your settings, but it is not available now, so nothing is sent to it. Clear it to stop using decision models, or pick another model below.',
+        'Nothing is sent to Acme decision model: it is still saved in your settings but is not available now. Clearing it removes only Acme decision model from your settings and leaves no decision model chosen, or you can pick another model below.',
       ),
     ).toBeTruthy()
     const clear = screen.getByRole('button', { name: 'Clear from settings' })
@@ -339,6 +345,17 @@ describe('a saved entry that nothing is sent to', () => {
       screen.getByText(/Acme decision model is still saved in your settings, but your administrator does not allow it/),
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Clear from settings' })).toBeTruthy()
+    // A model the administrator refuses is not drawn selected, as for a built-in one.
+    expect(screen.getAllByRole('radio').filter(r => (r as HTMLInputElement).checked)).toEqual([])
+  })
+
+  it('stops drawing the saved entry selected once another option is picked', async () => {
+    await renderPicker(saved({ ...ACME, available: false }))
+    const none = screen.getByRole('radio', { name: 'No model' }) as HTMLInputElement
+    fireEvent.click(none)
+    expect(screen.getAllByRole('radio').filter(r => (r as HTMLInputElement).checked)).toEqual([none])
+    // The pick takes over with the usual button; nothing was written by drawing.
+    expect(screen.getByRole('button', { name: 'Use no model' })).toBeTruthy()
   })
 })
 

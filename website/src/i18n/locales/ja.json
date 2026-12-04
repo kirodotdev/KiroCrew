@@ -14163,7 +14163,7 @@
         "decisions_provider_clear_saved": "設定からクリア",
         "decisions_provider_saved_refused": "保存済み、許可されていません",
         "decisions_provider_saved_unavailable": "保存済み、利用できません",
-        "decisions_entry_saved_unavailable": "{{name}} はまだ設定に保存されていますが、現在は利用できないため、何も送信されません。クリアすると判断モデルを使わなくなります。または下で別のモデルを選んでください。",
+        "decisions_entry_saved_unavailable": "{{name}} には何も送信されません。まだ設定に保存されていますが、現在は利用できません。クリアすると設定から {{name}} だけが削除され、判断モデルは未選択になります。または下で別のモデルを選んでください。",
         "decisions_entry_unavailable": "現在は利用できません。",
         "decisions_provider_use_named": "{{name}} を使う",
         "decisions_provider_use_none": "モデルを使わない",
