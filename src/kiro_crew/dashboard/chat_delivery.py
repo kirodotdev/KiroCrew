@@ -453,6 +453,7 @@ async def steer_into_running_turn(
     delivery_id: str | None = None,
     responsive: bool = False,
     nudge_meta: dict | None = None,
+    automation_origin: bool = False,
     banner: str = "",
     relay_meta: dict | None = None,
     author: dict | None = None,
@@ -562,6 +563,12 @@ async def steer_into_running_turn(
     never merges into a person's queued text. Absent for every other caller,
     which keeps their rows unchanged.
 
+    ``automation_origin`` is a sound-only fact established by the server. A peer
+    session's ``session_send`` passes it explicitly; ``nudge_meta`` implies it. An app actor alone says who routed the steer, not
+    whether a person answered through the app's UI. Any steer without positive
+    automation provenance makes the run chime. It does not grant authority or
+    change the steer row's actor.
+
     ``app_label`` stamps ``meta.appLabel`` on the persisted row (and on a requeued
     steer's drained row), the attribution pill an app inject row uses. The
     app-facing ``/question/steer`` route passes the authenticated app's identity
@@ -582,6 +589,7 @@ async def steer_into_running_turn(
     be "/clear"), so a requeued app steer drains as plain text, never a run
     command -- the same treatment a channel steer's requeue gets.
     """
+    automation_origin = bool(automation_origin or nudge_meta is not None)
     if nudge_meta is not None:
         user_origin = False
     # Only api_chat's owner/member gate grants this mode. Keep the wire prefix
@@ -746,6 +754,12 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    # Sound is fail-open toward the person: one steer not established as
+    # automation makes the run chime, and later automation cannot silence it.
+    # Guarded like the turn's own fold (``turn_entry._turn_open``).
+    slot._run_automation_started = (
+        getattr(slot, "_run_automation_started", True) and automation_origin
+    )
     # Any text steered in, from anyone, ends "one shared user asked for this
     # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
     forget_turn_requester(slot)
@@ -820,6 +834,11 @@ async def steer_into_running_turn(
             # on app_actor so a composer steer's requeue meta is unchanged.
             **({COMMANDS_OFF_META_KEY: True} if app_actor else {}),
         }
+    if automation_origin and nudge_meta is None:
+        # A peer's steer requeues with no actor for the drain to read, so the
+        # server's mark rides the entry as the peer queue arm's does. A nudge's
+        # requeue already names its actor (``AUTOMATION_STEER_META``).
+        slot._steer_attachment_meta.setdefault(message, {})[SOUND_AUTOMATION_META_KEY] = True
     if user_origin and not channel_origin:
         # The composer's own human asked this to act now. Held for the requeue
         # with the attachment lists rather than in the lockstep origin maps,
@@ -1309,6 +1328,23 @@ async def steer_into_running_turn(
 #: the stamp and the drain that reads it share one definition instead of a literal
 #: spelled in two places.
 TURN_ACTOR_META_KEY = "turnActor"
+
+#: Sound-only queue provenance. True marks a run the server knows is automation:
+#: a peer session's ``session_send`` or an app's own send. False marks words a
+#: person edited or chose and overrides any unchanged automation actor. Request
+#: metadata cannot set it. Queue restore drops True and may keep False, because
+#: False can add a chime but cannot silence one.
+SOUND_AUTOMATION_META_KEY = "_session_send_sound_automation"
+
+#: Turn actors whose runs finish quietly unless they stop for the person, a subset
+#: of the crew-log actors (``crew_log.emit_turn.ACTORS``). It is deliberately
+#: narrower: an unclassified actor fails toward the chime instead of silently
+#: hiding a reply. ``app`` is not in it: an app also relays what a person clicked,
+#: sent or answered, so only the app turns the server knows are its own (an app's
+#: Bot wake, an app's own send) carry an explicit True mark. Held here, not in
+#: ``crew_log``, because the dashboard's boot path must not load the optional
+#: crew-log package.
+TURN_SOUND_AUTOMATION_ACTORS = frozenset({"crew", "cron", "autonudge", "subagent"})
 
 #: Entry meta key marking a queued payload as turn CONTENT: the drain hands it to
 #: the model as literal text and never reads its first word as a dashboard command.
