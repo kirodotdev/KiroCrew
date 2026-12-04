@@ -449,6 +449,16 @@ async def test_undo_works_after_the_sender_moved_to_another_memory(
     assert (await asyncio.to_thread(_alice_keys, env)) == set()
 
 
+@pytest.mark.asyncio
+async def test_the_same_set_proposed_twice_shows_the_waiting_card_again(env, card_store):
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids))
+    again = {**_params(ids), "nonce": "b" * 32}
+    assert card_store.open_duplicate(SLOT, KIND, again) is rec
+    other = {**again, "skip": [0]}
+    assert card_store.open_duplicate(SLOT, KIND, other) is None
+
+
 def test_unheard_sets_are_bounded_per_chat(monkeypatch):
     memory_send_notice.reset()
     monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda member: "alice-thread")
