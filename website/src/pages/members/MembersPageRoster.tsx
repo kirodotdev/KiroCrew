@@ -500,6 +500,19 @@ export function MembersPageRosterColumn({
     const drawnNames = new Set(drawn.map((m) => m.name))
     return [...drawn, ...orderedMembers.filter((m) => listed.has(m.name) && !drawnNames.has(m.name))]
   }, [shownMembers, rosterGroups, orderedMembers])
+  // Where each group's rows start among the drawn list entries, team headers
+  // included, for `MemberRow`'s `place`: a row whose place changes renders, so
+  // framer slides it.
+  const groupStarts = useMemo(() => {
+    const starts = new Map<string, number>()
+    let next = 0
+    for (const g of rosterGroups) {
+      if (grouped) next += 1
+      starts.set(g.id, next)
+      if (!(grouped && collapsedTeams.has(g.id))) next += g.members.length
+    }
+    return starts
+  }, [rosterGroups, grouped, collapsedTeams])
   // What the aggregate chip says: each active filter's menu label with its
   // count (Starred (2), In progress (1), Mine (6)) — and the bare names for
   // the chip's accessible "Clear … filter" name.
@@ -972,7 +985,7 @@ export function MembersPageRosterColumn({
                       />
                     )}
                     {!collapsed &&
-                      group.members.map((m) => (
+                      group.members.map((m, i) => (
                         <MemberRow
                           key={m.name}
                           m={m}
@@ -992,6 +1005,7 @@ export function MembersPageRosterColumn({
                           slugCollides={collidingSlugs.has(m.slug)}
                           indented={grouped}
                           faceOnStage={faceOnStageFor === m.name}
+                          place={(groupStarts.get(group.id) ?? 0) + i}
                         />
                       ))}
                   </Fragment>
