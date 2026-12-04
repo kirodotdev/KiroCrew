@@ -60,6 +60,18 @@ describe('text-style shortcut hints', () => {
   it('with nothing selected the style rows are disabled', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [rect('a', 0)] }} />)
     act(() => { fireEvent.contextMenu(canvas(), at(900, 600)) })
-    expect((screen.getByRole('menuitem', { name: /^Bold/ }) as HTMLButtonElement).disabled).toBe(true)
+    for (const name of ['Bold', 'Italic', 'Underline', 'Strikethrough']) {
+      expect((screen.getByRole('menuitem', { name: new RegExp(`^${name}`) }) as HTMLButtonElement).disabled).toBe(true)
+    }
+    expect(screen.getByRole('menuitem', { name: 'Unlock all objects Alt+Shift+Ctrl+L' })).toBeTruthy()
+  })
+
+  it('on a section title the style rows are disabled', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [{ ...rect('s', 0), kind: 'section' }] }} />)
+    select(20, -10)
+    act(() => { fireEvent.contextMenu(canvas(), at(20, -10)) })
+    for (const name of ['Bold', 'Italic', 'Underline', 'Strikethrough']) {
+      expect((screen.getByRole('menuitem', { name: new RegExp(`^${name}`) }) as HTMLButtonElement).disabled).toBe(true)
+    }
   })
 })
