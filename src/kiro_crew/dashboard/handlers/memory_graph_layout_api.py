@@ -55,11 +55,22 @@ def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
 
     The revision is read before and after, so a rebuild adopted by another
     request mid-read is reported as :data:`LAYOUT_CHANGED`, never as either side.
+    Rows placed mid-read under the same build name the newer placement: every
+    other row kept its place. A read that names the revision it used (a box
+    count, which its hand-off reads under) keeps it.
     """
     before = graph.sidecar.revision()
     body = read()
     after = graph.sidecar.revision()
-    return {**body, "layout": before if before == after else LAYOUT_CHANGED}
+    same = before == after or (bool(before) and _build_of(before) == _build_of(after))
+    if not same:
+        return {**body, "layout": LAYOUT_CHANGED}
+    return {"layout": after, **body}
+
+
+def _build_of(revision: str) -> str:
+    """The build part of a layout revision (``built_at.positions``)."""
+    return revision.rsplit(".", 1)[0]
 
 
 #: This gateway process. A node page's label and record text come from code
@@ -308,7 +319,9 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
             "box_kinds": kinds or [],
         }
         ids = memory_edit._with_box(tier, filters, q)[BOX_IDS]
-        return {"status": STATUS_READY, "count": len(ids)}
+        # The count names the revision it was counted at: its hand-off reads the
+        # box at exactly that one, and refuses it once a placement moved it.
+        return {"status": STATUS_READY, "count": len(ids), "layout": filters["box_layout"]}
 
     try:
         return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
