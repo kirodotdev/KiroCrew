@@ -5,15 +5,16 @@
  * A pin is made by asking the agent in the chat, and the chat shows each change
  * as one line (`cards/LessonSavedRow.PinnedMemoryRow`). That line quotes only
  * the start of the memory, so pressing it opens this item at that pin. The item
- * exists only while the preview is on and the chat pins something
- * (`useChatPinnedMemory`); it has no controls, because unpinning is asked of the
- * agent too.
+ * exists only while the preview is on and the chat pins something, or while a
+ * failed read's notice is open (`useChatPinnedMemoryShown`); it has no controls
+ * but that notice's, because unpinning is asked of the agent too. A failed read
+ * keeps the last good list on screen.
  *
  * Data: `GET /api/chat/slots/{slot}/pinned-memory`, read under one query key
  * per chat that every pinned row and this item share. A pin or unpin the agent
  * just made adds a pinned row, and a changed row count reads the list again.
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { ChatPinnedMemoryEntry } from '../../api/client/chat'
@@ -21,6 +22,9 @@ import { useAppSelector, type AppDispatch } from '../../store'
 import { openActivityPanel, selectSlotMessages, switchSlot } from '../../store/chatSlice'
 import { openPanelView } from '../../hooks/usePanelTabs'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import ErrorNotice from '../../components/ErrorNotice'
+import { i18nT } from '../../i18n/t'
 
 /** How long the pin a chat line opened stays marked. */
 const REVEAL_MARK_MS = 1600
@@ -54,18 +58,37 @@ function pinnedRowCount(slot: string | null) {
   }
 }
 
-/** This chat's pins, or `undefined` while unknown. An empty list when the
- *  preview is off, the chat pins nothing, or the read failed: the item is then
- *  not shown, and no line opens it. */
-export function useChatPinnedMemory(slot: string | null | undefined): ChatPinnedMemoryEntry[] | undefined {
+/** What a chat's pin read gave: its pins (`undefined` while unknown; the last
+ *  good answer while a read fails), and the failure, if the newest read failed
+ *  and the person has not closed its notice. */
+export interface ChatPinnedMemoryState {
+  pins: ChatPinnedMemoryEntry[] | undefined
+  /** The failure's sentence, `null` when there is nothing to show. */
+  failure: string | null
+  retry: () => void
+  dismiss: () => void
+}
+
+// The failure a person closed, per chat, by when it happened: a new failure shows again.
+const dismissedAt = new Map<string, number>()
+const dismissListeners = new Set<() => void>()
+function subscribeDismiss(listener: () => void): () => void {
+  dismissListeners.add(listener)
+  return () => { dismissListeners.delete(listener) }
+}
+
+export function useChatPinnedMemoryState(slot: string | null | undefined): ChatPinnedMemoryState {
   const key = slot ?? null
   const rows = useAppSelector(pinnedRowCount(key))
   const queryClient = useQueryClient()
-  const { data, isError } = useQuery({
+  const { data, error, errorUpdatedAt, refetch } = useQuery({
     queryKey: ['chat-pinned-memory', key],
     queryFn: () => api.chatPinnedMemory(key as string),
     enabled: !!key,
     retry: false,
+    // Every pin line holds this query, so a failed read must not read again each
+    // time one mounts; the notice's retry, the next pin line or a refresh does.
+    retryOnMount: false,
     staleTime: 30_000,
   })
   // A new pin line means the list changed: read it again, keeping the current
@@ -76,9 +99,32 @@ export function useChatPinnedMemory(slot: string | null | undefined): ChatPinned
     seenRows.current = rows
     if (key) void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory', key] })
   }, [rows, key, queryClient])
-  if (isError) return []
-  if (!data) return undefined
-  return data.enabled ? data.pins : []
+  const closed = useSyncExternalStore(subscribeDismiss, () => (key ? dismissedAt.get(key) : undefined))
+  const failure = error && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
+  const pins = data ? (data.enabled ? data.pins : []) : error ? [] : undefined
+  return {
+    pins,
+    failure,
+    retry: () => { void refetch() },
+    dismiss: () => {
+      if (!key) return
+      dismissedAt.set(key, errorUpdatedAt)
+      for (const listener of dismissListeners) listener()
+    },
+  }
+}
+
+/** This chat's pins, or `undefined` while unknown: the last good answer while a
+ *  read fails, an empty list when the preview is off or the chat pins nothing. */
+export function useChatPinnedMemory(slot: string | null | undefined): ChatPinnedMemoryEntry[] | undefined {
+  return useChatPinnedMemoryState(slot).pins
+}
+
+/** Whether the side panel offers the item: the chat pins something, or its pin
+ *  read failed and the notice saying so is still open. */
+export function useChatPinnedMemoryShown(slot: string | null | undefined): boolean {
+  const { pins, failure } = useChatPinnedMemoryState(slot)
+  return !!pins?.length || !!failure
 }
 
 /** The pin *target* names in *pins*, or null when the chat no longer pins it. */
@@ -120,7 +166,8 @@ export function openPinnedMemory(dispatch: AppDispatch, slot: string, activeSlot
 }
 
 export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
-  const pins = useChatPinnedMemory(slot)
+  const { pins, failure, retry, dismiss } = useChatPinnedMemoryState(slot)
+  const [attachScroll, edges] = useScrollEdgesY<HTMLOListElement>()
   const reveal = useSyncExternalStore(subscribe, () => (slot ? reveals.get(slot) : undefined))
   const reducedMotion = useReducedMotion()
   const listRef = useRef<HTMLOListElement | null>(null)
@@ -141,11 +188,25 @@ export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
     const done = setTimeout(() => setMarked(null), REVEAL_MARK_MS)
     return () => clearTimeout(done)
   }, [marked])
-  if (!pins?.length) return null
+  const setList = useCallback((node: HTMLOListElement | null) => {
+    listRef.current = node
+    attachScroll(node)
+  }, [attachScroll])
+  if (!pins?.length && !failure) return null
   return (
     <div className="flex h-full flex-col bg-bg" data-testid="pinned-memory-tab">
-      <ol ref={listRef} className="m-0 min-h-0 flex-1 list-none overflow-y-auto px-3 py-2">
-        {pins.map(pin => {
+      {/* No hand-off: the composer beside the panel may hold an unsent draft. */}
+      <ErrorNotice
+        className="m-3 mb-0"
+        message={failure}
+        impact={pins?.length ? 'partial' : 'blocking'}
+        onDismiss={dismiss}
+        actions={<button type="button" onClick={retry}>{i18nT('components.chatPane.retry')}</button>}
+        testId="pinned-memory-error"
+      />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <ol ref={setList} className="m-0 min-h-0 flex-1 list-none overflow-y-auto px-3 py-2">
+        {(pins ?? []).map(pin => {
           const key = `${pin.kind}:${pin.id}`
           const lit = marked === key
           return (
@@ -162,6 +223,10 @@ export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
           )
         })}
       </ol>
+      {/* A cut pin at either edge reads as more to scroll, not the end. */}
+      {edges.top && <div aria-hidden="true" data-testid="pinned-memory-fade-top" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg to-transparent" />}
+      {edges.bottom && <div aria-hidden="true" data-testid="pinned-memory-fade-bottom" className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t from-bg to-transparent" />}
+      </div>
     </div>
   )
 }

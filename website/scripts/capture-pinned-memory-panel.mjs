@@ -6,6 +6,8 @@
  *   02-open-one   the line pressed: the panel open at the item, one pin
  *   03-closed     the item in the strip while another tab is in front
  *   04-open-many  more long pins than fit, the oldest line pressed: the list scrolls to it
+ *   05-after-mark the same list once the mark has faded
+ *   06-read-failed the item when its read fails: a notice the person can close
  *   (x2 themes, x2 widths: desktop 1280, phone 390)
  *
  * Every frame asserts its state before it is written.
@@ -33,7 +35,7 @@ try {
   const base = server.resolvedUrls.local[0]
   browser = await chromium.launch({ executablePath: chromiumExecutable(), env: { ...process.env, LD_LIBRARY_PATH: '' } })
 
-  async function open(theme, width, scene) {
+  async function open(theme, width, scene, failRead = false) {
     const { width: w, height, deviceScaleFactor, isMobile, hasTouch } = VIEWPORTS[width]
     const context = await browser.newContext({ viewport: { width: w, height }, deviceScaleFactor, isMobile, hasTouch })
     const page = await context.newPage()
@@ -43,7 +45,9 @@ try {
       if (url.origin !== new URL(base).origin) return route.abort()
       const path = url.pathname
       if (!path.startsWith('/api/')) return route.continue()
-      if (path === '/api/chat/slots/slot-a/pinned-memory') return route.fulfill({ json: { enabled: true, pins: pinnedMemoryCapturePins(scene) } })
+      if (path === '/api/chat/slots/slot-a/pinned-memory') return failRead
+        ? route.fulfill({ status: 503, json: { error: 'pinned memory could not be read; try again', code: 'read_failed' } })
+        : route.fulfill({ json: { enabled: true, pins: pinnedMemoryCapturePins(scene) } })
       if (path === '/api/chat/slots/slot-a') {
         const messages = pinnedMemoryCaptureMessages(scene)
         return route.fulfill({ json: { key: 'slot-a', title: 'Release checklist', running: false, has_more: false, total: messages.length, messages } })
@@ -54,7 +58,8 @@ try {
     })
     await page.goto(`${base}capture/pinned-memory-panel.html?theme=${theme}&scene=${scene}`)
     await page.waitForSelector('[data-capture-root]')
-    await page.getByTestId('pinned-memory-open').first().waitFor()
+    if (!failRead) await page.getByTestId('pinned-memory-open').first().waitFor()
+    else await page.getByTestId('pinned-memory-row').first().waitFor()
     await page.evaluate(() => document.fonts.ready)
     const applied = await page.evaluate(() => document.documentElement.getAttribute('data-theme'))
     check(`theme ${theme}/${width}`, applied === theme || !!applied?.endsWith(`-${theme}`), `data-theme=${applied}`)
@@ -122,6 +127,19 @@ try {
       const fits = await page.locator('[data-testid="pinned-memory-tab"] ol').evaluate(el => ({ scroll: el.scrollHeight, client: el.clientHeight, wide: el.scrollWidth <= el.clientWidth }))
       check(`wraps, no sideways scroll ${tag}`, fits.wide, JSON.stringify(fits))
       await shot(page, `04-open-many-${tag}`)
+      // The lasting look, once the mark has faded.
+      await page.waitForTimeout(2200)
+      check(`mark faded ${tag}`, (await page.locator('[data-testid="pinned-memory-entry"][data-revealed="true"]').count()) === 0)
+      await shot(page, `05-after-mark-${tag}`)
+      await context.close()
+
+      ;({ page, context } = await open(theme, width, 'one', true))
+      // A failed read: the item says so in a notice the person can close.
+      await page.evaluate(() => window.__openPinnedMemory())
+      const notice = page.getByTestId('pinned-memory-error')
+      await notice.waitFor({ state: 'visible' })
+      check(`failed read has a close control ${tag}`, (await notice.getByRole('button', { name: /dismiss/i }).count()) === 1)
+      await shot(page, `06-read-failed-${tag}`)
       await context.close()
     }
   }

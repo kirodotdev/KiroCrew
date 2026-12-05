@@ -8328,6 +8328,9 @@
       "title": "Browser konnte nicht geöffnet werden",
       "copy": "Link kopieren",
       "copied": "Kopiert"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
     }
   },
   "hooks": {

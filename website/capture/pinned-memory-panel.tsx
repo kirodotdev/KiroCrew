@@ -21,6 +21,8 @@ import { ThemeProvider } from '../src/hooks/useTheme'
 import type { RootState } from '../src/store'
 import ChatPage from '../src/pages/ChatPage'
 import { pinnedMemoryCaptureMessages } from './pinned-memory-panel.fixture.mjs'
+import { openPanelView } from '../src/hooks/usePanelTabs'
+import { openActivityPanel } from '../src/store/chatSlice'
 import '../src/index.css'
 
 initI18n('en')
@@ -60,6 +62,12 @@ const store = configureStore({
     notifications: { items: [] } as unknown as RootState['notifications'],
   },
 })
+
+// The + menu's way in, for the failed-read frame, where no chat line opens the item.
+;(window as unknown as { __openPinnedMemory: () => void }).__openPinnedMemory = () => {
+  openPanelView('slot-a', 'pinned-memory')
+  store.dispatch(openActivityPanel())
+}
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 

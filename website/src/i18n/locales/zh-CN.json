@@ -8177,6 +8177,9 @@
       "title": "无法打开浏览器",
       "copy": "复制链接",
       "copied": "已复制"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "无法加载此聊天的固定记忆。"
     }
   },
   "hooks": {
