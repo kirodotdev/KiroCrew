@@ -26,7 +26,9 @@ export function useSkillDraftGuard(
   const editDirty = detailEditing && assembleSkillContent(formData) !== editBaseline
   // The Create form always opens empty, so any typed text is typed work, the raw
   // markdown editor's included (it writes only `raw`). The `always` switch alone is not.
-  const createDirty = assembleSkillContent({ ...formData, always: false }) !== EMPTY_CONTENT
+  // Category is the skill's folder, not file content, so assembly leaves it out.
+  const createDirty = formData.category !== ''
+    || assembleSkillContent({ ...formData, always: false }) !== EMPTY_CONTENT
 
   // A reload or a tab close destroys the same edit; beforeunload is all the platform offers.
   useEffect(() => {

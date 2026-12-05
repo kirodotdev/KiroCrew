@@ -84,7 +84,7 @@ function renderWithQuery() {
 }
 
 beforeEach(() => {
-  Object.values(mockApi).forEach(m => 'mockReset' in m && m.mockReset())
+  vi.resetAllMocks()
   isMobileMock.value = false
 })
 afterEach(() => { vi.restoreAllMocks() })
@@ -181,6 +181,16 @@ describe('SkillsTab: typed work is not discarded without asking', () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByText('Cancel'))
       await answerCancel()
       expect(raw).toHaveValue('---\nname: pasted\n---\npasted body')
+    })
+
+    it('treats a typed category alone as typed work', async () => {
+      await openCreateWithBody('')
+      fireEvent.change(document.querySelector('#skill-category') as HTMLInputElement, { target: { value: 'utils' } })
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(createOpen()).toBe(true)
+      fireEvent.click(within(screen.getByRole('dialog')).getByText('Cancel'))
+      await answerCancel()
+      expect(document.querySelector('#skill-category')).toHaveValue('utils')
     })
 
     it('closes at once after only a switch to the raw editor', async () => {
