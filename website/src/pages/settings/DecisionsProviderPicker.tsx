@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
@@ -396,11 +396,25 @@ export function DecisionsProviderPicker({
     queryFn: () => api.getDecisionsProvider(),
     retry: false,
     // An edition entry's row shows what its check said at the last read, and the read
-    // is what runs the check. A picker that lists an entry therefore reads again each
-    // time it mounts, so an owner who followed an entry's sign-in action and came back
-    // sees what the check says now. With no entry listed the cached read stands.
-    refetchOnMount: query => ((query.state.data?.entries?.length ?? 0) > 0 ? 'always' : true),
+    // is what runs the check. While an edition registers an entry (the read carries
+    // `entries`), the picker therefore reads again each time it mounts, so an owner who
+    // followed an entry's sign-in action and came back sees what the check says now.
+    // An empty list counts too: an entry whose check failed or said "hidden" has no
+    // row, and only a new read can bring it back. With no `entries` field (no edition
+    // entry, or an older gateway) the cached read stands.
+    refetchOnMount: query => (Array.isArray(query.state.data?.entries) ? 'always' : true),
   })
+  // A read runs each entry's check, and an answer can set or lift the stop that the
+  // consent read reports (`permits`, `withdrawn`). So when a read that carries
+  // `entries` lands while the picker is mounted, the consent is read again: the card
+  // would otherwise keep a withdrawal that the check just lifted, until a reload.
+  const entriesReadAt = Array.isArray(providerQ.data?.entries) ? providerQ.dataUpdatedAt : 0
+  const consentAskedAt = useRef(entriesReadAt)
+  useEffect(() => {
+    if (entriesReadAt === consentAskedAt.current) return
+    consentAskedAt.current = entriesReadAt
+    void qc.invalidateQueries({ queryKey: ['decisionsConsent'] })
+  }, [entriesReadAt, qc])
   // Progress comes from the audit-free status route, every two seconds while the
   // gateway prepares a model and not at all once it settles. Armed by the provider
   // read, so nothing is polled on a gateway that is not preparing anything.

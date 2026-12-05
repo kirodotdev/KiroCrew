@@ -8,7 +8,7 @@
 // is marked as saved and can be cleared.
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -224,6 +224,61 @@ describe('an entry that is not available', () => {
     await waitFor(() => expect(screen.getAllByRole('radio').length).toBeGreaterThan(0))
     await waitFor(() => expect(client.isFetching()).toBe(0))
     expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads again when it mounts with an empty list, so an entry whose check failed comes back', async () => {
+    // What the gateway sends while an entry is registered and its check raised, was
+    // slow or said "hidden": the field is there and the list is empty.
+    const read = vi
+      .spyOn(api, 'getDecisionsProvider')
+      .mockResolvedValueOnce(providerOf('jev', { entries: [], provider_permitted: permitted() }))
+      .mockResolvedValue(providerOf('jev', { entries: [ACME], provider_permitted: permitted('acme') }))
+    vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const picker = () => (
+      <QueryClientProvider client={client}>
+        <DecisionsProviderPicker frozen={false} consentOn />
+      </QueryClientProvider>
+    )
+    const first = render(picker())
+    await waitFor(() => expect(screen.getAllByRole('radio').length).toBeGreaterThan(0))
+    expect(screen.queryByRole('radio', { name: 'Acme decision model' })).toBeNull()
+    first.unmount()
+    render(picker())
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Acme decision model' })).not.toBeDisabled())
+  })
+
+  it('asks for the consent again after a re-read at mount, so a stop that the check lifted is not kept', async () => {
+    // The card's consent read says `withdrawn` while a saved entry is stopped. The
+    // re-read at mount runs the check, which can lift the stop, so the consent that
+    // the card holds is asked again and not kept until a reload.
+    const read = vi
+      .spyOn(api, 'getDecisionsProvider')
+      .mockResolvedValueOnce(providerOf('jev', { entries: [SIGNED_OUT], provider_permitted: permitted('acme') }))
+      .mockResolvedValue(providerOf('jev', { entries: [ACME], provider_permitted: permitted('acme') }))
+    vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
+    const consent = vi.fn().mockResolvedValue({ enabled: true })
+    const ConsentReader = () => {
+      useQuery({ queryKey: ['decisionsConsent'], queryFn: consent })
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tree = (withPicker: boolean) => (
+      <QueryClientProvider client={client}>
+        <ConsentReader />
+        {withPicker && <DecisionsProviderPicker frozen={false} consentOn />}
+      </QueryClientProvider>
+    )
+    const view = render(tree(true))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Acme decision model' })).toBeDisabled())
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const before = consent.mock.calls.length
+    // The owner leaves the Decisions settings and comes back; the card stays as it is.
+    view.rerender(tree(false))
+    view.rerender(tree(true))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(consent.mock.calls.length).toBe(before + 1))
   })
 
   it.each([

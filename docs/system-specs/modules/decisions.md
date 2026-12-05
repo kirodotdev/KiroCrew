@@ -816,10 +816,13 @@ settings read has none, so the pick stands there and the provider is the gate. A
 provider that refuses still reads as enabled (`is_enabled`), so a caller builds
 its state each time and each refusal writes one row. The sign-in button does not
 bring the reader back to Decisions. When the reader comes back, the picker reads
-the provider GET again and the check runs again: while its last read lists an
-entry, the picker reads on each mount (`DecisionsProviderPicker.tsx`,
-`refetchOnMount`). With no entry listed the cached read stands, as on a build with
-no edition. The entry's text (label, description, consent
+the provider GET again and the check runs again: while its last read carries
+`entries`, the picker reads on each mount (`DecisionsProviderPicker.tsx`,
+`refetchOnMount`). An empty list counts, because an entry whose check failed or
+said `hidden` has no row and only a new read brings it back. When such a read
+lands, the picker also asks for the consent GET again, because the check's answer
+can set or lift the stop that `permits` and `withdrawn` report. With no `entries`
+field the cached read stands, as on a build with no edition. The entry's text (label, description, consent
 text, reason, action label) is the edition's own, in one language.
 
 **The GET payload** gains two fields, only while an entry is registered: `entries`
