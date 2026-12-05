@@ -1212,12 +1212,10 @@ def _script_outside_crons(spec: str, mc: Path) -> bool:
     under ``crons/`` is replaced by the restore whatever it points at. A relative
     spec resolves against the running process's directory, and a spec that cannot
     be read or resolved is unknown, so neither is taken as outside.
-    shortcut: compares case as given, so a case-insensitive file system can call a
-    ``Crons/`` spelling outside; app specs come from the resolver, which never
-    writes one.
+    Inside is decided by file identity as well as by spelling, so on a
+    case-insensitive file system a ``Crons/`` spelling is inside too.
     """
     from kiro_crew.cron_script_paths import _data_home_spec, _split_script_spec
-    from kiro_crew.platform_compat import strip_extended_length_prefix as plain
 
     try:
         module = os.path.expanduser(_data_home_spec(_split_script_spec(spec)[0]))
@@ -1226,11 +1224,21 @@ def _script_outside_crons(spec: str, mc: Path) -> bool:
         crons = mc / "crons"
         stored, target = Path(os.path.abspath(module)), Path(module).resolve()
         return not (
-            plain(stored).is_relative_to(plain(Path(os.path.abspath(crons))))
-            or plain(target).is_relative_to(plain(crons.resolve()))
+            _within(stored, Path(os.path.abspath(crons))) or _within(target, crons.resolve())
         )
     except (ValueError, OSError, RuntimeError):
         return False
+
+
+def _within(path: Path, root: Path) -> bool:
+    """Whether *path* is *root* or below it, by spelling or by file identity."""
+    from kiro_crew.platform_compat import strip_extended_length_prefix as plain
+
+    if plain(path).is_relative_to(plain(root)):
+        return True
+    if not os.path.lexists(root):
+        return False
+    return any(os.path.lexists(p) and os.path.samefile(p, root) for p in (path, *path.parents))
 
 
 def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:

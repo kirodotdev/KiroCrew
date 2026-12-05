@@ -403,3 +403,31 @@ def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypa
     assert _restore(bundle, mode) == 0
 
     assert _jobs(dst) == {"app-job": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_spelling_crons_in_another_case_is_paused(tmp_path, monkeypatch, mode):
+    import os
+
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    # A case-insensitive file system: `Crons/` is the same folder as `crons/`.
+    (dst / "Crons").mkdir()
+    (dst / "Crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    real_samefile = os.path.samefile
+
+    def samefile(a, b):
+        return str(a).lower() == str(b).lower() or real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "samefile", samefile)
+    spec = f"{dst / 'Crons' / 'job.py'}:run"
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}
