@@ -1338,8 +1338,8 @@ def configured_base(config: dict, *, timeout_s: int = 30) -> str:
     """The base branch a run, calibration, draft, commit or watcher works from.
 
     The configured ``branch`` when one is set. Otherwise the picker's "Repository default",
-    which is the branch the clone's ``origin/HEAD`` names: ``origin/master`` on a repository
-    whose default is ``master``, where a guessed ``main`` exists nowhere and the run refuses
+    which is the branch the clone's ``origin/HEAD`` names: ``origin/trunk`` on a repository
+    whose default is ``trunk``, where a guessed ``main`` exists nowhere and the run refuses
     to start. :data:`FALLBACK_BASE` only when the clone records no default or fails the
     safety check, which the caller's own checks then refuse on.
     """

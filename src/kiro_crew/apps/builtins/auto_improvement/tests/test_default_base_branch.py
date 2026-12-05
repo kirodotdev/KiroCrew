@@ -1,9 +1,9 @@
 """The base branch a run starts from on a repository whose default is not ``main``.
 
 With "Repository default" chosen, the run checked out a hard-coded ``main``, which a
-repository whose default is ``master`` does not have, so Start refused every run
+repository whose default is ``trunk`` does not have, so Start refused every run
 (kirodotdev/KiroCrew#47526). These drive a real ``git`` over a local bare repository
-whose ``HEAD`` is ``master``, through the same setup, branch-list and config routes the
+whose ``HEAD`` is ``trunk``, through the same setup, branch-list and config routes the
 page calls, and stop the run's driver build right after its checkout.
 """
 
@@ -47,20 +47,20 @@ def _git(*args: str, cwd: Path) -> str:
     ).stdout.strip()
 
 
-def _remote_whose_default_is_master(tmp_path: Path) -> Path:
+def _remote_whose_default_is_trunk(tmp_path: Path) -> Path:
     bare = tmp_path / "remote.git"
     _git("init", "-q", "--bare", str(bare), cwd=tmp_path)
     seed = tmp_path / "seed"
     _git("clone", "-q", str(bare), str(seed), cwd=tmp_path)
-    (seed / "f.txt").write_text("on-master\n", encoding="utf-8")
+    (seed / "f.txt").write_text("on-trunk\n", encoding="utf-8")
     _git("add", "f.txt", cwd=seed)
-    _git("commit", "-qm", "master", cwd=seed)
-    _git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=seed)
+    _git("commit", "-qm", "trunk", cwd=seed)
+    _git("push", "-q", "origin", "HEAD:refs/heads/trunk", cwd=seed)
     (seed / "ONLY_ON_FEATURE.md").write_text("x\n", encoding="utf-8")
     _git("add", "ONLY_ON_FEATURE.md", cwd=seed)
     _git("commit", "-qm", "feature", cwd=seed)
     _git("push", "-q", "origin", "HEAD:refs/heads/feature", cwd=seed)
-    _git("--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/master", cwd=tmp_path)
+    _git("--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/trunk", cwd=tmp_path)
     return bare
 
 
@@ -83,8 +83,8 @@ def _idle_supervisor(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _connect(tmp_path: Path) -> Path:
-    """Connect the page to the master-default repository and return the clone."""
-    bare = _remote_whose_default_is_master(tmp_path)
+    """Connect the page to the trunk-default repository and return the clone."""
+    bare = _remote_whose_default_is_trunk(tmp_path)
     spec = CloneSpec("o/r", bare.as_uri(), "o--r", "github", "github.com", "o/r")
     with mock.patch.object(clone_setup, "validate_target_url", return_value=(spec, "")):
         response = await routes._handle_setup_clone(_request("POST", body={"url": URL}))
@@ -95,19 +95,19 @@ async def _connect(tmp_path: Path) -> Path:
 @pytest.mark.asyncio
 async def test_the_repository_default_is_the_branch_origin_head_names(tmp_path: Path) -> None:
     connected = await _connect(tmp_path)
-    assert clone_setup.configured_base({"clone": str(connected)}) == "origin/master"
+    assert clone_setup.configured_base({"clone": str(connected)}) == "origin/trunk"
     assert clone_setup.configured_base({"clone": str(connected), "branch": "feature"}) == "feature"
     assert clone_setup.configured_base({}) == clone_setup.FALLBACK_BASE
     # The profile hands the same base to its isolation check and its PR recipe.
     profile = build_profile({"clone": str(connected), "target_url": URL})
-    assert profile.isolation.base_ref == "origin/master"
+    assert profile.isolation.base_ref == "origin/trunk"
 
 
 @pytest.mark.asyncio
 async def test_start_checks_out_the_default_base_and_every_listed_one(tmp_path: Path) -> None:
     connected = await _connect(tmp_path)
     listed = _json_of(await routes._handle_branches(_request()))["branches"]
-    assert set(listed) >= {"origin/master", "origin/feature"}
+    assert set(listed) >= {"origin/trunk", "origin/feature"}
 
     for choice in ["", *listed]:
         saved = await routes._handle_put_config(_request("PUT", body={"branch": choice}))
@@ -120,15 +120,15 @@ async def test_start_checks_out_the_default_base_and_every_listed_one(tmp_path: 
         _start_up_to_the_profile(config)
 
         head = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=connected)
-        expected = "master" if choice in ("", "origin/master", "master") else "feature"
+        expected = "trunk" if choice in ("", "origin/trunk", "trunk") else "feature"
         assert head == expected, f"{choice!r} started on {head!r}"
     assert store.read_json(store.config_path(), {})["clone"] == str(connected)
 
 
 @pytest.mark.asyncio
 async def test_the_repository_default_is_never_a_direct_push_target(tmp_path: Path) -> None:
-    """Committing straight to a branch needs a branch the operator named: the default
-    resolved from ``origin/HEAD`` is used to start and draft, never to push to."""
+    """Committing straight to a branch needs a branch the operator named: a run starts
+    and drafts from the default resolved from ``origin/HEAD``, but never pushes to it."""
     connected = await _connect(tmp_path)
     queue = store.pr_queue_dir()
     (queue / "abc123.diff").write_text("diff --git a/f.txt b/f.txt\n", encoding="utf-8")

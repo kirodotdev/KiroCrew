@@ -1,5 +1,5 @@
 /**
- * The Repository card on a repository whose default branch is `master` (#47526).
+ * The Repository card on a repository whose default branch is `trunk` (#47526).
  *
  * A fake backend keeps the config the page writes, so a branch pick goes through the
  * real PUT /config, the config refetch and the re-render that follows. The picker runs
@@ -22,8 +22,12 @@ import { i18nT } from '../../i18n/t'
 import AutoImprovementPage from './AutoImprovementPage'
 
 const API = '/api/apps/auto-improvement'
-const BRANCHES = ['origin/master', 'master', 'origin/feature']
+const BRANCHES = ['origin/trunk', 'trunk', 'origin/feature']
 const REFUSAL = 'refusing to start: could not check out main'
+// Every wait below sits behind a chain of reads: the picker and Start run render after
+// GET /config and then GET /branches settle, and a pick is PUT /config followed by the
+// config refetch. The default 1000 ms can expire on a loaded runner.
+const CHAIN = { timeout: 5000 }
 
 function installBackend(startResponse: () => Response) {
   let config: Record<string, unknown> = { clone: '/c', target_display: 'o/r', target_url: 'https://github.com/o/r' }
@@ -70,7 +74,7 @@ describe('Auto-Improvement base branch', () => {
   it('keeps the picker and Start run after each listed base is picked', async () => {
     const puts = installBackend(() => new Response(JSON.stringify({ status: 'running' }), { status: 200 }))
     const qc = mountPage()
-    await waitFor(() => expect(picker()).not.toBeNull())
+    await waitFor(() => expect(picker()).not.toBeNull(), CHAIN)
 
     for (const choice of BRANCHES) {
       fireEvent.change(picker() as HTMLElement, { target: { value: choice } })
@@ -78,7 +82,7 @@ describe('Auto-Improvement base branch', () => {
         const config = qc.getQueryData<Record<string, unknown>>(['auto-improvement-config'])
         expect(config?.branch).toBe(choice)
         expect(qc.isFetching()).toBe(0)
-      })
+      }, CHAIN)
       expect(picker()).not.toBeNull()
       expect(startButton()).not.toBeNull()
     }
@@ -90,9 +94,9 @@ describe('Auto-Improvement base branch', () => {
       new Response(JSON.stringify({ code: 'session_conflict', error: REFUSAL }), { status: 409 }),
     )
     mountPage()
-    await waitFor(() => expect(startButton()).not.toBeNull())
+    await waitFor(() => expect(startButton()).not.toBeNull(), CHAIN)
     fireEvent.click(startButton() as HTMLElement)
-    expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL)
+    expect(await screen.findByRole('alert', {}, CHAIN)).toHaveTextContent(REFUSAL)
     expect(startButton()).not.toBeNull()
   })
 })
