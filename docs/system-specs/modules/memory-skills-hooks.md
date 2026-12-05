@@ -9386,6 +9386,12 @@ descriptor's kernel path (the identity check and the within-root checks) the sam
 identity comparison itself is unchanged. Its caller is `agent_capabilities._read_spec`, the
 spec read behind the member start and the Capabilities pane.
 
+`safe_read_prefix(..., canonical_gate=True)` takes it too, the same way: the `realpath` its
+`validate_file_path` computes and the opened descriptor's kernel path are judged by
+`is_sensitive_canonical_path`. Its caller is the dashboard's branch-label read
+(`dashboard/file_api/project_dirs._read_git_meta_prefix`, a repository's `.git` pointer file and
+`HEAD`, read on a worker), so a resolver stall cooldown cannot drop a healthy repository's label.
+
 When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
 which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
 with the word one of `not_regular`, `hardlink_not_admitted`, `name_mismatch`, `fd_path_unknown`,
