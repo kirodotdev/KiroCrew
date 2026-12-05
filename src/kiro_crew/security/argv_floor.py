@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
+predicates, ``argv_floor_self_service`` the service-manager self floor,
+``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
 ``argv_floor_hosts`` the names and addresses that floor counts as this host.
@@ -75,6 +76,7 @@ logger = logging.getLogger(__name__)
 # module. New work goes to the owner of its family:
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
@@ -95,6 +97,7 @@ logger = logging.getLogger(__name__)
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.argv_floor_self",
+    "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_operand",
@@ -372,10 +375,35 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _self_module_flag_scan,
         _self_module_name_index,
         _self_program_index,
+        _self_subcommand_frames,
         _self_token_frames,
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+    )
+    from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
+        _AMBIGUOUS_SHORTS,
+        _GATEWAY_LAUNCHD_TARGETS,
+        _GATEWAY_UNIT_FILES,
+        _GATEWAY_UNIT_NAMES,
+        _LAUNCHCTL_DOWN_VERBS,
+        _LOWERED_FLAG_SHORTS,
+        _LOWERED_VALUE_SHORTS,
+        _SERVICE_MANAGER_PROGRAMS,
+        _SHORT_VALUE_READINGS,
+        _SYSTEMCTL_DOWN_VERBS,
+        _SYSTEMCTL_FLAG_SHORTS,
+        _SYSTEMCTL_LONG_OPTIONS,
+        _SYSTEMCTL_NOW_VERBS,
+        _SYSTEMCTL_VALUE_LONG_OPTIONS,
+        _SYSTEMCTL_VALUE_SHORTS,
+        _is_launchctl_option_group,
+        _is_self_service_manager_stop,
+        _launchctl_takes_gateway_down,
+        _names_gateway_unit,
+        _systemctl_long_option,
+        _systemctl_reading,
+        _systemctl_takes_gateway_down,
     )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
         _BINARY_COPY_VERBS,

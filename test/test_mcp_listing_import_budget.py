@@ -208,14 +208,18 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
 #: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
 #: rows to them by name after the list is out.
+#: Raised by 1 for each server: the service-manager self floor lives in the new owner
+#: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
+#: cap), which the facade imports with the rest of its owners; the module count rose by
+#: that one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 522,
-    "mcp-cron": 385,
-    "mcp-guide": 379,
-    "mcp-mate": 382,
-    "mcp-work": 381,
-    "mcp-panel": 456,
-    "mcp-dashboard": 383,
+    "mcp-core": 523,
+    "mcp-cron": 386,
+    "mcp-guide": 380,
+    "mcp-mate": 383,
+    "mcp-work": 382,
+    "mcp-panel": 457,
+    "mcp-dashboard": 384,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
