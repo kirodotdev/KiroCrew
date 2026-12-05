@@ -1094,14 +1094,21 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
     # exists, before any sandboxed process runs.
     # A home with no old store whose layout cannot be recorded refuses the launch: a
     # sandbox must not run while the move could still take an old-location file as the store.
+    # An unresolvable data home is the documented skip of `_sealable_absent_ceilings`: no
+    # install to protect, so no layout to record either.
     from kiro_crew.cron_service.store_location import settle_layout
 
     try:
-        settle_layout(Path(str(config_dir())))
+        home = Path(str(config_dir()))
+    except Exception:  # pragma: no cover - defensive, same posture as the resolver above
+        logger.debug("could not resolve the crew data home for the cron layout", exc_info=True)
+        return created
+    try:
+        settle_layout(home)
     except OSError as exc:
-        _warn_unsealed_ceiling(str(Path(str(config_dir())) / "cron-store" / ".layout"), exc)
+        _warn_unsealed_ceiling(str(home / "cron-store" / ".layout"), exc)
         raise SandboxCeilingUnsealable(
-            f"cannot record the cron store layout in {config_dir()}: {exc}"
+            f"cannot record the cron store layout in {home}: {exc}"
         ) from exc
     return created
 
