@@ -1429,7 +1429,9 @@ the period and at or after the thread binding's `created_ts`; it decides each fi
 with `usage_series._report_cell`'s not-reported rule (crew-mode, Usage). It also
 returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_row_ts`
 parses (never by comparing `ts` strings, whose offset changes at a DST change) and
-written as UTC, `null` when no row counts.
+written as UTC, `null` when no row counts, and `models`, the same rows' `credits` and
+`cost` summed per `model_registry.canonicalize_for_provider(model, provider)` id (a
+blank model one `""` entry), each pair decided by the same rule (crew-mode, Usage).
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are

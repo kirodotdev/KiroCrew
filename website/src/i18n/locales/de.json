@@ -22333,6 +22333,8 @@
       "goals_usage_input_tokens": "Eingabe-Tokens",
       "goals_usage_output_tokens": "Ausgabe-Tokens",
       "goals_usage_last_used": "Zuletzt verwendet",
+      "goals_usage_by_model": "Nach Modell",
+      "goals_usage_model_not_reported": "Modell nicht gemeldet",
       "goals_usage_paused_since": "Pausiert seit",
       "goals_usage_at_least": "Mindestens {{value}}",
       "goals_usage_hint": "In diesem Zeitraum: der Chat von {{name}} mit Herzschlag und Check-ins, die Sitzungen für seine Aufgaben sowie Läufe und Chats seiner geplanten Jobs. Tokens und Modellaufrufe zählen nur in Durchläufen, deren Agent sie meldet. Nicht gezählt: Läufe eines entfernten Jobs (ein einmaliger Job entfernt sich nach einem erfolgreichen Lauf selbst), Helfer, die seine geplanten Läufe starten, Kanal-Threads und Durchläufe von Sub-Agenten.",

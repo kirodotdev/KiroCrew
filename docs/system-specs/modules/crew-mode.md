@@ -3407,6 +3407,25 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Paused since appears only inside the figures list (not while the card reads
   **Still counting**, has failed, or is hidden) and follows the worker-list
   poll and push; Last used follows the card's own reads.
+  The answer's `models` sums the same counted rows, in the same row pass, per
+  model: the key is `model_registry.canonicalize_for_provider(row model, row
+  provider)`, as the usage series keys its model buckets, so ids merge only on
+  rows recorded with provider `claude_code` (some writers stamp the install's
+  default provider, so one model can show under two ids, as on the install-wide
+  readers). A blank model is kept as one `""` entry (the card reads **Model not
+  reported**; other surfaces say "Unattributed" or `unknown`, and the card keeps
+  its own wording), and Auto turns are one `auto` entry. Each entry is exactly
+  `{model, credits, cost}`, both decided on that model's sums by
+  `usage_series._report_cell`'s rule, as the totals are; every model is listed,
+  no top-N and no "other" fold, credit models first by credits descending, then
+  dollar-only ones (`credits` null) by cost descending, then by id (credits and
+  dollars are never compared), `[]` when no row counts. The card shows them under
+  the figures as a **By model** list: the id in monospace, truncated with the
+  full id on hover and focus (`TruncatedText`), and its credits with the unit
+  (`goals_spend_value`) and its dollar cost, both joined when both are set, so
+  neither reads as zero. It is not shown while the answer is `partial` (a
+  dropped worker could have used a model it misses), for `[]`, or while the card
+  reads **Still counting**, has failed or is hidden.
   The card reads again on each open of the spend page and each period change;
 - **where they show**: neither card is on the Goals tab. The Profile tab has
   ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,

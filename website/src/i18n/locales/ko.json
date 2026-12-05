@@ -21759,6 +21759,8 @@
       "goals_usage_input_tokens": "입력 토큰",
       "goals_usage_output_tokens": "출력 토큰",
       "goals_usage_last_used": "마지막 사용",
+      "goals_usage_by_model": "모델별",
+      "goals_usage_model_not_reported": "모델 보고 없음",
       "goals_usage_paused_since": "일시 중지 시작",
       "goals_usage_at_least": "최소 {{value}}",
       "goals_usage_hint": "이 기간 동안 {{name}}의 채팅(하트비트와 정기 점검 포함), 그 작업을 한 세션, 예약된 작업의 실행과 채팅의 합계입니다. 토큰과 모델 호출은 에이전트가 보고한 턴만 셉니다. 세지 않는 항목: 삭제된 작업의 실행(한 번만 실행되는 작업은 실행에 성공하면 스스로 삭제됩니다), 예약 실행이 시작한 도우미, 채널 스레드, 하위 에이전트 턴.",

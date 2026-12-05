@@ -352,6 +352,9 @@ export type MemberUsage =
     input_tokens: number | null
     output_tokens: number | null
     last_used: string | null
+    /** What each model the counted rows name used, credit models first; `''` is a
+     *  blank model, and a `null` figure is Not reported, as in the totals. */
+    models: { model: string; credits: number | null; cost: number | null }[]
   }
   | { status: 'pending' }
 
