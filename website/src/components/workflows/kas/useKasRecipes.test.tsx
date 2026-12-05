@@ -96,6 +96,41 @@ describe('the recipe hooks', () => {
     expect(qc.getQueryData(kasRecipeDetailKey('/p', RECIPE.source))).toEqual({ definitionAvailable: true, steps: [] })
   })
 
+  it("reads the open recipe's steps again whenever its project's list is read again", async () => {
+    // Given: a project's recipe list at recipe revision 1, with one recipe's steps open beside it
+    kasRecipeDetail.mockResolvedValue({ definitionAvailable: true, steps: [] } as unknown as Awaited<ReturnType<typeof api.kasRecipeDetail>>)
+    const list = renderHook(() => useKasRecipesList('/p', true), { wrapper })
+    const detail = renderHook(() => useKasRecipeDetail('/p', RECIPE.source, true), { wrapper })
+    await waitFor(() => expect(detail.result.current.isSuccess).toBe(true))
+    await waitFor(() => expect(kasState).toHaveBeenCalledTimes(1))
+
+    // When: Kiro Agent reports the recipes on disk changed, and later the person presses Refresh
+    kasState.mockResolvedValue(stateAt(2))
+    await act(async () => { await qc.invalidateQueries({ queryKey: KAS_STATE_KEY }) })
+    await waitFor(() => expect(kasRecipes).toHaveBeenCalledTimes(2))
+    act(() => { list.result.current.refresh() })
+
+    // Then: the open steps were read again with the list each time
+    await waitFor(() => expect(kasRecipes).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(kasRecipeDetail).toHaveBeenCalledTimes(3))
+    expect(kasRecipeDetail).toHaveBeenLastCalledWith('/p', RECIPE.source)
+  })
+
+  it("leaves a deleted recipe's open steps alone when the delete reads the list again", async () => {
+    // Given: a project's recipe list and one recipe's steps, both read
+    kasDeleteRecipe.mockResolvedValue({ deleted: true } as unknown as Awaited<ReturnType<typeof api.kasDeleteRecipe>>)
+    qc.setQueryData(kasRecipesKey('/p'), { recipes: [RECIPE] })
+    qc.setQueryData(kasRecipeDetailKey('/p', RECIPE.source), { definitionAvailable: true, steps: [] })
+    const { result } = renderHook(() => useKasRecipeMutations('/p'), { wrapper })
+
+    // When: the person deletes that recipe
+    await act(async () => { await result.current.remove.mutateAsync({ source: RECIPE.source }) })
+
+    // Then: the list is marked for a new read, and the file that is gone is not asked for again
+    expect(qc.getQueryState(kasRecipesKey('/p'))?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(kasRecipeDetailKey('/p', RECIPE.source))?.isInvalidated).toBe(false)
+  })
+
   it('creates and deletes a recipe file, reading the list again after each', async () => {
     // Given: the recipe writes of a project
     kasCreateRecipe.mockResolvedValue({ name: 'fix', source: '/p/.kiro/workflows/fix.workflow.json' } as unknown as Awaited<ReturnType<typeof api.kasCreateRecipe>>)

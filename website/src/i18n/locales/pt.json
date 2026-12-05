@@ -12655,6 +12655,7 @@
         "member_rebind_kept_agent": "{{bot}} agora está configurado com {{agent}}, mas este chat continua executando {{recorded}}, o agente com que começou. Inicie um novo chat com {{bot}} para usar {{agent}}.",
         "member_harness_elsewhere": "{{bot}} roda em {{bot_harness}} no próprio chat, e este chat continua em {{chat_harness}}. Abra o chat próprio de {{bot}} para usar {{bot_harness}}.",
         "agent_no_tools": "{{agent}} não lista nenhuma ferramenta, então neste chat não pode executar comandos, trabalhar com arquivos nem usar servidores MCP.",
+        "workflow_no_reply": "O Kiro Agent não respondeu ao workflow neste chat.",
         "agent_no_tools_open": "Escolher as ferramentas",
         "harness_mode_changed": "Esta sessão mudou para o modo {{mode}}.",
         "harness_task_completed": "Tarefa em segundo plano concluída: {{task}}{{detail}}",

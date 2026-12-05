@@ -547,9 +547,11 @@ any other reason, a finished one and one with no live process hold nothing.
 ## The dashboard
 
 `src/kiro_crew/dashboard/handlers/kas_workflows.py` serves `/api/workflows/kas/*`
-(the feature map's Kiro Workflows row lists every route) and is the router's caller;
+(the feature map's Kiro Workflows row names the main ones) and is the router's caller;
 turn admission (`src/kiro_crew/dashboard/chat_turn/turn_admission.py`) wires a
-chat's turns to it.
+chat's turns to it. `GET /api/workflows/engine` (`handlers/workflows.py`) tells the
+dashboard which engine serves workflows: `kas` only when the gate holds, else
+`crew`.
 
 - Every route is the dashboard owner's, and an app token is refused (403). Unless
   the gate holds, every route answers 409 `engine_not_kas`, with one exception: on a
@@ -567,7 +569,9 @@ chat's turns to it.
   (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
   meanwhile. The observe starter loads it the same way: for a chat restored at
   gateway start the observe turn is queued once the window is loaded, after the
-  same closed and busy checks, and its token is dropped when it does not start.
+  same closed and busy checks, and its token is dropped when it does not start. A
+  chat that Pause all holds counts as busy there, so no observe turn waits in its
+  queue for the pause to lift.
   Turn admission knows a launch, reconnect or observe marker only as the whole
   prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
   never merged with another queued message, whatever
@@ -673,7 +677,14 @@ dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
 `kas_step_transcript_changed` frame and on every socket open; nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
-`kas_workflow_triggers.py` entry).
+`kas_workflow_triggers.py` entry). Each answer replaces the cached state by React
+Query's default structural sharing, never by the revision, which each gateway
+process starts at 0: after a restart a read at an equal number still brings the
+new process's runs and approvals. A recipe list is read again when the state's
+`recipesRevision` moves and on every socket open, because that count also starts
+at 0 in each gateway process. The steps of a recipe open beside the list are kept
+under the list's key and read again with it, since both come from the same files;
+a recipe delete reads the list alone, so the deleted file's steps are not asked for.
 
 A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
 first line with text as plain text, and the status it shows is the step's own

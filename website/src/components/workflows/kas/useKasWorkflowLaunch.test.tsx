@@ -119,6 +119,22 @@ describe('useKasWorkflowLaunch', () => {
     expect(result.current.setting).toBeNull()
   })
 
+  it("rides out a gateway restart on the read it shares with the composer's pickers", async () => {
+    // Given: a read that goes unanswered twice while the gateway restarts, then answers
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    readCapabilities
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(capabilities('large-tasks'))
+
+    // When: the hook reads the chat
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+
+    // Then: the read is asked again until it is answered, and the chat's value shows
+    await waitFor(() => expect(result.current.setting?.value).toBe('large-tasks'))
+    expect(readCapabilities).toHaveBeenCalledTimes(3)
+  })
+
   it('reads nothing without a chat', () => {
     // Given / When: no chat is open
     const { result } = renderHook(() => useKasWorkflowLaunch(null), { wrapper })

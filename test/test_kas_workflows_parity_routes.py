@@ -471,6 +471,39 @@ async def test_run_start_fits_the_display_name_to_kas_run_label_rules(kas, tmp_p
     assert second.run_label is None
 
 
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {"task": "x" * (router_mod._MAX_LAUNCH_FIELD_CHARS + 1)},
+        {"task": "x" * (16 * 1024 + 1)},
+        {"x" * (router_mod._MAX_LAUNCH_FIELD_CHARS + 1): "v"},
+        {f"k{i}": "v" for i in range(router_mod.MAX_LAUNCH_INPUTS + 1)},
+    ],
+    ids=["value-past-the-field-bound", "value-past-16-kib", "long-name", "one-input-too-many"],
+)
+async def test_a_launch_past_the_input_bounds_gets_the_routers_one_refusal(kas, tmp_path, inputs):
+    # Given: an open chat with a project, and launch inputs past the router's bounds
+    slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
+    queued: list[str] = []
+    slot.enqueue_or_run_prompt = lambda message, *_a, **_k: queued.append(message) or True
+    app = web.Application()
+    app["state"] = SimpleNamespace(
+        get_slot=lambda k: slot if k == "chat-1" else None, push_slots_update=lambda: None
+    )
+    server._register_mcp_routes(app)
+    # When: the launch is posted
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs",
+            json={"slot": "chat-1", "source": "bundled://x", "inputs": inputs},
+        )
+        body = await resp.json()
+    # Then: every case gets the router's one refusal, and nothing is registered or queued
+    assert (resp.status, body["code"]) == (409, "kas_workflow_error"), body
+    assert body["error"] == "The workflow inputs are too many or too long."
+    assert not kas.router._launches and not queued
+
+
 class _ColdChat(SimpleNamespace):
     """A chat restored at gateway start: its transcript window is not read yet."""
 
