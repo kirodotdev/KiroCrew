@@ -395,7 +395,41 @@ def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypa
         (app / "link.py").symlink_to(dst / "crons" / "job.py")
         spec = f"{app / 'link.py'}:run"
     else:
-        spec = str(dst / "crons" / "job.py")
+        spec = str(app / "job.py")
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_whose_link_cannot_be_read_is_paused(tmp_path, monkeypatch, mode):
+    import os
+
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "link.py").symlink_to(dst / "crons" / "job.py")
+    real_realpath = os.path.realpath
+
+    def realpath(path, *, strict=False):
+        # A link the restore may not read: a non-strict resolve hides the error.
+        if str(path).endswith("link.py"):
+            if strict:
+                raise PermissionError(13, "Permission denied", str(path))
+            return os.fspath(path)
+        return real_realpath(path, strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    spec = f"{app / 'link.py'}:run"
     CronService(base_dir=dst).add_job(
         "app-job", "", every_secs=600, script=spec, created_by="app:x"
     )

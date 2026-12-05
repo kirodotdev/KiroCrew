@@ -1222,7 +1222,9 @@ def _script_outside_crons(spec: str, mc: Path) -> bool:
         if not os.path.isabs(module):
             return False
         crons = mc / "crons"
-        stored, target = Path(os.path.abspath(module)), Path(module).resolve()
+        # Strict: a non-strict resolve swallows a permission error and returns a
+        # path that may never reach the link into crons/.
+        stored, target = Path(os.path.abspath(module)), Path(module).resolve(strict=True)
         return not (
             _within(stored, Path(os.path.abspath(crons))) or _within(target, crons.resolve())
         )
