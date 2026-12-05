@@ -907,10 +907,14 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       value={view}
       onChange={(v) => { setView(v); safeSetItem('mc-artifacts-view', v) }}
       layoutId="artifact-view"
-      // This control sits in a content-hugging group, so its own
-      // measurement always reads "plenty of room". Even on its own line
-      // the two labelled segments do not fit beside the create actions
-      // at 320px, and they are the widest thing in the row.
+      // This control sits in a content-hugging group, so measuring its
+      // parent measures itself: the full form is narrower than the full
+      // threshold and the dropdown sits right at the compact one, so a
+      // desktop got the dropdown, or a form that kept changing. Hence no
+      // measured collapse. Phones pin the compact form instead: even on its
+      // own line the two labelled segments do not fit beside the create
+      // actions at 320px.
+      collapse={false}
       compact={isMobile}
     />
   )
