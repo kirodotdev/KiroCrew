@@ -1648,13 +1648,15 @@ class TestLessonStorageShape:
             negative = "never Y"
             sep_bytes = len(_LESSON_NEGATIVE_SEP.encode("utf-8"))
             rule = "R" * (_MAX_VALUE_BYTES - sep_bytes - len(negative))
-            assert store.write_lesson(rule, "knowledge", negative).wrote is True
+            # A new lesson is capped at MAX_SHORT_STRING characters; the legacy
+            # import is the writer that reaches the store's byte ceiling.
+            assert store.write_lesson(rule, "knowledge", negative, "migration").wrote is True
             decoded = json.loads(store.get_lessons()[0]["value_json"])
             assert decoded["rule"] == rule
             # Content one byte OVER the cap is still refused: the exemption is
             # for the envelope only, never an extension of the content budget.
             over_rule = "R" * (_MAX_VALUE_BYTES - sep_bytes - len(negative) + 1)
-            assert store.write_lesson(over_rule, "knowledge", negative).wrote is False
+            assert store.write_lesson(over_rule, "knowledge", negative, "migration").wrote is False
         finally:
             store.close()
 

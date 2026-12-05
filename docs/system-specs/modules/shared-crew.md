@@ -1203,7 +1203,9 @@ byline does: the viewer's creator id is You, a human creator is that person, a
 creator nobody can name with no trigger is Unattributed, a triggered session is
 no one's, and a row with no attribution (a peer row) is hidden while the filter
 narrows. You matches every id in the mode route's `viewer_ids`, so the
-owner's sessions under another local id are theirs too. While any row is ticked, a chip under the search box
+owner's sessions under another local id are theirs too; the row's byline, the
+decision lines and the raised-by label read You by the same list
+(`viewerIdsFor`, `useViewerIds`). While any row is ticked, a chip under the search box
 names the selection ("Started by You or Bob") and its line says how many
 sessions it keeps and how many it leaves out, counted over the rows every other
 filter keeps ("3 matching · 3 hidden by this filter"); its × clears the

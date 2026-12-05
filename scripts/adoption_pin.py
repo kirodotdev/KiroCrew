@@ -138,10 +138,12 @@ _HOST_ROUTE_LEVELS = {
 }
 
 #: Methods of a context seam published after the seam, with the level that publishes
-#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a). They
-#: count where the method is read off that seam of a context (``ctx.turns.pool(...)``).
+#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a) and
+#: ``ctx.aws_cli.harden_bucket`` (§51). They count where the method is read off that seam
+#: of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
+    "aws_cli.harden_bucket": 51,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

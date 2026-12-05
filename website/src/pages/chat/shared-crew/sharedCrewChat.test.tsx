@@ -362,9 +362,12 @@ describe('shared decisions', () => {
     expect(resolvedByLine(decision('resolved', 'approved'))).toBe('Bob approved')
     expect(resolvedByLine(decision('resolved', 'rejected'))).toBe('Bob rejected')
     expect(resolvedByLine(question('resolved', 'answered'))).toBe('Bob answered')
-    expect(resolvedByLine(decision('resolved', 'approved'), 'p_b')).toBe('You approved')
-    expect(resolvedByLine(decision('resolved', 'rejected'), 'p_b')).toBe('You rejected')
-    expect(resolvedByLine(question('resolved', 'answered'), 'p_b')).toBe('You answered')
+    // The viewer is named by every id the server lists for them, not only the first.
+    const viewer = ['p_b_local', 'p_b']
+    expect(resolvedByLine(decision('resolved', 'approved'), viewer)).toBe('You approved')
+    expect(resolvedByLine(decision('resolved', 'rejected'), viewer)).toBe('You rejected')
+    expect(resolvedByLine(question('resolved', 'answered'), viewer)).toBe('You answered')
+    expect(resolvedByLine(decision('resolved', 'approved'), ['p_b_local'])).toBe('Bob approved')
   })
 
   it('reads a lost race as the winning decision, not a failure', () => {
@@ -381,7 +384,7 @@ describe('shared decisions', () => {
 
   it.each(['local-app', 'local-startup'])('never names the local token subject %s', (name) => {
     expect(resolvedByLine(byLocal(name))).toBe('Crew owner approved')
-    expect(resolvedByLine(byLocal(name), 'p_local')).toBe('You approved')
+    expect(resolvedByLine(byLocal(name), ['p_local'])).toBe('You approved')
   })
 
   it('names a teammate whose display name looks like the local token', () => {

@@ -63,7 +63,7 @@ describe('ParticipantChips', () => {
 describe('session row: the creator byline rule', () => {
   it('shows the chips on a team Crew, even before a creator is known', () => {
     render(
-      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: '' }}>
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: [] }}>
         <SessionCreatorByline attribution={null} participants={[PRIYA, SAM]} />
       </SharedCrewBylineContext.Provider>,
     )
@@ -73,7 +73,7 @@ describe('session row: the creator byline rule', () => {
   it('leaves the named creator out of the chips, which then read as the others', () => {
     const attribution = { creator: PRIYA, trigger: null } as unknown as SessionAttribution
     render(
-      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: '' }}>
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: [] }}>
         <SessionCreatorByline attribution={attribution} participants={[PRIYA, SAM]} />
       </SharedCrewBylineContext.Provider>,
     )
@@ -85,7 +85,7 @@ describe('session row: the creator byline rule', () => {
 
   it('draws nothing on a personal Crew', () => {
     const { container } = render(
-      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerId: '' }}>
+      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerIds: [] }}>
         <SessionCreatorByline attribution={null} participants={[PRIYA, SAM]} />
       </SharedCrewBylineContext.Provider>,
     )
