@@ -596,6 +596,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # renaming a temp file over the store, which detaches a bind mount on the file
     # itself, and a directory bind keeps every name under it sealed for the whole session.
     "cron-store",
+    # The pre-relocation job store, at the top of the data home. A gateway that has not
+    # moved it into ``cron-store`` yet still reads it, so it is read-only here too, and
+    # the name stays on the read gate and the child mask. Nothing creates it any more;
+    # a name that is absent is not bound, and one that appears later is set aside by the
+    # move, never taken as the store (``cron_service.store_location``).
+    "crons.json",
     # Recorded consent to send conversation state to the external decision
     # provider. Same class as ``aws_service_consent.json``: a writable grant lets
     # an auto-approved agent switch on, for itself, the egress of the messages it
@@ -985,11 +991,6 @@ _CREW_SANDBOX_VISIBLE_LEAVES: tuple[str, ...] = (
     # How an in-sandbox MCP server authenticates back to the dashboard. Masking it
     # breaks cron triggering, screencast, and the Sage review driver.
     ".local_secret",
-    # The pre-relocation job store, at the top of the data home. A gateway that has not
-    # migrated yet still reads and writes it, and a standalone chat started before that
-    # migration runs against it, so the name keeps its old disposition until a gateway
-    # moves the file into ``cron-store``. It carries the same session keys as the store.
-    "crons.json",
 )
 
 

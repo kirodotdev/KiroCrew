@@ -64,7 +64,6 @@ def test_the_leaf_is_a_precreated_directory_that_keeps_its_name() -> None:
     # A directory bind survives the gateway's rename-over save; a file bind does not.
     assert _LEAF in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
     assert _LEAF in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
-    assert "crons.json" not in sandbox._CREW_READONLY_LEAVES
 
 
 def test_an_empty_precreated_store_reads_as_no_jobs(tmp_path: Path) -> None:
@@ -369,3 +368,111 @@ def test_the_legacy_top_level_store_stays_in_the_read_gate_and_the_child_mask(
     assert enforced
     for backend in enforced:
         assert target in set(gate.adapter_hidden_credential_dirs(backend)), backend
+
+
+def test_the_old_top_level_name_is_read_only_not_visible() -> None:
+    assert _LEGACY_LEAF in sandbox._CREW_READONLY_LEAVES
+    assert _LEGACY_LEAF not in sandbox._CREW_SANDBOX_VISIBLE_LEAVES
+    assert _LEGACY_LEAF in sandbox._CREW_CHILD_WITHHELD_LEAVES
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+def test_linux_seals_the_old_top_level_name_read_only(mode: str, prefix: str) -> None:
+    plan = sandbox._spawn_plan(sandbox_plan.BACKEND_NAMESPACE, mode)
+    assert _crew_path(prefix, _LEGACY_LEAF) in set(plan.readonly), mode
+
+
+@pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+def test_macos_denies_writes_to_the_old_top_level_name(prefix: str) -> None:
+    profile = sandbox._build_seatbelt_profile("standard")
+    assert f'(deny file-write* (subpath "{_crew_path(prefix, _LEGACY_LEAF)}"))' in profile
+
+
+def _fresh_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return home
+
+
+def test_sandbox_setup_on_a_fresh_home_records_the_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_seals
+    from kiro_crew.cron_service.store_location import MARKER, migrate_legacy_store
+
+    home = _fresh_home(tmp_path, monkeypatch)
+
+    sandbox_seals._materialize_sealable_ceilings()
+
+    assert (home / _LEAF / MARKER).is_file()
+    # A file put at the old location afterwards is set aside, not taken as the store.
+    (home / "crons.json").write_text(json.dumps({"jobs": [{"id": "planted"}]}), encoding="utf-8")
+    migrate_legacy_store(home)
+    assert not (home / _CRONS_FILE).exists()
+    assert not (home / "crons.json").exists()
+    assert len(list((home / "cron-history" / "migrated").iterdir())) == 1
+
+
+def test_sandbox_setup_leaves_an_upgraded_home_to_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_seals
+    from kiro_crew.cron_service.store_location import MARKER, migrate_legacy_store
+
+    home = _fresh_home(tmp_path, monkeypatch)
+    legacy = home / "crons.json"
+    legacy.write_text(json.dumps({"jobs": [{"id": "kept", "name": "kept"}]}), encoding="utf-8")
+
+    sandbox_seals._materialize_sealable_ceilings()
+    assert not (home / _LEAF / MARKER).exists()
+
+    migrate_legacy_store(home)
+    assert not legacy.exists()
+    assert json.loads((home / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"][0]["id"] == "kept"
+
+
+@_LINUX_ONLY
+@pytest.mark.skipif(
+    not sandbox.userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.xdist_group("cron_store_real_sandbox")
+@pytest.mark.parametrize("mode", ("standard", "strict"))
+def test_a_sandboxed_process_cannot_write_an_existing_old_location_store(
+    mode: str, tmp_path, monkeypatch
+) -> None:
+    home = _fresh_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    legacy = home / "crons.json"
+    legacy.write_text(json.dumps({"jobs": []}), encoding="utf-8")
+    sandbox.reset_backend()
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+    proc = subprocess.Popen(
+        sandbox.namespace_argv([sys.executable, "-c", _WRITER, str(legacy), str(home)], mode),
+        cwd=home,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        assert proc.stdout is not None
+        first = proc.stdout.readline()
+        assert first.startswith("PHASE1 "), first + proc.stdout.read()
+        phase1 = json.loads(first[len("PHASE1 ") :])
+        assert phase1["marker"] == "1", phase1
+        assert phase1["before"]["read"]["ok"] is True, phase1
+        _assert_the_store_was_not_written(phase1["before"])
+        proc.wait(timeout=default_timeout())
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        sandbox.reset_backend()
+    assert json.loads(legacy.read_text(encoding="utf-8")) == {"jobs": []}

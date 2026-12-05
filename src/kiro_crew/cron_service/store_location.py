@@ -110,6 +110,25 @@ def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
     return True
 
 
+def settle_layout(store_dir: Path) -> None:
+    """Record the new layout on a home that has no old-location store. Never raises.
+
+    Run from the trusted side when the sandbox's store directory is made, so the layout is
+    decided before any sandboxed process runs. From then on an old-location file is set
+    aside by the move and never taken as the store. A home that still holds an old-location
+    store is left alone: its move adopts it.
+    """
+    marker = store_dir / _CRONS_FILE
+    marker = marker.parent / MARKER
+    try:
+        if os.path.lexists(store_dir / LEGACY_CRONS_FILE) or marker.exists():
+            return
+        if marker.parent.is_dir():
+            atomic_write(marker, "1\n")
+    except Exception:  # noqa: BLE001 -- a spawn must not fail on this
+        logger.debug("Could not record the cron store layout", exc_info=True)
+
+
 def sandbox_store_refusal(command: str, remedy: str) -> str | None:
     """The refusal a CLI command prints before it changes anything, or ``None``.
 

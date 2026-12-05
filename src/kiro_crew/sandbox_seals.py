@@ -1090,7 +1090,18 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             # exactly the names a concurrent creator touched.
             _note_established(established, target)
 
+    _settle_cron_store_layout()
     return created
+
+
+def _settle_cron_store_layout() -> None:
+    """Decide the cron store's layout here, on the trusted side, once its directory exists."""
+    from kiro_crew.cron_service.store_location import settle_layout
+
+    try:
+        settle_layout(Path(str(config_dir())))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not settle the cron store layout", exc_info=True)
 
 
 def _warn_aliased_strict_leaves() -> None:
