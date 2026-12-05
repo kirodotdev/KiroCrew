@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import vector_memory as vm
+from kiro_crew.learn import _MAX_LESSONS_TOTAL
 from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore
 from kiro_crew.vector_memory_runtime import lesson_candidates
 
@@ -71,13 +72,14 @@ def _rules(rnd: random.Random, count: int, words: int) -> list[str]:
     return [" ".join(rnd.sample(vocab, words)) for _ in range(count)]
 
 
-def test_a_write_reads_a_few_rows_not_all_of_a_5000_lesson_store(
+def test_a_write_reads_a_few_rows_not_the_whole_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rnd = random.Random(1)
     store = _open(tmp_path / "m.db")
     try:
-        rules = _rules(rnd, 5000, 9)
+        # Three writes below fill the store to the lesson total, so none of them evicts.
+        rules = _rules(rnd, _MAX_LESSONS_TOTAL - 3, 9)
         _insert(store, [(rule, "", _vector(rnd)) for rule in rules])
         # The first write scans; the second builds the index (the one full read).
         for warm in ("scan first", "build the index second"):
@@ -95,9 +97,9 @@ def test_a_write_reads_a_few_rows_not_all_of_a_5000_lesson_store(
 
         assert result.outcome is LessonWriteOutcome.INSERTED
         read = {k: after[k] - before[k] for k in after}
-        # The write's own key lookup plus its nominated neighbours: tens, not 5,000.
-        assert max(read.values()) < 200, read
-        assert store.count_lessons() == 5003
+        # The write's own key lookup plus its nominated neighbours: tens, not the store.
+        assert max(read.values()) < 50, read
+        assert store.count_lessons() == _MAX_LESSONS_TOTAL
     finally:
         store.close()
 
@@ -122,7 +124,8 @@ def test_verdicts_equal_a_full_scan_over_a_mixed_store(
         seed_rows.append((text, "org/repo" if i % 5 == 0 else "", None if i % 11 == 0 else vec))
     base = tmp_path / "base.db"
     seeded = _open(base)
-    _insert(seeded, seed_rows)
+    # Half automated, so an automated probe past the lesson total has rows it may evict.
+    _insert(seeded, seed_rows, automated=frozenset(range(0, len(seed_rows), 2)))
     seeded.close()
     probes = [_text_and_vector(shorter=i % 3 == 0) for i in range(80)]
     # Probes that copy, contain and re-submit stored rules.

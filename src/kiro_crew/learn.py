@@ -23,8 +23,10 @@ from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_VALUES,
     LESSON_RULES_HEADER,
+    MAX_LESSONS_TOTAL,
     any_request_overlap,
     contains_volatile_lesson_fact,
+    lessons_to_evict,
     order_by_request_relevance,
     oversized_lesson_reason,
     render_lesson_tier,
@@ -120,7 +122,7 @@ def _is_owned_store_root(base_dir: Path) -> bool:
 
 
 _LESSONS_FILE = "lessons.jsonl"
-_MAX_LESSONS_TOTAL = 200  # prune oldest when exceeded
+_MAX_LESSONS_TOTAL = MAX_LESSONS_TOTAL  # past it, ``_prune_to_total`` evicts by tier
 
 # One lock PER FILE, shared by every LessonStore instance addressing it. A
 # per-instance lock serializes nothing when two instances point at the same file --
@@ -266,24 +268,9 @@ def _prune_to_total(lessons: list[Lesson]) -> list[Lesson]:
     """
     if len(lessons) <= _MAX_LESSONS_TOTAL:
         return lessons
-    over = len(lessons) - _MAX_LESSONS_TOTAL
-    # Index-based so the survivors can be returned in their original order.
-    by_class: dict[int, list[int]] = {0: [], 1: [], 2: []}
-    for index, lesson in enumerate(lessons):
-        if lesson.applies == LESSON_APPLIES_ON_TOPIC:
-            by_class[0].append(index)
-        elif lesson.applies == LESSON_APPLIES_ALWAYS:
-            by_class[2].append(index)
-        else:
-            by_class[1].append(index)
-    drop: set[int] = set()
-    for rank in (0, 1, 2):
-        for index in by_class[rank]:
-            if len(drop) >= over:
-                break
-            drop.add(index)
-        if len(drop) >= over:
-            break
+    drop = set(
+        lessons_to_evict([lesson.applies for lesson in lessons], len(lessons) - _MAX_LESSONS_TOTAL)
+    )
     return [lesson for index, lesson in enumerate(lessons) if index not in drop]
 
 

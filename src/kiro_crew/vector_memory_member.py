@@ -53,6 +53,7 @@ from kiro_crew.vector_memory_constants import (
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -582,6 +583,8 @@ def apply_consolidation(
     dedup = lesson_dedup.DedupLog(lesson_dedup_mode)
     new_lessons: list[str] = []
     fresh: dict[str, list[str]] = {"fact": [], "episode": [], "directive": []}
+    # The lessons this pass adds (not updates), which bound what it may evict.
+    added_lessons: list[str] = []
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -793,13 +796,22 @@ def apply_consolidation(
                         if dedup.mode == lesson_dedup.MODE_ENFORCE:
                             receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
                             continue
-                existed = (
-                    self.db.execute(
-                        "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
-                    ).fetchone()
-                    if dedup.mode != lesson_dedup.MODE_OFF
-                    else None
-                )
+                existed = self.db.execute(
+                    "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
+                ).fetchone()
+                # A new lesson the total would evict at once is not written, as
+                # ``write_lesson`` refuses it; the pass's earlier rows count, and
+                # each lets the pass evict one more row, never a person's.
+                if existed is None and not _lesson_total.admits_in_transaction(
+                    self.db,
+                    key,
+                    applies,
+                    source,
+                    kept=fresh["directive"],
+                    budget=len(added_lessons) + 1,
+                ):
+                    logger.info("Consolidation skipped %s: every stored lesson outranks it", key)
+                    continue
                 if not self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -810,6 +822,8 @@ def apply_consolidation(
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)
+                    if existed is None:
+                        added_lessons.append(key)
                     # A textual copy shadow already counted is not queued again,
                     # so shadow counts what enforce would fold, once.
                     if existed is None and leader is None and dedup.mode != lesson_dedup.MODE_OFF:
@@ -859,6 +873,13 @@ def apply_consolidation(
     self._invalidate_episodic_scoring()
     for kind, identities in fresh.items():
         _embedding_repair.queue_fresh_vectors(self, kind, identities)
+    if added_lessons:
+        # Every new row was admitted above, so the excess is the store's lowest rows.
+        try:
+            _lesson_total.hold(self, source, written=fresh["directive"], budget=len(added_lessons))
+        except vm.sqlite3.Error:
+            # The pass has committed; the next write retries the eviction.
+            logger.warning("Lesson total: eviction after %s failed", source_id, exc_info=True)
     return receipt
 
 

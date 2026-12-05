@@ -131,6 +131,7 @@ from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import episodic_write as _episodic_write
 from kiro_crew.vector_memory_runtime import faiss_index as _faiss_index
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates  # noqa: F401
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total  # noqa: F401
 from kiro_crew.vector_memory_runtime import lesson_write as _lesson_write
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import migration as _migration
@@ -1107,6 +1108,7 @@ class VectorMemoryStore:
         refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
+        while_lessons_over: int | None = None,
     ) -> bool:
         """Tombstone a semantic memory entry with its full prior revision."""
         return _semantic.delete_semantic(
@@ -1117,6 +1119,7 @@ class VectorMemoryStore:
             refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
+            while_lessons_over=while_lessons_over,
         )
 
     def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
