@@ -623,11 +623,11 @@ async def test_a_graph_box_copies_the_rows_inside_it_and_a_stale_box_is_refused(
     real_box = memory_edit._with_box
     frozen = []
 
-    def relaid(store, filters, q=""):
+    def relaid(store, filters, q="", **kw):
         if frozen and "box" in filters:
             raise memory_edit.MemoryEditError("stale", "stale_memory_box", 409)
         frozen.append(True)
-        return real_box(store, filters, q)
+        return real_box(store, filters, q, **kw)
 
     memory_edit._with_box = relaid
     try:
