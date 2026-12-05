@@ -271,6 +271,11 @@ which only refuses and runs nothing.
 
 Level 47 adds the same ``onStatus`` to the dashboard SDK's ``ChatEmbed``; the backend gains
 nothing at that level.
+
+Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter of two
+sandbox tiers under governance's own strictness order, the clamp every spawn path
+applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
+It only answers.
 """
 
-APP_SDK_LEVEL = 47
+APP_SDK_LEVEL = 48
