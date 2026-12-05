@@ -6301,7 +6301,8 @@ where it is off is not told to pin anything.
   fired starts a new fill, and so does the first reading after a context re-send that
   is lower than the fill's highest (a `/compact` before the warn point; a rules edit
   does not lower it); a chat with no reading starts one when its context is re-sent. A context
-  re-send (a compaction, a rules edit, a resume) also tells the chat again, so a custom
+  re-send (a compaction, a rules edit, a resume, or a full session start under the same
+  key, such as a reset without replay) also tells the chat again, so a custom
   agent whose prompt has no `pinned_memory` line gets it on its next turn. A stage
   armed on a turn that cannot carry it (pinning off, a minimal or read-blocked turn) is
   not spent. `full`: the pinned block reaches 80% of `HARD_CHARS`,
