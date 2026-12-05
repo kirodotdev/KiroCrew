@@ -1385,6 +1385,27 @@ def test_apply_refuses_a_gateway_entry_that_changed_since_the_card(gateway, tmp_
     assert additions.read_additions("kirocrew-conductor") == {}
 
 
+def test_a_gateway_server_s_query_url_is_masked_on_the_card_and_filled_in_at_apply(
+    gateway, tmp_path
+):
+    gateway["entry"] = {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        status, card = await _request(c)
+        assert status == 200, card
+        step = card["plan"]["apply"][0]
+        applied = await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        assert applied.status == 200, await applied.text()
+        return card, store.get(card["id"])
+
+    card, record = _run(store, go)
+    assert card["params"]["entry"] == {"url": "[REDACTED]"}
+    assert "prj-4417" not in json.dumps(card) and "prj-4417" not in json.dumps(record)
+    recorded = dict(additions.read_additions("kirocrew-conductor")["files"].entry)
+    assert recorded == {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+
+
 def test_a_setting_value_repeated_in_an_argument_is_not_copied(gateway, tmp_path):
     """An argument would show what the masked env hides, so the server is refused."""
     gateway["entry"] = {
