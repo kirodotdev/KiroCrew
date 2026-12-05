@@ -4622,10 +4622,11 @@ There is one listing path, for every launch mode:
   from their import statements: a package replaced under a running gateway, or
   one of those modules edited by hand; not a hand edit one import deeper), or
   reads another
-  data home or agents directory (`place_stamp`, device and inode); the session
-  is a private member's; the platform is not the standalone composition (an
-  overlay, an edition); a governance policy is installed or a profile is bound
-  to the session; the policy's `exclude` or `include` is malformed. A server
+  data home or agents directory (`place_stamp`, device and inode); the platform
+  is not the standalone composition (an overlay, an edition); a governance policy is installed or a profile is bound
+  to the session; the policy's `exclude` or `include` is malformed. A private
+  member's (a Bot's) session is answered like any other: the route has verified
+  the caller is that session, and no listing builder reads a member's store. A server
   does not ask at all without a session key, a session token and a gateway port
   in its own environment (a pooled backend has no session of its own), or when
   it holds an enforced harness's pickup in place of the credential. A
