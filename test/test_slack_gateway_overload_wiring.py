@@ -295,13 +295,17 @@ async def test_gate_callbacks_forward_to_the_live_broker_or_report_none(monkeypa
         applied.append(capacity)
         return capacity
 
-    async def stats() -> dict:
+    stats_calls: list[bool] = []
+
+    async def stats(*, include_fallbacks: bool = True) -> dict:
+        stats_calls.append(include_fallbacks)
         return {"admission": {"spawn_gate": {"queued": 4}}}
 
     orch._mcp_gateway_manager = SimpleNamespace(set_spawn_capacity=set_spawn_capacity, stats=stats)
     assert await kwargs["set_gate_capacity"](3) == 3
     assert applied == [3]
     assert await kwargs["read_gate_stats"]() == {"admission": {"spawn_gate": {"queued": 4}}}
+    assert stats_calls == [False]  # the controller's sample opts out of the fallback read
 
 
 @pytest.mark.asyncio

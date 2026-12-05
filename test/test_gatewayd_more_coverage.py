@@ -325,6 +325,52 @@ class TestControlFrames:
         assert writer.frames() == [{"type": "stats", "backends": 0, "stub_fallbacks": _fb}]
 
     @pytest.mark.asyncio
+    async def test_stats_skips_the_fallback_log_read_when_the_caller_opts_out(
+        self, peer_ok, monkeypatch
+    ):
+        """A ``fallbacks: false`` stats request leaves the stub-fallback counts out
+        and never reads the log. The adaptive controller samples this frame every
+        few seconds and reads only ``admission``; computing the counts opened and
+        parsed the whole stub fallback log on every sample for a value it
+        drops."""
+        calls = 0
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats", "fallbacks": False}), writer, _fake_pool())
+
+        frame = writer.frames()[0]
+        assert "stub_fallbacks" not in frame
+        assert calls == 0
+        assert frame == {"type": "stats", "backends": 0}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_fallback_counts_for_a_default_caller(self, peer_ok, monkeypatch):
+        """Absent the ``fallbacks`` key the reply still carries the counts and reads
+        the log, so every caller but the controller keeps it."""
+        calls = 0
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return _fb
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, _fake_pool())
+
+        assert calls == 1
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
+
+    @pytest.mark.asyncio
     async def test_abort_frame_cancels_in_flight_work_for_the_named_runtime(self, peer_ok):
         conn = gw._StubConn("stub-abort", [7777], "demo-mcp", None)
         gw._conn_index_add(conn)

@@ -124,8 +124,10 @@ def _start_adaptive_controller(
         return None if mgr is None else await mgr.set_spawn_capacity(capacity)
 
     async def _gate_stats() -> dict:
+        # The controller reads only ``admission`` (spawn_gate, host_budget), so it
+        # skips the daemon's stub fallback log read it never uses.
         mgr = self._mcp_gateway_manager
-        return {} if mgr is None else await mgr.stats()
+        return {} if mgr is None else await mgr.stats(include_fallbacks=False)
 
     def _runner_lane_stats() -> dict | None:
         # The runner admission is wired, re-wired and torn down over the

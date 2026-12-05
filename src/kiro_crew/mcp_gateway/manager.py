@@ -1444,8 +1444,15 @@ class GatewayManager:
         applied = reply.get("capacity")
         return int(applied) if isinstance(applied, int) and not isinstance(applied, bool) else None
 
-    async def stats(self) -> dict:
-        """Return the daemon's pool snapshot, or ``{}`` on any error."""
+    async def stats(self, *, include_fallbacks: bool = True) -> dict:
+        """Return the daemon's pool snapshot, or ``{}`` on any error.
+
+        With *include_fallbacks* false the request asks the daemon to leave the
+        stub-fallback counts out of the reply, so it skips reading and parsing
+        the whole stub fallback log. The adaptive controller samples this frame
+        every few seconds and never reads those counts, so it passes false;
+        callers that want the counts leave the default true.
+        """
         try:
             reader, writer = await asyncio.wait_for(
                 transport.connect(
@@ -1458,7 +1465,11 @@ class GatewayManager:
             logger.warning("mcp-gateway stats connect failed: %s", exc)
             return {}
         try:
-            writer.write(b'{"type":"stats"}\n')
+            writer.write(
+                b'{"type":"stats"}\n'
+                if include_fallbacks
+                else b'{"type":"stats","fallbacks":false}\n'
+            )
             await asyncio.wait_for(writer.drain(), timeout=_PING_TIMEOUT_SECS)
             line = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=_PING_TIMEOUT_SECS)
             msg = json.loads(line.decode("utf-8"))
