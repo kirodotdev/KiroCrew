@@ -6446,8 +6446,7 @@ pin anything.
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
   (`cards/LessonSavedRow.PinnedMemoryRow`) with no hint and text that wraps. A
-  `pinned` row whose memory the chat still pins (matched by `memory`, or by the start
-  of its text on a row written before rows carried it) is a button that opens the
+  `pinned` row whose memory the chat still pins (matched by `memory`) is a button that opens the
   chat's side panel at its Pinned memory item with that pin in view and focused
   (`pages/chat/PinnedMemoryTab`); every other row has nothing to press or focus. The
   item, view kind `pinned-memory`, lists every pin of the chat whole, as it reads

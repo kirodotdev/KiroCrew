@@ -264,24 +264,23 @@ describe('side panel Crew tab in a build without conductor mode (LTS)', () => {
 
 describe('newMenuSections', () => {
   const DIAGNOSTICS = new Set(['logs', 'context', 'crewlog'] as const)
-  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean; hasPinnedMemory?: boolean }) =>
+  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean }) =>
     newMenuSections({ summaryEnabled: true, hasWorkflowRuns: true, ...o }).map(g => g.items.map(i => i.kind))
 
   it('partitions every catalogued view exactly once', () => {
     // Both gates open, so nothing is filtered but the auto-pinned views. Any
     // view added to NEW_MENU_LABEL_KEY without being placed in a group — or
     // placed in two — fails here instead of quietly vanishing from the menu.
-    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true, hasPinnedMemory: true }).flat()
+    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true }).flat()
     const pinned = ['changes', 'files', 'artifacts']
     const catalogued = Object.keys(NEW_MENU_LABEL_KEY).filter(k => !pinned.includes(k))
     expect([...flat].sort()).toEqual([...catalogued].sort())
     expect(new Set(flat).size).toBe(flat.length)
   })
 
-  it('offers Pinned memory only while the chat pins a memory', () => {
-    // With none, the item could only show an empty list.
-    expect(kinds({ terminalEnabled: true }).flat()).not.toContain('pinned-memory')
-    expect(kinds({ terminalEnabled: true, hasPinnedMemory: true }).flat()).toContain('pinned-memory')
+  it('withholds Pinned memory through hiddenViews alone', () => {
+    const flat = newMenuSections({ terminalEnabled: true, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: new Set(['pinned-memory']) }).flatMap(g => g.items.map(i => i.kind))
+    expect(flat).not.toContain('pinned-memory')
   })
 
   it('offers Workers only on a Crew Mode root or one of its workers', () => {
@@ -298,7 +297,7 @@ describe('newMenuSections', () => {
     // Only that row goes — its group still carries the rest, so the group is not
     // dropped and nothing else is collateral.
     expect(kinds({ terminalEnabled: true, summaryEnabled: false })[0])
-      .toEqual(['command-center', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'])
+      .toEqual(['command-center', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'])
   })
 
   it('keeps each group id fixed however the gates fall', () => {
@@ -333,7 +332,7 @@ describe('newMenuSections', () => {
 
   it('groups by session output, workspaces, then diagnostics', () => {
     expect(kinds({ terminalEnabled: true })).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
+      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
       ['side', 'browser', 'terminal'],
       ['logs', 'context', 'crewlog'],
     ])
@@ -353,12 +352,12 @@ describe('newMenuSections', () => {
     // Terminal off and diagnostics withheld: diagnostics gone outright,
     // Terminal dropped from Workspaces — two groups, not three with a hole.
     expect(newMenuSections({ terminalEnabled: false, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: DIAGNOSTICS }).map(g => g.items.map(i => i.kind))).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
+      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
       ['side', 'browser'],
     ])
     // Terminal off alone: diagnostics stay.
     expect(kinds({ terminalEnabled: false })).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
+      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
       ['side', 'browser'],
       ['logs', 'context', 'crewlog'],
     ])

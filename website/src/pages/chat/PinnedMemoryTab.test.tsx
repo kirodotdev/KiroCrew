@@ -107,23 +107,10 @@ describe('the Pinned memory item', () => {
 })
 
 describe('findPinnedMemory', () => {
-  const pins = [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: 'one  two three' }]
-  it('matches by ref, else by the text an older row quoted', () => {
-    expect(findPinnedMemory({ memory: { kind: 'lesson', id: 'lesson.1' }, text: '' }, pins)).toBe(pins[0])
-    expect(findPinnedMemory({ memory: { kind: 'fact', id: 'lesson.1' }, text: 'one' }, pins)).toBeNull()
-    expect(findPinnedMemory({ text: 'one two\u2026' }, pins)).toBe(pins[0])
-    expect(findPinnedMemory({ text: 'one two three' }, pins)).toBe(pins[0])
-    expect(findPinnedMemory({ text: 'two' }, pins)).toBeNull()
-    expect(findPinnedMemory({ text: '\u2026' }, pins)).toBeNull()
-  })
-
-  it('opens no pin a whole quote does not equal, nor a start two pins share', () => {
-    const two = [
-      { kind: 'fact', id: 'a', pinned_at: 2, text: 'ship tomorrow' },
-      { kind: 'fact', id: 'b', pinned_at: 1, text: 'ship' },
-    ]
-    expect(findPinnedMemory({ text: 'ship' }, two)).toBe(two[1])
-    expect(findPinnedMemory({ text: 'ship\u2026' }, two)).toBeNull()
-    expect(findPinnedMemory({ text: 'ship tom\u2026' }, two)).toBe(two[0])
+  const pins = [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: 'one two three' }]
+  it('matches by the ref the row carries, and nothing without one', () => {
+    expect(findPinnedMemory({ memory: { kind: 'lesson', id: 'lesson.1' } }, pins)).toBe(pins[0])
+    expect(findPinnedMemory({ memory: { kind: 'fact', id: 'lesson.1' } }, pins)).toBeNull()
+    expect(findPinnedMemory({}, pins)).toBeNull()
   })
 })
