@@ -5,10 +5,20 @@
  * hand the height back to the default (at most half the panel). The heights it
  * offers come from `kasPanelResize.ts`.
  */
-import { useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
 import { i18nT } from '../../../i18n/t'
 import { CARD_MIN_HEIGHT, cardHeightForKey, clampCardHeight, type PanelGeometry } from './kasPanelResize'
+
+/** Where the run view, the sized block and the divider sit now; null until both are mounted. */
+function geometryOf(panel: HTMLElement | null, card: HTMLElement | null, separator: HTMLElement): PanelGeometry | null {
+  if (!panel || !card) return null
+  return {
+    panelBottom: panel.getBoundingClientRect().bottom,
+    cardTop: card.getBoundingClientRect().top,
+    separatorHeight: separator.getBoundingClientRect().height,
+  }
+}
 
 export function KasPanelDivider({
   panelRef,
@@ -26,18 +36,27 @@ export function KasPanelDivider({
   onHeight: (height: number | null) => void
 }) {
   const drag = useRef<{ pointerId: number; offset: number } | null>(null)
+  const separatorRef = useRef<HTMLDivElement>(null)
   const [dragging, setDragging] = useState(false)
 
-  const geometry = (separator: HTMLElement): PanelGeometry | null => {
+  const geometry = (separator: HTMLElement): PanelGeometry | null => geometryOf(panelRef.current, cardRef.current, separator)
+
+  // A dragged height is held inside the range the run view leaves it each time
+  // the view changes size (a window or panel resize), so the step chat under the
+  // divider never gets less than its least height.
+  useEffect(() => {
     const panel = panelRef.current
-    const card = cardRef.current
-    if (!panel || !card) return null
-    return {
-      panelBottom: panel.getBoundingClientRect().bottom,
-      cardTop: card.getBoundingClientRect().top,
-      separatorHeight: separator.getBoundingClientRect().height,
-    }
-  }
+    const separator = separatorRef.current
+    if (height == null || !panel || !separator || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const g = geometryOf(panel, cardRef.current, separator)
+      if (!g) return
+      const held = clampCardHeight(height, g)
+      if (held !== height) onHeight(held)
+    })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [height, onHeight, panelRef, cardRef])
   const finish = (el: HTMLElement) => {
     const held = drag.current
     if (!held) return
@@ -52,6 +71,7 @@ export function KasPanelDivider({
     // stop and the arrow keys below (as `ResizeHandle` does for a column).
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- focusable separator = the window-splitter widget; onKeyDown IS its documented operation
     <div
+      ref={separatorRef}
       role="separator"
       aria-orientation="horizontal"
       aria-label={i18nT('apps.workflows.kas.resize_tree')}

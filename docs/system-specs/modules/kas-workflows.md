@@ -865,7 +865,8 @@ Stop only.
   (`KasStepChat.tsx`). The run's header and its steps table stay at the top of
   the panel (the table's block takes at most half the panel and scrolls itself
   for a long run), the divider under that block resizes it (a drag, or the
-  arrow keys, Home and End, from 120 px to what leaves the step chat 220 px; a
+  arrow keys, Home and End, from 120 px to what leaves the step chat 220 px,
+  held in that range again whenever the run view changes size; a
   double-click gives the default back; `KasPanelDivider.tsx`,
   `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
   composer is the panel's bottom bar, with no line above it as the main chat's

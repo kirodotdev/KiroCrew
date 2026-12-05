@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
@@ -284,6 +284,41 @@ describe('KasRunDetail', () => {
     fireEvent.doubleClick(divider)
     expect(card.style.height).toBe('')
     expect(card.className).toMatch(/max-h-\[50%\]/)
+  })
+
+  it('keeps a dragged steps block inside the room a smaller run view leaves, so the step chat keeps its least height', async () => {
+    // Given: a run view 800 px tall from the steps block's top, the block dragged to its tallest (568 px), and an observer of the view's size
+    const watching = new Map<Element, ResizeObserverCallback[]>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(target: Element) {
+          watching.set(target, [...(watching.get(target) ?? []), this.cb])
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    onTestFinished(() => vi.unstubAllGlobals())
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const panel = screen.getByTestId('kas-run-detail')
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(panel, { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    fireEvent.keyDown(divider, { key: 'End' })
+    expect(card.style.height).toBe('568px')
+    // When: the window shrinks and the run view ends 400 px higher
+    rect(panel, { bottom: 500 })
+    act(() => (watching.get(panel) ?? []).forEach(cb => cb([{ target: panel } as unknown as ResizeObserverEntry], {} as ResizeObserver)))
+    // Then: the block shrinks to what leaves the step chat 220 px: 500 - 100 - 12 - 220
+    expect(card.style.height).toBe('168px')
   })
 
   it('lays the steps tree as a full-width table above the step chat', async () => {
