@@ -362,4 +362,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
         "gateway.live_target.removal_lease.release", UNSTABLE
     ),
+    # Owner dashboard only (handlers/updates_apply.py); the census POST /api/restart
+    # refuses with, read for the desktop app's own Restart gateway. Restarts nothing.
+    ("GET", "/api/restart"): RouteAccess("update.restart_census.read", UNSTABLE),
 }

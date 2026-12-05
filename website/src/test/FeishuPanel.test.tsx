@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   saveConfig: vi.fn(),
   installSdk: vi.fn(),
+  // The desktop restart asks what is running first; nothing is, unless a test says so.
+  confirmRestartWork: vi.fn(async () => {}),
 }))
 
 vi.mock('../api/client', () => ({
@@ -19,6 +21,7 @@ vi.mock('../api/client', () => ({
     getFeishuConfig: mocks.getConfig,
     saveFeishuConfig: mocks.saveConfig,
     installFeishuSdk: mocks.installSdk,
+    confirmRestartWork: mocks.confirmRestartWork,
     // The last case renders WeComPanel to prove the group section is opt-in;
     // it reads the same mocks, so its own shape is set per test.
     getWeComConfig: mocks.getConfig,
@@ -306,6 +309,8 @@ describe('FeishuPanel missing-SDK card', () => {
 
   describe('with the desktop app restart bridge', () => {
     type Win = { gatewayRestartAPI?: unknown }
+    // mockReset keeps the vi.fn(impl) default and drops a queued one-shot answer.
+    afterEach(() => { mocks.confirmRestartWork.mockReset() })
     afterEach(() => { delete (window as unknown as Win).gatewayRestartAPI })
 
     it('offers the app\'s Restart gateway beside the installed line, behind a confirm click', async () => {
@@ -389,6 +394,22 @@ describe('FeishuPanel missing-SDK card', () => {
       fireEvent.click(groups)
       expect(screen.getByTestId('sdk-restart-gateway')).toBeEnabled()
       expect(screen.queryByTestId('sdk-restart-save-first')).not.toBeInTheDocument()
+    })
+
+    it('restarts nothing when a setting is changed while the running-work check is pending', async () => {
+      const bridge = await installWithBridge()
+      let answer: () => void = () => {}
+      mocks.confirmRestartWork.mockImplementationOnce(
+        () => new Promise<void>(resolve => { answer = resolve }),
+      )
+      fireEvent.click(screen.getByTestId('sdk-restart-gateway'))
+      fireEvent.click(screen.getByTestId('sdk-restart-gateway'))
+      await waitFor(() => expect(mocks.confirmRestartWork).toHaveBeenCalled())
+      fireEvent.click(screen.getByRole('switch', { name: /answer in group chats/i }))
+      answer()
+      await waitFor(() => expect(screen.getByTestId('sdk-restart-save-first')).toHaveTextContent(SAVE_FIRST))
+      await new Promise(r => setTimeout(r, 0))
+      expect(bridge.restart).not.toHaveBeenCalled()
     })
 
     it('holds the restart for a typed credential until it is saved', async () => {
