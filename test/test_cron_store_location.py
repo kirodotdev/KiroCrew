@@ -347,3 +347,21 @@ def test_a_linked_store_that_cannot_be_read_is_left_in_place(
     assert not (tmp_path / "cron-history" / "migrated").exists()
     monkeypatch.undo()
     assert _job_names(tmp_path) == ["kept"]
+
+
+def test_startup_recovery_leaves_an_unreadable_old_store_when_the_move_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    legacy = tmp_path / LEGACY_CRONS_FILE
+    legacy.write_text("{not json", encoding="utf-8")
+    _lock_timeout(monkeypatch)
+
+    async def _start() -> CronService:
+        return await CronService.create(base_dir=tmp_path, quarantine_unreadable=True)
+
+    svc = asyncio.run(_start())
+
+    assert svc.quarantined_store is None
+    assert legacy.read_text(encoding="utf-8") == "{not json"
