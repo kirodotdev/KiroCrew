@@ -578,7 +578,7 @@ def _cache_without_scrape(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        kiro_usage_api.has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -647,11 +647,7 @@ def _cache_vault_failure(
     of serving "sign in again", or the key, for the rest of the interval.
     """
     global _usage_cache, _usage_cache_ts, _vault_signin_marker
-    if (
-        vault_fp
-        and _usage_cache.get("credits_plan") is not None
-        and _usage_cache_vault_fp == vault_fp
-    ):
+    if vault_fp and kiro_usage_api.has_reading(_usage_cache) and _usage_cache_vault_fp == vault_fp:
         _usage_cache = {**_usage_cache, "stale": True}
         _usage_cache_ts = time.time()
         return
@@ -761,8 +757,7 @@ async def _vault_fingerprint() -> str:
 def _names_account(payload: dict[str, object]) -> bool:
     """True for a payload about one account: a reading, or the no-limit marker."""
     return (
-        payload.get("credits_plan") is not None
-        or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
+        kiro_usage_api.has_reading(payload) or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
     )
 
 
@@ -956,7 +951,7 @@ async def _refresh_from_vault() -> None:
         _drop_for_account_change()
         return
     usage = result.usage
-    if usage and usage.get("credits_plan") is not None:
+    if kiro_usage_api.has_reading(usage):
         usage = {k: _redact_strings(v) for k, v in usage.items()}
         usage.pop("_profile_arn", None)
         # Whose reading this is: the vault's own claims, from the read whose
@@ -1031,7 +1026,7 @@ def _cache_transient_failure(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_user_id
     if (
-        _usage_cache.get("credits_plan") is not None
+        kiro_usage_api.has_reading(_usage_cache)
         and identity is not None
         and _same_identity(
             _usage_cache, identity, cached_user_id=_usage_cache_user_id, user_id=user_id
@@ -1308,7 +1303,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
             # No engine answers `/usage` (V2 retired): nothing corroborates the
             # missing credential, and `no_credential` alone never decides.
             return _REASON_ACCOUNT_UNPROVEN
-        works = _parse_usage(raw).get("credits_plan") is not None
+        works = kiro_usage_api.has_reading(_normalize_text_usage(_parse_usage(raw)))
         _record_scrape_outcome(works)
         return _REASON_ACCOUNT_UNPROVEN if works else _REASON_SIGNIN_REQUIRED
 
@@ -1442,7 +1437,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # and is only ever consulted to pick the unavailable message below.
         api_usage = api_result.usage
         api_user_id = api_result.user_id
-        if api_usage and api_usage.get("credits_plan") is not None:
+        if kiro_usage_api.has_reading(api_usage):
             # API output is untrusted too: redact every string leaf before caching.
             api_usage = {k: _redact_strings(v) for k, v in api_usage.items()}
             # Strip the private coupling metadata before it can reach the cache.
@@ -1590,8 +1585,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         # when the scrape returned. It labels a published scrape and judges
         # every keep-or-drop decision below.
         after_user_id = await _adjacent_user_id()
-        parsed = _parse_usage(raw)
-        if parsed.get("credits_plan") is not None:
+        parsed = _normalize_text_usage(_parse_usage(raw))
+        if kiro_usage_api.has_reading(parsed):
             # A parseable plan means the scrape itself works, so clear any
             # accumulated failures even on the paths below that discard the
             # value (for being overage-blind, or for an unproven account --
@@ -1631,11 +1626,10 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 )
                 _cache_transient_failure(after, user_id=after_user_id)
                 return None
-            # Converge on the canonical shape (credits_used = total, explicit
-            # credits_overage) so the dashboard never branches on source, then
-            # redact credentials / exfil URLs from every string leaf before the
-            # dict is cached and served (kiro-cli output is untrusted).
-            parsed = _normalize_text_usage(parsed)
+            # `parsed` is already in the canonical shape (credits_used = total,
+            # explicit credits_overage), so the dashboard never branches on
+            # source; it is redacted below before it is cached and served
+            # (kiro-cli output is untrusted).
             # `after` gates the preservation guard below AND labels the scrape if
             # we proceed -- both judge against the same adjacent identity, the
             # one proven to have been signed in throughout the read.
