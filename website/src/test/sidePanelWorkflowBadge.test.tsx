@@ -73,7 +73,12 @@ function renderPanel(hiddenViews?: ReadonlySet<string>) {
   )
 }
 
-beforeEach(() => { localStorage.clear(); __resetPanelTabs() })
+beforeEach(() => {
+  localStorage.clear()
+  __resetPanelTabs()
+  // Back to the mock's own answer (no runs), so no test's answer reaches the next.
+  vi.mocked(useKasChatHasRuns).mockReset()
+})
 afterEach(() => vi.clearAllMocks())
 
 describe('side panel — a workflow needs you (gap 8)', () => {
