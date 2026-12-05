@@ -39,6 +39,7 @@ from typing import Callable, List, Literal, Mapping, Optional, Protocol
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.cloud import instance_types, sizes
+from kiro_crew.cloud.launch_failure_log import failure_log_text, scrub_home
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.config.loader import config_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -219,6 +220,12 @@ class LaunchJob:
     # confirmed: the launch left no stack or task behind, so the dashboard offers
     # Launch itself as the retry with the same settings.
     never_created: bool = False
+    # A failed provision's rollback confirmed its delete (the resource was removed,
+    # or was never created): this launch left nothing running.
+    rolled_back: bool = False
+    # The last lines the machine printed before it was removed, scrubbed and cut
+    # (``launch_failure_log``); shown on the failed launch card.
+    failure_log: str = ""
     # A cancel or a sign-in skip a route accepted for this job's worker. Kept on the
     # file (LaunchJobStore.keep_request) so a restart before the worker acts on it
     # does not drop it: run_launch acts on it first.
@@ -228,6 +235,27 @@ class LaunchJob:
     @property
     def terminal(self) -> bool:
         return self.status in TERMINAL
+
+    @property
+    def left_nothing(self) -> bool:
+        """A failed launch that left no machine and no crew, so its record can go.
+
+        It never got an instance and never registered, and either provisioning
+        never started or its rollback confirmed the delete. Any other failed
+        record stays: it may name a machine that still bills, or a crew whose row
+        reads as a cloud crew only because the record is there.
+        """
+        if self.status != FAILED or self.instance_id:
+            return False
+        try:
+            connect = self.step(STEP_CONNECT).state
+            provision = self.step(STEP_PROVISION).state
+        except KeyError:
+            # A record without these steps cannot show it left nothing: keep it.
+            return False
+        if connect == STEP_DONE:
+            return False
+        return self.rolled_back or provision in (STEP_PENDING, STEP_SKIPPED)
 
     def step(self, key: str) -> LaunchStep:
         for s in self.steps:
@@ -257,6 +285,9 @@ class LaunchJob:
             "signin_skipped": self.signin_skipped,
             "instance_type": self.instance_type,
             "never_created": self.never_created,
+            "rolled_back": self.rolled_back,
+            "failure_log": self.failure_log,
+            "left_nothing": self.left_nothing,
             "cancel_requested": self.cancel_requested,
             "skip_requested": self.skip_requested,
         }
@@ -307,6 +338,8 @@ class LaunchJob:
             signin_skipped=bool(d.get("signin_skipped", False)),
             instance_type=str(d.get("instance_type") or ""),
             never_created=bool(d.get("never_created", False)),
+            rolled_back=bool(d.get("rolled_back", False)),
+            failure_log=str(d.get("failure_log") or ""),
             cancel_requested=bool(d.get("cancel_requested", False)),
             skip_requested=bool(d.get("skip_requested", False)),
         )
@@ -430,6 +463,17 @@ class LaunchJobStore:
         # for a second stack.
         self.adopt(job.id)
         self.save(job)
+        # A new launch replaces the card of an earlier failed one on its lane, so a
+        # failed record there that left nothing behind has no reader left: drop it
+        # rather than keep one per failure. Only this lane's: the caller was checked
+        # for it alone. Records that may still name a machine or a crew stay, and a
+        # record that cannot be removed now waits for the next launch.
+        for old in self.list():
+            if old.id != job.id and old.provider_id == provider_id and old.left_nothing:
+                try:
+                    self.delete(old.id)
+                except OSError as exc:
+                    logger.warning("could not remove failed launch record %s: %s", old.id, exc)
         return job
 
     def save(self, job: LaunchJob) -> None:
@@ -1184,6 +1228,7 @@ def _rollback_failed_provision(
         )
         job.error = f"{base} The {_resource_noun(job)} {job.tag} {outcome}."
         job.never_created = not existed
+        job.rolled_back = True
         return
     job.error = (
         f"{base} The delete of {_resource_noun(job)} {job.tag} was requested but did NOT confirm "
@@ -1531,11 +1576,14 @@ def run_launch(
         # whole beside it (the CLI's stderr and the stack events, both already
         # bounded by AWS); any other error keeps its head as before.
         summary = str(getattr(exc, "summary", "") or "")
-        job.error = f"{summary}." if summary else str(exc)[:400]
-        job.error_detail = str(getattr(exc, "detail", "") or "") if summary else ""
+        # The card shows these beside the kept log, so they get the same home-path scrub.
+        job.error = scrub_home(f"{summary}." if summary else str(exc)[:400])
+        job.error_detail = scrub_home(str(getattr(exc, "detail", "") or "")) if summary else ""
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error
+        if active is not None and active.key == STEP_PROVISION:
+            job.failure_log = failure_log_text(getattr(exc, "failure_log", ""))
         job.status = FAILED
         # A failure DURING provisioning can still have created the CloudFormation
         # stack (deploy creates it, then blocks — a transient post-create error

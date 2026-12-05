@@ -177,6 +177,12 @@ export interface LaunchJob {
    *  the launch's tag and its delete confirmed. False or absent (an older
    *  gateway) says nothing either way. */
   never_created?: boolean
+  /** A failed provision whose rollback confirmed its delete. */
+  rolled_back?: boolean
+  /** The last lines the machine printed before it was removed, scrubbed (empty when none). */
+  failure_log?: string
+  /** A failed launch that left no machine and no crew: closing its card deletes the record. */
+  left_nothing?: boolean
   created_at: number
   updated_at: number
 }
@@ -267,6 +273,9 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     // route here that runs the AWS CLI.
     cloudLaunchTask: (id: string) =>
       get('/api/cloud/launch/' + encodeURIComponent(id) + '/task').then(j) as Promise<LaunchTaskReport>,
+    // Removes a failed launch that left nothing (409 launch_job_kept for any other).
+    cloudLaunchDelete: (id: string) =>
+      del('/api/cloud/launch/' + encodeURIComponent(id)).then(j) as Promise<{ deleted: string }>,
     cloudLaunchCancel: (id: string) =>
       post('/api/cloud/launch/' + encodeURIComponent(id) + '/cancel').then(j) as Promise<LaunchJob>,
     // Fetches the device-code prompt while the job is awaiting sign-in; 409 when

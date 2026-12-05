@@ -86,6 +86,13 @@ export const launchCardDismissable = (j: LaunchJob) =>
   j.status === 'done' && isRegistered(j) && !j.error &&
   j.signin_detected === true && !j.signin && !needsSignin(j)
 
+/** A card with a close control: a finished card that needs nothing more, or a
+ *  failed one. Only the first closes by itself (`LAUNCH_CARD_SHOWN_MS`); a failed
+ *  card stays, across leaving the page, until it is closed or the next launch
+ *  replaces it. Closing a failed launch that left nothing (`left_nothing`) also
+ *  deletes its record on the gateway. */
+export const launchCardClosable = (j: LaunchJob) => launchCardDismissable(j) || j.status === 'failed'
+
 export function readDismissedLaunches(): string[] {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(LAUNCH_DISMISSED_KEY) ?? '[]')
@@ -100,6 +107,28 @@ export function readDismissedLaunches(): string[] {
 export function writeDismissedLaunches(ids: string[]): void {
   try {
     localStorage.setItem(LAUNCH_DISMISSED_KEY, JSON.stringify(ids.slice(-LAUNCH_DISMISSED_MAX)))
+  } catch {
+    // Storage full or off: the card still closes for this page.
+  }
+}
+
+/** When the newest failed launch card closed in this browser was created (epoch
+ *  seconds). No finished launch from then or before gets the card back, so closing
+ *  one does not bring up an older one the panel would otherwise fall back to. */
+export const LAUNCH_CLOSED_BEFORE_KEY = 'mc-cloud-launch-closed-before'
+
+export function readLaunchesClosedBefore(): number {
+  try {
+    const v = Number(localStorage.getItem(LAUNCH_CLOSED_BEFORE_KEY))
+    return Number.isFinite(v) ? v : 0
+  } catch {
+    return 0
+  }
+}
+
+export function writeLaunchesClosedBefore(createdAt: number): void {
+  try {
+    localStorage.setItem(LAUNCH_CLOSED_BEFORE_KEY, String(createdAt))
   } catch {
     // Storage full or off: the card still closes for this page.
   }
