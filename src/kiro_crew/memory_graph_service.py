@@ -267,7 +267,7 @@ class StoreGraph:
             # one that read the new day and put the old weights back.
             now = now or datetime.now(tz=timezone.utc)
             # While a build runs, a usable older file keeps serving and
-            # reconciling; the finished build is reconciled again on adoption.
+            # reconciling; the finished build is reconciled before it is adopted.
             building = self._build is not None and not self._finish_build(tier, now)
             stamp = _files_stamp(self.db_path)
             if not building and self._needs_rebuild(stamp):
@@ -287,10 +287,10 @@ class StoreGraph:
             if forced:
                 self._forced_at = clock
             if forced or stamp != self._stamp or self._revisions_moved():
-                self._reconcile(tier, now)
+                self._reconcile(tier, now, self.sidecar)
                 self._stamp = stamp
             elif self._weights_key != self._weight_key(tier, now):
-                self._refresh_weights(tier, now)
+                self._refresh_weights(tier, now, self.sidecar)
             return STATUS_READY
 
     def due_to_ask(self) -> bool:
@@ -343,15 +343,15 @@ class StoreGraph:
     def finish_if_exited(self, tier: Any, now: datetime) -> bool:
         """Adopt or drop this store's build once its child has exited, as a graph
         read does; True when one was finished. *tier* is the open store, the
-        object a graph read passes, for the reconcile after adoption; None for a
+        object a graph read passes, for the reconcile before adoption; None for a
         store not open in this process, whose first graph read reconciles it.
 
         With no *tier*, a build that would be adopted is left to the next graph
         read once a read has reconciled this store in this process: that read's
         answer may still be in flight, outside this lock, and must not be handed
         a file nobody reconciled. :meth:`_finish_build` decides that from the one
-        exit status it reads. The next read adopts and reconciles it, with its
-        tier. A failed exit is finished here at once."""
+        exit status it reads. The next read reconciles it with its tier and
+        adopts it. A failed exit is finished here at once."""
         with self._lock:
             return self._build is not None and self._finish_build(tier, now)
 
@@ -440,15 +440,15 @@ class StoreGraph:
     def _finish_build(self, tier: Any, now: datetime) -> bool:
         """True once no build is running (adopting a finished one first)."""
         assert self._build is not None
+        build = self._build
         # The one read of the child's state in this lock hold: every decision
         # below uses this value.
-        rc = self._build.proc.poll()
+        rc = build.proc.poll()
         if rc is None:
             return False
-        if tier is None and self._stamp is not None and rc == 0 and self._build.out.exists():
-            # Held for the next read, which adopts and reconciles it with its tier.
+        if tier is None and self._stamp is not None and rc == 0 and build.out.exists():
+            # Held for the next read, which reconciles and adopts it with its tier.
             return False
-        build, self._build = self._build, None
         _close_pipe(build.proc)
         # Only exit 0 on this gateway's own process handle is adopted: a watcher
         # that sees the gateway gone exits OWNER_GONE_EXIT, so a half-written file
@@ -456,13 +456,24 @@ class StoreGraph:
         if rc == 0 and build.out.exists():
             # The child tied to the gateway files its own time in the built
             # file's meta (kiro_crew.memory_graph_build_child). The plain child
-            # on Windows files none: its file is adopted unopened, with no line.
+            # on Windows files none: its file is not read for it, and logs no line.
             tied = memory_graph_files.child_tied_to_gateway()
-            built = (LayoutSidecar(build.out).meta() or {}) if tied else {}
+            built_file = LayoutSidecar(build.out)
+            built = (built_file.meta() or {}) if tied else {}
             timed = gl.BUILD_SECONDS in built
-            # The built file's size, read before the adoption renames it.
+            # The built file's size, read before the reconcile writes to it.
             size = build.out.stat().st_size if timed else 0
+            # No open store to reconcile with (its decay settings make the
+            # weights): no stamp, so the first graph read reconciles.
+            stamp = None
+            if tier is not None:
+                # Before it is served: reads run outside this lock. Kept until then,
+                # so a failure is retried on this file. Stamp first, so a write
+                # during the reconcile is reconciled by the next read.
+                stamp = _files_stamp(self.db_path)
+                self._reconcile(tier, now, built_file)
             self.sidecar.adopt(build.out)
+            self._build = None
             if timed:
                 # After the adoption, so the line never names a file that was not
                 # adopted. Written at the default log level too: a build's time is
@@ -480,17 +491,9 @@ class StoreGraph:
                 # beside it. The plain child on Windows writes none.
                 _remove_output(build.out)
             self._failed_at = 0.0
-            if tier is None:
-                # No open store to reconcile with (its decay settings make the
-                # weights): no stamp, so the first graph read reconciles.
-                self._stamp = None
-                return True
-            # Stamp first: a write that lands during the reconcile changes the
-            # files after this stamp, so the next read reconciles it.
-            stamp = _files_stamp(self.db_path)
-            self._reconcile(tier, now)
             self._stamp = stamp
         else:
+            self._build = None
             logger.warning("memory graph build for store %s exited %s", self.name, rc)
             self._failed_at = time.monotonic()
             _remove_output(build.out)
@@ -549,9 +552,10 @@ class StoreGraph:
 
     # --- incremental upkeep ------------------------------------------------
 
-    def _reconcile(self, tier: Any, now: datetime) -> None:
-        """Place rows the file lacks or that gained a vector; drop forgotten rows."""
-        if self.sidecar.meta() is None:
+    def _reconcile(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
+        """Place rows *layout* lacks or that gained a vector; drop forgotten rows.
+        *layout* is the served file, or a finished build before its adoption."""
+        if layout.meta() is None:
             return
         db = _connect_ro(self.db_path)
         try:
@@ -566,7 +570,7 @@ class StoreGraph:
         if self._unembedded is not None and unembedded < self._unembedded:
             self._embedded_at = _embedding_clock()
         self._unembedded = unembedded
-        filed = self.sidecar.fingerprints()
+        filed = layout.fingerprints()
         gone = [rid for rid in filed if rid not in live]
         # New rows, and rows whose vector appeared or changed. A row whose vector
         # went away keeps its place: where it sat is still its best place.
@@ -576,9 +580,9 @@ class StoreGraph:
             if rid not in filed or (fp and fp != filed[rid])
         ]
         if gone:
-            self.sidecar.remove(gone)
+            layout.remove(gone)
         if todo:
-            self.sidecar.place(self._items(todo))
+            layout.place(self._items(todo))
         # shortcut: a write that bypasses this build's memory writers (no revision
         # row) is not seen here; the tab reads its memories again at least every
         # 10 minutes (MemoryGraphTab's REREAD_AFTER_MS), or at once on Refresh.
@@ -587,11 +591,11 @@ class StoreGraph:
         # memory_revisions table could not be made) has every reconcile counted
         # as a change, so the tab reads it again after each reconcile. A
         # reconcile runs when the store's files changed, on a forced one
-        # (Refresh, the tab's periodic full re-read) or when a finished build
+        # (Refresh, the tab's periodic full re-read) or before a finished build
         # is adopted, never on a timer.
-        self.sidecar.note_content(None if seq is None else str(seq))
+        layout.note_content(None if seq is None else str(seq))
         self._seq = seq
-        self._refresh_weights(tier, now)
+        self._refresh_weights(tier, now, layout)
 
     def _revisions_moved(self) -> bool:
         """True when the store's revision counter differs from the last
@@ -639,7 +643,7 @@ class StoreGraph:
             tuple(sorted(getattr(tier, "_decay_by_tag", {}).items())),
         )
 
-    def _refresh_weights(self, tier: Any, now: datetime) -> None:
+    def _refresh_weights(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
         from kiro_crew import memory_decay
         from kiro_crew.vector_memory_runtime.episodic_search import recall_weight
 
@@ -661,7 +665,7 @@ class StoreGraph:
                     weights[str(row["id"])] = recall_weight(tier, row, day) if fades else 1.0
         finally:
             db.close()
-        self.sidecar.set_weights(weights)
+        layout.set_weights(weights)
         self._weights_key = self._weight_key(tier, now)
 
 
