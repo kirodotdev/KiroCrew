@@ -3152,15 +3152,19 @@ ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). Whil
 the Bot's thread is live, the same sessions leave the person's own lists (sidebar,
 Recents, grid, unread counts and a person's `GET /api/chat/slots`; `crewModeView`,
 `crew_mode.list_view`), unless a switch keeps them listed. Two switches do:
-**Show all bots in my Sessions** (`dashboard.show_bot_sessions_in_list`, in
-Settings > Chat > Sessions and at the top of every Bot's Sessions list) lists
-every Bot's sessions, and while it is on no Bot's own switch applies; while it is
-off, **Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, at the top
-of that Bot's Sessions list, on by default) decides for that Bot. The server folds the two into
-one stamp on the Bot thread's row (`bot_sessions_listed`,
+**Show every bot's sessions in Sessions** (`dashboard.show_bot_sessions_in_list`,
+off by default, only in Settings > Chat > Sessions, `ShowAllBotsSessionsRow`)
+lists every Bot's sessions, and while it is on no Bot's own switch applies; while
+it is off, **Show {name}'s sessions in Sessions** (the Bot's
+`show_sessions_in_list`, the one switch at the top of that Bot's Sessions list,
+off by default, so a Bot whose config leaves it unset is not listed) decides for
+that Bot. Each switch's line says in plain words where the sessions show: on the
+Sessions page (the nav's own name, `nav.sessions`), in the Bot's folder. The server folds the
+two into one stamp on the Bot thread's row (`bot_sessions_listed`,
 `crew_mode.mate_lists_sessions`), which `list_view` and `crewModeView`
-(`mateThreadsHidingSessions`) read; a Bot's own switch reads on and cannot be
-pressed while the global one is on (`BotSessionListSwitches`). A listed session
+(`mateThreadsHidingSessions`) read; while the global one is on, a Bot's own switch
+reads on, cannot be pressed, and its line names the Settings switch as the reason
+(`BotSessionListSwitches`). A listed session
 sits in its Bot's home folder, so the Sessions list groups them by Bot, and it
 opens like any other row. A session's wait still reaches the
 person as a wait: while it waits on a tool approval or a question, the Bots

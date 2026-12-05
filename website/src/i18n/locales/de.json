@@ -21761,8 +21761,11 @@
       "profile_dashboard_card_send_failed_off": "Senden mit einem Klick konnte nicht ausgeschaltet werden. Es ist weiterhin an. Versuche es erneut.",
       "goals_loading": "Ziele werden geladen…",
       "goals_load_failed": "Die Ziele konnten nicht geladen werden.",
-      "bot_sessions_all_switch": "Alle Bots in meinen Sitzungen anzeigen",
-      "bot_sessions_this_switch": "{{name}} in meinen Sitzungen anzeigen",
+      "bot_sessions_all_switch": "Sitzungen aller Bots in „Sitzungen“ anzeigen",
+      "bot_sessions_all_switch_desc": "Sitzungen, die deine Bots für ihre Arbeit öffnen, erscheinen auch auf der Seite „Sitzungen“, jeweils im Ordner ihres Bots.",
+      "bot_sessions_this_switch": "Sitzungen von {{name}} in „Sitzungen“ anzeigen",
+      "bot_sessions_this_switch_desc": "Sitzungen, die {{name}} für seine Arbeit öffnet, erscheinen auch auf der Seite „Sitzungen“ im Ordner {{name}}.",
+      "bot_sessions_this_switch_all_on": "Für alle Bots eingeschaltet unter {{place}}.",
       "goals_save_failed": "Die Änderung konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
       "goals_page_gone": "Das wurde an anderer Stelle entfernt und kann nicht gespeichert werden. Kopiere deinen Text, wenn du ihn behalten möchtest.",
       "goals_page_gone_draft": "Dein ungespeicherter Text",
@@ -22898,7 +22901,7 @@
       "composer_approval_mode": "Die Auswahl des Freigabemodus in der Steuerleiste des Nachrichtenfelds. Sie legt fest, ob nur Nachschlagen ohne Nachfrage läuft, ob auch seine eigenen Suchen in Erinnerungen, Chats, Skills und Wissen ohne Nachfrage laufen, ob dieser Sitzung vertraut wird oder ob alles automatisch freigegeben wird (YOLO).",
       "composer_project_aws_profile": "Die AWS-Profilzeile unten in der Projektauswahl, die du mit der Ordner-Schaltfläche unter dem Nachrichtenfeld öffnest. Sie nennt den Ordner dieses Chats und das AWS-Profil, das neue Chats in diesem Ordner nutzen; öffne sie, um ein Profil zu wählen, das in der App AWS Control registriert oder in aws.project_profiles bereits an einen Ordner gebunden ist, einen anderen Profilnamen einzugeben oder zur eigenen AWS-Anmeldung des Gateways zurückzukehren. Profile, die nur in der AWS-Konfiguration des Computers stehen, werden nicht aufgeführt: Hat keine der beiden Quellen eines, fehlt die Zeile, also registriere eines unter AWS Control → Konten hinzufügen → Ausgewählte registrieren. Die Doku-Seite Configuration, Abschnitt An AWS profile per project, erklärt das.",
       "composer_voice_input": "Die Mikrofon-Schaltfläche im Nachrichtenfeld. Drücke sie, um zu diktieren statt zu tippen; auf einem Touchscreen wechselt sie zwischen Tastatur und Gedrückthalten zum Sprechen.",
-      "members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen dessen Sitzungen auch in deiner eigenen Sitzungsliste."
+      "members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen die Sitzungen, die dieser Bot öffnet, auch auf der Seite „Sitzungen“ in seinem Ordner. Standardmäßig aus."
     }
   },
   "sessionEnvironments": {

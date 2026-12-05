@@ -1986,18 +1986,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.show-all-bots-in-my-sessions",
-    "label": "Show all bots in my Sessions",
-    "labelKey": "pages.membersPage.bot_sessions_all_switch",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.show_bot_sessions_in_list"
-  },
-  {
     "id": "chat.show-context-percentage",
     "label": "Show Context Percentage",
     "labelKey": "pages.settings.chatPanel.show_context_percentage",
@@ -2020,6 +2008,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.show-every-bot-s-sessions-in-sessions",
+    "label": "Show every bot's sessions in Sessions",
+    "labelKey": "pages.membersPage.bot_sessions_all_switch",
+    "description": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.show_bot_sessions_in_list"
   },
   {
     "id": "chat.show-full-titles-while-scrolling",

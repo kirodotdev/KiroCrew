@@ -22299,8 +22299,11 @@
       "profile_dashboard_card_send_failed_off": "No se pudo desactivar el envío con un clic. Sigue activado. Inténtalo de nuevo.",
       "goals_loading": "Cargando objetivos…",
       "goals_load_failed": "No se pudieron cargar los objetivos.",
-      "bot_sessions_all_switch": "Mostrar todos los bots en mis sesiones",
-      "bot_sessions_this_switch": "Mostrar {{name}} en mis sesiones",
+      "bot_sessions_all_switch": "Mostrar las sesiones de todos los bots en Sesiones",
+      "bot_sessions_all_switch_desc": "Las sesiones que tus bots abren para su trabajo también aparecen en la página Sesiones, cada una en la carpeta de su bot.",
+      "bot_sessions_this_switch": "Mostrar las sesiones de {{name}} en Sesiones",
+      "bot_sessions_this_switch_desc": "Las sesiones que {{name}} abre para su trabajo también aparecen en la página Sesiones, en una carpeta {{name}}.",
+      "bot_sessions_this_switch_all_on": "Activado para todos los bots en {{place}}.",
       "goals_save_failed": "No se pudo guardar el cambio. Inténtalo de nuevo.",
       "goals_page_gone": "Esto se eliminó en otro lugar, así que no se puede guardar. Copia tu texto si quieres conservarlo.",
       "goals_page_gone_draft": "Tu texto sin guardar",
@@ -23447,7 +23450,7 @@
       "composer_approval_mode": "El selector del modo de aprobación en la fila de controles del cuadro de mensaje. Define si solo las consultas se ejecutan sin preguntar, si también se ejecutan sus propias búsquedas en memoria, chats, habilidades y conocimiento, si se confía en esta sesión o si todo se aprueba automáticamente (YOLO).",
       "composer_project_aws_profile": "La fila del perfil de AWS al final del selector de proyecto, que abre el botón de carpeta bajo el cuadro de mensaje. Muestra la carpeta de este chat y el perfil de AWS que usan los chats nuevos en esa carpeta; ábrela para elegir un perfil registrado en la app AWS Control o ya vinculado a una carpeta en aws.project_profiles, escribir otro nombre de perfil o volver al inicio de sesión de AWS propio del gateway. Los perfiles que solo están en la configuración de AWS del ordenador no aparecen: si ninguna de las dos fuentes tiene uno, la fila no se muestra, así que registra uno en AWS Control → Añadir cuentas → Registrar seleccionados. La página de documentación Configuration, sección An AWS profile per project, lo explica.",
       "composer_voice_input": "El botón del micrófono en el cuadro de mensaje. Púlsalo para dictar en lugar de escribir; en una pantalla táctil alterna entre el teclado y mantener pulsado para hablar.",
-      "members_bot_sessions_switch": "El interruptor en la parte superior de la pestaña Sesiones, en la tarjeta de perfil de un bot. Su etiqueta nombra al bot; activado, las sesiones de ese bot también aparecen en tu propia lista de sesiones."
+      "members_bot_sessions_switch": "El interruptor en la parte superior de la pestaña Sesiones, en la tarjeta de perfil de un bot. Su etiqueta nombra al bot; activado, las sesiones que abre ese bot también aparecen en la página Sesiones, en su carpeta. Desactivado de forma predeterminada."
     }
   },
   "sessionEnvironments": {
