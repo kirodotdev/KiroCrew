@@ -39,6 +39,21 @@ def test_revoke_without_a_grant_is_a_noop(crew_home):
     assert heg.host_exec_granted("dev-fleet") is False
 
 
+@pytest.mark.parametrize(
+    "name", ["dev-fleet.record.json", "dev-fleet.x", "../dev-fleet", "a/b", "Dev-Fleet", "", None]
+)
+def test_a_name_that_is_not_an_app_name_is_never_granted(crew_home, name):
+    """A file in the folder under a name no app can have, such as an app's sealed
+    ``<app>.record.json``, is not a grant, whatever the caller hands in."""
+    leaf = crew_home / "host-exec-grants"
+    leaf.mkdir()
+    (leaf / "dev-fleet.record.json").write_text("{}", encoding="utf-8")
+    (leaf / "dev-fleet.x").write_text("", encoding="utf-8")
+
+    assert heg.host_exec_granted(name) is False
+    assert heg.host_exec_granted("dev-fleet") is False
+
+
 def test_a_forged_installed_record_does_not_grant(crew_home):
     """The escape: a sandboxed shell plants an ``enabled: true`` installed.json. That
     file is never consulted by the gate, so no grant exists and no pod may start."""

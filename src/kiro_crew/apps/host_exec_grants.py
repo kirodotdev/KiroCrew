@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 
+from kiro_crew.apps.manifest_names import KEBAB_RE
 from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,13 @@ def host_exec_granted(name: str) -> bool:
     sealed read-only and cannot be renamed around, and the marker is written only on an
     enable or an owner registration. A forged ``installed.json`` alone never produces
     one.
+
+    A name that is not kebab case (``manifest_names.KEBAB_RE``, the grammar every app
+    name passes) is never granted, so another file in the folder, an app's dotted
+    ``<app>.record.json`` among them, never reads as a grant.
     """
+    if not isinstance(name, str) or not KEBAB_RE.fullmatch(name):
+        return False
     try:
         return _grant_path(name).is_file()
     except OSError:
