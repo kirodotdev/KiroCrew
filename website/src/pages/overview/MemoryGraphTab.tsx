@@ -1547,7 +1547,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
       actions={<button type="button" disabled={isFetching} onClick={() => { void refetch() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {meaningUnavailable != null && <ErrorNotice askAgent testId="memory-graph-meaning-unavailable" className="mb-3 w-full" messagePlacement="below"
-      title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)}
+      title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
