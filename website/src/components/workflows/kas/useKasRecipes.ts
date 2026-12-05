@@ -5,7 +5,7 @@
  * recipe list can do three things that file does not: follow KAS's
  * `recipes_changed` push live, offer a manual Refresh, and create / delete
  * recipe files. They REUSE `useKasWorkflows`'s recipe read (`useKasRecipes`) and
- * live state, so there is still one recipe query and one state read — this file
+ * live state, so there is still one recipe query and one state read; this file
  * only adds the invalidation and the mutations around them.
  */
 import { useEffect, useRef } from 'react'
