@@ -150,6 +150,15 @@ Discover flags an app whose catalog version is newer than yours. `/apps/-/update
 collects every one of those into a worklist with **Update All**; Library shows a
 one-line hint pointing there, and each tile keeps its own Update button.
 
+To skip the click, turn on **Update apps automatically** in Settings → About
+(`app_updates.mode`, off by default). Kiro Crew then checks every 6 hours and
+updates each app installed from the App Store or a registry once it is idle: no
+turn in flight in its sessions, and none of its cron jobs running. It uses the
+Update button's own steps. A version that asks for a new permission is not
+installed; you get a note asking you to update it yourself. Each outcome posts
+one note. `apps.<name>.auto_update` overrides the setting for one app: `always`
+or `never`.
+
 `/apps/migrate/:name` handles a different case: an app that used to ship inside the
 package and now lives outside it. The page tells you whether to install the external
 version, or clean up what the old one left behind. Your app data is not touched
