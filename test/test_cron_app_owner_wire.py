@@ -154,3 +154,17 @@ class TestThePauseReasonOnTheWire:
     async def test_a_normal_job_is_not_paused(self) -> None:
         payload = await _job_payload()
         assert payload["user_paused"] is False
+
+
+class TestTheOneShotTimeOnTheWire:
+    """The Schedule page tells a paused one-shot apart, and says it missed its time."""
+
+    @pytest.mark.asyncio
+    async def test_a_one_shot_carries_its_run_time(self) -> None:
+        payload = await _job_payload(schedule=CronSchedule(kind="at", at_ts=1_700_000_000.0))
+        assert payload["at"] == 1_700_000_000.0
+
+    @pytest.mark.asyncio
+    async def test_a_recurring_job_carries_none(self) -> None:
+        payload = await _job_payload()
+        assert payload["at"] is None

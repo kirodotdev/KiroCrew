@@ -25,6 +25,7 @@ import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
 import JobForm from './JobForm'
 import { SaveCreateLabel } from '../utils/cronUtils'
+import { isPausedOneShot } from '../utils/cronOneShot'
 
 import { i18nT } from '../i18n/t'
 
@@ -43,9 +44,11 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
     ? i18nT('components.crewWakeSection.pause_named', { name: job.name })
     : i18nT('components.crewWakeSection.resume_named', { name: job.name })
   const runLabel = i18nT('components.crewWakeSection.run_named_now', { name: job.name })
-  // A paused job cannot be run, matching the Schedule page. Its own copy says
-  // why, so the disabled control is not silent about the reason.
-  const runTitle = job.enabled ? runLabel : i18nT('pages.schedulePage.resume_to_run')
+  // A paused job cannot be run, matching the Schedule page, except a paused
+  // one-shot, which has no next run to resume. Its own copy says why, so the
+  // disabled control is not silent about the reason.
+  const runnable = job.enabled || isPausedOneShot(job)
+  const runTitle = runnable ? runLabel : i18nT('pages.schedulePage.resume_to_run')
   const rowError = actionError?.id === job.id ? actionError.msg : ''
 
   return (
@@ -123,7 +126,7 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
             <IconButton
               aria-label={runLabel}
               title={runTitle}
-              disabled={!job.enabled || isRunning}
+              disabled={!runnable || isRunning}
               onClick={() => runNow(job.id)}
             >
               <Zap className="lucide-inline" aria-hidden="true" />
