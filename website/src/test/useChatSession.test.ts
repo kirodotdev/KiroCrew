@@ -193,10 +193,12 @@ describe('useChatSession', () => {
         agent: 'test-agent',
       })
 
-      // The seed rides the shared transport: JSON-receipt endpoint, agent on the wire.
+      // The seed rides the shared transport: JSON-receipt endpoint, agent on the wire,
+      // and its text, which no person typed, goes out as context.
       expect(mockPost).toHaveBeenCalledWith('/api/chat?ws=1', expect.objectContaining({
         slot: expectedSlotName,
         agent: 'test-agent',
+        launch_origin: 'software',
       }))
     })
 

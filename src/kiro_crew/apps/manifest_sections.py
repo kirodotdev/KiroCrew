@@ -826,6 +826,11 @@ class Permissions:
     #: (``apps/unattended_grant.py``): shown at the trust prompt, held on an update that
     #: adds it, read before every unattended task.
     unattended: bool = False
+    #: May post and edit its own messages in a Slack channel the owner configured, and
+    #: reply under a thread it started, through ``ctx.slack`` (``apps/slack_sdk.py``).
+    #: A staged grant family (``apps/slack_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    slack: bool = False
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -904,6 +909,8 @@ class Permissions:
             d["members"] = True
         if self.unattended:
             d["unattended"] = True
+        if self.slack:
+            d["slack"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.exposeToApps:
@@ -988,6 +995,7 @@ class Permissions:
             workflows=declared_workflows(data.get("workflows")),
             members=data.get("members") is True,
             unattended=data.get("unattended") is True,
+            slack=data.get("slack") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815

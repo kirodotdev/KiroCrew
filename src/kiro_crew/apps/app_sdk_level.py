@@ -284,9 +284,16 @@ denial row, when the file is there but cannot be read positively, and whether th
 ``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
 its service unit and home as ``pod status --json`` does.
 
-Level 50 adds the dashboard SDK's Escape stack (``useEscapeLayer``,
+Level 50 adds ``permissions.slack`` (shown at install, held on an update that adds it)
+and ``ctx.slack``: an app posts and edits only its own messages, only in a channel the
+owner configured under ``slack.channels``, and replies only under a thread it started,
+each call checked against the grant and governance and audited; and the backend
+SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
+classes it raises.
+
+Level 51 adds the dashboard SDK's Escape stack (``useEscapeLayer``,
 ``useEscapeLayerAfterHandlers``, ``ESCAPE_PRIORITY``); the backend gains nothing at
 that level.
 """
 
-APP_SDK_LEVEL = 50
+APP_SDK_LEVEL = 51

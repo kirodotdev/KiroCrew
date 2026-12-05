@@ -2002,7 +2002,7 @@ Rules:
    People Advanced row shows the restart badge. A timer armed on the event loop at the
    earliest lease's idle end (`arm_idle_timer`) ends it on time; the socket status
    tick's presence sweep also sweeps leases.
-5. The host enforces it. `chat_send._composer_locked_answer` runs before the
+5. The host enforces it. `send_gates._composer_locked_answer` runs before the
    send race: a dashboard user's send while someone else holds the lease answers
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
@@ -2089,7 +2089,7 @@ host's `current_revision`, even when lower, so a tab open across a host restart
 (the host counts from zero again) recovers on its first conflict and Send now goes
 at the host's revision.
 
-`chat_send` settles the race (`_settle_send_race`) after the empty-message guard
+`chat_send` settles the race (`send_gates._settle_send_race`) after the empty-message guard
 and before the responsive, steer, busy-queue, sub-agent-hold and new-turn branches,
 so a losing send reaches none of them. `SendRaceRegistry.claim` decides, in order:
 

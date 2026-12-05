@@ -343,7 +343,7 @@ Available in `@kirocrew/app-sdk/ui`:
 
 The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
 Enter protection, and the dashboard's one Escape stack (`useEscapeLayer`,
-`useEscapeLayerAfterHandlers`, `ESCAPE_PRIORITY`, level 50) so an app's
+`useEscapeLayerAfterHandlers`, `ESCAPE_PRIORITY`, level 51) so an app's
 surface closes on Escape in the same order as the dashboard's own
 ([api-reference.md](api-reference.md#escape-stack)). It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and

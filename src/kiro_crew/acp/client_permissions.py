@@ -12,7 +12,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 ``_mcp_report_frame_floor``, ``_mimocode_governed_stop``, ``_permission_gate_events``,
 ``_permission_options``, ``_pi_gate_asked_ids``, ``_pi_gate_denied_ids``,
-``_pi_gate_request_tool``, ``_routing_answer_floor``, ``_turn_permission_denied``.
+``_pi_gate_flushed_ids``, ``_pi_gate_request_tool``, ``_routing_answer_floor``,
+``_turn_permission_denied``.
 
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
@@ -1086,7 +1087,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     An id's gate state lives exactly as long as its call: the terminal update,
     ``completed`` or ``failed``, consumes both the ask and any deny recorded for
     that id, because harness ids recur within a session and an approval left
-    behind would vouch for a later call that merely reused the id.
+    behind would vouch for a later call that merely reused the id. The one
+    exception is Google Antigravity's: a ``failed`` update for an id Crew allowed
+    leaves a record that vouches for one later ``completed`` of that id.
 
     Armed for BOTH gate-extension harnesses, on the same grounds and with the
     same state. What a read-back proves is that the gate loaded in the child it
@@ -1156,12 +1159,27 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     # pi-acp maps ``tool_execution_end`` the same way, and that capture shows
     # the second terminal for an id arriving only with the id's second call.
     # ``in_progress`` frames are not terminal and leave the state alone.
+    # Google Antigravity is the residual: it can report a still-running call
+    # ``failed`` early and close the same execution ``completed`` later, so on
+    # it a ``failed`` that consumed an ask Crew ALLOWED (the id's own, or the
+    # new-file ask its step is bound to) records the id, one that consumed a deny
+    # or an unanswered request drops the record, and the record vouches for
+    # exactly one later ``completed`` of the id.
     asked = tool_call_id in self._pi_gate_asked_ids
     denied = tool_call_id in self._pi_gate_denied_ids
     self._pi_gate_asked_ids.discard(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
     unanswered = shell_only and _consume_unanswered_asks(self, tool_call_id)
     vouched = antigravity_new_file_ask.settle_step(self, tool_call_id)
+    if shell_only and self.backend == ACP_BACKEND_ANTIGRAVITY:
+        if status == "failed":
+            if denied or unanswered:
+                self._pi_gate_flushed_ids.discard(tool_call_id)
+            elif asked or vouched:
+                self._pi_gate_flushed_ids.add(tool_call_id)
+        else:
+            vouched = vouched or tool_call_id in self._pi_gate_flushed_ids
+            self._pi_gate_flushed_ids.discard(tool_call_id)
     if status != "completed":
         return
     is_shell = _completed_call_is_shell(
@@ -1463,7 +1481,9 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     kill a healthy session for the symmetric reason. What scopes the state instead
     is the call itself: the tripwire consumes an id's ask and deny at that call's
     terminal frame, so a reused id must be asked about afresh before its next
-    ``completed`` is trusted. The third link is untouched: a denied id that
+    ``completed`` is trusted. On Google Antigravity an allowed call reported
+    ``failed`` while still running may still close with one ``completed``, which
+    the tripwire's per-id record covers. The third link is untouched: a denied id that
     completes with NO fresh frame still trips ``ran_despite_deny``.
     """
     params = msg.params if isinstance(msg.params, dict) else {}

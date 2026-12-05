@@ -71,6 +71,20 @@ describe('McpAppFrame', () => {
     expect(getByText('create_view')).toBeTruthy()
   })
 
+  it('names the sub-agent whose call produced the app before the server/tool header', () => {
+    const { getByText, container } = renderWithProviders(
+      <McpAppFrame payload={payload({ sub_agent: 'research-helper' })} />,
+    )
+    expect(getByText('research-helper')).toBeTruthy()
+    expect(container.querySelector('iframe')!.getAttribute('title')).toBe('research-helper › excalidraw / create_view')
+  })
+
+  it('names no sub-agent for the chat’s own call', () => {
+    const { container, queryByText } = renderWithProviders(<McpAppFrame payload={payload()} />)
+    expect(queryByText('›')).toBeNull()
+    expect(container.querySelector('iframe')!.getAttribute('title')).toBe('excalidraw / create_view')
+  })
+
   it('sets the iframe allow attribute from requested permissions', () => {
     const { container } = renderWithProviders(
       <McpAppFrame payload={payload({ permissions: { clipboardWrite: {} } })} />,

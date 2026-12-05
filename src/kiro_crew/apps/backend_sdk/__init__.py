@@ -12,8 +12,8 @@ a Python child, the
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
-raises, the dashboard's UI language, the model picker's id shape, an atomic write through a
-pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
+raises (its Slack seam's included), the dashboard's UI language, the model picker's id
+shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
@@ -81,6 +81,9 @@ if TYPE_CHECKING:
         verified_download,
     )
     from kiro_crew.apps.backend_sdk.errors import (  # noqa: F401
+        AppSlackRefused,
+        AppSlackUnavailable,
+        AppSlackUnrecorded,
         CronStoreUnreadable,
         JobError,
         SpawnError,
@@ -216,6 +219,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sanitize_json_values": "content",
     "VerifiedDownloadError": "download",
     "verified_download": "download",
+    "AppSlackRefused": "errors",
+    "AppSlackUnavailable": "errors",
+    "AppSlackUnrecorded": "errors",
     "CronStoreUnreadable": "errors",
     "JobError": "errors",
     "SpawnError": "errors",
@@ -386,6 +392,9 @@ _EXPORT_LEVELS: dict[str, int] = {
     "read_prefix_nofollow": 46,
     "vetted_executable": 46,
     "stricter_sandbox_mode": 48,
+    "AppSlackRefused": 50,
+    "AppSlackUnavailable": 50,
+    "AppSlackUnrecorded": 50,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

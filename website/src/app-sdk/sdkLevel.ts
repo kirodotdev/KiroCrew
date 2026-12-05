@@ -176,8 +176,13 @@
  * Level 49 adds the checkout pin and build state to `pod status --json` and the service
  * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
  *
- * Level 50 adds the dashboard's Escape stack: `useEscapeLayer`,
+ * Level 50 adds the backend's `ctx.slack`, granted by `permissions.slack`, which the trust
+ * prompt shows and the app's page holds when an update adds it: the app's own messages in
+ * a Slack channel the owner configured, and replies under a thread it started; a page
+ * gains nothing at that level.
+ *
+ * Level 51 adds the dashboard's Escape stack: `useEscapeLayer`,
  * `useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, the host's own hooks, so
  * an app's layer is asked in one order with the dashboard's layers.
  */
-export const APP_SDK_LEVEL = 50
+export const APP_SDK_LEVEL = 51

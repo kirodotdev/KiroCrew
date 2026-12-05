@@ -5,7 +5,7 @@ export const {
   useAppApi, useAppEvents, useTheme, useAppInfo, useNavigate, useNotify,
   useNavBadge, useAppNotifications, useChatLauncher, AppApiProvider,
   useImeGuard, useLanguageGeneration, activeLocale,
-  // The host's one Escape stack, so an app's layer orders with the dashboard's own (level 50).
+  // The host's one Escape stack, so an app's layer orders with the dashboard's own (level 51).
   useEscapeLayer, useEscapeLayerAfterHandlers, ESCAPE_PRIORITY,
   fmtNumber, fmtCurrency, fmtDate, fmtTime, fmtDateTime, fmtRelative, compareText,
   // The App Kit seam level, so an app can feature-detect what this host provides.

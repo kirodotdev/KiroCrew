@@ -20,7 +20,9 @@ alone (the text-only reader runs the tripwire before any name is cached):
   that is still asked, not denied, answered (no request outstanding) and unbound;
 * :func:`settle_step` consumes the prompt at the bound step's terminal frame,
   ``completed`` or ``failed``, and vouches for a ``completed`` step only when its
-  prompt is, at that moment, still asked, not denied and not outstanding.
+  prompt is, at that moment, still asked, not denied and not outstanding. A step
+  it vouches for at a ``failed`` frame (a step error) leaves the tripwire a per-id
+  record that covers that step's one later ``completed``.
 
 Anything else binds nothing, and the step trips as any unasked call does. Reached on
 the Antigravity backend only, whose spawn arms the tripwire.

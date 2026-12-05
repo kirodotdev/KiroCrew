@@ -126,6 +126,8 @@ interface AppPermissions {
   webhookSource?: boolean
   /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
   mcpInventory?: boolean
+  /** `permissions.slack`: its own messages in the Slack channels the owner set up. */
+  slack?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
   /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */

@@ -309,7 +309,11 @@ from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _persistable_session_policy,
     _slot_is_trusted,
 )
-from kiro_crew.dashboard.chat_turn.tool_results import _on_child_tool_finished, _on_tool_result
+from kiro_crew.dashboard.chat_turn.tool_results import (
+    _on_child_tool_finished,
+    _on_tool_result,
+    _render_subagent_app,
+)
 from kiro_crew.dashboard.chat_turn.tool_rows import (
     _MAX_TCID_SOURCES,
     _on_tool_call,
@@ -1218,6 +1222,7 @@ async def _run_chat(
         if (
             not is_slash
             and _message_is_typed
+            and not turn._text_injected
             and turn._directive_user_origin
             and not turn._turn_provenance_restored
             and not turn._turn_actor
@@ -1226,7 +1231,8 @@ async def _run_chat(
             and turn._prompt_depth == 0
         ):
             # Require human-send provenance: generated app dispatches can have
-            # no actor or synthetic flag, but are not the person's words.
+            # no actor or synthetic flag, but are not the person's words. Nor is
+            # text marked injected, such as a launch the person sent unseen.
             # Hand over only what they typed, before `@prompt`/`$skill` expansion
             # and any runner-authored prepend that could name an unsigned server.
             note = getattr(client, "note_user_message", None)
@@ -1442,6 +1448,10 @@ async def _run_chat(
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
                 await _on_subagent_activity(turn, event)
                 await _on_child_tool_finished(turn, event)
+                # Last: an MCP App the finished call names gets a row of its own.
+                # Its awaits (record load, view fetch, claim) are ones a Stop can
+                # cut, so it runs after the call's audit and hooks above.
+                await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
                 await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)

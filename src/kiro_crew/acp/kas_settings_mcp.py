@@ -244,7 +244,7 @@ def _with_timeout(entry: Any, default_ms: int) -> Any:
 
     For a server the engine reaches by url, *default_ms* is at least
     :data:`KAS_REMOTE_MCP_TIMEOUT_MS`. A ``timeout`` below
-    :data:`MIN_MCP_TIMEOUT_MS` counts as unset.
+    :data:`MIN_MCP_TIMEOUT_MS` counts as unset, and so does a ``timeoutMs`` below it.
     """
     if not isinstance(entry, dict):
         return entry
@@ -255,7 +255,9 @@ def _with_timeout(entry: Any, default_ms: int) -> Any:
         default_ms = max(default_ms, KAS_REMOTE_MCP_TIMEOUT_MS)
     out = {k: v for k, v in entry.items() if k != "timeoutMs"}
     alias = entry.get("timeoutMs")
-    valid_alias = isinstance(alias, int) and not isinstance(alias, bool) and alias >= 0
+    valid_alias = (
+        isinstance(alias, int) and not isinstance(alias, bool) and alias >= MIN_MCP_TIMEOUT_MS
+    )
     out["timeout"] = alias if valid_alias else default_ms
     return out
 

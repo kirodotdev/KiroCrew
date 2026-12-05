@@ -7,12 +7,14 @@
  */
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
-import { MessageCircleQuestionMark, ShieldCheck } from 'lucide-react'
+import { MessageCircleQuestionMark, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { ATTENTION_ICON, attentionGlyph } from './attentionIcon'
 
 describe('attention icon mapping', () => {
-  it('maps an owed approval to a warn-toned shield', () => {
-    expect(ATTENTION_ICON.approval.Icon).toBe(ShieldCheck)
+  it('maps an owed approval to a warn-toned alert shield, never a check shield', () => {
+    // A check mark reads as "approved", the opposite of an owed approval.
+    expect(ATTENTION_ICON.approval.Icon).toBe(ShieldAlert)
+    expect(ATTENTION_ICON.approval.Icon).not.toBe(ShieldCheck)
     expect(ATTENTION_ICON.approval.tone).toBe('var(--warn)')
   })
 

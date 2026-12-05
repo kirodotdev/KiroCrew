@@ -231,6 +231,22 @@ REASON_TIMED_OUT = "prove.py timed out"
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _RENAME_PREFIXES = ("similarity index ", "rename from ", "rename to ")
 _MODE_PREFIXES = ("old mode ", "new mode ")
+# git C-quotes a name in a patch header when it holds a control character, a double
+# quote, a backslash or DEL, whatever core.quotepath says. These bytes it escapes by a
+# letter, the others in three octal digits.
+_C_ESCAPES = {
+    0x07: b"a",
+    0x08: b"b",
+    0x09: b"t",
+    0x0A: b"n",
+    0x0B: b"v",
+    0x0C: b"f",
+    0x0D: b"r",
+    0x22: b'"',
+    0x5C: b"\\",
+}
+_C_ESCAPED_BYTES = {escape: bytes([byte]) for byte, escape in _C_ESCAPES.items()}
+_C_ESCAPE_RE = re.compile(rb'\\([abtnvfr"\\]|[0-3][0-7]{2})')
 
 
 # Variables that point git at a repository other than the one in ``cwd``. A parent git
@@ -458,23 +474,50 @@ def classify(paths: list[str]) -> tuple[list[str], list[str]]:
     return prod, tests
 
 
+def _quoted(name: str) -> str:
+    """*name* as git writes it in a patch header, which is how git apply reads it back."""
+    raw = _encode(name)
+    escaped = bytearray()
+    for byte in raw:
+        if byte in _C_ESCAPES:
+            escaped += b"\\" + _C_ESCAPES[byte]
+        elif byte < 0x20 or byte == 0x7F:
+            escaped += b"\\%03o" % byte
+        else:
+            escaped.append(byte)
+    return name if escaped == raw else _decode(b'"' + bytes(escaped) + b'"')
+
+
+def _unquoted(name: str) -> str:
+    """The name a patch header spells as *name*: the inverse of ``_quoted``."""
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+
+    def unescaped(escape: re.Match[bytes]) -> bytes:
+        return _C_ESCAPED_BYTES.get(escape[1]) or bytes([int(escape[1], 8)])
+
+    return _decode(_C_ESCAPE_RE.sub(unescaped, _encode(name[1:-1])))
+
+
 def _post_image_path(lines: list[str]) -> Optional[str]:
     """The path one ``diff --git`` block's file has after the change, read exactly.
 
     A rename names it on its ``rename to`` line. Otherwise both halves of the
     ``diff --git a/<path> b/<path>`` line name it, so the line splits in the middle,
-    even when the path itself holds `` b/``. None when the line does not split that
-    way, as for a name git quotes.
+    even when the path itself holds `` b/``. A name git quotes is quoted alike in both
+    halves. None when the line does not split that way.
     """
     for line in lines[1:]:
         if line.startswith("rename to "):
-            renamed = line[len("rename to ") :].rstrip("\n")
-            return None if renamed.startswith('"') else renamed
+            return _unquoted(line[len("rename to ") :].rstrip("\n"))
         if line.startswith(("@@", "GIT binary patch")):
             break
     names = lines[0][len("diff --git ") :].rstrip("\n")
-    path = names[len("a/") : len("a/") + (len(names) - len("a/ b/")) // 2]
-    return path if names == f"a/{path} b/{path}" else None
+    middle = len(names) // 2
+    old, new = _unquoted(names[:middle]), _unquoted(names[middle + 1 :])
+    path = old[len("a/") :]
+    splits_in_the_middle = names[middle : middle + 1] == " "
+    return path if splits_in_the_middle and (old, new) == ("a/" + path, "b/" + path) else None
 
 
 def _is_type_change(deleted: list[str], added: list[str]) -> bool:
@@ -496,10 +539,11 @@ def _is_type_change(deleted: list[str], added: list[str]) -> bool:
 def _reverts_of_file(path: str, lines: list[str]) -> list[tuple[str, str, str]]:
     """Build independently applicable reverts for one ``diff --git`` block.
 
-    A separated mode change or content is headed at the file's exact post-image path,
-    so it reverts this file and no other whose name ends the same way.
+    A separated mode change or content is headed at the file's exact post-image *path*,
+    so it reverts this file and no other whose name ends the same way. That header and
+    each label spell the path as git prints it, so a name git quotes is quoted there too.
     """
-    target = _post_image_path(lines) or path
+    printed = _quoted(path)
     hunk_starts = [at for at, line in enumerate(lines) if line.startswith("@@")]
     binary_at = next((at for at, line in enumerate(lines) if line == "GIT binary patch\n"), None)
     content_at = hunk_starts[0] if hunk_starts else binary_at
@@ -511,47 +555,48 @@ def _reverts_of_file(path: str, lines: list[str]) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
 
     if change_count > 1:
+        old_name, new_name = _quoted("a/" + path), _quoted("b/" + path)
+        file_line = f"diff --git {old_name} {new_name}\n"
         if rename:
-            out.append((f"{path} (rename)", path, lines[0] + "".join(rename)))
+            out.append((f"{printed} (rename)", path, lines[0] + "".join(rename)))
         if mode:
-            mode_header = f"diff --git a/{target} b/{target}\n"
-            out.append((f"{path} (mode)", path, mode_header + "".join(mode)))
+            out.append((f"{printed} (mode)", path, file_line + "".join(mode)))
         if binary_at is not None:
             index = next((line for line in header if line.startswith("index ")), "")
-            content_header = f"diff --git a/{target} b/{target}\n" + index
+            content_header = file_line + index
         else:
-            content_header = f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+            content_header = f"{file_line}--- {old_name}\n+++ {new_name}\n"
     else:
         content_header = "".join(header)
 
     ranges = zip(hunk_starts, hunk_starts[1:] + [len(lines)])
     for start, end in ranges:
         match = _HUNK_RE.match(lines[start])
-        label = f"{path}:{match.group(1)}" if match else path
+        label = f"{printed}:{match.group(1)}" if match else printed
         out.append((label, path, content_header + "".join(lines[start:end])))
     if binary_at is not None:
-        out.append((path, path, content_header + "".join(lines[binary_at:])))
+        out.append((printed, path, content_header + "".join(lines[binary_at:])))
     elif not content_present and change_count <= 1:
-        out.append((path, path, "".join(lines)))
+        out.append((printed, path, "".join(lines)))
     return out
 
 
 def split_hunks(patch: str) -> list[tuple[str, str, str]]:
     """Split a git diff so each revert carries one independently testable change.
 
-    Returns ``(label, path, patch_text)`` triples, where a hunk's label is
-    ``path:line`` of its post-image start. A separate rename is labelled
-    ``<path> (rename)`` and a separate mode change ``<path> (mode)``. They are
-    separate because a test that catches one change says nothing about another.
+    Returns ``(label, path, patch_text)`` triples, where *path* is the file's exact
+    post-image path and a hunk's label is ``path:line`` of its post-image start, with the
+    path quoted where git quotes it. A separate rename is labelled ``<path> (rename)``
+    and a separate mode change ``<path> (mode)``. They are separate because a test that
+    catches one change says nothing about another.
 
     A type change, which git prints as a delete and then an add of one path, stays one
     revert because the delete cannot be reverted onto the path its add left: git reports
     "already exists in working directory". A separated binary block keeps its full index
     line because git apply refuses a binary patch without one.
     """
-    blocks: list[tuple[str, list[str]]] = []
+    blocks: list[list[str]] = []
     block: list[str] = []
-    path = ""
 
     # Split on "\n" only: git ends a diff line there, and a line of a file it diffs as
     # text can hold a carriage return, a form feed or another character splitlines()
@@ -560,21 +605,23 @@ def split_hunks(patch: str) -> list[tuple[str, str, str]]:
     for line in re.findall(r"[^\n]*\n|[^\n]+\Z", patch):
         if line.startswith("diff --git "):
             if block:
-                blocks.append((path, block))
+                blocks.append(block)
             block = [line]
-            path = line.rstrip("\n").split(" b/")[-1]
         else:
             block.append(line)
     if block:
-        blocks.append((path, block))
+        blocks.append(block)
 
     out: list[tuple[str, str, str]] = []
     at = 0
     while at < len(blocks):
-        path, lines = blocks[at]
-        following = blocks[at + 1][1] if at + 1 < len(blocks) else []
+        lines = blocks[at]
+        path = _post_image_path(lines)
+        if path is None:
+            raise EnvironmentError("could not read the file's path from " + lines[0].rstrip("\n"))
+        following = blocks[at + 1] if at + 1 < len(blocks) else []
         if _is_type_change(lines, following):
-            out.append((path, path, "".join(lines + following)))
+            out.append((_quoted(path), path, "".join(lines + following)))
             at += 2
         else:
             out.extend(_reverts_of_file(path, lines))
@@ -992,8 +1039,10 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     # and the revert brings the former path back instead of only deleting the new one.
     paths_of = {p: [p, renamed_from[p]] if p in renamed_from else [p] for p in prod}
     paths_to_revert = [p for path in prod for p in paths_of[path]]
-    # Unquoted headers: `split_hunks` reads each hunk's path from `diff --git`. `--binary`
-    # puts a binary file's contents in the patch, which `git apply` needs to revert it.
+    # `split_hunks` reads each file's path from git's own header lines, unquoting a name
+    # with a control character, a double quote or a backslash: git quotes one even under
+    # core.quotepath=false. `--binary` puts a binary file's contents in the patch, which
+    # `git apply` needs to revert it.
     # The other flags keep the caller's diff settings out of the patch: a color,
     # diff.external, a textconv filter, diff.noprefix and diff.context make a patch
     # `git apply` cannot read, diff.renames=copies one with a copy it cannot reverse,

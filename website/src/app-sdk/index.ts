@@ -717,7 +717,7 @@ export type { MessageRenderer, MessageRenderContext } from './messageRenderers'
 
 // Shared interaction and locale contracts; apps reuse the host implementations.
 export { useImeGuard } from '../hooks/useImeGuard'
-// The dashboard's one Escape stack (level 50): an app's layer joins the host's
+// The dashboard's one Escape stack (level 51): an app's layer joins the host's
 // own layers in one order, so one press closes only the top surface.
 export { useEscapeLayer, ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
 export type { EscapeVerdict } from '../hooks/useEscapeLayer'

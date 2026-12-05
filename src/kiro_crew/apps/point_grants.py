@@ -308,6 +308,18 @@ def _unattended_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("unattended",), _unattended_grant_entries, explicit_only=True)
 
 
+def _slack_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.slack_grant import slack_grant_entries  # noqa: PLC0415
+
+    return slack_grant_entries(permissions)
+
+
+#: ``slack_grant.GRANT_FAMILY`` (``permissions.slack``), explicit-only like ``members``
+#: above: an install approves it, an update that adds it waits for the owner.
+register_permission_grants(("slack",), _slack_grant_entries, explicit_only=True)
+
+
 def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``aws_cli_operations`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.host_data_grants import host_data_grant_entries  # noqa: PLC0415

@@ -1346,7 +1346,9 @@ and the install prompt says so.
   not be read (it may be running, so do not resend), `response-late` when no answer came in
   time (check the session before sending again) and `transport-error` when it never left.
   The message shows at once in every dashboard tab that has the session open, as one typed
-  in the composer does.
+  in the composer does. Its text is your app's, not words the person typed, so it goes out
+  as context: a picture path it names reaches the model as its path, naming an MCP server
+  offers no sign-in, and a steer leaves a pending approval open for `decide`.
 - `decide` takes the `pendingApproval` object from `sessions` and resolves to
   `{ outcome: 'decided' }`, or `settled` (someone else decided it first), `gone` (it is no
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
@@ -1455,7 +1457,7 @@ The dashboard answers a page-wide Escape from one stack of layers, so one press
 closes only the top surface. An app's menu, overlay or panel that closes on an
 Escape pressed anywhere joins that same stack, the host's own module, instead of
 adding its own `keydown` listener on `window` or `document`. It needs
-`APP_SDK_LEVEL >= 50` and no permission.
+`APP_SDK_LEVEL >= 51` and no permission.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -2636,6 +2638,60 @@ Every call writes one Security Event Log row under your app, a refusal as a deni
 both from a route the owner gate protects (`ctx.require_owner`), since the names are the
 person's own configuration. On a host without the seam, show no MCP section rather than
 read the Gateway's MCP files yourself.
+
+### Slack (`ctx.slack`)
+
+Level 50. Your app's own messages in the team's Slack, through the Gateway's Slack
+connection, so your app holds no Slack token: post one, edit it as things change, and
+reply under it. Linking a thread to a chat slot of your own is not part of this seam yet
+(kirodotdev/KiroCrew#47506), so keep your own record of which thread belongs to what.
+Declare [`permissions.slack`](manifest-reference.md) as `true`; the trust prompt and the
+CLI's install summary show it, an update that adds it waits for the owner's approval on
+your app's page, and `ctx.slack` is `None` without it. Every call checks the declaration,
+the owner's approval and the owner's enable again.
+
+```python
+async def publish(ctx, channel, incident):
+    slack = getattr(ctx, "slack", None)
+    if slack is None:
+        return ""  # an older host, or not declared
+    if not await asyncio.to_thread(slack.allows_channel, channel):
+        return ""  # ask the owner to add it in Settings → Messaging Channels → Slack
+    if incident.ts:
+        await slack.update(channel, incident.ts, text=incident.summary)
+        return incident.ts
+    return await slack.post(channel, incident.summary)
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `available()` | `bool` | Whether a post could go out now: the grant holds and the Gateway is connected to Slack. Blocking (it reads the grant): call it through `asyncio.to_thread` on the event loop |
+| `allows_channel(channel)` | `bool` | Whether *channel* (a channel id such as `C0123456789`) is one the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (a key of `slack.channels`). Blocking (it reads the config) |
+| `await post(channel, text, *, blocks=None, thread_ts=None)` | `str` | Posts *text*, with Block Kit *blocks* when given, in *channel*, and returns the new message's timestamp (`""` when Slack answered with none). *thread_ts* replies under a thread, and must be one of your app's own messages. The Gateway redacts the text and every string in the blocks first |
+| `await update(channel, ts, *, text, blocks=None)` | `None` | Edits *ts*, which must be a message your app posted through `post` |
+
+A refused call raises `AppSlackRefused` (a `PermissionError`; import it from
+`kiro_crew.apps.backend_sdk`) before anything reaches Slack, with `code`
+`"channel_not_configured"`, `"not_own_message"`, `"channel_not_permitted"` (the owner's
+policy denies your app's messaging or Slack as a channel), `"invalid_argument"`,
+`"not_declared"`, `"not_approved"` or `"not_enabled"`. With no Slack connection a call
+raises `AppSlackUnavailable` (a `RuntimeError`), and a Slack API failure raises what the
+Slack client raised. A message that went out but that the Gateway could not record as your
+app's own raises `AppSlackUnrecorded` (a `RuntimeError`), whose `ts` is the posted
+message: it is in Slack, but you cannot edit it or reply under it. Only messages your app
+posted through `post` count as its own, for 90 days and up to the newest 4,096; a message
+your app posted some other way is not one, so post a new one. Every post and edit writes
+one Security Event Log row under your app, a refusal as a denial. Text is at most 40,000
+characters. *blocks* are plain JSON (a list; a tuple is sent as a list) from a fixed
+subset the Gateway rebuilds: a `header` with a `plain_text` text, a `section` with a text
+and up to 10 fields, a `context` with up to 10 text elements and a `divider`, each text a
+`mrkdwn` (optional `verbatim`) or `plain_text` (optional `emoji`) object, at most 50
+blocks. Any other block, key or type, such as `rich_text`, an accessory, an image, a
+button, an `action_id` or a `block_id`, is `"invalid_argument"`. The Gateway, not your
+app, answers clicks in Slack, and it never makes Slack fetch remote media (free-form Block
+Kit is kirodotdev/KiroCrew#47525). The Gateway defangs every broadcast and mention in the
+text and the blocks (`<!channel>`, `<!here>`, `@channel`, `<@U…>`), so a post notifies no
+one; links and ordinary text are sent as they are.
 
 ### GitHub CLI (`ctx.github_cli`)
 
@@ -3909,7 +3965,10 @@ the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), 
 the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 adds the backend SDK's
 `stricter_sandbox_mode`, and level 49 adds the checkout pin (`pin`, `checkout`) and build
 state (`build`) to `pod status --json` and the service unit and home to each `pod ls --json`
-row, and level 50 adds the dashboard's [Escape stack](#escape-stack);
+row, and level 50 adds
+`permissions.slack` with [Slack](#slack-ctxslack) and the backend SDK's `AppSlackRefused`,
+`AppSlackUnavailable` and `AppSlackUnrecorded`, and level 51 adds the dashboard's
+[Escape stack](#escape-stack);
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

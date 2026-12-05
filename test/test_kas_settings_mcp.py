@@ -359,15 +359,22 @@ class TestTimeout:
         # A file that works in kiro-cli can carry ``"timeout": 60`` (seconds, as
         # other MCP clients write it); KAS reads it as 60 ms and the server never
         # connects. kiro-cli's own default applies instead, 300 s for a remote one.
+        # The ``timeoutMs`` alias is held to the same floor.
         servers = {
             "s": {"command": "x", "timeout": seconds},
             "r": {"url": "https://h", "timeout": seconds},
             "t": {"command": "y", "timeout": seconds, "timeoutMs": 90_000},
+            "m": {"command": "x", "timeoutMs": seconds},
+            "u": {"url": "https://h", "timeoutMs": seconds},
+            "b": {"command": "y", "timeout": 5, "timeoutMs": seconds},
         }
         out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
         assert out["s"] == {"command": "x", "timeout": 120_000}
         assert out["r"] == {"url": "https://h", "timeout": 300_000}
         assert out["t"] == {"command": "y", "timeout": 90_000}
+        assert out["m"] == {"command": "x", "timeout": 120_000}
+        assert out["u"] == {"url": "https://h", "timeout": 300_000}
+        assert out["b"] == {"command": "y", "timeout": 120_000}
 
     def test_an_unstamped_entry_gets_only_its_short_timeouts_replaced(self):
         # A sub-agent target carries no stamp, so its block reaches KAS as written.
@@ -385,6 +392,15 @@ class TestTimeout:
     def test_a_one_second_timeout_is_kept(self, home, work):
         out = _finish(_agent(mcpServers={"s": {"command": "x", "timeout": 1000}}), work)
         assert out["mcpServers"]["s"]["timeout"] == 1000
+
+    def test_a_one_second_timeout_ms_is_kept(self, home, work):
+        servers = {
+            "s": {"command": "x", "timeoutMs": 1000},
+            "t": {"command": "y", "timeoutMs": 90_000},
+        }
+        out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
+        assert out["s"] == {"command": "x", "timeout": 1000}
+        assert out["t"] == {"command": "y", "timeout": 90_000}
 
     @pytest.mark.parametrize(
         ("init", "want"), [(300_000, 300_000), (900_000, 600_000), (10, 120_000)]
