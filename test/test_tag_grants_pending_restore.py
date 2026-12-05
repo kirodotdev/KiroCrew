@@ -426,7 +426,7 @@ def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, mo
 
 
 def test_a_move_to_a_new_computer_keeps_the_carried_grants_pending(tmp_path, monkeypatch):
-    """#46765's move: the bundle brings the tag list, so the restore offers its grants."""
+    """A move to a new computer: the bundle brings the tag list, so the restore offers its grants."""
     src = _host(tmp_path, monkeypatch, "source")
     (src / "tags.json").write_text(json.dumps(TAGS), encoding="utf-8")
     assert chat_tag_grants.seed_default_grants([])
