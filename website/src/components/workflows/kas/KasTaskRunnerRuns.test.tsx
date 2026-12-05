@@ -25,7 +25,7 @@ describe('runCardDetail', () => {
     const asks = kasRow({ blocking: { ...blocking, kind: 'question' }, controls: kasControls({ needsAttention: true }) })
     const approves = kasRow({ blocking: { ...blocking, kind: 'permission' }, controls: kasControls({ needsAttention: true }) })
     // When / Then: each line says what the step waits for
-    expect(runCardDetail(asks)).toBe('Waiting for an answer: Review')
+    expect(runCardDetail(asks)).toBe('Needs you: Review')
     expect(runCardDetail(approves)).toBe('Waiting for approval: Review')
   })
 

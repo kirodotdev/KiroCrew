@@ -116,7 +116,7 @@ describe('KasRunCardCompact', () => {
     // Then: its header line shows the name, state and controls, and nothing under it
     expect(screen.getByText('Review and fix')).toBeInTheDocument()
     expect(screen.getByTestId('kas-run-state')).toHaveTextContent('Running')
-    expect(screen.getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByTestId('kas-inline-meta')).toBeNull()
     expect(screen.queryByTestId('kas-inline-tree')).toBeNull()
     // and a click on the line unfolds the meta line and the tree, a second folds them

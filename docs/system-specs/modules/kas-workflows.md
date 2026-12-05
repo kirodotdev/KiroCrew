@@ -862,7 +862,13 @@ Stop only.
   chips in the box's control row, where the main chat has its mode chips, so a
   waiting step's box sits where a finished step's does; while the step waits
   for a reply their tooltip says ending the step this way sends no reply, and a
-  refused mark's notice shows under the box (`useKasStepDecision`). Nothing
+  refused mark's notice shows under the box (`useKasStepDecision`). Each chip
+  first asks for a confirm (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`)
+  that names the step and says what the mark does: the step ends (or fails)
+  with no reply sent, a run whose only step it is completes (or fails) at once,
+  and a run the person paused stays paused. Its buttons are Cancel and the
+  mark's own name; the request is sent only on the second, and an open confirm
+  is withdrawn once the step can no longer be marked. Nothing
   else sits under the composer. Once the step's
   turn is over (it finished, or it is parked for a reply), the chat's own meta line
   (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's
@@ -925,10 +931,11 @@ a question for it, by its node path (`waitingFor: 'input'`) or as a `question`
 with no `toolCallId` from its session (`stepNeedsYou`). The run view's badge, the
 line under its header and the dock's line (`{{step}} · Needs you`), a run card's
 line (`Needs you: {{step}}`), the pause line of a run parked on that answer
-(`{{step}} needs you.`), the step's row and its tag, and the step chat's last line
-all use it. A step that is only paused, because the person paused the run or Kiro
-Agent parked it for another reason, reads Paused on its row and on that last line;
-its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
+(`{{step}} needs you.`), and the step's row and its tag all use it; the step's
+chat names neither state, its composer under it. A step that is only paused,
+because the person paused the run or Kiro Agent parked it for another reason,
+reads Paused on its row; its reply box stays open (`stepAwaitsReply`), since a
+reply still drives it on.
 
 The dock sits on the composer and opens and closes as one element. The card
 that holds its toggle (the stacked dock's front card with its "+2 more" pill,

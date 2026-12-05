@@ -5,7 +5,8 @@
  *     up, waiting for a reply, waiting on plan approval);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - per step: Mark done / Mark failed on a paused step, Retry on a failed one.
+ *   - per step: Mark done / Mark failed on a paused step, each confirmed
+ *     first, Retry on a failed one.
  *
  * Stop is the run's alone, once per run in its card or view header
  * (`KasRunControls.tsx`): a running step's row offers none. Retry (every
@@ -23,6 +24,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
 import { i18nT } from '../../../i18n/t'
 import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
+import { useKasStepMarkConfirm, type KasStepMark } from './KasStepMarkConfirm'
 import { useKasParityActions } from './useKasWorkflows'
 
 function errorText(error: unknown): string | null {
@@ -119,37 +121,42 @@ const DECISION_CHIP =
 /**
  * Mark a paused step done or failed, so the run moves on: two chips for the
  * step composer's control row, and a failed mark's message for under its box,
- * both from one request. The chips sit inside the composer's form, so each is
- * `type="button"`: a submit would also send the reply draft. `chips` is null
- * when the step can be neither marked done nor failed.
+ * both from one request. Each chip first asks the confirm that says what the
+ * mark does (`KasStepMarkConfirm.tsx`) and sends only on its yes. The chips sit
+ * inside the composer's form, so each is `type="button"`: a submit would also
+ * send the reply draft. `chips` is null when the step can be neither marked
+ * done nor failed.
  */
 export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { chips: ReactNode; failure: ReactNode } {
   const { step } = useKasParityActions()
+  const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
   // No hand-off: this sits under the step's reply composer, whose draft is not sent.
   const failure = <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
   const canDone = !!node && nodeCan(node, 'complete')
   const canFail = !!node && nodeCan(node, 'fail')
   if (!node || (!canDone && !canFail)) return { chips: null, failure }
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
-  const mark = (status: 'completed' | 'failed') =>
-    step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  const mark = async (status: KasStepMark) => {
+    if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  }
   // A step waiting for a reply: the tooltip says that marking it sends none,
   // so neither chip reads as answering or as picking an option.
   const hint = stepAwaitsReply(row, node) ? i18nT('apps.workflows.kas.end_step_no_reply') : undefined
   const chips = (
     <span className="inline-flex items-center gap-0.5 shrink-0" data-testid="kas-step-decision">
       {canDone ? (
-        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => mark('completed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-text`} data-testid="kas-mark-done">
+        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('completed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-text`} data-testid="kas-mark-done">
           <Check size={13} className="shrink-0" aria-hidden="true" />
           {i18nT('apps.workflows.kas.mark_done')}
         </Glass>
       ) : null}
       {canFail ? (
-        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => mark('failed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-danger-text`} data-testid="kas-mark-failed">
+        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('failed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-danger-text`} data-testid="kas-mark-failed">
           <X size={13} className="shrink-0" aria-hidden="true" />
           {i18nT('apps.workflows.kas.mark_failed')}
         </Glass>
       ) : null}
+      {confirmDialog}
     </span>
   )
   return { chips, failure }

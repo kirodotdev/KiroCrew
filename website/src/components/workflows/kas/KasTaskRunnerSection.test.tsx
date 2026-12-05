@@ -186,7 +186,7 @@ describe('the Task Runner Workflows tab runs', () => {
   })
 
   it.each([
-    { state: 'running', row: kasRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Pause'], menu: ['Stop'] },
+    { state: 'running', row: kasRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Pause'], menu: ['Stop run'] },
     {
       state: 'waiting on the person',
       row: kasRow({
@@ -196,9 +196,9 @@ describe('the Task Runner Workflows tab runs', () => {
         controls: kasControls({ primary: 'open', needsAttention: true }),
       }),
       line: ['Open run'],
-      menu: ['Stop'],
+      menu: ['Stop run'],
     },
-    { state: 'paused', row: { ...paused(1), workflowId: 'run-1' }, line: ['Open run', 'Resume'], menu: ['Stop'] },
+    { state: 'paused', row: { ...paused(1), workflowId: 'run-1' }, line: ['Open run', 'Resume'], menu: ['Stop run'] },
     { state: 'failed', row: kasFailedRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Retry failed steps'], menu: ['Run again'] },
     { state: 'completed', row: { ...finished(1), workflowId: 'run-1', actions: ['restart' as const] }, line: ['Open run', 'Run again'], menu: null },
   ])("a $state run's card line holds at most two buttons, with Stop only under More", async ({ row, line, menu }) => {
@@ -220,9 +220,9 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
     fireEvent.click(await screen.findByTestId('kas-run-card-line'))
-    // When: the person picks Stop under More
+    // When: the person picks Stop run under More
     await moreItems(card('run-1'))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop run' }))
     // Then: the Stop confirm opens first, and its yes stops the run
     const dialog = await screen.findByRole('dialog')
     expect(control).not.toHaveBeenCalled()
