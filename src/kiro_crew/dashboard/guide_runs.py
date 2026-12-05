@@ -80,6 +80,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from kiro_crew import guide_catalog as catalog
+from kiro_crew.dashboard.guide_tab import clean_socket_tab
 
 GUIDE_TTL_SECONDS = 30 * 60
 TAB_LEASE_SECONDS = 45
@@ -162,7 +163,6 @@ REASON_SUPERSEDED = "superseded"
 #: instead of waiting to be claimed again.
 LINK_SLOT_PREFIX = "guide-link:"
 
-_TAB_ID_MAX = 128
 _GUIDE_ID_MAX = 64
 
 
@@ -254,11 +254,12 @@ class _Guide:
 
 
 def _clean_tab(tab_id: object) -> str:
-    if not isinstance(tab_id, str) or not tab_id or len(tab_id) > _TAB_ID_MAX:
-        raise GuideError(400, "invalid_tab_id", "tab_id is required")
-    if any(ord(ch) < 0x21 or ch == "\x7f" for ch in tab_id):
-        raise GuideError(400, "invalid_tab_id", "tab_id has invalid characters")
-    return tab_id
+    tab = clean_socket_tab(tab_id)
+    if not tab:
+        raise GuideError(
+            400, "invalid_tab_id", "tab_id is required, at most 128 printable characters"
+        )
+    return tab
 
 
 def _clean_revision(revision: object) -> int:

@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import Glass from '../components/Glass'
+import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { IconButton } from '../components/ui'
 import { i18nT } from '../i18n/t'
 import GoLink from './GoLink'
@@ -24,6 +25,7 @@ export default function GuideLinkNotice() {
   // `seq` tells a repeated notice from the one it replaces.
   const [notice, setNotice] = useState<{ reason: GuideLinkRefusal; seq: number } | null>(null)
   const navigate = useNavigate()
+  const guardedLeave = useGuardedLeave()
   const { pathname } = useLocation()
   // The page the notice appeared on, read once it has rendered there: a press
   // that also moved (the `/go` page going home) shows it on the page it lands on.
@@ -62,7 +64,7 @@ export default function GuideLinkNotice() {
             {i18nT('components.guideLinkNotice.check_updates')}
           </GoLink>
         : <a href="/settings" className="mt-1 inline-flex text-accent hover:underline"
-            onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); close(); navigate('/settings') }}>
+            onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); guardedLeave(() => { close(); navigate('/settings') }, '/settings') }}>
             {i18nT('components.guideLinkNotice.open_settings')}
           </a>}
     </Glass>

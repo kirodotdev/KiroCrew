@@ -412,7 +412,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
         const next = await guideApi.open(res.action, here.placements)
         store(next)
         if (next && next.owner_tab === TAB_ID && (next.status === 'active' || next.status === 'target_missing')) guardedLeave(() => enter(next, false, replace))
-        else navigate(res.fallbackRoute, replace ? { replace: true } : undefined)
+        else guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
       } catch (err) {
         // The gateway said this place is not one a link opens: say so, and
         // never open its route instead (B3). Any other failure (an older
@@ -423,7 +423,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
           announceGuideLinkNotice(code === 'link_unknown' ? 'unknown' : 'refused')
           if (replace) navigate('/', { replace: true })
         } else {
-          navigate(res.fallbackRoute, replace ? { replace: true } : undefined)
+          // Asked again: a draft typed while the request was out was never
+          // part of the first answer.
+          guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
         }
       } finally {
         setBusy(false)

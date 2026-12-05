@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from kiro_crew import guide_catalog as catalog
@@ -149,26 +148,14 @@ def _place_action(location_id: str) -> dict[str, Any]:
     return {"id": catalog.ACTION_UI_SHOW, "params": {"location_id": location_id}}
 
 
-_REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.generated.json"
-_registry_cache: dict[str, Any] = {}
-
-
+@catalog._CachedOnSources
 def _registry_ids() -> frozenset[str]:
     """Every setting id this build ships, guidable or not (``link_unknown`` vs
-    ``link_refused``). Re-read when the packaged file changes."""
+    ``link_refused``), cached on the same packaged files the catalog reads."""
     try:
-        stamp = _REGISTRY_PATH.stat().st_mtime_ns
-    except OSError:
+        entries = json.loads(catalog._REGISTRY_PATH.read_text(encoding="utf-8"))["settings"]
+    except (OSError, ValueError, KeyError, TypeError):
         return frozenset()
-    if _registry_cache.get("stamp") != stamp:
-        try:
-            entries = json.loads(_REGISTRY_PATH.read_text(encoding="utf-8"))["settings"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return frozenset()
-        ids = frozenset(
-            e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)
-        )
-        _registry_cache.clear()
-        _registry_cache.update(stamp=stamp, ids=ids)
-    ids_held: frozenset[str] = _registry_cache["ids"]
-    return ids_held
+    return frozenset(
+        e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)
+    )

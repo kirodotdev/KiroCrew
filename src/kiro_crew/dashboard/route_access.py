@@ -362,4 +362,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
         "gateway.live_target.removal_lease.release", UNSTABLE
     ),
+    # Owner dashboard only, and only for the caller's own live tab; an internal
+    # (agent) or app caller is refused (dashboard/handlers/guide_link.py).
+    ("POST", "/api/guide/open"): RouteAccess("guide.open", UNSTABLE),
+    # Public: the static SPA shell for the person's own navigation, else a redirect
+    # to a route from packaged data (dashboard/handlers/guide_link.py).
+    ("GET", "/go/{kind}/{target}"): RouteAccess("guide.link.page", UNSTABLE),
 }
