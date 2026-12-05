@@ -123,7 +123,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
     memoryEditPreview: vi.fn(), memoryEditApply: vi.fn(),
@@ -134,6 +134,9 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { fmtNumber } from '../i18n/format'

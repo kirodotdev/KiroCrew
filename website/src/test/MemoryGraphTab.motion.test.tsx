@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -193,7 +193,7 @@ async function flyIn(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
   expect(g.motion).toBeNull()
 }
 /** A re-read that moves every memory 8 to the right: frames until its morph starts. */
-async function morph(g: FakeGraph, frame: (ms?: number) => Promise<void>, client: QueryClient) {
+async function morph(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
   const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
   vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
   await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
@@ -239,7 +239,7 @@ beforeEach(() => {
 
 describe('a position motion while the view still moves', () => {
   it('keeps a motion through a hover, and draws the hover itself after the motion ends', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
@@ -260,7 +260,7 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('keeps a re-read morph through a repaint, and ends it at its places', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
@@ -276,8 +276,8 @@ describe('a position motion while the view still moves', () => {
   })
 
   it.each(['store'])('lets the next graph draw after a %s change during a motion', async change => {
-    const { g, frame, client, rerender } = await open()
-    await morph(g, frame, client)
+    const { g, frame, rerender } = await open()
+    await morph(g, frame)
     expect(change).toBe('store')
     rerender('other')
     for (let i = 0; i < 20 && cosmos.instances.at(-1) === g; i++) await frame()
@@ -295,8 +295,8 @@ describe('a position motion while the view still moves', () => {
   })
 
   it.each(['the end signal is dropped', 'frames stop'])('puts every memory at its place by the deadline when %s, and draws again', async how => {
-    const { g, frame, wait, client } = await open()
-    const moved = await morph(g, frame, client)
+    const { g, frame, wait } = await open()
+    const moved = await morph(g, frame)
     cosmos.state.dropEnd = how === 'the end signal is dropped'
     const deadline = g.startedAt + MORPH_MS + MOTION_GRACE_MS
     if (how === 'frames stop') await wait(deadline - performance.now() + 20)
@@ -312,8 +312,8 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('names and opens the memory under the pointer while a kind change waits for the motion', async () => {
-    const { g, frame, client } = await open()
-    await morph(g, frame, client)
+    const { g, frame } = await open()
+    await morph(g, frame)
     // Facts only: bb leaves the set. The canvas still holds it until the motion ends.
     fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
     await frame()

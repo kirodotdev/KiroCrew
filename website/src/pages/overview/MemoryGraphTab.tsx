@@ -833,7 +833,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A tab that unmounted (its canvas destroyed) starts no new pass.
       if (pass.again) { pass.again = false; if (cosmosRef.current) liveFns.current.fetchVisible() }
     })
-  }, [pruneTiles, settleTileNotice, store, swapIn, tileCached])
+  }, [pruneTiles, settleTileNotice, swapIn, tileCached])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
