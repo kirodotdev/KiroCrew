@@ -91,6 +91,7 @@ beforeEach(() => {
   } as never)
   vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: null, suggested_target: null, discovery: 'read' } as never)
   vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] } as never)
+  vi.mocked(api.cloudLaunchDelete).mockResolvedValue({ deleted: '' })
 })
 
 const openSetup = async (u: ReturnType<typeof userEvent.setup>) => {
