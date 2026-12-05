@@ -295,3 +295,15 @@ def test_run_origin_is_registered_at_mint():
                 if where != "taskrunner_parts/run_scope.py:_register_run_origin":
                     writers.append(f"{where} line {node.lineno}")
     assert writers == []
+
+
+# 12. A run whose id begins with another run's id and ``:chat:`` (a spec file named
+# ``<run id>:chat:...``): each of its keys finds its own run, never the older one.
+@pytest.mark.parametrize("phase", ["", ":runtime", ":decompose", ":review", ":task1", "@history"])
+def test_a_run_named_after_another_runs_chat_tab_finds_its_own_run(phase):
+    _state(_run("deploy_100", F), _run("deploy_100:chat:staging_7", G))
+    run_id = "deploy_100:chat:staging_7"
+    key = f"taskrunner:run:{run_id}" if phase == "@history" else f"taskrunner:{run_id}{phase}"
+    assert _folder(key) == G, key
+    # The older run's own continuation tab still finds the older run.
+    assert _folder("taskrunner:deploy_100:chat:tab-1") == F

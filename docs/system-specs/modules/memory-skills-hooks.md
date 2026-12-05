@@ -9454,7 +9454,8 @@ start with no chat keeps the folder the person picked (`workspace_dir`) or none 
 job). Any session key of a run (`taskrunner:<id>`, `taskrunner:run:<id>`, `:runtime`,
 `:review`, `:decompose`, `:task<n>`, `:chat:` continuation tabs; a plan still being
 decomposed through `TaskRunner._planning_runs`) is matched to the run by whole-key
-equality, never by cutting the key apart. A sub-agent follows its parent (its live
+equality, never by cutting the key apart; a run's own keys are matched across every run
+before a `:chat:` tab, which goes to the run with the longest id it continues. A sub-agent follows its parent (its live
 record, else its persisted `state.json`) to a task or a chat. A run's chat is registered
 when the run is made, before its first turn (`TaskRunner._register_run_origin`), so the
 planning turn's `:decompose` key already has its chat's bot. A run saved before this

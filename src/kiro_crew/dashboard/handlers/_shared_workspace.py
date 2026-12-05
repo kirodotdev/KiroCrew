@@ -244,6 +244,10 @@ def _run_of_key(state: DashboardState, key: str) -> Any:
     ``taskrunner:<id>:chat:`` tabs that continue it), never by cutting the key apart: an id
     is the spec's stem as written, so it can hold colons and can begin with ``run:``. Plans
     still being decomposed are matched too (``TaskRunner._planning_runs``).
+
+    A run's own keys are matched across every run first; only then is a ``:chat:`` tab
+    matched, to the run with the longest id it continues. So a run named
+    ``<id>:chat:...`` keeps its own keys whatever order the runs were made in.
     """
     if not key.startswith("taskrunner:"):
         return None
@@ -254,7 +258,7 @@ def _run_of_key(state: DashboardState, key: str) -> Any:
     }
     for run_id, run in runs.items():
         base = f"taskrunner:{run_id}"
-        if key in (base, f"taskrunner:run:{run_id}") or key.startswith(f"{base}:chat:"):
+        if key in (base, f"taskrunner:run:{run_id}"):
             return run
         phase = key[len(base) + 1 :] if key.startswith(f"{base}:") else ""
         if phase in ("runtime", "review", "decompose"):
@@ -263,7 +267,12 @@ def _run_of_key(state: DashboardState, key: str) -> Any:
             str(getattr(t, "index", "")) for t in list(getattr(run, "tasks", None) or ())
         }:
             return run
-    return None
+    tabs = [
+        (run_id, run)
+        for run_id, run in runs.items()
+        if key.startswith(f"taskrunner:{run_id}:chat:")
+    ]
+    return max(tabs, key=lambda pair: len(pair[0]))[1] if tabs else None
 
 
 def _subagent_parent(state: DashboardState, key: str) -> str:
