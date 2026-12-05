@@ -19730,7 +19730,8 @@
         "recordMetricsEgressLockedName": "{{name}} (incluso in questa build; disattivare «Registra le metriche» ferma anche questo)",
         "recordMetricsEgressLockedNameOff": "{{name}} (incluso in questa build)",
         "recordMetricsEgressLegacyName": "Il tuo collector (config.json)",
-        "recordMetricsStatusUnavailable": "Impossibile caricare l'impostazione di registrazione delle metriche. L'interruttore resta bloccato finché non viene caricata."
+        "recordMetricsStatusUnavailable": "Impossibile caricare l'impostazione di registrazione delle metriche. L'interruttore resta bloccato finché non viene caricata.",
+        "owner_only": "Queste sono le scelte del proprietario della Crew per il computer della Crew. Solo il proprietario della Crew può modificarle."
       },
       "promptInstructionsEditor": {
         "save": "Salva",

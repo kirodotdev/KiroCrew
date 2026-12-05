@@ -74,12 +74,15 @@ function destinationNames(rows: OtlpDestinationRow[], recording: boolean): strin
  * switch disables itself and says so rather than offering a write that cannot
  * hold.
  */
+/** The note that the switches are the Crew owner's, shown to a teammate. */
+const OWNER_ONLY_NOTE_ID = 'privacy-owner-only-note'
+
 /** A 409 from the config route is the egress refusal, not a transient failure. */
 function isEgressRefusal(err: unknown): boolean {
   return err instanceof ApiError && err.status === 409
 }
 
-function MetricRecordingToggle() {
+function MetricRecordingToggle({ ownerOnly }: { ownerOnly: boolean }) {
   const qc = useQueryClient()
   const statusQ = useQuery<CollectionStatus>({
     queryKey: ['telemetryCollection'],
@@ -120,7 +123,11 @@ function MetricRecordingToggle() {
   const EGRESS_NOTE_ID = 'record-metrics-egress-note'
   const showPinNote = envPinned || overlayPinned
   const describedBy =
-    [showPinNote ? PIN_NOTE_ID : '', otlpConfigured ? EGRESS_NOTE_ID : '']
+    [
+      ownerOnly ? OWNER_ONLY_NOTE_ID : '',
+      showPinNote ? PIN_NOTE_ID : '',
+      otlpConfigured ? EGRESS_NOTE_ID : '',
+    ]
       .filter(Boolean)
       .join(' ') || undefined
 
@@ -158,7 +165,7 @@ function MetricRecordingToggle() {
         onChange={v => mut.mutate(v)}
         // A failed status read must not offer a write against a value the
         // switch is only guessing at.
-        disabled={statusQ.isLoading || statusQ.isError || mut.isPending || pinned}
+        disabled={statusQ.isLoading || statusQ.isError || mut.isPending || pinned || ownerOnly}
         configKey="telemetry.enabled"
         describedBy={describedBy}
       />
@@ -255,10 +262,17 @@ export function PrivacyPanel() {
     queryFn: () => api.collectionStatus(),
   })
   const kiroTelemetry = (statusQ.data?.otlp_destinations ?? []).some(isKiroTelemetryRow)
+  // The switches decide what the Crew's computer sends about its owner, so a
+  // teammate reads them but changes neither (the config route refuses them too).
   const { notOwner } = useViewerIsNotOwner()
   return (
     <div aria-label={i18nT('privacyDisclosure.settingsLabel')}>
       <SettingsCard>
+        {notOwner && (
+          <p id={OWNER_ONLY_NOTE_ID} className="text-[13px] text-text m-0">
+            {i18nT('pages.settings.privacyPanel.owner_only')}
+          </p>
+        )}
         <TelemetryToggle
           renderControl={({ checked, onChange, disabled }) => (
             <SettingsToggle
@@ -266,12 +280,13 @@ export function PrivacyPanel() {
               description={i18nT('privacyDisclosure.toggleDescription')}
               checked={checked}
               onChange={onChange}
-              disabled={disabled}
+              disabled={disabled || notOwner}
               configKey="telemetry.beacon_enabled"
+              describedBy={notOwner ? OWNER_ONLY_NOTE_ID : undefined}
             />
           )}
         />
-        <MetricRecordingToggle />
+        <MetricRecordingToggle ownerOnly={notOwner} />
       </SettingsCard>
 
       <SettingsSection title={i18nT('privacyDisclosure.detailsTitle')} collapsible>

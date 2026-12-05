@@ -19730,7 +19730,8 @@
         "recordMetricsEgressLockedNameOff": "{{name}} (incluído nesta versão)",
         "recordMetricsEgressLegacyName": "Seu coletor (config.json)",
         "recordMetricsSaveRefusedEgress": "O registro não foi ativado: há coletores configurados, então ativá-lo aqui começaria a enviar métricas para fora desta máquina. Ative-o em config.json.",
-        "recordMetricsStatusUnavailable": "Não foi possível carregar a configuração de gravação de métricas. O interruptor fica bloqueado até carregar."
+        "recordMetricsStatusUnavailable": "Não foi possível carregar a configuração de gravação de métricas. O interruptor fica bloqueado até carregar.",
+        "owner_only": "Estas são as escolhas do dono da Crew para o computador da Crew. Só o dono da Crew pode alterá-las."
       },
       "promptInstructionsEditor": {
         "save": "Salvar",

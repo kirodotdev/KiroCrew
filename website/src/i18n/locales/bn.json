@@ -19239,7 +19239,8 @@
         "recordMetricsEgressLockedNameOff": "{{name}} (এই বিল্ডে যুক্ত)",
         "recordMetricsEgressLegacyName": "তোমার কলেক্টর (config.json)",
         "recordMetricsSaveRefusedEgress": "রেকর্ডিং চালু করা হয়নি: কলেক্টর কনফিগার করা আছে, তাই এখান থেকে চালু করলে মেট্রিক এই মেশিনের বাইরে পাঠানো শুরু হবে। বদলে config.json ফাইলে গিয়ে এটি চালু করো।",
-        "recordMetricsStatusUnavailable": "মেট্রিক রেকর্ডিং সেটিং লোড করা যায়নি। লোড না হওয়া পর্যন্ত সুইচটি লক থাকবে।"
+        "recordMetricsStatusUnavailable": "মেট্রিক রেকর্ডিং সেটিং লোড করা যায়নি। লোড না হওয়া পর্যন্ত সুইচটি লক থাকবে।",
+        "owner_only": "এগুলো Crew-এর কম্পিউটারের জন্য Crew-এর মালিকের বেছে নেওয়া সেটিং। শুধু Crew-এর মালিক এগুলো বদলাতে পারেন।"
       },
       "promptInstructionsEditor": {
         "save": "সংরক্ষণ করো",

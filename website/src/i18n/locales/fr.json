@@ -19730,7 +19730,8 @@
         "recordMetricsEgressLegacyName": "Ton collecteur (config.json)",
         "recordMetricsSaveRefusedEgress": "L’enregistrement n’a pas été activé : des collecteurs sont configurés, donc l’activer ici commencerait à envoyer des métriques hors de cette machine. Active-le plutôt dans config.json.",
         "recordMetricsSaveFailed": "Impossible de modifier ce réglage. Réessaie.",
-        "recordMetricsStatusUnavailable": "Impossible de charger le réglage d'enregistrement des métriques. L'interrupteur reste verrouillé jusqu'au chargement."
+        "recordMetricsStatusUnavailable": "Impossible de charger le réglage d'enregistrement des métriques. L'interrupteur reste verrouillé jusqu'au chargement.",
+        "owner_only": "Ce sont les choix du propriétaire de la Crew pour l’ordinateur de la Crew. Seul le propriétaire de la Crew peut les modifier."
       },
       "promptInstructionsEditor": {
         "save": "Enregistrer",

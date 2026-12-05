@@ -18748,7 +18748,8 @@
         "recordMetricsSaveRefusedEgress": "未开启记录：已配置收集器，在此开启会开始把指标发送到本机之外。改为在 config.json 中开启。",
         "recordMetricsEnvPinned": "环境变量 {{envVar}} 已锁定此设置。从环境中移除该变量后才能在此更改。",
         "recordMetricsOverlayPinned": "config.local.json 中的某个条目已锁定此设置。移除该条目后才能在此更改。",
-        "recordMetricsStatusUnavailable": "无法加载指标记录设置。加载完成前开关保持锁定。"
+        "recordMetricsStatusUnavailable": "无法加载指标记录设置。加载完成前开关保持锁定。",
+        "owner_only": "这些是 Crew 所有者为 Crew 的计算机做出的选择。只有 Crew 所有者可以更改。"
       },
       "promptInstructionsEditor": {
         "save": "保存",

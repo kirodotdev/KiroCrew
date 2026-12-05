@@ -20221,7 +20221,8 @@
         "recordMetricsEgressLockedName": "{{name}} (входит в эту сборку; выключение «Записывать метрики» останавливает и его)",
         "recordMetricsEgressLockedNameOff": "{{name}} (входит в эту сборку)",
         "recordMetricsEgressLegacyName": "Твой сборщик (config.json)",
-        "recordMetricsStatusUnavailable": "Не удалось загрузить настройку записи метрик. Переключатель заблокирован до загрузки."
+        "recordMetricsStatusUnavailable": "Не удалось загрузить настройку записи метрик. Переключатель заблокирован до загрузки.",
+        "owner_only": "Это выбор владельца Crew для компьютера Crew. Изменить его может только владелец Crew."
       },
       "promptInstructionsEditor": {
         "save": "Сохранить",

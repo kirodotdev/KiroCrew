@@ -19239,7 +19239,8 @@
         "recordMetricsEgressLegacyName": "तुम्हारा कलेक्टर (config.json)",
         "recordMetricsSaveRefusedEgress": "रिकॉर्डिंग चालू नहीं की गई: कलेक्टर कॉन्फ़िगर हैं, इसलिए इसे यहाँ चालू करने से मेट्रिक इस मशीन से बाहर भेजे जाने लगेंगे। इसके बजाय इसे config.json में चालू करो।",
         "recordMetricsSaveFailed": "यह सेटिंग बदली नहीं जा सकी। फिर कोशिश करो।",
-        "recordMetricsStatusUnavailable": "मेट्रिक रिकॉर्डिंग सेटिंग लोड नहीं हो सकी। लोड होने तक स्विच लॉक रहेगा।"
+        "recordMetricsStatusUnavailable": "मेट्रिक रिकॉर्डिंग सेटिंग लोड नहीं हो सकी। लोड होने तक स्विच लॉक रहेगा।",
+        "owner_only": "ये Crew के मालिक की Crew के कंप्यूटर के लिए चुनी गई सेटिंग्स हैं। इन्हें सिर्फ़ Crew का मालिक बदल सकता है।"
       },
       "promptInstructionsEditor": {
         "save": "सहेजो",

@@ -10102,7 +10102,8 @@
         "recordMetricsEgressOffBuiltin": "Turning recording on also sends product usage metrics to Kiro telemetry.",
         "recordMetricsEgressKiroOn": "Product usage metrics are being sent to Kiro telemetry.",
         "recordMetricsEgressWaitingOwn": "Your own collectors get nothing until telemetry.enabled: true is written in config.json.",
-        "recordMetricsStatusUnavailable": "Could not load the metric-recording setting. The switch is locked until it loads."
+        "recordMetricsStatusUnavailable": "Could not load the metric-recording setting. The switch is locked until it loads.",
+        "owner_only": "These are the Crew owner's choices for the Crew's computer. Only the Crew's owner can change them."
       },
       "promptInstructionsEditor": {
         "save": "Save",

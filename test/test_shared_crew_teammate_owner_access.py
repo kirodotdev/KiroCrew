@@ -51,6 +51,7 @@ from kiro_crew.shared_crew.identity import KIRO_ISSUER, PROVIDER_KIRO, ssm_princ
 from kiro_crew.shared_crew.teammate_access import (
     TERMINAL_PATH_PREFIXES,
     is_admission_config_key,
+    is_owner_privacy_config_key,
     is_shared_crew_teammate,
     is_ssm_guest_request,
     is_terminal_request,
@@ -375,6 +376,53 @@ async def test_a_teammate_cannot_patch_an_admission_key(
     assert resp.status == 403, body
     assert body["code"] == "owner_only"
     assert body["error"] == message
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("telemetry", True),
+        ("telemetry.enabled", True),
+        ("telemetry.beacon_enabled", True),
+        ("telemetry_extra", False),
+        ("agent.model", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_the_telemetry_subtree_is_the_owners_privacy_choice(key, expected: bool) -> None:
+    assert is_owner_privacy_config_key(key) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["telemetry.enabled", "telemetry.beacon_enabled"])
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("who", TEAMMATES)
+async def test_a_teammate_cannot_patch_the_hosts_privacy_settings(
+    state, monkeypatch, tmp_path, who: str, key: str, value: bool
+) -> None:
+    from kiro_crew.dashboard.handlers import core
+
+    saved = tmp_path / "config.json"
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: saved)
+
+    @web.middleware
+    async def as_who(request: web.Request, handler):
+        _publish(request, who)
+        return await handler(request)
+
+    app = web.Application(middlewares=[as_who])
+    app["state"] = state
+    app.router.add_patch("/api/config/kirocrew", core.api_kirocrew_config_patch)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.patch("/api/config/kirocrew", json={"path": key, "value": value})
+        body = await resp.json()
+    assert resp.status == 403, body
+    assert body == {
+        "error": "only the Crew owner can change this Crew's privacy settings",
+        "code": "owner_only",
+    }
+    assert not saved.exists()
 
 
 @pytest.mark.asyncio

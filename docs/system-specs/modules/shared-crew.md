@@ -721,13 +721,16 @@ the same reason); and `PATCH
 `instances` and `tunnel` subtrees, the `dashboard.entry_port` listener key, and any
 key segment starting `allow` or equal to `dm_policy`, so a new allow-list is covered
 by its name; `dashboard.entry_port` has no rule on that route, so the route refuses
-the owner too, 400 `field not editable`). Reading the Remote Control
+the owner too, 400 `field not editable`), and on a privacy key
+(`is_owner_privacy_config_key`: the `telemetry` subtree, which holds the usage
+heartbeat and metric recording, what the host machine sends about its owner). Reading the Remote Control
 state stays open. The teammate's screens follow the same line: an owner-only control
 is hidden or replaced by an "Only the Crew's owner can …" notice
 (`useViewerIsNotOwner`), never offered and then refused: Secrets, Remote Control's
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
 the notice; Connect your phone is not offered; Voice drops the host install command;
-Privacy says the data stays on the Crew's computer; People reads "Shared with your
+Privacy says the data stays on the Crew's computer and shows its heartbeat and Record
+metrics switches read-only under the notice; People reads "Shared with your
 team" and names an owner known only by machine name "Crew owner". The Kiro account
 the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
 the account popup names it (the sign-in header and `AccountIdentity`), a teammate

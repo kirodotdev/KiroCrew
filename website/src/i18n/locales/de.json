@@ -19239,7 +19239,8 @@
         "recordMetricsEgressLegacyName": "Dein Collector (config.json)",
         "recordMetricsSaveRefusedEgress": "Die Aufzeichnung wurde nicht aktiviert: Es sind Collector konfiguriert, deshalb würde das Aktivieren hier damit beginnen, Metriken von diesem Rechner nach außen zu senden. Aktiviere sie stattdessen in config.json.",
         "recordMetricsSaveFailed": "Diese Einstellung konnte nicht geändert werden. Versuche es erneut.",
-        "recordMetricsStatusUnavailable": "Die Einstellung zur Metrikaufzeichnung konnte nicht geladen werden. Der Schalter bleibt gesperrt, bis sie geladen ist."
+        "recordMetricsStatusUnavailable": "Die Einstellung zur Metrikaufzeichnung konnte nicht geladen werden. Der Schalter bleibt gesperrt, bis sie geladen ist.",
+        "owner_only": "Das sind die Entscheidungen des Besitzers der Crew für den Computer der Crew. Nur der Besitzer der Crew kann sie ändern."
       },
       "promptInstructionsEditor": {
         "save": "Speichern",
