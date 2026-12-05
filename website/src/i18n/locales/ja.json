@@ -5190,6 +5190,7 @@
       "empty_file": "空のファイル",
       "image_zoom_hint": "{{key}}+スクロールでズーム（ダブルクリックで全体表示）",
       "html_preview": "HTML プレビュー",
+      "images_not_loaded_count_other": "このファイルの画像 {{n}} 件を読み込めませんでした",
       "invalid_json": "無効な JSON：",
       "json_string_show_all_other": "すべてを表示（{{n}} 文字）",
       "json_string_show_less": "表示を減らす",

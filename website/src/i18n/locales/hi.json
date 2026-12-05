@@ -5322,6 +5322,8 @@
       "empty_file": "खाली फ़ाइल",
       "image_zoom_hint": "ज़ूम करने के लिए {{key}}+स्क्रॉल करो (फ़िट करने के लिए डबल-क्लिक करो)",
       "html_preview": "HTML पूर्वावलोकन",
+      "images_not_loaded_count_one": "इस फ़ाइल की {{n}} छवि लोड नहीं हो सकी",
+      "images_not_loaded_count_other": "इस फ़ाइल की {{n}} छवियाँ लोड नहीं हो सकीं",
       "invalid_json": "अमान्य JSON:",
       "json_string_show_all_one": "पूरा दिखाओ ({{n}} वर्ण)",
       "json_string_show_all_other": "पूरा दिखाओ ({{n}} वर्ण)",

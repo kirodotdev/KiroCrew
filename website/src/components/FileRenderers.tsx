@@ -19,6 +19,7 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
+import { hasRelativeImages, inlineRelativeImages } from './htmlPreviewAssets'
 import {
   MD_EM_CLS,
   MD_HEADING_CLS,
@@ -471,12 +472,57 @@ export const JsonlViewer = memo(function JsonlViewer({ content, truncated = fals
 })
 
 /* ── HTML preview (sandboxed iframe) ── */
-export const HtmlViewer = memo(function HtmlViewer({ content }: { content: string }) {
+/** `filePath` is the previewed file's own path; with it, relative `<img src>`
+ *  references are resolved against the file's folder and inlined before the
+ *  document reaches the frame (see htmlPreviewAssets.ts for why the frame
+ *  cannot fetch them itself). Without it, or for a document with no relative
+ *  images, the content renders as-is. */
+export const HtmlViewer = memo(function HtmlViewer({ content, filePath }: { content: string; filePath?: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const hasImages = useMemo(() => hasRelativeImages(content), [content])
+  const needsInline = !!filePath && hasImages
+  // The last inline result, tagged with the file it was made from. The
+  // frame is held back on the FIRST render of a file rather than shown once
+  // with broken images and again with the real ones; on a later update of
+  // the SAME file (file watch, Refresh) the previous result stays on screen
+  // until the new one is ready, so the preview never blinks white. A result
+  // for a different file is never shown, however briefly.
+  const [inlined, setInlined] = useState<{ filePath: string; doc: string; failed: string[] } | null>(null)
+  useEffect(() => {
+    if (!needsInline || !filePath) return
+    // Cleanup aborts the pass, not just its setState: the requests still to
+    // be made for a file the user has left would otherwise keep the browser's
+    // connections and the gateway's transfer pool busy, and the file now on
+    // screen would get `path_probe_busy` for its own images.
+    const ctl = new AbortController()
+    inlineRelativeImages(content, filePath, { signal: ctl.signal }).then(
+      r => { if (!ctl.signal.aborted) setInlined({ filePath, doc: r.html, failed: r.failed }) },
+      () => { if (!ctl.signal.aborted) setInlined({ filePath, doc: content, failed: [] }) },
+    )
+    return () => ctl.abort()
+  }, [content, filePath, needsInline])
+  const current = needsInline && inlined && inlined.filePath === filePath ? inlined : null
+  const doc: string | null = !needsInline ? content : current ? current.doc : null
+  const failed = current?.failed ?? []
+  if (doc === null) return <div className="h-full border border-border rounded-md overflow-hidden bg-white" />
   return (
-    <div className="h-full border border-border rounded-md overflow-hidden bg-white">
+    <div className="h-full flex flex-col gap-2">
+      {failed.length > 0 && (
+        // askAgent on: the viewer is read-only (no draft), and an image the
+        // agent's own report points at but the gateway could not serve is
+        // exactly what it can fix. The notice names each image as written in
+        // the file, the one thing the author can act on.
+        <ErrorNotice
+          title={i18nT('components.fileRenderers.images_not_loaded_count', { count: failed.length, n: fmtNumber(failed.length) })}
+          message={failed.join(', ')}
+          messageClassName="font-mono"
+          askAgent
+          testId="html-viewer-images-error"
+        />
+      )}
+    <div className="min-h-0 flex-1 border border-border rounded-md overflow-hidden bg-white">
       <iframe
-        srcDoc={content}
+        srcDoc={doc}
         sandbox=""
         className="w-full h-full border-none"
         // Own compositing layer: a sandboxed srcDoc frame with no transform can
@@ -484,6 +530,7 @@ export const HtmlViewer = memo(function HtmlViewer({ content }: { content: strin
         style={{ transform: 'translateZ(0)' }}
         title={i18nT('components.fileRenderers.html_preview')}
       />
+    </div>
     </div>
   )
 })

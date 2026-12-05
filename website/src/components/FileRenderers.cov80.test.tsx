@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import {
   ImageViewer,
   SvgViewer,
@@ -176,6 +176,95 @@ describe('HtmlViewer', () => {
     ) as HTMLIFrameElement
     expect(frame.getAttribute('sandbox')).toBe('')
     expect(frame.getAttribute('srcdoc')).toBe('<p>zzq body</p>')
+  })
+
+  const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const pngResponse = () => new Response(
+    Uint8Array.from(atob(PNG_B64), c => c.charCodeAt(0)),
+    { status: 200, headers: { 'Content-Type': 'image/png' } },
+  )
+  const title = () => i18nT('components.fileRenderers.html_preview')
+
+  it('renders a document with a relative image only after inlining it from file-raw', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => pngResponse())
+    try {
+      render(<HtmlViewer content={'<img src="../figma/zzq.png">'} filePath="/w/html/page.html" />)
+      // Held back, never shown once with a broken image.
+      expect(screen.queryByTitle(title())).toBeNull()
+      const frame = await screen.findByTitle(title()) as HTMLIFrameElement
+      expect(fetchSpy.mock.calls[0][0]).toBe('/api/file-raw?path=' + encodeURIComponent('/w/html/../figma/zzq.png'))
+      expect(frame.getAttribute('sandbox')).toBe('')
+      expect(frame.getAttribute('srcdoc')).toMatch(/<img src="data:image\/png;base64,/)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('names the images the gateway would not serve in an ErrorNotice above the frame', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => (
+      String(input).includes('ok.png') ? pngResponse() : new Response(null, { status: 403 })
+    ))
+    try {
+      render(<HtmlViewer content={'<img src="ok.png"><img src="../zzq-secret.png">'} filePath="/w/page.html" />)
+      const frame = await screen.findByTitle(title()) as HTMLIFrameElement
+      expect(frame.getAttribute('srcdoc')).toMatch(/data:image\/png/)
+      expect(frame.getAttribute('srcdoc')).toContain('src="../zzq-secret.png"')
+      const notice = screen.getByTestId('html-viewer-images-error')
+      expect(notice.textContent).toContain(i18nT('components.fileRenderers.images_not_loaded_count', { count: 1, n: '1' }))
+      expect(notice.textContent).toContain('../zzq-secret.png')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('aborts the in-flight pass when the file changes', async () => {
+    const seen: (AbortSignal | undefined)[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      seen.push(init?.signal ?? undefined)
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+    })
+    try {
+      const { rerender } = render(<HtmlViewer content={'<img src="slow.png">'} filePath="/w/a.html" />)
+      await waitFor(() => expect(seen.length).toBe(1))
+      expect(seen[0]?.aborted).toBe(false)
+      rerender(<HtmlViewer content={'<p>no images</p>'} filePath="/w/b.html" />)
+      expect(seen[0]?.aborted).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('renders a document without relative images synchronously and fetches nothing', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    try {
+      render(<HtmlViewer content={'<img src="https://e.com/zzq.png">'} filePath="/w/page.html" />)
+      const frame = screen.getByTitle(title()) as HTMLIFrameElement
+      expect(frame.getAttribute('srcdoc')).toBe('<img src="https://e.com/zzq.png">')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('keeps the previous frame while an update of the same file is inlined, and never shows another file\'s', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => pngResponse())
+    try {
+      const { rerender } = render(<HtmlViewer content={'<p>v1</p><img src="a.png">'} filePath="/w/page.html" />)
+      const first = await screen.findByTitle(title()) as HTMLIFrameElement
+      expect(first.getAttribute('srcdoc')).toContain('v1')
+
+      // Same file, new content: the old document stays up until the new one is ready.
+      rerender(<HtmlViewer content={'<p>v2</p><img src="a.png">'} filePath="/w/page.html" />)
+      expect((screen.getByTitle(title()) as HTMLIFrameElement).getAttribute('srcdoc')).toContain('v1')
+      await waitFor(() => expect((screen.getByTitle(title()) as HTMLIFrameElement).getAttribute('srcdoc')).toContain('v2'))
+
+      // Different file: held back, the previous file's document is not shown.
+      rerender(<HtmlViewer content={'<p>other</p><img src="b.png">'} filePath="/w/other.html" />)
+      expect(screen.queryByTitle(title())).toBeNull()
+      await waitFor(() => expect((screen.getByTitle(title()) as HTMLIFrameElement).getAttribute('srcdoc')).toContain('other'))
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })
 

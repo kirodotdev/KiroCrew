@@ -5322,6 +5322,8 @@
       "empty_file": "Leere Datei",
       "image_zoom_hint": "{{key}}+Scrollen zum Zoomen (Doppelklick zum Einpassen)",
       "html_preview": "HTML-Vorschau",
+      "images_not_loaded_count_one": "{{n}} Bild in dieser Datei konnte nicht geladen werden",
+      "images_not_loaded_count_other": "{{n}} Bilder in dieser Datei konnten nicht geladen werden",
       "invalid_json": "Ungültiges JSON:",
       "json_string_show_all_one": "Vollständig anzeigen ({{n}} Zeichen)",
       "json_string_show_all_other": "Vollständig anzeigen ({{n}} Zeichen)",

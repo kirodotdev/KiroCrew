@@ -120,6 +120,7 @@
   "components.fileChangeChips.removals",
   "components.fileChangeChips.show_more_count",
   "components.fileRenderers.items_count",
+  "components.fileRenderers.images_not_loaded_count",
   "components.fileRenderers.lines_count",
   "components.fileRenderers.more_count",
   "components.fileRenderers.showing_first_rows",

@@ -5322,6 +5322,8 @@
       "empty_file": "খালি ফাইল",
       "image_zoom_hint": "জুম করতে {{key}}+স্ক্রল করো (ফিট করতে ডাবল-ক্লিক করো)",
       "html_preview": "HTML প্রিভিউ",
+      "images_not_loaded_count_one": "এই ফাইলের {{n}}টি ছবি লোড করা যায়নি",
+      "images_not_loaded_count_other": "এই ফাইলের {{n}}টি ছবি লোড করা যায়নি",
       "invalid_json": "অবৈধ JSON:",
       "json_string_show_all_one": "সম্পূর্ণ দেখাও ({{n}} টি অক্ষর)",
       "json_string_show_all_other": "সম্পূর্ণ দেখাও ({{n}} টি অক্ষর)",
