@@ -23,7 +23,7 @@ import CrewAvatar from '../CrewAvatar'
 import CrewAvatarBuilder from '../CrewAvatarBuilder'
 import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
-import { DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
+import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
@@ -454,7 +454,7 @@ export default function CrewEditorNextDialog({
   }
 
   const {
-    editing, editingAgent, displayName, setDisplayName, sessionColor, setSessionColor, triggers, setTriggers,
+    editing, editingAgent, displayName, setDisplayName, description, setDescription, sessionColor, setSessionColor, triggers, setTriggers,
     kiroAgent, kiroAgentOptions, templateFieldLabel, persistTemplateSwitch, templateSwitchError,
     templateProvenance, capabilityDirty, capabilityBusy, capabilityLoading, capabilityReadFailed,
     editAvatar, openAvatarBuilder, avatarBuilderOpen, applyAvatar, closeAvatarBuilder, onAvatarImageError,
@@ -696,6 +696,7 @@ export default function CrewEditorNextDialog({
                       wrappers wrapping components that already carry their own
                       label/hint. This is the layout these fields are built for. */}
                   <DisplayNameField value={displayName} onChange={setDisplayName} fallback={editing} />
+                  <DescriptionField value={description} onChange={setDescription} />
                   <TriggersField value={triggers} onChange={setTriggers} subject="member" />
                   <SessionColorField value={sessionColor} onChange={setSessionColor} subject="member" />
 
