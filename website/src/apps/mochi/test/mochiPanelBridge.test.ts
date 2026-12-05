@@ -444,6 +444,19 @@ describe('mochi panelBridge chat transport', () => {
     await expect(bridge.getChatHistory()).resolves.toEqual([])
   })
 
+  it('readChatHistory tells a failed read from a slot with no rows', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ messages: [] }) }))
+    await expect(bridge.readChatHistory()).resolves.toEqual([])
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    await expect(bridge.readChatHistory()).resolves.toEqual([])
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }))
+    await expect(bridge.readChatHistory()).resolves.toBeNull()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }))
+    await expect(bridge.readChatHistory()).resolves.toBeNull()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    await expect(bridge.readChatHistory()).resolves.toBeNull()
+  })
+
   it('newSession deletes the slot and tolerates a missing one', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, agent: 'mochi' }) })
     vi.stubGlobal('fetch', fetchMock)

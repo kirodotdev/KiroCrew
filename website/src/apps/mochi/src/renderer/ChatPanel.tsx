@@ -129,7 +129,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   // client-side validation hint, but a send failure is an error (a gateway
   // refusal or a dead connection), so it renders through `ErrorNotice` — the one
   // surface that recovers the request's structured context — rather than the
-  // hand-written drop-hint line. See the `errors-use-error-notice` rule.
+  // hand-written drop-hint line. See the `errors-use-error-notice` rule. A history
+  // read that fails after a reconnect uses the same banner.
   const [sendError, setSendError] = useState('')
   // Queued attachments live HERE, not in the composer text: the reference
   // markdown is composed only at send time so the box the user types in is
@@ -595,8 +596,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       // down sent its reply and `chat_done` to nobody, so drop what it streamed and
       // read the transcript again, as opening the panel does. The same turn still
       // running streams on; a different one running means the shown turn ended.
-      // A failed read answers no rows and leaves the transcript as it is, and a row
-      // that arrived while the read was out is newer than it, so the read is dropped.
+      // A failed read leaves the transcript as it is and says so through the panel's
+      // error banner, and a row that arrived while the read was out is newer than
+      // it, so the read is dropped.
       if (droppedRef.current) {
         droppedRef.current = false
         const before = runningTurnRef.current
@@ -611,8 +613,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           setTurnActive(false)
           setIsWaiting(false)
           const rowsAtRead = liveRows
-          api?.getChatHistory?.().then((history) => {
-            if (history?.length && liveRows === rowsAtRead) showHistory(history)
+          api?.readChatHistory?.().then((history) => {
+            if (history === null) setSendError(i18nT('components.chatPane.history_load_failed'))
+            else if (history.length && liveRows === rowsAtRead) showHistory(history)
           })
         }
       }
@@ -1291,9 +1294,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           `var(--*)` so it does not depend on Tailwind at all. The inline
           variant's dismiss ✕ carries `bg-transparent border-none p-0`, also
           stripped here, so a scoped inline `<style>` resets it to a flat icon
-          button rather than the UA's grey-chrome box. No agent hand-off
-          (`askAgent={false}`): the hand-off unmounts this tree and would destroy
-          the restored draft the user is about to retry. */}
+          button rather than the UA's grey-chrome box. */}
+      {/* No hand-off: the hand-off unmounts this tree and would destroy the
+          composer draft beside this banner, for both of its errors -- a failed
+          send (the restored draft the user is about to retry) and a failed
+          history read after a reconnect (whatever the user has typed since). */}
       {sendError !== '' && (
         <div
           className="mochi-send-error-banner"

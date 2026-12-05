@@ -13,6 +13,7 @@
 import React from 'react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { i18nT } from '../../../i18n/t'
 
 class FakeWebSocket {
   static CONNECTING = 0
@@ -44,7 +45,7 @@ class FakeWebSocket {
   }
 }
 
-const history: { rows: Record<string, unknown>[]; reads: number } = { rows: [], reads: 0 }
+const history: { rows: Record<string, unknown>[]; reads: number; settled: number } = { rows: [], reads: 0, settled: 0 }
 
 const user = (content: string, ts: number) => ({ role: 'user', content, timestamp: ts, meta: { mid: `u${ts}` } })
 const reply = (content: string, ts: number) => ({ role: 'assistant', content, timestamp: ts, meta: { mid: `a${ts}` } })
@@ -62,6 +63,7 @@ function mockApiSeam() {
         onBackendStatus: p.onBackendStatus,
         getBackendStatus: p.getBackendStatus,
         getChatHistory: p.getChatHistory,
+        readChatHistory: () => p.readChatHistory().then((rows) => { history.settled++; return rows }),
       },
     }
   })
@@ -80,6 +82,7 @@ beforeEach(() => {
   FakeWebSocket.all = []
   history.rows = []
   history.reads = 0
+  history.settled = 0
   vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket)
   vi.stubGlobal(
     'fetch',
@@ -180,19 +183,40 @@ describe('mochi chat panel after a dropped socket', () => {
     expect(stopButton(container)).toBeUndefined()
   })
 
-  it('clears the half reply and keeps the transcript when the history read fails after the reconnect', async () => {
+  it.each([
+    ['an HTTP 500', async () => ({ ok: false, status: 500, json: async () => ({}) }) as Response],
+    ['a network error', async (): Promise<Response> => { throw new TypeError('Failed to fetch') }],
+  ])('clears the half reply, keeps the transcript and says so when the history read after the reconnect gets %s', async (_name, failedFetch) => {
     history.rows = [user('Earlier question', 1), reply('Earlier answer', 2)]
     const { container } = await mount()
     await waitFor(() => expect(container.textContent).toContain('Earlier answer'), { timeout: 1000 })
     await startReply(last())
 
-    vi.mocked(fetch).mockImplementation(async () => ({ ok: false, json: async () => ({}) }) as Response)
+    vi.mocked(fetch).mockImplementation(failedFetch)
     const ws = await drop(last())
     await frame(ws, 'slots', [{ key: 'mochi', running: false }])
-    await act(async () => {})
 
+    await waitFor(() => expect(container.textContent).toContain(i18nT('components.chatPane.history_load_failed')))
     expect(container.textContent).not.toContain('Half a repl')
     expect(stopButton(container)).toBeUndefined()
+    expect(container.textContent).toContain('Earlier answer')
+  })
+
+  it('shows no error and keeps the transcript when the history after the reconnect is really empty', async () => {
+    history.rows = [user('Earlier question', 1), reply('Earlier answer', 2)]
+    const { container } = await mount()
+    await waitFor(() => expect(container.textContent).toContain('Earlier answer'), { timeout: 1000 })
+    await startReply(last())
+
+    history.rows = []
+    const ws = await drop(last())
+    await frame(ws, 'slots', [{ key: 'mochi', running: false }])
+    await waitFor(() => expect(history.settled).toBe(1))
+    await act(async () => {})
+
+    expect(history.reads).toBe(2)
+    expect(container.textContent).not.toContain(i18nT('components.chatPane.history_load_failed'))
+    expect(container.textContent).not.toContain('Half a repl')
     expect(container.textContent).toContain('Earlier answer')
   })
 
