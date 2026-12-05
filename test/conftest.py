@@ -427,6 +427,11 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_crew_log_carriers,
+    _reset_crew_log_child_closers_owed,
+    _reset_crew_log_session_key_probe,
+)
 from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_log_tracing_caches,
 )
@@ -445,6 +450,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
+    _reset_crew_workers_cache,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_decision_provider_error_warnings,
@@ -1443,22 +1449,6 @@ def _undetected_host_timezone():
     host_timezone.freeze_host_timezone("")
     yield
     host_timezone.reset_host_timezone()
-
-
-@per_test_guard
-def _reset_crew_workers_cache():
-    """Give every test an EMPTY Crew worker list cache (``handlers.crew_workers``).
-
-    The list read keeps closed workers, titles and ledger facts per root, process-wide,
-    and tests reuse root keys with other data. Read from ``sys.modules`` like the fixture
-    below, so it never loads the module for a test.
-    """
-    import sys as _sys
-
-    mod = _sys.modules.get("kiro_crew.dashboard.handlers.crew_workers")
-    if mod is not None:
-        mod._reset_for_tests()
-    yield
 
 
 @per_test_guard
