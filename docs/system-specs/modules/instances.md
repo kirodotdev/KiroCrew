@@ -1343,7 +1343,9 @@ running when the modal closes, and shows as a row of My Crews. A
 `kirocrew://remote-crew/add` link opens the modal on the add form.
 
 A crew row, collapsed, shows its icon, name, status (Connected, Disconnected,
-Stopped, Connections: Off) and source badges (**EC2** and **SSM** or **SSH**),
+Stopped, Connections: Off; Deleting… or Stopping… while a delete or stop of
+that cloud crew is in flight, since its tunnel reports Connected until the
+machine is gone) and source badges (**EC2** and **SSM** or **SSH**),
 any blocking tag (**Needs sign-in**, **Can't connect** for a tunnel error, the
 **Behind** version badge), and ONE main action for its state, in this order:
 an armed confirm or a teardown in progress holds the slot; then **Start** for
