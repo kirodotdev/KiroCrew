@@ -10267,6 +10267,8 @@
         "hide_launch_card": "Hide card",
         "show_failure_log": "Show log",
         "hide_failure_log": "Hide log",
+        "launch_record_delete_failed": "Could not remove this failed launch's record ({{error}}). The next launch removes it.",
+        "launch_record_delete_unknown": "no reason given",
         "code_ready": "Your sign-in code is ready",
         "code_ready_for": "The sign-in code for {{name}} is ready",
         "confirm_cancel_remove": "Yes, remove “{{tag}}”",

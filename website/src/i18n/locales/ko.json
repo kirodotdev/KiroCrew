@@ -20170,6 +20170,8 @@
         "hide_launch_card": "카드 숨기기",
         "show_failure_log": "로그 보기",
         "hide_failure_log": "로그 숨기기",
+        "launch_record_delete_failed": "실패한 이 실행의 기록을 지우지 못했습니다({{error}}). 다음 실행 때 지워집니다.",
+        "launch_record_delete_unknown": "이유를 알 수 없음",
         "code_ready": "로그인 코드가 준비되었습니다",
         "code_ready_for": "{{name}}의 로그인 코드가 준비되었습니다",
         "confirm_cancel_remove": "예, ‘{{tag}}’ 제거",

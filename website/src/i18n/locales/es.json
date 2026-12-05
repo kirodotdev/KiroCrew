@@ -21192,6 +21192,8 @@
         "hide_launch_card": "Ocultar tarjeta",
         "show_failure_log": "Mostrar registro",
         "hide_failure_log": "Ocultar registro",
+        "launch_record_delete_failed": "No se pudo eliminar el registro de este lanzamiento fallido ({{error}}). El próximo lanzamiento lo eliminará.",
+        "launch_record_delete_unknown": "sin motivo indicado",
         "code_ready": "Tu código de inicio de sesión está listo",
         "code_ready_for": "El código de inicio de sesión de {{name}} está listo",
         "confirm_cancel_remove": "Sí, eliminar “{{tag}}”",

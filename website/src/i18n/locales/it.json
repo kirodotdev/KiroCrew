@@ -21192,6 +21192,8 @@
         "hide_launch_card": "Nascondi scheda",
         "show_failure_log": "Mostra log",
         "hide_failure_log": "Nascondi log",
+        "launch_record_delete_failed": "Impossibile rimuovere il record di questo avvio non riuscito ({{error}}). Il prossimo avvio lo rimuoverà.",
+        "launch_record_delete_unknown": "nessun motivo indicato",
         "code_ready": "Il tuo codice di accesso è pronto",
         "code_ready_for": "Il codice di accesso di {{name}} è pronto",
         "confirm_cancel_remove": "Sì, rimuovi «{{tag}}»",

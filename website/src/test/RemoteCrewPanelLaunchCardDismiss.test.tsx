@@ -198,6 +198,23 @@ describe('a failed launch card', () => {
     expect(localStorage.getItem(LAUNCH_DISMISSED_KEY)).toBeNull()
   })
 
+  it.each([
+    [500, true],
+    [404, false],
+  ])('a delete answering %i says so only when it failed', async (status, shown) => {
+    useJob(job({ ...FAILED, left_nothing: true }))
+    const { ApiError } = await import('../api/client')
+    vi.mocked(api.cloudLaunchDelete).mockRejectedValue(new ApiError(status, 'read-only store'))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(api.cloudLaunchDelete).toHaveBeenCalled())
+    await waitFor(() => expect(vi.mocked(api.cloudLaunches).mock.calls.length).toBeGreaterThan(1))
+    const notice = screen.queryByText(/Could not remove this failed launch's record \(read-only store\)/)
+    expect(!!notice).toBe(shown)
+  })
+
   it('closing one that may have left a machine only hides it here', async () => {
     useJob(job({ ...FAILED, left_nothing: false }))
     const u = userEvent.setup()

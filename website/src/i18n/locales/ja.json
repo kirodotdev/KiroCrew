@@ -20170,6 +20170,8 @@
         "hide_launch_card": "カードを隠す",
         "show_failure_log": "ログを表示",
         "hide_failure_log": "ログを非表示",
+        "launch_record_delete_failed": "この失敗した起動の記録を削除できませんでした（{{error}}）。次の起動時に削除されます。",
+        "launch_record_delete_unknown": "理由は不明です",
         "code_ready": "サインインコードの準備ができました",
         "code_ready_for": "{{name}} のサインインコードの準備ができました",
         "confirm_cancel_remove": "はい、「{{tag}}」 を削除",

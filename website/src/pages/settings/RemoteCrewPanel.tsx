@@ -1113,9 +1113,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
       || (isTerminal(activeJob) && activeJob.created_at <= closedBefore)
     ) ? null : activeJob
-  // Closing a failed launch that left nothing also drops its record. A delete that
-  // fails leaves the record for the next launch's own cleanup; the card is closed
-  // either way.
+  // Closing a failed launch that left nothing also drops its record. The card is
+  // closed either way; a delete that fails is said in the panel's closable notice,
+  // and the next launch's own cleanup removes the record. A 404 means another close
+  // or that cleanup removed it first.
   const closeLaunchCard = useCallback((id: string) => {
     if (cardJob?.id !== id || cardJob.status !== 'failed') {
       dismissLaunch(id)
@@ -1125,9 +1126,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     setClosedBefore(at)
     writeLaunchesClosedBefore(at)
     if (cardJob.left_nothing) {
-      api.cloudLaunchDelete(id).catch(() => undefined).finally(reloadLaunches)
+      api.cloudLaunchDelete(id)
+        .catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 404) return
+          setActionErr(i18nT('pages.settings.remoteCrewPanel.launch_record_delete_failed', {
+            error: errMsg(e, i18nT('pages.settings.remoteCrewPanel.launch_record_delete_unknown')),
+          }))
+        })
+        .finally(reloadLaunches)
     }
-  }, [cardJob, closedBefore, dismissLaunch, reloadLaunches])
+  }, [cardJob, closedBefore, dismissLaunch, errMsg, reloadLaunches])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {

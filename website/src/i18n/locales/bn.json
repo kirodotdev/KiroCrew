@@ -20681,6 +20681,8 @@
         "hide_launch_card": "কার্ড লুকাও",
         "show_failure_log": "লগ দেখান",
         "hide_failure_log": "লগ লুকান",
+        "launch_record_delete_failed": "এই ব্যর্থ লঞ্চের রেকর্ড মুছে ফেলা যায়নি ({{error}})। পরের লঞ্চ এটি মুছে দেবে।",
+        "launch_record_delete_unknown": "কোনো কারণ জানানো হয়নি",
         "code_ready": "তোমার সাইন-ইন কোড তৈরি",
         "code_ready_for": "{{name}}-এর সাইন-ইন কোড তৈরি",
         "confirm_cancel_remove": "হ্যাঁ, “{{tag}}” সরিয়ে দাও",
