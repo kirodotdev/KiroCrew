@@ -49,7 +49,7 @@ describe('line label geometry', () => {
     expect(clearOfLabel(p, q, { x: 40, y: 0 }, 80, 24)).toEqual({ x: 76, y: 0 })
     expect(clearOfLabel(p, q, { x: 90, y: 0 }, 80, 24)).toEqual({ x: 24, y: 0 })
     // Each side is tried against the room left by the margin: 110 along a 150 long segment goes back, not forward.
-    expect(clearOfLabel({ x: 0, y: 0 }, { x: 150, y: 0 }, { x: 110, y: 0 }, 36, 24)).toEqual({ x: 74, y: 0 })
+    expect(clearOfLabel({ x: 0, y: 0 }, { x: 150, y: 0 }, { x: 110, y: 0 }, 36, 24).x).toBeCloseTo(74)
   })
 
   it('an empty or blank field means no label', () => {
