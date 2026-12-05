@@ -30,6 +30,7 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
 )
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.imessage.plaintext import _grapheme_end
 from kiro_crew.label_guard import (
     NAMING_PROMPT_OPENING,
@@ -1266,9 +1267,10 @@ def _counts_as_user_turn(slot: _ChatSlot, message: dict[str, Any]) -> bool:
     session an app reaches through ``permissions.sessionApproval`` it is the
     app's turn, and titling from it would let the app name the user's session.
     A restored queue row has lost that attribution, so it is excluded too,
-    rather than trusting a disk stamp as proof of a human turn.
+    rather than trusting a disk stamp as proof of a human turn. A steer the
+    person took back is no turn on any slot: the turn never read it.
     """
-    if message.get("role") != "user":
+    if message.get("role") != "user" or is_retracted_steer_row(message):
         return False
     meta = message.get("meta")
     not_user_owned = isinstance(meta, dict) and (
@@ -1281,15 +1283,18 @@ def _titling_messages(slot: _ChatSlot) -> list[dict[str, Any]]:
     """``slot.messages`` without the turns :func:`_counts_as_user_turn` skips.
 
     A skipped turn is the user row and every row after it up to the next user
-    row that counts, so the reply to an app's turn goes with it. What the
-    auto-title and its refresh read: the prompt, the truncated fallback, the
-    low-signal check and whether the user's turn was answered, so an app's
-    text never becomes or seeds the automatic name of a session it does not
-    own. The user-initiated regenerate reads every row.
+    row that counts, so the reply to an app's turn goes with it. A steer the
+    person took back is dropped alone: it sat inside a turn whose reply stays
+    with that turn. What the auto-title and its refresh read: the prompt, the
+    truncated fallback, the low-signal check and whether the user's turn was
+    answered, so an app's text never becomes or seeds the automatic name of a
+    session it does not own. The user-initiated regenerate reads every row.
     """
     kept: list[dict[str, Any]] = []
     in_skipped_turn = False
     for m in slot.messages:
+        if is_retracted_steer_row(m):
+            continue
         if m.get("role") == "user":
             in_skipped_turn = not _counts_as_user_turn(slot, m)
         if not in_skipped_turn:
