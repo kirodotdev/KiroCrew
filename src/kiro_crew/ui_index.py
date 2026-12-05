@@ -4,10 +4,13 @@ The index (``docs/ui-index.generated.json``) is generated from the dashboard's
 own source by ``website/scripts/gen-ui-index.mjs``: pages and tabs from the
 registries the rail and Search Everywhere render, every Settings control from
 the settings extraction, and registered controls proven at their render site.
-This module only reads that packaged file and the optional build-time auto
-tier (below). It never loads config, contacts
-the gateway, inspects a browser or reads user state, so a result describes the
-build's known locations and says ``availability: "not_observed"``.
+Every location it returns comes from that packaged file and the optional
+build-time auto tier (below). It never contacts the gateway or inspects a
+browser, so a result describes the build's known locations and says
+``availability: "not_observed"``. The one piece of user state it reads is
+the display names of the installed apps, and only for a question that does
+something to one named app (:func:`_named_app`): a name says which app the
+question is about, never where anything is.
 
 Matching is deliberately literal: Unicode NFKC + casefold, whole phrases for
 CJK scripts (no single-character scoring), token coverage for space-separated
@@ -433,8 +436,11 @@ def relabel(found: dict[str, Any], lang: str | None, label_lang: str) -> dict[st
 
 #: The packaged built-in apps, whose display names a question may carry
 #: ("uninstall Dev Fleet"): the name is the item to act on, not words to
-#: search the dashboard for.
+#: search the dashboard for. The apps installed on this host count too
+#: (:func:`_installed_app_names`).
 _BUILTIN_APPS_DIR = Path(__file__).resolve().parent / "apps" / "builtins"
+#: A display name shorter than this is too likely to be an ordinary word.
+_MIN_APP_NAME_CHARS = 3
 #: What a person does to one app; only beside one of these is an app's name
 #: taken out of the search, so "open Dev Fleet" still searches for it.
 _APP_ACTION_RE = re.compile(
@@ -455,24 +461,69 @@ def _builtin_app_names() -> tuple[str, ...]:
                 name = json.loads(manifest.read_text(encoding="utf-8")).get("displayName")
             except (OSError, ValueError, AttributeError):
                 continue
-            if isinstance(name, str) and len(name.strip()) >= 3:
+            if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS:
                 names.add(name.strip())
         _app_names_cache = tuple(sorted(names, key=lambda n: (-len(n), n)))
     return _app_names_cache
 
 
-def _named_app(query: str) -> tuple[str, str] | None:
+def _installed_app_names() -> tuple[str, ...]:
+    """Display names of the apps installed on this host, from their manifests.
+
+    The listing is the one the Apps page and the App Store read
+    (:func:`kiro_crew.apps.manager.list_apps`), taken again on every call, so
+    an install or an uninstall counts at once. An app whose manifest cannot be
+    read has no manifest in its row and is skipped, and a listing that fails
+    names no app: an app's name never fails the search.
+    """
+    try:
+        # Deferred: only a question that acts on an app pays for the app registry.
+        from kiro_crew.apps.manager import list_apps
+
+        rows = list_apps()
+    except Exception:  # noqa: BLE001 - an app's name must never fail the search
+        logger.debug("find_ui could not list the installed apps", exc_info=True)
+        return ()
+    names: set[str] = set()
+    for row in rows:
+        manifest = row.get("manifest") if isinstance(row, dict) else None
+        name = manifest.get("displayName") if isinstance(manifest, dict) else None
+        if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS:
+            names.add(name.strip())
+    return tuple(sorted(names))
+
+
+def _names_a_location(name: str, path: Path | None, auto_path: Path | None) -> bool:
+    """Whether *name*, asked alone, already finds a location in the index."""
+    return _search(name, None, None, None, path, auto_path).get("status") == "ok"
+
+
+def _named_app(
+    query: str, path: Path | None = None, auto_path: Path | None = None
+) -> tuple[str, str] | None:
     """``(query without the app's name, the name)`` for a question that does
-    something to one named built-in app; None for any other question."""
+    something to one named app; None for any other question.
+
+    The names are the packaged built-in apps' and the installed apps', longest
+    first. An installed app's name is passed over when it alone finds a
+    location in the index (*path*, *auto_path*): a core page or control keeps
+    its own words, so an app someone named after a page never turns a
+    question about that page into one about the app.
+    """
     if not _APP_ACTION_RE.search(query):
         return None
-    for name in _builtin_app_names():
+    packaged = _builtin_app_names()
+    known = {n.casefold() for n in packaged}
+    installed = {n for n in _installed_app_names() if n.casefold() not in known}
+    for name in sorted((*packaged, *installed), key=lambda n: (-len(n), n)):
         m = re.search(
             r"(?<![A-Za-z0-9])[\"'“”‘’「」]?" + re.escape(name) + r"[\"'“”‘’「」]?(?![A-Za-z0-9])",
             query,
             re.IGNORECASE,
         )
         if m is None:
+            continue
+        if name in installed and _names_a_location(name, path, auto_path):
             continue
         rest = " ".join((query[: m.start()] + " " + query[m.end() :]).split())
         rest = re.sub(r"\b(?:the|app|application)\b|应用", " ", rest, flags=re.IGNORECASE)
@@ -506,13 +557,26 @@ def find_ui(
         return {"error": "give a nonblank 'query'"}
     if len(q_raw) > QUERY_MAX_CHARS:
         return {"error": f"'query' is longer than {QUERY_MAX_CHARS} characters"}
-    named = _named_app(q_raw)
+    named = _named_app(q_raw, path, auto_path)
     if named is not None:
         # The app is the item to act on: search for the action, and hand the
         # name back so the guide's choose-the-app step outlines that one app.
         d = find_ui(named[0], lang, surface, label_lang=label_lang, path=path, auto_path=auto_path)
         if d.get("status") == "ok":
             return {**d, "named_item": named[1]}
+    return _search(q_raw, lang, surface, label_lang, path, auto_path)
+
+
+def _search(
+    q_raw: str,
+    lang: str | None,
+    surface: str | None,
+    label_lang: str | None,
+    path: Path | None,
+    auto_path: Path | None,
+) -> dict[str, Any]:
+    """:func:`find_ui` for *q_raw*, a stripped question of an allowed length,
+    searched as words: an app name in it is not taken out."""
     if lang is not None and lang != "" and not _LANG_RE.match(lang):
         return {"error": "'lang' must be a language tag such as 'en' or 'zh-CN'"}
     if surface is not None and surface != "" and not _SURFACE_RE.match(surface):

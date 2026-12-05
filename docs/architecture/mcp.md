@@ -4780,12 +4780,13 @@ See [browser](../system-specs/modules/browser.md).
 dashboard?" from `src/kiro_crew/docs/ui-index.generated.json` plus, when the
 dashboard bundle is built, its auto tier `static/dist/ui-index.auto.json`, and
 nothing else (`kiro_crew/ui_index.py`). Like `search_docs` it is dispatched
-before the session lookup, reads packaged files only (cached per mtime and size
-of both, one entry, build data only), and never loads config, contacts the
-gateway, reads user state
-or opens a path a caller names: `lang` and `surface` are validated tags, and an
-unknown surface is refused. The search itself says what this build draws, not
-what the user's screen shows. Two bounded asks of the gateway add to it: which
+before the session lookup, takes every location it returns from packaged files
+(cached per mtime and size of both, one entry, build data only), and never
+contacts the gateway or opens a path a caller names: `lang` and `surface` are
+validated tags, and an unknown surface is refused. Apart from the installed
+apps' display names, read only for a question that acts on one named app (see
+"A named app" below), it never loads config or reads user state. The search
+itself says what this build draws, not what the user's screen shows. Two bounded asks of the gateway add to it: which
 language the user's dashboard renders, so labels match the screen (see "Labels
 in the dashboard's language" below), and, for a search's curated results, a
 `live` field (see "Live observation" below). Both need the strictly resolved
@@ -4795,6 +4796,25 @@ stay in `lang` and every result carries
 A placement in the app shell (the top bar's Search Everywhere trigger) has no
 route or parent path: find_ui returns `on_every_page: true` for it and keeps it
 under any `surface` filter.
+
+**A named app.** A question that does something to one app it names
+(`uninstall <app>`, `卸载 <app> 这个应用`) is searched as that action on an app:
+the name leaves the search and comes back as `named_item`, which the guide's
+choose-the-app step outlines (`"pick"` in its `ui.show` params). Only beside an
+app action word (uninstall, remove, delete, disable, enable, install, update,
+reinstall, and their zh-CN words) is a name taken out, so `open <app>` is still
+searched as words. The names, longest first, are the `displayName`s of the
+packaged built-in manifests (`apps/builtins/*/app.json`) and of the apps
+installed on this host, read on each such question through the listing the Apps
+page and the App Store use (`apps.manager.list_apps`), so an app that ships from
+its own repository is found by name once it is installed. An installed app
+whose manifest cannot be read has no name in that listing and is skipped; a
+listing that fails names no installed app and the search goes on. An installed
+app's name never takes words the index already answers to: when the name asked
+alone finds a location, a core page or control keeps them, and the question is
+searched as words. A packaged built-in's name is taken out whatever the index
+holds. No location comes from this read, and matching stays local and literal: no
+gateway, network or model call.
 
 `kiro_crew/ui_index.py` keeps the tool's surface -- `find_ui`, `browse_ui` and its
 areas, the guide bindings `authoritative_find` and `planned_find`, and
@@ -4853,7 +4873,8 @@ The inputs:
   already has is left to that page. Its route must not match a core route: it is
   served by the `/:builtinApp/*` arm. These are packaged files read at BUILD time,
   so find_ui still reads only the generated index. Apps a user installs at
-  runtime are not packaged and so not indexed (a follow-up). A manifest edit that
+  runtime are not packaged and so their pages are not indexed (a follow-up);
+  only their names are known, see "A named app" above. A manifest edit that
   changes an indexed page leaves the committed index stale, which `--check`
   reports; `test/test_find_ui_app_pages.py` also compares the committed index
   against the manifests, so a backend-only PR catches it too.
