@@ -189,6 +189,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_config": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # A spoken summary takes a whole turn's reply as written, so the gateway can
+    # strip its markup before it clips the model input; 512 KiB is far above the
+    # longest turn the dashboard renders and keeps the route off the shared cap.
+    "chat_voice.py::api_voice_summarize": ("_MAX_SUMMARY_BODY_BYTES", _BOUNDED_EXPLICIT),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
     # The live-target cutover takes a path, two flags and an optional staged path;
     # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
