@@ -20,6 +20,7 @@ Dependency direction is ``feishu -> messaging`` (allowed).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import TYPE_CHECKING, Any
@@ -129,6 +130,26 @@ class FeishuRenderer(Renderer):
         if self._finalized:
             return
         self._finalized = True
+        # This is the turn's only reply, and ``self.close`` skips a finalized
+        # turn, so a cancel landing mid-send (the client closing) waits for the
+        # send instead of dropping it. ``LarkClient.close`` waits at most
+        # ``_CLOSE_DRAIN_GRACE_S`` for it; past that the executors shut and any
+        # unsent part fails.
+        delivery = asyncio.ensure_future(self._deliver_answer(stop_reason))
+        try:
+            await asyncio.shield(delivery)
+        except asyncio.CancelledError:
+            try:
+                await delivery
+            except Exception:
+                logger.warning(
+                    "Feishu: the reply for %s failed while its turn was cancelled",
+                    self._message_id,
+                    exc_info=True,
+                )
+            raise
+
+    async def _deliver_answer(self, stop_reason: str) -> None:
         ok = stop_reason != "error"
         body = self._rendered()
         images: list[OutboundFile] = []
