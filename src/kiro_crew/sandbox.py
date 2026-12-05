@@ -357,6 +357,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _user_bus_socket_paths,
         _user_slice_controllers_path,
         _warn_cgroup_unavailable,
+        expire_cgroup_scope_probe,
     )
     from kiro_crew.sandbox_delegation import (  # noqa: F401
         _CONNECT_HELPER_WORKSPACE,

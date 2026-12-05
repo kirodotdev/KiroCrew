@@ -1469,6 +1469,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # makes to warn the operator when runtimes would die at logout. No shell,
         # no agent-influenced argument, nothing written.
         "service/linux_unit.py::_linger_enabled",
+        # Gateway maintenance of its own account: `loginctl enable-linger <own uid>`,
+        # binary from trusted_system_bin's fixed directories, the uid from
+        # os.getuid(), no sudo and no shell. Nothing an agent supplies reaches it.
+        "service/linger_keep.py::_enable_linger",
+        # Read-only state query: `systemctl --user is-system-running`, a fixed argv
+        # from trusted_system_bin, run after a refused scope start. No agent input.
+        "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
         "service/linux_install.py::_write_unit_via_sudo",

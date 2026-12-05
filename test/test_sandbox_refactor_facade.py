@@ -324,7 +324,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_cgroup_scope _log_cgroup_scope_transition _compute_cgroup_scope_probe
         _CPU_DELEGATED _cpu_controller_delegated _cgroup_limits_from_config
         _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT _scope_memory_high_mb _read_resource_limits
-        _CGROUP_SCOPE_EPOCH _cgroup_scope_epoch
+        _CGROUP_SCOPE_EPOCH _cgroup_scope_epoch expire_cgroup_scope_probe
         """.split()),
     "kiro_crew.sandbox_slice": tuple("""
         _SLICE_MEMORY_HIGH_FRACTION _SLICE_FALLBACK_MEMORY_HIGH_MB _SLICE_MEMHIGH_APPLIED

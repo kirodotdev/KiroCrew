@@ -3544,6 +3544,28 @@ pins the contract.
     then bakes no user bus), or on a host with no per-user manager unit for that
     uid (`pod.runtime.user_manager_unit`, the test `kirocrew doctor` reports by),
     where linger has nothing to keep.
+  - An install made before that step existed gets the step once, from the
+    gateway (`service/linger_keep.py::catch_up_once`), at gateway start before the
+    agents slice limits (`slack/gateway_runtime/process_entry.py`). This applies
+    the 2026-11-11 decision to older installs; it does not change it. A record in
+    the data home (`service-linger-step.json`) says the step ran: `service install`
+    writes it after its linger step (`linger_keep.note_install_step`), and the
+    catch-up writes it whatever its outcome, so the step never runs twice and
+    linger turned off by hand afterwards stays off. With no record the catch-up
+    acts only for the account the process runs as, only when `/proc/self/cgroup`
+    puts the process in `/system.slice/kirocrew.service`, only when the linger
+    probe does not report on, and only when the unit file is older than
+    `STEP_SHIPPED_AT` (when the step reached main): a newer or unreadable unit may
+    come from an installer that ran the step, so it is recorded and left alone. A
+    host with no per-user manager for the uid is skipped, as the install skips it.
+    A claim is written before `loginctl` runs, and a record that cannot be written
+    leaves linger alone. An install run as root writes no record (that data home is
+    not the service account's; the fresh unit file keeps the catch-up away). It
+    runs `loginctl enable-linger <own uid>` with no sudo: logind allows an account
+    to set its own linger through polkit (`set-self-linger`). It logs one WARNING line,
+    with `sudo loginctl disable-linger <uid>` to undo it; without polkit logind
+    answers `Access denied` and one WARNING names the sudo remedy. Pinned by
+    `test/test_service_linger_keep.py`.
   - Crash-loop safety: `StartLimitBurst=3 StartLimitIntervalSec=300`
     (`linux_unit.START_LIMIT_BURST` / `START_LIMIT_INTERVAL_SECS`), under both
     `[Unit]` and `[Service]`: systemd 219 reads them only from `[Service]`, so a

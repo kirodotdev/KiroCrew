@@ -43,7 +43,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
 from kiro_crew.acp import project_agent_commands as project_commands_mod
-from kiro_crew.acp import runtime_process_tree, scope_admission
+from kiro_crew.acp import runtime_process_tree, scope_admission, user_manager_exit
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
 from kiro_crew.acp.client_spawn_env import (
@@ -842,7 +842,9 @@ async def _admit_scope(self: AcpClient) -> float:
         scope_admission.log_stage(
             admission, bound_s=bound, pid=pid, unit=unit, returncode=rc, log=logger
         )
-        raise AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death = AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, log=logger)
     if admission.outcome == scope_admission.TIMEOUT:
         raise AcpScopeNotAdmitted(scope_admission.timeout_message(unit, pid, bound))
@@ -1489,9 +1491,16 @@ async def ensure_ready(self: AcpClient) -> None:
                     ) from exc
                 if attempt == 0:
                     logger.warning("ACP init failed (%s), retrying with fresh process...", exc)
+                    # The handshake rewords the admission death and keeps it as cause.
+                    refused = any(
+                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
+                    )
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
-                    if isinstance(exc, OSError):
+                    if refused:
+                        # The user manager was exiting: retry once it is over.
+                        await user_manager_exit.settle()
+                    elif isinstance(exc, OSError):
                         await asyncio.sleep(_ACP_RESPAWN_BACKOFF_S)
                 elif isinstance(getattr(exc, SPAWN_BLOCKED_BINARY_ATTR, None), str):
                     # ``launch`` marked a Windows policy refusal (AppLocker, EDR,
