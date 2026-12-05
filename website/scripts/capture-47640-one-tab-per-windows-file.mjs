@@ -1,8 +1,8 @@
 /**
  * Screenshot evidence for "one Windows file is one side-panel tab" (#47640).
  *
- * On a Windows gateway a chat chip names a file `C:\Users\dev\project\src\app.ts`
- * and git names it `C:/Users/dev/project/src/app.ts`. File tabs used to be keyed
+ * On a Windows gateway a chat chip names a file `C:\work\project\src\app.ts`
+ * and git names it `C:/work/project/src/app.ts`. File tabs used to be keyed
  * by that exact text, so a user who opened the file from both kept two tabs of
  * one file, each with its own buffer. The frame shows the side panel restored
  * from such a strip: before the fix its tab row shows two `app.ts` tabs, after
@@ -25,8 +25,8 @@ import { logPageProblems, stubDashboardApi, json } from './lib/stub-dashboard-ap
 const OUT = process.argv[2] || '../temp-screenshots/one-tab-per-windows-file'
 const NAME = process.argv[3] || 'side-panel.png'
 const ACTIVE = 'windows-one-tab'
-const CHIP = 'C:\\Users\\dev\\project\\src\\app.ts'
-const GIT = 'C:/Users/dev/project/src/app.ts'
+const CHIP = 'C:\\work\\project\\src\\app.ts'
+const GIT = 'C:/work/project/src/app.ts'
 const BODY = "export const greeting = 'hello'\n"
 
 mkdirSync(OUT, { recursive: true })

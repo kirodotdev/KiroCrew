@@ -32,10 +32,10 @@ import { fileTabId, usePanelTabs, __resetPanelTabs } from '../hooks/usePanelTabs
 import { treeMock } from './__mocks__/pierreTreesReact'
 import { mkTree, mkStatus, renderTree, waitForTree } from './PierreWorkspaceTreeImplTestUtils'
 
-const WIN_ROOT = 'C:\\Users\\José Smith\\project'
+const WIN_ROOT = 'C:\\work\\José Smith\\project'
 const CHIP = `${WIN_ROOT}\\src\\a\\b.ts`
 const TREE = `${WIN_ROOT}/src/a/b.ts`
-const GIT = 'C:/Users/José Smith/project/src/a/b.ts'
+const GIT = 'C:/work/José Smith/project/src/a/b.ts'
 
 beforeEach(() => {
   vi.resetAllMocks()
