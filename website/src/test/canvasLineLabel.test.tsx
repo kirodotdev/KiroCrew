@@ -3,12 +3,19 @@
  * ways to open the field and keep or drop what was typed.
  */
 import { describe, it, expect } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import CanvasEditor from '../components/canvas/CanvasEditor'
 import { emptyCanvas, parseCanvas, serializeCanvas, type Canvas, type Shape } from '../components/canvas/canvasModel'
 import { clearOfLabel, labelSize, routeMidpoint } from '../components/canvas/ConnectorLabel'
 import { labelFrom } from '../components/canvas/ConnectorLabelEditor'
+
+/** A press stamped with a fixed time, so the gap between two presses is pinned and not the clock's. */
+const pressAt = (el: Element, init: object, time: number) => {
+  const ev = createEvent.pointerDown(el, init)
+  Object.defineProperty(ev, 'timeStamp', { value: time })
+  fireEvent(el, ev)
+}
 
 const sticky = (id: string, x: number, y: number): Shape => ({ id, kind: 'sticky', x, y, w: 200, h: 200, text: '', color: 'yellow' })
 const board = (label?: string): Canvas => ({
@@ -73,7 +80,7 @@ describe('typing a line label', () => {
   const canvas = () => screen.getByTestId('canvas-editor')
   const at = (x: number, y: number) => ({ clientX: x + 120, clientY: y + 100, button: 0, pointerId: 1 })
   const field = () => screen.getByTestId('canvas-connector-label-input') as HTMLInputElement
-  const selectLine = () => act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-connector'), at(300, 100)) })
+  const selectLine = () => act(() => { pressAt(screen.getByTestId('canvas-connector'), at(300, 100), 1000) })
   const type = (v: string) => fireEvent.change(field(), { target: { value: v } })
 
   it('double-click opens the field; Enter keeps the trimmed text and the pill shows it', () => {
@@ -142,7 +149,7 @@ describe('typing a line label', () => {
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()
-    act(() => { fireEvent.pointerDown(screen.getByTestId('conn-seg'), at(300, 100)) })
+    act(() => { pressAt(screen.getByTestId('conn-seg'), at(300, 100), 1100) })
     act(() => { fireEvent.pointerUp(window, at(300, 100)) })
     expect(field()).toBeTruthy()
   })
@@ -150,7 +157,7 @@ describe('typing a line label', () => {
   it('a quick press that drags the handle reshapes the line and opens nothing', () => {
     render(<Harness initial={board()} />)
     selectLine()
-    act(() => { fireEvent.pointerDown(screen.getByTestId('conn-seg'), at(300, 100)) })
+    act(() => { pressAt(screen.getByTestId('conn-seg'), at(300, 100), 1100) })
     act(() => { fireEvent.pointerMove(window, at(300, 203)) })
     act(() => { fireEvent.pointerUp(window, at(300, 203)) })
     expect(screen.queryByTestId('canvas-connector-label-input')).toBeNull()
