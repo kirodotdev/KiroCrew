@@ -41,6 +41,14 @@ export function toFormRow(fields: AppOwnerCeilingField[], row: unknown): Ceiling
   return Object.fromEntries(fields.map(f => [f.key, toForm(f, source[f.key])]))
 }
 
+/**
+ * Python's `str.strip()` set (`str.isspace()`), the gateway's trim. Used only to judge a
+ * name row the way the gateway will, never to change what is sent.
+ */
+const GATEWAY_SPACE = '\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
+const GATEWAY_TRIM = new RegExp(`^[${GATEWAY_SPACE}]+|[${GATEWAY_SPACE}]+$`, 'g')
+const gatewayTrim = (text: string) => text.replace(GATEWAY_TRIM, '')
+
 /** A form the page does not send as it stands; the message says what to change. */
 export class CeilingFormProblem extends Error {}
 
@@ -79,10 +87,14 @@ export function toWire(field: AppOwnerCeilingField, raw: unknown): unknown {
       return (value as string[]).length ? value : undefined
     case 'pairs': {
       const pairs = new Map<string, string>()
+      const seen = new Set<string>()
       for (const [name, text] of value as [string, string][]) {
-        if (!name && !text) continue
-        if (!name) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_unnamed', { label: field.label }))
-        if (pairs.has(name)) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: field.label, name }))
+        // Judged as the gateway will store them, sent as entered.
+        const stored = gatewayTrim(name)
+        if (!stored && !gatewayTrim(text)) continue
+        if (!stored) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_unnamed', { label: field.label }))
+        if (seen.has(stored)) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: field.label, name: stored }))
+        seen.add(stored)
         pairs.set(name, text)
       }
       return pairs.size ? Object.fromEntries(pairs) : undefined

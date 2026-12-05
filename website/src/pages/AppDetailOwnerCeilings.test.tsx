@@ -122,7 +122,7 @@ describe('AppDetailOwnerCeilings', () => {
     await waitFor(() => expect(within(card).queryAllByTestId('owner-ceiling-row')).toHaveLength(0))
   })
 
-  it('stops a save that would merge two name rows, and sends nothing', async () => {
+  it('turns Save off while two name rows share a name, says why, and sends nothing', async () => {
     api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ values: { rules: [{ source: 'pager', labels: { env: 'prod' } }] } })] })
     render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
     const card = await screen.findByTestId('app-owner-ceiling')
@@ -131,7 +131,9 @@ describe('AppDetailOwnerCeilings', () => {
     fireEvent.click(within(card).getAllByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_add') })[0])
     const [, second] = within(card).getAllByRole('textbox', { name: i18nT('pages.appDetailPage.owner_ceilings_pair_name') })
     fireEvent.change(second, { target: { value: 'env' } })
-    fireEvent.click(within(card).getByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') }))
+    const save = within(card).getByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') })
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
     const hint = await within(card).findByTestId('owner-ceiling-hint')
     expect(hint).toHaveTextContent(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }))
     // A hint about the form, not a failed request: no error notice.
@@ -189,6 +191,9 @@ describe('owner ceiling form values', () => {
     expect(toWire(RULES, toForm(RULES, [{ source: 'pager', actions: [], labels: {} }]))).toEqual([{ source: 'pager' }])
     expect(() => toWire(labels, [['env', 'a'], [' env', 'b']])).toThrow(CeilingFormProblem)
     expect(() => toWire(labels, [['', 'orphan']])).toThrow(CeilingFormProblem)
+    // Names are judged as the gateway trims them, so a space never hides a repeat.
+    expect(() => toWire(labels, [['  ', 'orphan']])).toThrow(CeilingFormProblem)
+    expect(toWire(labels, [['  ', '  ']])).toBeUndefined()
     // A value of another field's shape reads as the empty value, never as a crash.
     expect(toWire(labels, undefined)).toBeUndefined()
     expect(toWire(RULES, 'not rows')).toEqual([])
