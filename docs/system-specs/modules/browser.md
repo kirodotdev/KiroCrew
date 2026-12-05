@@ -587,7 +587,10 @@ kinds of pattern: every `Document` response, and every request to a sign-in host
 on any scheme and port (`*://<host>*`; `classify` keeps the exact host).
 A main-frame 3xx whose `Location` is a sign-in host, and a main-frame script move to
 one, are failed (`Aborted`, `BlockedByClient`) while the background signer takes
-them; every other request to a sign-in host goes on, so the browser may sign in there
+them. A form the page posts to a sign-in host itself (a main-frame request that is
+not a `GET`, such as a site's SAML request) is not taken: the signer gets only a URL,
+so it could never send the form's body, and failing it would leave the tab on a
+blocked page. Every other request to a sign-in host goes on, so the browser may sign in there
 with its own session, which an edition's bulk `cookies()` may seed (under the owner's
 decision
 `docs/decisions/2026-12-03-the-agent-browser-may-reach-the-sign-in-hosts-with-its-own-session.md`).
