@@ -568,6 +568,10 @@ chat's turns to it.
   meanwhile. The observe starter loads it the same way: for a chat restored at
   gateway start the observe turn is queued once the window is loaded, after the
   same closed and busy checks, and its token is dropped when it does not start.
+  Turn admission knows a launch, reconnect or observe marker only as the whole
+  prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
+  never merged with another queued message, whatever
+  `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
   start a run, so a launched run and one the model starts both find their chat. The
