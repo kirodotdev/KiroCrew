@@ -50,6 +50,17 @@ logger = logging.getLogger(__name__)
 GRANTS_LEAF = "host-exec-grants"
 
 
+def _is_app_name(name: object) -> bool:
+    """Whether *name* has the grammar every app name has: kebab case
+    (``manifest_names.KEBAB_RE``), so no dot, no separator and no upper case. Only the
+    grammar, not the reserved names ``app_name_error`` also refuses, so an app installed
+    under a name reserved later keeps its grant. Every function here asks it before a
+    path is built, so no other file in the folder, an app's dotted ``<app>.record.json``
+    among them, is ever written, removed or read as a grant.
+    """
+    return isinstance(name, str) and KEBAB_RE.fullmatch(name) is not None
+
+
 def _grant_path(name: str):
     return config_dir() / GRANTS_LEAF / name
 
@@ -59,8 +70,12 @@ def grant_host_exec(name: str) -> bool:
     outside the sandbox. Call ONLY from an enable or an owner registration (above).
     A write failure is logged, never raised, and
     returns False so the caller can report it; every reader fails CLOSED on a
-    missing grant.
+    missing grant. A name that is not an app name is refused the same way, logged and
+    answered False with nothing written.
     """
+    if not _is_app_name(name):
+        logger.warning("refused a host-exec grant for %r: not an app name", name)
+        return False
     try:
         path = _grant_path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +92,11 @@ def revoke_host_exec(name: str) -> bool:
 
     ``False`` when the marker is still there (it could not be removed), so a caller that
     reports an uninstall or a disable says so instead of reporting success. Never raises.
+    A name that is not an app name holds no grant (``host_exec_granted`` answers False for
+    it), so it is the no-grant no-op: nothing is removed and the answer is True.
     """
+    if not _is_app_name(name):
+        return True
     try:
         _grant_path(name).unlink()
     except FileNotFoundError:
@@ -96,11 +115,9 @@ def host_exec_granted(name: str) -> bool:
     enable or an owner registration. A forged ``installed.json`` alone never produces
     one.
 
-    A name that is not kebab case (``manifest_names.KEBAB_RE``, the grammar every app
-    name passes) is never granted, so another file in the folder, an app's dotted
-    ``<app>.record.json`` among them, never reads as a grant.
+    A name that is not an app name (``_is_app_name``) is never granted.
     """
-    if not isinstance(name, str) or not KEBAB_RE.fullmatch(name):
+    if not _is_app_name(name):
         return False
     try:
         return _grant_path(name).is_file()
