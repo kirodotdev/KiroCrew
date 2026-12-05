@@ -1260,7 +1260,10 @@ class TelegramRenderer(Renderer):
             # silent; otherwise show a placeholder. An extracted keyboard (an options-only body)
             # is user-facing content and must ALWAYS reach the user — attach it to the placeholder.
             failed = not ok
-            if self._seal_count > 0 and keyboard is None:
+            # A seal count alone does not prove a segment carried text: an acked steer
+            # seals an empty pre-steer segment, so the driver's verdict decides whether
+            # the turn had no text at all.
+            if self._seal_count > 0 and keyboard is None and not self.empty_turn_notice:
                 # A synthesised ``error:`` stop (a tool stall) fails too. A good end retires
                 # the bubble a tool call or stall mark opened after the last steer: no answer.
                 from kiro_crew.agent_sdk.drivers import acp_vocab as vocab
@@ -1272,7 +1275,9 @@ class TelegramRenderer(Renderer):
                     await self._maybe_send_redaction_notice()
                     return
                 failed = True
-            placeholder = (self._failure_reason or _GENERIC_ERROR_TEXT) if failed else "…"
+            placeholder = self.empty_turn_notice or (
+                (self._failure_reason or _GENERIC_ERROR_TEXT) if failed else "…"
+            )
             # A failed edit falls through to a send that replaces the frame, as the seal does.
             async with self._frame_lock:
                 stale_mid = self._stream_mid
