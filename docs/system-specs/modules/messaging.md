@@ -776,7 +776,11 @@ A channel-born conversation's dashboard tab is bound to the channel session, but
 its turns run on the channel path, which writes only the user's row at receipt
 and the reply at the end. To show the turn in between, the Slack transport hands
 the driver a `TeeRenderer(slack_renderer, DashboardLiveRenderer(sink))` and the
-live renderer's `observe` as the driver's `event_tap`:
+live renderer's `observe` as the driver's `event_tap`. Feishu does the same on the
+shared pipeline: its dispatcher writes the user's row at receipt, hands
+`drive_turn` the tee'd renderer and `ChannelTurn.event_tap` (the pipeline passes it
+to its `TurnDriver`), and its post-turn `persist` then writes only the reply and a
+new conversation's title:
 
 - The channel renderer is dispatched FIRST and exactly as before, so the channel's
   output is the same with or without a tab; the live renderer comes second.
@@ -831,6 +835,17 @@ live renderer's `observe` as the driver's `event_tap`:
   streamed text in a mid-turn snapshot of the tab (it is frames only, so a tab
   re-read mid-turn shows the text from the next chunk on, and the reply replaces
   it either way).
+- Feishu (`feishu/transport_dispatch.py`) differs from Slack as follows. The
+  pipeline closes the renderer it was handed and reads `delivery_failed` off it, so
+  `TeeRenderer` forwards `close` and `delivery_failed` to the channel renderer. The
+  reply is written by `persist` after the driver returns, so `persist` abandons
+  the live view first; the tee has already settled the steps on `DONE`. A
+  restricted session (`upload_gate.session_is_restricted`, asked once per turn)
+  writes no row and shows nothing, and its reply is not written either. When the
+  receipt write fails, `persist` writes the question and the reply together as it
+  always did and there is no live view. A turn that fails after receipt leaves the
+  question row and no reply; a message the shutdown gate refuses is spooled and
+  replayed after the restart, which logs its question again.
 - Discord and Telegram are not wired: they project the user's row and the reply
   together only after the turn (`project_channel_turn_live`), so a step recorded
   mid-turn would land above the message that asked for it.

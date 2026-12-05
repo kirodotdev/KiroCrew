@@ -696,6 +696,7 @@ class ChannelTurns:
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
         text_injected: bool = False,
+        event_tap: Callable[[Any], None] | None = None,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -705,7 +706,7 @@ class ChannelTurns:
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
         *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
-        unchanged. *text_injected* marks a turn whose text the person did not
+        unchanged. *event_tap* is the driver's raw-event observer. *text_injected* marks a turn whose text the person did not
         write: its whole prompt goes out as injected context
         (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
         """
@@ -1302,6 +1303,7 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    event_tap=event_tap,
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
@@ -1770,6 +1772,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         quiet=turn.unprompted,
         skill_trigger_text=turn.skill_trigger_text,
         quick_prompts=turn.quick_prompts,
+        event_tap=turn.event_tap,
     )
 
 

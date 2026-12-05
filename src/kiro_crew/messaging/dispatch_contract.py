@@ -251,6 +251,12 @@ class ChannelTurn:
     """The cold start's place in the start queues: FOREGROUND only for a message a
     person sent (``person_origin`` on the inbound; rule ``kiro_crew.start_priority``)."""
 
+    event_tap: Optional[Callable[[Any], None]] = None
+    """``TurnDriver(event_tap=)``: a synchronous observer handed every raw provider
+    event before the driver acts on it. For a channel that mirrors the turn
+    elsewhere (the dashboard's live view); its return value is ignored and a
+    failure is logged and swallowed. ``None`` taps nothing."""
+
     still_admitted: Optional[Callable[[], bool]] = None
     """``() -> bool``, asked in the yield-free pre-stream gate after the claim and
     every pre-stream await, and again by the provider after its own pre-prompt
