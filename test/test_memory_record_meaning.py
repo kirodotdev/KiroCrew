@@ -156,7 +156,7 @@ def test_graph_search_reads_light_summaries_and_keeps_list_kind_and_box(
     monkeypatch.setattr(
         memory_edit,
         "_with_box",
-        lambda _store, filters, _q="": (
+        lambda _store, filters, _q="", meaning=False: (
             {**filters, memory_record_facets.BOX_IDS: boxed} if "box" in filters else filters
         ),
     )
