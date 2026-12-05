@@ -791,6 +791,18 @@ describe('a memory removed elsewhere leaves the graph after the re-read pass, wh
     expect(g.positions.length).toBe(4)
   })
 
+  it('after the bounds shrank away from the camera under one build: every tile is read again', async () => {
+    serve()
+    const big = (bounds: number[], revision: string) => ({ ...overview(5000), bounds, revision })
+    const { g, change } = await open(big([-60, -60, 60, 60], 'R1'))
+    // Every memory the camera shows was forgotten elsewhere; the store's rest lies
+    // far outside the view, so the camera no longer meets the new bounds.
+    rows = [node('dd', 'fact', 1030, 1030)]
+    await change(big([1000, 1000, 1060, 1060], 'R2'))
+    await waitFor(() => expect(g.positions.length).toBe(2), LAZY_INIT)
+    expect([...g.positions]).toEqual([1030, 1030])
+  })
+
   it('after a store total crossed one page', async () => {
     serve()
     const { g, change } = await open({ ...overview(), revision: 'R1' })
