@@ -1188,7 +1188,7 @@ jobs:
           # clone already has what the gates need.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --no-tags --quiet --depth=50 origin "$BASE_BRANCH"
-            if ! git merge-base --is-ancestor HEAD^1 "origin/$BASE_BRANCH" 2>/dev/null; then
+            if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
               echo "::notice::the base moved past the 50-commit window; unshallowing so the gates stay diff-scoped."
               git fetch --no-tags --quiet --unshallow origin "$BASE_BRANCH"
             fi

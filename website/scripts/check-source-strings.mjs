@@ -25,7 +25,8 @@
  * pre-existing violations are irrelevant here and there is nothing to allowlist. Pass 2
  * checks only values that differ from the merge base, and exempts a translation whose
  * English source trips the same check — an unbalanced source cannot have a balanced
- * translation. Base ref comes from `I18N_BASE_REF`, else `origin/main`.
+ * translation. Base ref comes from `I18N_BASE_REF`, else `refs/remotes/origin/main`:
+ * git reads a short `origin/main` as a local branch or tag of that name first.
  *
  * ## What is deliberately NOT carved out
  *
@@ -45,7 +46,7 @@
  *
  * Usage:
  *   node scripts/check-source-strings.mjs
- *   I18N_BASE_REF=origin/main node scripts/check-source-strings.mjs
+ *   I18N_BASE_REF=refs/remotes/origin/main node scripts/check-source-strings.mjs
  */
 
 import { execFileSync } from 'node:child_process'
@@ -68,7 +69,7 @@ const CATALOGS = [
   'website/src/i18n/locales/en.json',
   'website/src/i18n/locales/en.manual.json',
 ]
-const BASE_REF = process.env.I18N_BASE_REF || 'origin/main'
+const BASE_REF = process.env.I18N_BASE_REF || 'refs/remotes/origin/main'
 
 const head = Object.assign(
   {},
