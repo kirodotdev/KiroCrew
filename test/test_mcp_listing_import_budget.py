@@ -198,11 +198,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
 #: when the security package loads; the module count rose by that one file and nothing new
 #: loads.
+#: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
+#: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
+#: longer pays the handler import (and, with a relay, not the boot either) before its list.
 PACKAGE_MODULE_CEILING = {
     "mcp-core": 522,
     "mcp-cron": 385,
     "mcp-guide": 379,
     "mcp-mate": 382,
+    "mcp-work": 381,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
