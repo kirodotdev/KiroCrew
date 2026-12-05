@@ -425,6 +425,31 @@ def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, mo
     assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
 
 
+def test_a_move_to_a_new_computer_keeps_the_carried_grants_pending(tmp_path, monkeypatch):
+    """#46765's move: the bundle brings the tag list, so the restore offers its grants."""
+    src = _host(tmp_path, monkeypatch, "source")
+    (src / "tags.json").write_text(json.dumps(TAGS), encoding="utf-8")
+    assert chat_tag_grants.seed_default_grants([])
+    chat_tag_grants.mint_grant(ADD_REMOVE, policy="add-remove", status=False)
+    chat_tag_grants.mint_grant(ADD_ONLY, policy="add-only", status=True)
+    out = tmp_path / "out"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+
+    dst = _host(tmp_path, monkeypatch, "restored")
+    (dst / "tags.json").unlink(missing_ok=True)
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert [t["id"] for t in json.loads((dst / "tags.json").read_text(encoding="utf-8"))] == [
+        t["id"] for t in TAGS
+    ]
+    assert chat_tag_grants.read_pending_grants() == {
+        ADD_REMOVE: ("add-remove", False),
+        ADD_ONLY: ("add-only", True),
+    }
+    assert not (dst / "tag-grants" / "agent-tag-policy.json").exists()
+
+
 def test_a_bundle_carrying_no_grants_still_prunes_gone_tags(tmp_path, monkeypatch):
     bundle = _source_bundle(tmp_path, monkeypatch)
     dst = _restored_host(tmp_path, monkeypatch, bundle)
