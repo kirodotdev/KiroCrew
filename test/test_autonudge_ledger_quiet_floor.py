@@ -351,6 +351,13 @@ def test_a_pull_request_waiting_only_on_review_gets_the_review_wait_floor():
     assert _gate._quiet_floor(_plain_loop(), _pr_monitor(_review_wait_facts())) == _REVIEW_FLOOR
 
 
+def test_an_empty_review_decision_on_a_blocked_merge_gets_the_review_wait_floor():
+    # A branch rule requiring no approving review count reports no review decision
+    # while the merge is blocked on a maintainer.
+    facts = _review_wait_facts(review_decision="", merge_state="BLOCKED")
+    assert _gate._quiet_floor(_plain_loop(), _pr_monitor(facts)) == _REVIEW_FLOOR
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -363,6 +370,10 @@ def test_a_pull_request_waiting_only_on_review_gets_the_review_wait_floor():
         {"mergeability": "CONFLICTING"},
         {"draft": True},
         {"observation_status": "partial"},
+        {"review_decision": ""},
+        {"review_decision": "", "merge_state": "CLEAN"},
+        {"review_decision": "", "merge_state": "BLOCKED", "checks": {"failed": ["tests"]}},
+        {"review_decision": "APPROVED", "merge_state": "BLOCKED"},
     ],
 )
 def test_a_pull_request_with_anything_else_to_do_keeps_the_shipped_floor(overrides):
