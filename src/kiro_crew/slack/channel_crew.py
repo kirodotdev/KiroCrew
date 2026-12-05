@@ -44,9 +44,16 @@ class ChannelCrew:
     #: The record's workspace directory, anchored by the one placement rule.
     cwd: str
 
-    def allocation_kwargs(self) -> dict[str, Any]:
-        """The ``get_or_create`` keyword arguments this binding supplies."""
-        return {"agent": self.kiro_agent, "crew_agent": self.crew_agent, "cwd": self.cwd}
+    def allocation_kwargs(self, *, with_cwd: bool) -> dict[str, Any]:
+        """The ``get_or_create`` keyword arguments this binding supplies.
+
+        Without *with_cwd* for a session Slack does not own: no cwd is passed, as that
+        chat's folder is the dashboard's to set.
+        """
+        kwargs: dict[str, Any] = {"agent": self.kiro_agent, "crew_agent": self.crew_agent}
+        if with_cwd:
+            kwargs["cwd"] = self.cwd
+        return kwargs
 
 
 def resolve_channel_crew(name: str | None) -> ChannelCrew | None:
@@ -88,6 +95,35 @@ def resolve_channel_crew(name: str | None) -> ChannelCrew | None:
     except Exception:
         logger.debug("slack channel agent %r: crew record not resolvable", name, exc_info=True)
         return None
+
+
+def chat_runs_bot(session_key: str, bot: str, conversation_log: Any) -> bool:
+    """Whether the dashboard chat *session_key* runs the Crew Bot *bot*. Blocking.
+
+    Its execution record decides, as the chat's binder reads it: a member pick of *bot*
+    runs it, any other pick does not, whatever a Bot is called. A chat with no record runs
+    *bot* unless its transcript header marks its agent a template pick. A failed read
+    answers ``False``, so the session starts as selected.
+    """
+    from kiro_crew.config import KiroCrewConfig, live
+    from kiro_crew.execution_context import member_config_for_id, read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if execution is None:
+            meta = conversation_log.get_metadata(session_key) if conversation_log else None
+            return (meta or {}).get("agent_kind") != "template"
+        if execution.selection_kind != "member":
+            return False
+        if execution.member_id is None:
+            return bool(execution.selection_name == bot)
+        name, _record = member_config_for_id(
+            live.snapshot() or KiroCrewConfig.load(), execution.member_id
+        )
+    except Exception:
+        logger.debug("linked chat %s: its agent pick is not readable", session_key, exc_info=True)
+        return False
+    return bool(name == bot)
 
 
 def context_template(name: str | None, crew: ChannelCrew | None = None) -> str | None:

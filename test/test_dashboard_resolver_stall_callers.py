@@ -250,6 +250,32 @@ class TestGitTab:
         _git(fenced, "init", "-q", "-b", "trunk")
         assert await self._answers(fenced) == ([], "sensitive", 403, 403)
 
+    @staticmethod
+    async def _branch_label(project: Path) -> dict:
+        # A cooldown over the home directory's own key: the bounded gate cannot resolve
+        # its anchors then, so every path it judges reads as sensitive.
+        _stall(project)
+        _stall(Path.home())
+        return (await asyncio.to_thread(handlers.files._resolve_project_git, str(project)))[2]
+
+    @pytest.mark.asyncio
+    async def test_a_home_key_cooldown_keeps_the_branch_label(self, repo, tmp_path):  # noqa: F811
+        # A linked worktree's label takes both reads: its `.git` pointer file, then HEAD.
+        worktree = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "feat/x", str(worktree))
+        assert (await self._branch_label(repo)).get("branch") == "trunk"
+        assert (await self._branch_label(worktree)).get("branch") == "feat/x"
+
+    @pytest.mark.asyncio
+    async def test_a_head_in_a_fenced_folder_is_still_not_read(self, tmp_path):
+        gitdir = _fenced("gitdir")
+        (gitdir / "HEAD").write_text("ref: refs/heads/trunk\n")
+        project = tmp_path / "linked"
+        project.mkdir()
+        (project / ".git").write_text(f"gitdir: {gitdir}\n")
+        info = await self._branch_label(project)
+        assert info.get("repo") is True and "branch" not in info, info
+
 
 class TestWorktreeCreate:
     """The follow-up card's separate copy: ``POST /api/worktree/create``."""

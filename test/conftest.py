@@ -402,6 +402,9 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
+from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_auto_update_state,
+)
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
 )
@@ -449,6 +452,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_intent_answers,
 )
+from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -544,6 +548,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
     _forget_not_a_pull_request_answers,
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_gateway_instance_log,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,
 )

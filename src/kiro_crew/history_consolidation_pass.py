@@ -929,6 +929,9 @@ async def _consolidate(
         # agree. Only enforce changes the prompt; off and shadow ask today's text.
         from kiro_crew import memory_tier_policy as _tier_policy
 
+        # Local, so the facade serves no constant its owners do not define.
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         tier_mode = _tier_policy.configured_mode() if include_history else _tier_policy.MODE_OFF
         if include_history:
             keys.append(
@@ -948,6 +951,8 @@ async def _consolidate(
                 "drops the whole lesson. OMIT it when unsure and for anything that "
                 "applies everywhere -- a scoped lesson is withheld outside its "
                 "repository. "
+                f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+                "a longer lesson is refused whole, never shortened, so state it briefly. "
                 "Empty [] if no corrections. Skip general preferences. "
                 f"Max {_MAX_LESSONS_PER_CONSOLIDATION} items. "
                 "IMPORTANT: Only extract lessons that the user did NOT explicitly ask "
@@ -1064,11 +1069,33 @@ async def _consolidate(
 
         if vector_store is not None and routing_mode == _kinds.MODE_ENFORCE:
             label_kw = {"memory_store": store_name} if member_memory else {}
-            result = await _kinds.label_enforce_kinds(
-                result,
-                _withhold_unseen_deletes(result, semantic_visible, None)[0],
-                lambda prompt: self._call_llm(prompt, session_key=key, **label_kw),
-            )
+            unsent: list[_ConsolidationNotDispatched] = []
+
+            async def _label_call(prompt: str) -> object:
+                try:
+                    return await self._call_llm(prompt, session_key=key, **label_kw)
+                except _ConsolidationNotDispatched as exc:
+                    unsent.append(exc)
+                    raise
+
+            try:
+                result = await _kinds.label_enforce_kinds(
+                    result,
+                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
+                    _label_call,
+                )
+            except _kinds.KindLabelUnavailable as exc:
+                # Writing unlabelled items would store every status as a fact.
+                self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
+                if not include_history:
+                    return _CONSOLIDATION_EMPTY
+                if unsent:
+                    # Nothing was billed: back off as the main call does, uncharged.
+                    await self._note_environment_failure(key, str(unsent[0]))
+                    return None
+                if not await self._note_failed_attempt(key, attempted, str(exc), lease):
+                    return _CONSOLIDATION_REFUSED
+                return None
 
         # The lesson quotes: under the tier policy's enforce the answer's quotes are
         # checked and scored here, before the write-boundary check below, as the

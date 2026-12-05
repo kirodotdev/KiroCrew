@@ -4187,6 +4187,8 @@
         "members_desc": "它可以向你的团队添加 Bot，为它们分配工作，并再次移除它们。它绝不会更改或移除由你或其他应用创建的 Bot。",
         "unattended_heading": "它自己的智能体还会在无人值守时工作",
         "unattended_desc": "它自己的智能体可以在无人值守时运行任务。只有当任务允许该工具、它触及的每个文件都在此应用自身文件夹中，并且你的策略允许时，工具调用才会无需提示地运行。其他所有调用都会被拒绝，绝不会询问你，每个决定都会被审计。",
+        "slack_heading": "此应用还会在 Slack 中发帖",
+        "slack_desc": "它可以在你为 {{productName}} 设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。它绝不会编辑其他消息或在其他频道发帖，每次发帖都会记入审计日志。",
         "host_data_heading": "此应用还能使用你的 AWS 配置文件和产物",
         "host_data_desc": "{{productName}} 会代应用完成下列每一项，因此应用从不打开它们的文件。",
         "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：名称、区域和 AWS 账户 ID，绝不包括密钥。还能看到你的 AWS 设置文件中各配置文件的名称。",
@@ -4482,6 +4484,7 @@
       "close_terminal": "关闭终端",
       "focus_popout": "聚焦弹出窗口",
       "hide_terminal_panel": "隐藏终端面板",
+      "hide": "隐藏",
       "new_terminal": "新建终端",
       "pop_out_to_window": "弹出到窗口",
       "resize_terminal_panel": "调整终端面板大小",
@@ -4494,7 +4497,6 @@
       "closing_terminal": "正在关闭终端…",
       "fullscreen": "全屏",
       "exit_fullscreen": "退出全屏",
-      "fullscreen_shortcut": "全屏 ({{shortcut}})",
       "exit_fullscreen_shortcut": "退出全屏 ({{shortcut}})",
       "copy_all_output": "复制全部输出",
       "find": "查找"
@@ -5343,8 +5345,6 @@
       "scroll_suggestions_right": "向右滚动建议",
       "send_now": "立即发送",
       "send_now_2": "立即发送：{{option}}",
-      "action_closes_this_session": "关闭会话 — {{label}}",
-      "action_click_again_to_close": "再次点击以关闭 — {{label}}",
       "action_note": "作为备注添加到聊天：{{label}}",
       "action_note_failed": "备注未保存。请重试。"
     },
@@ -10208,6 +10208,7 @@
       "grants_reconsent_link_open_full_url": "所打开链接的完整地址：应用还会看到链接中 ? 或 # 之后的部分，其中可能含有登录码。",
       "grants_reconsent_members": "向你的团队添加它自己的 Bot，为它们分配工作，并再次移除它们。",
       "grants_reconsent_unattended": "在无人值守时运行它自己智能体的任务，仅用各任务的工具，并且只在此应用自身文件夹中。",
+      "grants_reconsent_slack": "在你设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。",
       "grants_reconsent_worker_auto_approve": "在它自己的后台会话中批准工具调用，让它们在无人值守时继续工作。",
       "worker_auto_approve_desc": "可以在它自己启动的后台会话中批准工具调用，绝不会在你的对话中。每次授权都会过期、会被审计，并在应用关闭时结束。",
       "chat_slots_desc": "运行显示在该应用下的自有对话会话，并可通过定时器让它们持续运行。绝不包括你的对话。",
@@ -10252,7 +10253,15 @@
       "browser_sites_add_back_title": "把这个浏览网站加回来吗？",
       "browser_sites_restore_risk": "之后应用自带智能体会用你的登录身份，在你浏览器里打开、阅读这些页面，并在上面输入和点击，不再每次询问。只允许可信网站。",
       "bots_scope_tools": "让你为此应用勾选的 Bot 在聊天里使用该应用的工具。其他 Bot 不受影响。",
-      "bots_scope_tools_preview_off": "在功能预览里打开<preview>Bot 聊天里的应用工具</preview>之前，勾选的 Bot 拿不到此 app 工具。"
+      "bots_scope_tools_preview_off": "在功能预览里打开<preview>Bot 聊天里的应用工具</preview>之前，勾选的 Bot 拿不到此 app 工具。",
+      "auto_update_title": "更新",
+      "auto_update_label": "自动更新",
+      "auto_update_hint": "始终：不经询问安装此应用的新版本。从不：保持当前版本。需要新权限的更新始终等待你确认。",
+      "auto_update_follow_on": "与“已安装应用的更新”相同（开启）",
+      "auto_update_follow_off": "与“已安装应用的更新”相同（关闭）",
+      "auto_update_always": "始终",
+      "auto_update_never": "从不",
+      "auto_update_save_failed": "无法保存此应用的更新设置。"
     },
     "appPage": {
       "loading_app": "加载应用…",
@@ -12834,6 +12843,7 @@
       "sign_in_then_resume": "先登录，再点“恢复”",
       "needsMeCard": {
         "card_label": "{{title}}：需要你处理",
+        "close": "关闭",
         "recap": "概要",
         "recap_none": "还没有概要。",
         "needs_you": "需要你",
@@ -16140,6 +16150,27 @@
         "provider": "提供方",
         "provider_2": "提供方："
       },
+      "planLimits": {
+        "title": "套餐限额",
+        "intro": "各代理提供方为你的账户报告的用量窗口。下方的令牌和费用合计只统计本安装中的轮次。",
+        "window_hours": "{{hours}} 小时",
+        "window_days": "{{days}} 天",
+        "window_minutes": "{{minutes}} 分钟",
+        "window_label": "{{window}}窗口",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "暂无读数",
+        "summary_no_limits": "无套餐限额",
+        "used_left": "已用 {{used}} · 剩余 {{left}}",
+        "resets_at": "{{time}} 重置",
+        "reset_passed": "已于 {{time}} 重置，晚于此读数。暂无更新的读数。",
+        "reset_unknown": "提供方未报告重置时间。",
+        "reported_at": "报告于 {{relative}}",
+        "reported_unknown": "报告时间未知",
+        "source_codex": "来自 Codex 在本机写入的会话日志。",
+        "no_reading_codex": "使用 ChatGPT 登录时，Codex 会在每个轮次之后把套餐限额写入会话日志。本机上还没有包含限额的日志。",
+        "no_windows_codex": "Codex 报告当前登录没有套餐限额。使用 API 密钥或其他模型提供方的登录没有限额。",
+        "details_label": "{{provider}} 套餐限额"
+      },
       "usageTab": {
         "avg_messages_session": "平均消息数/会话",
         "billing": "账单",
@@ -17778,10 +17809,18 @@
         "optimize_before_sending": "发送前优化提示词",
         "optimize_before_sending_desc": "按发送时先运行“优化提示词”，并把改写结果留在消息输入框中。检查或修改后，再按一次发送即可发出；按 {{chord}} 可恢复你输入的原文。斜杠命令、语音发送的消息和代理工作时发送的消息会按原样发出。每条消息会多调用一次优化器。",
         "optimize_prompt_model": "优化提示词模型",
-        "optimize_prompt_model_hint": "“优化提示词”使用的模型。“与后台相同”让它使用后台工作所用的模型；选择一个模型则只让“优化提示词”在该模型上运行。",
+        "optimize_prompt_model_hint": "“优化提示词”使用的模型。未设置时使用后台模型；后台模型为自动时，使用你的默认模型。选择一个模型后，只有“优化提示词”在该模型上运行。",
         "optimize_prompt_effort": "优化提示词推理强度",
-        "optimize_prompt_effort_hint": "“优化提示词”使用的推理强度。“与后台相同”使用“模型”中的后台推理强度。仅对具备推理能力的模型生效。",
+        "optimize_prompt_effort_hint": "“优化提示词”使用的推理强度。未设置时使用后台推理强度；如果后台推理强度为模型默认，则使用模型自身的推理强度，不会使用你的默认推理强度。仅适用于支持推理的模型。",
         "same_as_background": "与后台相同",
+        "same_as_background_model": "与后台相同（{{model}}）",
+        "same_as_background_auto": "与后台相同（自动）",
+        "same_as_background_effort": "与后台相同（{{effort}}）",
+        "same_as_background_model_default": "与后台相同（模型默认）",
+        "optimize_prompt_instructions": "优化提示词指令",
+        "optimize_prompt_instructions_hint": "“优化提示词”改写草稿时遵循的规则和示例。编辑它们即可改变改写方式。“查看完整提示词”中显示的框架部分保持不变：它会原样保留粘贴占位符和 @ 提及。",
+        "failed_to_load_optimize_prompt_instructions": "加载“优化提示词”指令失败",
+        "failed_to_save_optimize_prompt_instructions": "保存“优化提示词”指令失败",
         "show_optimize_prompt": "显示优化提示词",
         "show_optimize_prompt_desc": "在消息输入框的菜单中显示“优化提示词”，并让 {{chord}} 优化你输入的内容。关闭后会隐藏它，“发送前优化提示词”也随之停用。",
         "show_pasted_text_in_full": "完整显示粘贴内容",
@@ -18676,6 +18715,11 @@
         "recordMetricsEnvPinned": "环境变量 {{envVar}} 已锁定此设置。从环境中移除该变量后才能在此更改。",
         "recordMetricsOverlayPinned": "config.local.json 中的某个条目已锁定此设置。移除该条目后才能在此更改。",
         "recordMetricsStatusUnavailable": "无法加载指标记录设置。加载完成前开关保持锁定。"
+      },
+      "promptInstructionsEditor": {
+        "save": "保存",
+        "reset_to_default": "恢复默认",
+        "see_the_full_prompt": "查看完整提示词"
       },
       "postureDisclosure": {
         "filter": "筛选 {{label}}",
@@ -20070,6 +20114,7 @@
         "on": "远程控制已开启。你的 Kiro 账户可以从其他设备访问 {{productName}}。",
         "not_connected": "远程控制已开启，但未连接。如果远程控制是在 {{productName}} 上次启动后才开启或设置的，请重启 {{productName}}。如果“概览”页的“隧道”卡片显示错误，错误信息会说明原因。如果远程控制使用这个 Crew 的 Kiro 登录，而它不是有效的公司 SSO 登录，请在“设置 → Kiro 账户”中用公司 SSO 登录。",
         "connecting": "远程控制已开启，正在连接。它会自己连上，不需要重启。",
+        "restart_needed": "远程控制已开启，{{productName}} 重启后才会连接。可以用下方按钮重启，或在运行 {{productName}} 的那台机器的终端中运行 <command/>。",
         "locked": "远程控制由此版本统一管理，无法在此处开启。",
         "turn_off": "关闭",
         "turning_off": "正在关闭…",
@@ -20443,6 +20488,13 @@
         "row_label": "静音 {{app}} 打开的会话",
         "failed_to_save": "无法保存 {{app}} 的静音设置。",
         "config_load_failed": "无法加载你已保存的应用静音设置。加载完成前，这些开关不可用。"
+      },
+      "appUpdates": {
+        "title": "已安装应用的更新",
+        "mode_label": "自动更新应用",
+        "mode_hint": "每 6 小时检查一次，并在应用空闲时安装新版本。需要新权限的更新会等待你确认。",
+        "save_failed": "无法保存应用更新设置。",
+        "load_failed": "无法加载应用更新设置。"
       }
     },
     "settingsPage": {
@@ -21207,8 +21259,11 @@
       "profile_dashboard_card_send_failed_off": "无法关闭一键发送，仍为开启。请重试。",
       "goals_loading": "正在加载目标…",
       "goals_load_failed": "无法加载目标。",
-      "bot_sessions_all_switch": "在我的会话中显示所有 bot",
-      "bot_sessions_this_switch": "在我的会话中显示 {{name}}",
+      "bot_sessions_all_switch": "在“会话”中显示所有 bot 的会话",
+      "bot_sessions_all_switch_desc": "bot 为工作打开的会话也会显示在“会话”页面，各放在所属 bot 的文件夹中。",
+      "bot_sessions_this_switch": "在“会话”中显示 {{name}} 的会话",
+      "bot_sessions_this_switch_desc": "{{name}} 为工作打开的会话也会显示在“会话”页面，放在 {{name}} 文件夹中。",
+      "bot_sessions_this_switch_all_on": "已在 {{place}} 中为所有 bot 打开。",
       "goals_save_failed": "无法保存这项更改，请重试。",
       "goals_page_gone": "这一项已在别处删除，无法保存。需要的话，请先复制你的文字。",
       "goals_page_gone_draft": "你未保存的文字",
@@ -22333,7 +22388,7 @@
       "composer_approval_mode": "消息框控制栏中的审批模式选择器，用于设置是只有查找类操作直接运行（常规）、它自己的记忆、对话、技能和知识搜索也直接运行（读取）、信任本会话（信任），还是全部自动批准（YOLO）。",
       "composer_project_aws_profile": "项目选择器底部的 AWS profile 行，点消息框下方的文件夹按钮即可打开选择器。它显示这个聊天所在的文件夹，以及该文件夹里新聊天使用的 AWS profile；展开后可以选择在 AWS Control 应用中注册过的 profile，或在 aws.project_profiles 中已绑定到文件夹的 profile，也可以输入其他 profile 名，或改回网关自身 AWS 登录。只存在于电脑 AWS 配置里的 profile 不会列出：两个来源都没有 profile 时此行不显示，请到 AWS Control → 添加账户 → 注册所选中注册一个。文档 Configuration 页的 An AWS profile per project 一节有说明。",
       "composer_voice_input": "消息框中的麦克风按钮，按下即可用语音输入代替打字；在触摸屏上它会在键盘和按住说话之间切换。",
-      "members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着这个 bot 的名字。打开后，这个 bot 的会话也会显示在你自己的会话列表中。"
+      "members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着该 bot 名字。打开后，这个 bot 打开的会话也会显示在“会话”页面，放在对应文件夹中。默认关闭。"
     }
   },
   "sessionEnvironments": {

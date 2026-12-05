@@ -62,7 +62,7 @@ function mount() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   // The owner by default; the teammate case overrides it for itself only.
   vi.mocked(api.viewerOwnerOk).mockReset().mockResolvedValue(true)
   // An older gateway: no mode route, so the mode is read from capabilities.

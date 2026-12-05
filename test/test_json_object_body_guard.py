@@ -195,8 +195,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # of up to 4096 characters, JSON-escaped, and two flags.
     "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
-    # One diagram source; 64 KB is four times the largest PlantUML source the
-    # redactor decodes (``_PLANTUML_SOURCE_CAP``).
+    # One diagram source, read under the default body cap.
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),
     "handlers/redaction.py::api_redaction_allow_host": ("_MAX_BODY", _BOUNDED_BY_DEFAULT),
     # A control click is one short closed name, so 256 bytes is far above any

@@ -35,7 +35,7 @@
       "message": {
         "description": "One Greet phase with two agents (a, b) that each reply with one word",
         "prompt": "export const meta = {\n  name: 'tiny-greet',\n  description: 'One Greet phase with two agents (a, b) that each reply with one word',\n  phases: [{ title: 'Greet' }],\n}\nphase('Greet')\nconst results = await parallel([\n  () => agent('Reply with exactly one word (a greeting). Do not use any tools.', { label: 'a', phase: 'Greet' }),\n  () => agent('Reply with exactly one word (a greeting). Do not use any tools.', { label: 'b', phase: 'Greet' }),\n])\nreturn { a: results[0], b: results[1] }\n",
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "subtype": "task_started",
         "task_id": "wy57uompy",
@@ -56,9 +56,9 @@
         "kind": "tool_result",
         "tool_call_id": "toolu_probe_1",
         "tool_final": true,
-        "tool_output": "Workflow launched in background. Task ID: wy57uompy\nSummary: One Greet phase with two agents (a, b) that each reply with one word\nRun ID: wf_4fc89a32-ca7\n\nYou will be notified when it completes. Use /workflows to watch live progress.",
+        "tool_output": "Workflow launched in background. Task ID: wy57uompy\nSummary: One Greet phase with two agents (a, b) that each reply with one word\nRun ID: wf_168e7519-16d\n\nYou will be notified when it completes. Use /workflows to watch live progress.",
         "tool_output_bytes": 233,
-        "tool_output_digest": "b6623345e20d6f4569ec1c300708556d0d4d6e1f62cf4cbbecf7223ab78e1d39",
+        "tool_output_digest": "0bd99700115b8404807ce6d75415131b6d49da00e1a6efc9132fc7e4fe326598",
         "tool_status": "completed"
       }
     ],
@@ -72,7 +72,7 @@
       "message": {
         "description": "Greet: a",
         "last_tool_name": "a",
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "subtype": "task_progress",
         "summary": "One Greet phase with two agents (a, b) that each reply with one word",
@@ -80,7 +80,7 @@
         "tool_use_id": "toolu_probe_1",
         "type": "system",
         "usage": {
-          "duration_ms": 55,
+          "duration_ms": 62,
           "tool_uses": 0,
           "total_tokens": 0
         },
@@ -96,26 +96,26 @@
             "attempt": 1,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1794660305890,
+            "lastProgressAt": 1796382865593,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
-            "startedAt": 1794660305889,
+            "queuedAt": 1796382865588,
+            "startedAt": 1796382865592,
             "state": "start",
             "type": "workflow_agent"
           },
           {
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1794660305884,
+            "lastProgressAt": 1796382865588,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
+            "queuedAt": 1796382865588,
             "state": "start",
             "type": "workflow_agent"
           }
@@ -162,7 +162,7 @@
       "message": {
         "description": "Greet: a",
         "last_tool_name": "a",
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "subtype": "task_progress",
         "summary": "One Greet phase with two agents (a, b) that each reply with one word",
@@ -170,9 +170,9 @@
         "tool_use_id": "toolu_probe_1",
         "type": "system",
         "usage": {
-          "duration_ms": 1838,
+          "duration_ms": 130,
           "tool_uses": 0,
-          "total_tokens": 38522
+          "total_tokens": 7289
         },
         "uuid": "probe-msg-3",
         "workflow_progress": [
@@ -184,20 +184,20 @@
           {
             "agentId": "a03ccb341194641db",
             "attempt": 1,
-            "durationMs": 1783,
+            "durationMs": 81,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1794660307673,
+            "lastProgressAt": 1796382865674,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
+            "queuedAt": 1796382865588,
             "resultPreview": "Hello",
-            "startedAt": 1794660305889,
+            "startedAt": 1796382865592,
             "state": "done",
-            "tokens": 38522,
+            "tokens": 7289,
             "toolCalls": 0,
             "type": "workflow_agent"
           },
@@ -206,14 +206,14 @@
             "attempt": 1,
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1794660307630,
+            "lastProgressAt": 1796382865622,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
-            "startedAt": 1794660305889,
+            "queuedAt": 1796382865588,
+            "startedAt": 1796382865593,
             "state": "start",
             "type": "workflow_agent"
           }
@@ -258,78 +258,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_probe_1",
-        "text": "The workflow is running. I"
+        "message_id": "msg_stub_003",
+        "text": "The workflow is running. I'll reply WFDONE once it finishes."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "The workflow is running. I",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_1",
-        "text": "'ll reply WFDON"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "'ll reply WFDON",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_1",
-        "text": "E once"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "E once",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_1",
-        "text": " it fin"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " it fin",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_1",
-        "text": "ishes."
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "ishes.",
+      "text": "The workflow is running. I'll reply WFDONE once it finishes.",
       "thinking": false
     }
   },
@@ -339,7 +275,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      88384,
+      14596,
       1000000
     ],
     "usage_cost": null
@@ -348,10 +284,10 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      4,
-      383,
-      101541,
-      74072
+      28474,
+      40,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   },
@@ -362,7 +298,7 @@
       "message": {
         "description": "Greet: b",
         "last_tool_name": "b",
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "subtype": "task_progress",
         "summary": "One Greet phase with two agents (a, b) that each reply with one word",
@@ -370,9 +306,9 @@
         "tool_use_id": "toolu_probe_1",
         "type": "system",
         "usage": {
-          "duration_ms": 3608,
+          "duration_ms": 9148,
           "tool_uses": 0,
-          "total_tokens": 77044
+          "total_tokens": 14578
         },
         "uuid": "probe-msg-4",
         "workflow_progress": [
@@ -384,40 +320,40 @@
           {
             "agentId": "a03ccb341194641db",
             "attempt": 1,
-            "durationMs": 1783,
+            "durationMs": 81,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1794660307673,
+            "lastProgressAt": 1796382865674,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
+            "queuedAt": 1796382865588,
             "resultPreview": "Hello",
-            "startedAt": 1794660305889,
+            "startedAt": 1796382865592,
             "state": "done",
-            "tokens": 38522,
+            "tokens": 7289,
             "toolCalls": 0,
             "type": "workflow_agent"
           },
           {
             "agentId": "a9097f9d7de32956a",
             "attempt": 1,
-            "durationMs": 1810,
+            "durationMs": 9072,
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1794660309440,
+            "lastProgressAt": 1796382874694,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word (a greeting). Do not use any tools.",
-            "queuedAt": 1794660305884,
+            "queuedAt": 1796382865588,
             "resultPreview": "Hello",
-            "startedAt": 1794660305889,
+            "startedAt": 1796382865593,
             "state": "done",
-            "tokens": 38522,
+            "tokens": 7289,
             "toolCalls": 0,
             "type": "workflow_agent"
           }
@@ -463,10 +399,10 @@
     "params": {
       "message": {
         "patch": {
-          "end_time": 1794660310610,
+          "end_time": 1796382874696,
           "status": "completed"
         },
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "subtype": "task_updated",
         "task_id": "wy57uompy",
@@ -483,7 +419,7 @@
     "params": {
       "message": {
         "output_file": "<tasks>/wy57uompy.output",
-        "run_id": "0mwgeeqi9-afabab17",
+        "run_id": "probe-run-1",
         "session_id": "claude-session-raw-sdk-workflow",
         "status": "completed",
         "subtype": "task_notification",
@@ -492,9 +428,9 @@
         "tool_use_id": "toolu_probe_1",
         "type": "system",
         "usage": {
-          "duration_ms": 4751,
+          "duration_ms": 9117,
           "tool_uses": 0,
-          "total_tokens": 77044
+          "total_tokens": 14578
         },
         "uuid": "probe-msg-6"
       },
@@ -507,46 +443,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "Both agents said \"Hello"
+        "message_id": "msg_stub_006",
+        "text": "Both agents said \"Hello\" and used no tools.\n\nWFDONE"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Both agents said \"Hello",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "\" and used no tools."
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "\" and used no tools.",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_probe_2",
-        "text": "\n\nWFDONE"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "\n\nWFDONE",
+      "text": "Both agents said \"Hello\" and used no tools.\n\nWFDONE",
       "thinking": false
     }
   },
@@ -556,7 +460,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      89415,
+      15319,
       1000000
     ],
     "usage_cost": null

@@ -7,7 +7,7 @@ import contextlib
 import functools
 import json
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from aiohttp import web
 
@@ -64,6 +64,66 @@ async def _repair_notebook_index(markdown: Any) -> int:
 
 
 _MARKDOWN_SNIPPET_CHARS = 1000
+_NOTEBOOK_NOTICE = "Notebook index unavailable; absence of results is not absence of memory."
+
+
+async def _session_notebook(state: Any, name: str, session: str, markdown: Any) -> Any:
+    """The notebook a session with no Bot searches: *markdown*, the store's own, or the one
+    of the workspace the session runs in."""
+    if not name and markdown is not None and state.context_builder:
+        slot = (getattr(state, "_slots", {}) or {}).get(session.split(":", 1)[-1])
+        workspace = getattr(slot, "workspace", None)
+        if not workspace and state.conversation_log and session:
+            metadata = await asyncio.to_thread(state.conversation_log.get_metadata, session)
+            workspace = metadata.get("workspace") if isinstance(metadata, dict) else None
+        if workspace and workspace != "default":
+            markdown = await asyncio.to_thread(state.context_builder.get_memory_for, workspace)
+    return markdown
+
+
+def _no_documents() -> Iterator[tuple[str, str]]:
+    return iter(())
+
+
+def _streamed(markdown: Any) -> Callable[[], Iterator[tuple[str, str]]]:
+    """Opens the notebook's documents for the worker that reads them; a read that fails
+    there refuses like an unreadable index, never as "none"."""
+    from kiro_crew import memory_recall_tools
+
+    def documents() -> Iterator[tuple[str, str]]:
+        try:
+            yield from markdown.iter_index_documents()
+        except (ValueError, OSError, sqlite3.Error):
+            raise memory_recall_tools.ToolModeError(
+                _NOTEBOOK_NOTICE, "notebook_index_unavailable", 503
+            ) from None
+
+    return documents
+
+
+async def _notebook_documents(markdown: Any) -> Callable[[], Iterator[tuple[str, str]]] | None:
+    """What opens the notebook's ``(path, content)`` documents once its index is up to
+    date with the files (none when there are no notebook files), or ``None`` when the
+    index can be neither read nor rebuilt, which a mode must not answer "none" from."""
+    try:
+        count = await asyncio.to_thread(markdown.index_row_count)
+        if not count:
+            count = await _repair_notebook_index(markdown)
+        if not count:
+            # A readable index of a notebook with no files is empty, not unavailable.
+            readable = await asyncio.to_thread(markdown.index_row_count) == 0
+            empty = readable and await asyncio.to_thread(markdown.notebook_is_empty)
+            return _no_documents if empty else None
+        try:
+            await asyncio.to_thread(markdown.catch_up_index)
+        except (ValueError, OSError, sqlite3.Error):
+            # A failed catch-up is the same fault seen later: rebuild once and try again.
+            if not await _repair_notebook_index(markdown):
+                return None
+            await asyncio.to_thread(markdown.catch_up_index)
+        return _streamed(markdown)
+    except (ValueError, OSError, sqlite3.Error):
+        return None
 
 
 def _error(message: str, code: str, status: int = 400) -> web.Response:
@@ -259,6 +319,11 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
     record_memory_recalled("tool", hit=recall_payload_hit(payload))
 
 
+def _filters_refused() -> web.Response:
+    """The refusal of a recall filter on any mode but ``auto``."""
+    return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
 async def _answer_tool_mode(
     state: Any, name: str, session: str, mode: str, query: str, filtered: bool
 ) -> web.Response:
@@ -276,21 +341,27 @@ async def _answer_tool_mode(
             "invalid_memory_query",
         )
     if filtered:
-        return _error(
-            "kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query"
-        )
+        return _filters_refused()
     try:
         tier = await vector_memory_for_store(state, name)
         if tier is None:
             return _store_unavailable(name)
+        documents = None
         if tier.algorithm_version != "v2":
-            # Ordinary recall also reads this memory's notebook, which a mode's one
-            # read does not hold: "none" here would not be a statement about all of it.
-            return _error(
-                f"mode={mode} needs a Bot's memory; this session's memory supports mode=auto.",
-                "memory_mode_not_supported",
-                409,
+            # Ordinary recall also reads this memory's notebook, so a mode reads it too:
+            # "none" is a statement about all of this session's memory only then.
+            markdown = await _session_notebook(
+                state, name, session, await markdown_memory_for_store(state, name)
             )
+            if markdown is None or markdown._memory_version != 1:
+                return _error(
+                    f"mode={mode} needs a Bot's memory; this session's memory supports mode=auto.",
+                    "memory_mode_not_supported",
+                    409,
+                )
+            documents = await _notebook_documents(markdown)
+            if documents is None:
+                return _error(_NOTEBOOK_NOTICE, "notebook_index_unavailable", 503)
         project = requesting_slot_project(state, session)
         result = await run_in_embed_pool(
             memory_recall_tools.run,
@@ -299,6 +370,7 @@ async def _answer_tool_mode(
             query,
             str(project) if project else None,
             _redact_memory_field,
+            documents,
         )
     except memory_recall_tools.ToolModeError as exc:
         return _error(str(exc), exc.code, exc.status)
@@ -339,8 +411,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             return _error("The member's recorded memory is unavailable.", "store_unavailable", 503)
     if refusal is not None:
         return refusal
+    mode = request.query.get("mode", "auto")
     query = request.query.get("q", "").strip()
-    if not query or len(query) > MAX_RECALL_QUERY:
+    if mode != "open" and (not query or len(query) > MAX_RECALL_QUERY):
         return _error("A query of 1–2000 characters is required.", "invalid_memory_query")
     filters, filter_warning = parse_recall_filters(request.query)
     from kiro_crew.memory_provider import chokepoints as _memory_provider
@@ -348,7 +421,6 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
-    mode = request.query.get("mode", "auto")
     if mode != "auto":
         if memory_route.replaces or memory_route.augments:
             # A mode reads Crew's store only, so it answers where that store is all
@@ -362,6 +434,12 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             )
         # Read off the request: a malformed filter parses to no filter at all.
         filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        if mode == "open":
+            if filtered:
+                return _filters_refused()
+            from .memory_recall_open_route import open_response
+
+            return await open_response(request, state, name, vector_memory_for_store)
         return await _answer_tool_mode(state, name, session, mode, query, filtered)
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
@@ -410,15 +488,10 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             if tier is None or tier.algorithm_version == "v1"
             else None
         )
-        if not name and markdown is not None and state.context_builder:
-            key = request.headers.get("X-Session-Key", "")
-            slot = (getattr(state, "_slots", {}) or {}).get(key.split(":", 1)[-1])
-            workspace = getattr(slot, "workspace", None)
-            if not workspace and state.conversation_log and key:
-                metadata = await asyncio.to_thread(state.conversation_log.get_metadata, key)
-                workspace = metadata.get("workspace") if isinstance(metadata, dict) else None
-            if workspace and workspace != "default":
-                markdown = await asyncio.to_thread(state.context_builder.get_memory_for, workspace)
+        if not name and markdown is not None:
+            markdown = await _session_notebook(
+                state, name, request.headers.get("X-Session-Key", ""), markdown
+            )
         if tier is None and (markdown is None or markdown._memory_version != 1):
             return _store_unavailable(name)
         project = requesting_slot_project(state, request.headers.get("X-Session-Key", ""))
@@ -519,9 +592,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                     else:
                         result["markdown_status"] = "index_unavailable"
             if result["markdown_status"] == "index_unavailable":
-                result["recall_notice"] = (
-                    "Notebook index unavailable; absence of results is not absence of memory."
-                )
+                result["recall_notice"] = _NOTEBOOK_NOTICE
             retrieval = dict(result.get("retrieval") or {})
             facts = list(retrieval.get("facts") or [])
             episodes = list(retrieval.get("episodes") or [])

@@ -48,6 +48,7 @@ from kiro_crew.history_cache import (
     _TranscriptRowIndexEntry,
 )
 from kiro_crew.history_files import (
+    STAGED_PURGE_HINT,
     archive_segments_listed,
     path_present,
     purge_staged_archive,
@@ -458,7 +459,10 @@ class SessionMetadataProjection:
                         if threads_dir_fd >= 0:
                             os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
                         else:
-                            threads_staged.unlink(missing_ok=True)
+                            with contextlib.suppress(FileNotFoundError):
+                                platform_compat.remove_with_retry(
+                                    threads_staged, retry_hint=STAGED_PURGE_HINT
+                                )
                     except OSError:
                         # Nothing references the staged bytes any more: an
                         # orphan for an operator, never a served reply.

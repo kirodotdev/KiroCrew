@@ -540,6 +540,22 @@ describe('kept app pages', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
+  it('keeps a busy hidden page running when an automatic update replaced its files', () => {
+    const reload = spyOnWindowReload()
+    renderShell()
+    click('toggle-a')
+    click('go-chat')
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'a', unattended: true } }))
+    })
+    expect(screen.getByTestId('probe-a').dataset.status).toBe('on')
+    expect(screen.getByTestId('probe-a').closest('[data-testid="kept-app-park"]')).not.toBeNull()
+    expect(lifecycle.unmounts).toEqual([])
+    expect(screen.getByTestId('kept-app-indicator').textContent).toContain('components.keptAppPages.running:a')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   it('still reloads for a page on screen whose files were replaced, including one shown again', () => {
     const reload = spyOnWindowReload()
     renderShell()

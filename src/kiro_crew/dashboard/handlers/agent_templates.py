@@ -88,6 +88,7 @@ from kiro_crew.cron import (
     cron_store_lock,
     dispatched_agents_from_disk,
 )
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     UNLISTED_UNREADABLE,
@@ -859,7 +860,7 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
     # agent, then let the off-loop rescan bring the authoritative view.
     publish_materialized_agents([name])
     schedule_materialized_agents_refresh()
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     # The owner gate logs only its denials; the successful write of a machine-
     # global spec gets its own operation-labelled line beside the middleware's
     # request-level one.
@@ -1274,7 +1275,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
     await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), refresh_materialized_agents
     )
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     sel().log_api_access(
         caller="dashboard",
         operation="agent_templates.delete",

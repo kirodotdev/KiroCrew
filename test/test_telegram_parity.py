@@ -210,7 +210,7 @@ class TestDisplayFormRedaction:
         ``_md_to_telegram_html`` is the vector ``_display_safe`` closes, so a call
         site that reaches it directly is a sink that skipped the redaction. The
         renderer itself is exempt: it redacts at its own boundaries and its
-        ``_html_len``/split budget MEASURE the render, where redacting would size a
+        ``_rendered_len``/split budget MEASURE the render, where redacting would size a
         segment against text that is not what gets sent.
         """
         import ast

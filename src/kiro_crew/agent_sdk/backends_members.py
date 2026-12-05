@@ -34,7 +34,7 @@ from kiro_crew.agent_sdk.backends import (
 # AcpRuntime path) confirm the consumed projection against the saved intent
 # (``agent_capabilities_consumed.consumed_spec_matches``) after session creation.
 # Each requires a live dedicated runtime before reporting a saved template.
-# Claude's consumed projection is captured live on claude-agent-acp 0.107.0
+# Claude's consumed projection is captured live on claude-agent-acp 0.113.0
 # (``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``): the
 # server the mirror projected out of a saved spec ran in the session. Codex's is
 # captured live on codex-acp 2.12.1, the lane's pin
@@ -108,7 +108,7 @@ ACP_BACKENDS_MEMBER_CAPABILITIES = frozenset(
 # ``permissions.deny`` rule in the settings Crew governs (``session_mcp_deny_rules``,
 # spelled the way Claude Code names the tool, ``claude_mcp_names``), and a session
 # whose settings Crew does not govern gets no MCP array at all, so the limit never
-# rides on an ungoverned surface. Captured live on claude-agent-acp 0.107.0:
+# rides on an ungoverned surface. Captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/member-tool-limits-live.jsonl`` (the authored
 # seed) and ``member-tool-limits-inline-live.jsonl`` (the rules carried inline beside
 # a project-owned file). Each switched-off tool, a dotted server and tool name
@@ -147,7 +147,7 @@ ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS = frozenset({ACP_BACKEND_KAS})
 # derived from the worker's own per-session spec, keyed by the session
 # (``session_mcp_crewmate.crewmate_worker_deny_rules``), in the settings Crew
 # governs; a session whose settings Crew does not govern gets no MCP array at all.
-# claude is captured live on claude-agent-acp 0.107.0:
+# claude is captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/worker-tool-limits-live.jsonl``. A worker whose
 # crewmate file switched off one tool by ``disabledTools``, excluded one by
 # ``@server/tool`` and excluded a third server whole by ``@server``: none of those
@@ -165,8 +165,8 @@ ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS 
 # as an allow-list: the worker's session gets only the built-ins of the native
 # tools it keeps as its ``tools`` option, so a built-in the table does not list is
 # withheld too. Any other native entry (``use_aws``, a bare ``@builtin``, a glob)
-# is still refused before spawn. claude is captured live on claude-agent-acp 0.107.0
-# with Claude Code 2.1.323:
+# is still refused before spawn. claude is captured live on claude-agent-acp 0.113.0
+# with Claude Code 2.1.331:
 # ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``. A worker
 # excluding ``shell`` and ``fs_write`` was offered no command-running or
 # file-writing built-in while ``Read`` and ``Grep`` ran, its deferred MCP tool
@@ -195,7 +195,7 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # ``test/fixtures/acp_frames/kas/worker-kit-live.jsonl``. A worker base with
 # tools ``read`` and ``shell``, merged with a crewmate file that adds a prompt and
 # excludes ``shell``, ran with only the ``read`` tools and followed the added prompt.
-# claude is captured live on claude-agent-acp 0.107.0:
+# claude is captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``. The server a
 # spec declares, projected into the ``session/new`` array, ran in the session; the
 # worker's spec reaches claude through that same array.

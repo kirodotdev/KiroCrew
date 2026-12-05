@@ -4295,6 +4295,8 @@
         "members_desc": "Sie kann deiner Crew Bots hinzufügen, ihnen Arbeit geben und sie wieder entfernen. Einen Bot, den du oder eine andere App erstellt hat, ändert oder entfernt sie nie.",
         "unattended_heading": "Die eigenen Agenten der App arbeiten auch unbeaufsichtigt",
         "unattended_desc": "Die eigenen Agenten der App können Aufgaben unbeaufsichtigt ausführen. Ein Werkzeugaufruf läuft nur dann ohne Nachfrage, wenn die Aufgabe dieses Werkzeug erlaubt, jede Datei, die er berührt, im eigenen Ordner der App liegt und deine Richtlinie es erlaubt. Jeder andere Aufruf wird abgelehnt, nie nachgefragt, und jede Entscheidung wird protokolliert.",
+        "slack_heading": "Diese App postet außerdem in Slack",
+        "slack_desc": "Sie kann ihre eigenen Nachrichten in den Slack-Kanälen posten und bearbeiten, die du für {{productName}} eingerichtet hast, und in Threads antworten, die sie begonnen hat. Sie bearbeitet nie eine andere Nachricht und postet in keinem anderen Kanal, und jeder Beitrag wird protokolliert.",
         "host_data_heading": "Diese App kann außerdem deine AWS-Profile und Artefakte nutzen",
         "host_data_desc": "{{productName}} erledigt jeden dieser Schritte selbst für die App, sodass die App ihre Dateien nie öffnet.",
         "host_data_aws_profiles_read": "Deine gespeicherten AWS-Profile sehen: ihre Namen, Regionen und AWS-Konto-IDs, nie ihre Schlüssel. Die App sieht auch die Namen der Profile in deinen AWS-Konfigurationsdateien.",
@@ -4596,6 +4598,7 @@
       "close_terminal": "Terminal schließen",
       "focus_popout": "Ausgekoppeltes Fenster fokussieren",
       "hide_terminal_panel": "Terminal-Panel ausblenden",
+      "hide": "Ausblenden",
       "new_terminal": "Neues Terminal",
       "pop_out_to_window": "In ein Fenster auskoppeln",
       "resize_terminal_panel": "Größe des Terminal-Panels ändern",
@@ -4608,7 +4611,6 @@
       "closing_terminal": "Terminal wird geschlossen…",
       "fullscreen": "Vollbild",
       "exit_fullscreen": "Vollbild beenden",
-      "fullscreen_shortcut": "Vollbild ({{shortcut}})",
       "exit_fullscreen_shortcut": "Vollbild beenden ({{shortcut}})",
       "copy_all_output": "Gesamte Ausgabe kopieren",
       "find": "Suchen"
@@ -5480,8 +5482,6 @@
       "scroll_suggestions_right": "Vorschläge nach rechts scrollen",
       "send_now": "Jetzt senden",
       "send_now_2": "Jetzt senden: {{option}}",
-      "action_closes_this_session": "Sitzung schließen — {{label}}",
-      "action_click_again_to_close": "Zum Schließen erneut klicken — {{label}}",
       "action_note": "Als Notiz in den Chat einfügen: {{label}}",
       "action_note_failed": "Die Notiz wurde nicht gespeichert. Bitte erneut versuchen."
     },
@@ -10424,6 +10424,7 @@
       "grants_reconsent_link_open_full_url": "Vollständige Adressen geöffneter Links: Die App sieht auch den Teil eines Links nach ? oder #, der einen Anmeldecode enthalten kann.",
       "grants_reconsent_members": "Eigene Bots zu deiner Crew hinzufügen, ihnen Arbeit geben und sie wieder entfernen.",
       "grants_reconsent_unattended": "Aufgaben ihrer eigenen Agenten unbeaufsichtigt ausführen, nur mit den Werkzeugen jeder Aufgabe und im eigenen Ordner der App.",
+      "grants_reconsent_slack": "Eigene Nachrichten in den Slack-Kanälen posten und bearbeiten, die du eingerichtet hast, und in Threads antworten, die sie begonnen hat.",
       "grants_reconsent_worker_auto_approve": "Werkzeugaufrufe in ihren eigenen Hintergrundsitzungen genehmigen, damit sie unbeaufsichtigt weiterarbeiten.",
       "worker_auto_approve_desc": "Kann Werkzeugaufrufe in den Hintergrundsitzungen genehmigen, die sie selbst startet, niemals in deinen Chats. Jede Freigabe läuft ab, wird protokolliert und endet, wenn die App ausgeschaltet wird.",
       "chat_slots_desc": "Führt eigene Chatsitzungen, die unter der App erscheinen, und kann sie per Timer weiterlaufen lassen. Niemals deine Chats.",
@@ -10468,7 +10469,15 @@
       "browser_sites_add_back_title": "Diese Website wieder hinzufügen?",
       "browser_sites_restore_risk": "Danach kann der eigene Agent der App diese Seiten in deinem Browser, mit deiner Anmeldung, öffnen, lesen, darauf tippen und klicken, ohne jedes Mal zu fragen. Erlaube nur eine Website, der du vertraust.",
       "bots_scope_tools": "Ermöglicht einem Bot, den du für diese App anhakst, ihre Tools in seinem eigenen Chat zu nutzen. Andere Bots bleiben unverändert.",
-      "bots_scope_tools_preview_off": "Bevor du <preview>App-Tools in Bot-Chats</preview> in den Funktionsvorschauen einschaltest, erhalten die markierten Bots keine Tools dieser App."
+      "bots_scope_tools_preview_off": "Bevor du <preview>App-Tools in Bot-Chats</preview> in den Funktionsvorschauen einschaltest, erhalten die markierten Bots keine Tools dieser App.",
+      "auto_update_title": "Updates",
+      "auto_update_label": "Automatisch aktualisieren",
+      "auto_update_hint": "Immer installiert neue Versionen dieser App ohne Rückfrage. Nie belässt sie bei dieser Version. Ein Update, das neue Berechtigungen verlangt, wartet immer auf dich.",
+      "auto_update_follow_on": "Wie Updates installierter Apps (ein)",
+      "auto_update_follow_off": "Wie Updates installierter Apps (aus)",
+      "auto_update_always": "Immer",
+      "auto_update_never": "Nie",
+      "auto_update_save_failed": "Die Update-Einstellung dieser App konnte nicht gespeichert werden."
     },
     "appPage": {
       "loading_app": "App wird geladen…",
@@ -13141,6 +13150,7 @@
       "sign_in_then_resume": "Anmelden, dann „Wieder aufnehmen“",
       "needsMeCard": {
         "card_label": "{{title}}: braucht dich",
+        "close": "Schließen",
         "recap": "Zusammenfassung",
         "recap_none": "Noch keine Zusammenfassung.",
         "needs_you": "Braucht dich",
@@ -16578,6 +16588,27 @@
         "provider": "Anbieter",
         "provider_2": "Anbieter:"
       },
+      "planLimits": {
+        "title": "Tariflimits",
+        "intro": "Die Nutzungsfenster, die jeder Agent-Anbieter für dein Konto meldet. Die Token- und Kostensummen unten zählen nur die Turns dieser Installation.",
+        "window_hours": "{{hours}}-Stunden",
+        "window_days": "{{days}}-Tage",
+        "window_minutes": "{{minutes}}-Minuten",
+        "window_label": "{{window}}-Fenster",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "Noch kein Messwert",
+        "summary_no_limits": "Keine Tariflimits",
+        "used_left": "{{used}} genutzt · {{left}} übrig",
+        "resets_at": "Zurückgesetzt {{time}}",
+        "reset_passed": "Um {{time}} zurückgesetzt, nach diesem Messwert. Noch kein neuerer Messwert.",
+        "reset_unknown": "Der Anbieter hat keine Rücksetzzeit gemeldet.",
+        "reported_at": "Gemeldet {{relative}}",
+        "reported_unknown": "Meldezeit unbekannt",
+        "source_codex": "Aus den Sitzungsprotokollen, die Codex auf diesem Rechner schreibt.",
+        "no_reading_codex": "Bei einer ChatGPT-Anmeldung schreibt Codex die Tariflimits nach jedem Turn in seine Sitzungsprotokolle. Noch kein Protokoll auf diesem Rechner enthält sie.",
+        "no_windows_codex": "Codex meldet für die aktuelle Anmeldung keine Tariflimits. Eine Anmeldung mit API-Schlüssel oder über einen anderen Modellanbieter hat keine.",
+        "details_label": "Tariflimits von {{provider}}"
+      },
       "usageTab": {
         "avg_messages_session": "Ø Nachrichten/Sitzung",
         "billing": "Abrechnung",
@@ -18264,10 +18295,18 @@
         "optimize_before_sending": "Vor dem Senden optimieren",
         "optimize_before_sending_desc": "Senden führt zuerst „Prompt optimieren“ aus und lässt die Umformulierung im Nachrichtenfeld. Prüfe oder bearbeite sie und drücke erneut auf Senden, um sie zu senden; {{chord}} stellt deinen eingegebenen Text wieder her. Slash-Befehle, per Sprache gesendete Nachrichten und Nachrichten, die du sendest, während der Agent arbeitet, gehen unverändert raus. Jede Nachricht kostet einen zusätzlichen Optimierer-Aufruf.",
         "optimize_prompt_model": "Modell für „Prompt optimieren“",
-        "optimize_prompt_model_hint": "Das Modell, auf dem „Prompt optimieren“ läuft. „Wie im Hintergrund“ nutzt das Modell, auf dem deine Hintergrundarbeit läuft; wähle ein Modell, damit nur „Prompt optimieren“ darauf läuft.",
+        "optimize_prompt_model_hint": "Das Modell, auf dem „Prompt optimieren“ läuft. Ohne Auswahl läuft es auf dem Hintergrundmodell, und solange das auf „Automatisch“ steht, auf deinem Standardmodell. Wähle ein Modell, damit nur „Prompt optimieren“ darauf läuft.",
         "optimize_prompt_effort": "Aufwand für „Prompt optimieren“",
-        "optimize_prompt_effort_hint": "Der Reasoning-Aufwand, mit dem „Prompt optimieren“ läuft. „Wie im Hintergrund“ nutzt deinen Hintergrund-Aufwand unter „Modell“. Gilt nur für Modelle mit Reasoning.",
+        "optimize_prompt_effort_hint": "Der Denkaufwand, mit dem „Prompt optimieren“ läuft. Ohne Auswahl nutzt es den Hintergrund-Aufwand; steht der auf „Modellstandard“, gilt der eigene Aufwand des Modells, und dein Standard-Denkaufwand wird nicht verwendet. Gilt nur für Modelle mit Reasoning.",
         "same_as_background": "Wie im Hintergrund",
+        "same_as_background_model": "Wie im Hintergrund ({{model}})",
+        "same_as_background_auto": "Wie im Hintergrund (automatisch)",
+        "same_as_background_effort": "Wie im Hintergrund ({{effort}})",
+        "same_as_background_model_default": "Wie im Hintergrund (Modellstandard)",
+        "optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“",
+        "optimize_prompt_instructions_hint": "Die Regeln und Beispiele, denen „Prompt optimieren“ beim Umschreiben eines Entwurfs folgt. Bearbeite sie, um zu ändern, wie umgeschrieben wird. Der Rahmen unter „Ganzen Prompt ansehen“ bleibt fest: Er lässt Einfüge-Platzhalter und @-Erwähnungen unverändert.",
+        "failed_to_load_optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“ konnten nicht geladen werden",
+        "failed_to_save_optimize_prompt_instructions": "Anweisungen für „Prompt optimieren“ konnten nicht gespeichert werden",
         "show_optimize_prompt": "„Prompt optimieren“ anzeigen",
         "show_optimize_prompt_desc": "Zeigt „Prompt optimieren“ im Menü des Nachrichtenfelds, und {{chord}} optimiert deine Eingabe. Schalte es aus, um es auszublenden; „Vor dem Senden optimieren“ bleibt dann ebenfalls aus.",
         "show_pasted_text_in_full": "Eingefügten Text vollständig anzeigen",
@@ -19167,6 +19206,11 @@
         "recordMetricsSaveRefusedEgress": "Die Aufzeichnung wurde nicht aktiviert: Es sind Collector konfiguriert, deshalb würde das Aktivieren hier damit beginnen, Metriken von diesem Rechner nach außen zu senden. Aktiviere sie stattdessen in config.json.",
         "recordMetricsSaveFailed": "Diese Einstellung konnte nicht geändert werden. Versuche es erneut.",
         "recordMetricsStatusUnavailable": "Die Einstellung zur Metrikaufzeichnung konnte nicht geladen werden. Der Schalter bleibt gesperrt, bis sie geladen ist."
+      },
+      "promptInstructionsEditor": {
+        "save": "Speichern",
+        "reset_to_default": "Auf Standard zurücksetzen",
+        "see_the_full_prompt": "Ganzen Prompt ansehen"
       },
       "postureDisclosure": {
         "filter": "{{label}} filtern",
@@ -20581,6 +20625,7 @@
         "on": "Die Fernsteuerung ist an. Dein Kiro-Konto kann {{productName}} von deinen anderen Geräten aus erreichen.",
         "not_connected": "Die Fernsteuerung ist an, aber nicht verbunden. Wurde die Fernsteuerung seit dem letzten Start von {{productName}} eingeschaltet oder eingerichtet, starte {{productName}} neu. Zeigt die Kachel Tunnel in der Übersicht einen Fehler, nennt dieser Fehler den Grund. Nutzt die Fernsteuerung die Kiro-Anmeldung dieser Crew und ist das keine gültige Anmeldung mit deinem Firmen-SSO, melde dich unter Einstellungen → Kiro-Konto mit deinem Firmen-SSO an.",
         "connecting": "Die Fernsteuerung ist an und verbindet sich. Sie verbindet sich von selbst, ein Neustart ist nicht nötig.",
+        "restart_needed": "Die Fernsteuerung ist an und verbindet sich, sobald {{productName}} neu startet. Starte es unten neu oder führe <command/> in einem Terminal auf dem Rechner aus, der {{productName}} ausführt.",
         "locked": "Die Fernsteuerung wird von diesem Build verwaltet und kann hier nicht eingeschaltet werden.",
         "turn_off": "Ausschalten",
         "turning_off": "Wird ausgeschaltet…",
@@ -20955,6 +21000,13 @@
         "row_label": "Von {{app}} geöffnete Sitzungen stummschalten",
         "failed_to_save": "Die Stummschaltung für {{app}} konnte nicht gespeichert werden.",
         "config_load_failed": "Deine gespeicherten Stummschaltungen für Apps konnten nicht geladen werden. Die Schalter sind erst verfügbar, wenn sie geladen sind."
+      },
+      "appUpdates": {
+        "title": "Updates installierter Apps",
+        "mode_label": "Apps automatisch aktualisieren",
+        "mode_hint": "Prüft alle 6 Stunden und installiert neue Versionen, sobald die App untätig ist. Updates, die neue Berechtigungen verlangen, warten auf dich.",
+        "save_failed": "Die App-Update-Einstellung konnte nicht gespeichert werden.",
+        "load_failed": "Die App-Update-Einstellungen konnten nicht geladen werden."
       }
     },
     "settingsPage": {
@@ -21745,8 +21797,11 @@
       "profile_dashboard_card_send_failed_off": "Senden mit einem Klick konnte nicht ausgeschaltet werden. Es ist weiterhin an. Versuche es erneut.",
       "goals_loading": "Ziele werden geladen…",
       "goals_load_failed": "Die Ziele konnten nicht geladen werden.",
-      "bot_sessions_all_switch": "Alle Bots in meinen Sitzungen anzeigen",
-      "bot_sessions_this_switch": "{{name}} in meinen Sitzungen anzeigen",
+      "bot_sessions_all_switch": "Sitzungen aller Bots in „Sitzungen“ anzeigen",
+      "bot_sessions_all_switch_desc": "Sitzungen, die deine Bots für ihre Arbeit öffnen, erscheinen auch auf der Seite „Sitzungen“, jeweils im Ordner ihres Bots.",
+      "bot_sessions_this_switch": "Sitzungen von {{name}} in „Sitzungen“ anzeigen",
+      "bot_sessions_this_switch_desc": "Sitzungen, die {{name}} für seine Arbeit öffnet, erscheinen auch auf der Seite „Sitzungen“ im Ordner {{name}}.",
+      "bot_sessions_this_switch_all_on": "Für alle Bots eingeschaltet unter {{place}}.",
       "goals_save_failed": "Die Änderung konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
       "goals_page_gone": "Das wurde an anderer Stelle entfernt und kann nicht gespeichert werden. Kopiere deinen Text, wenn du ihn behalten möchtest.",
       "goals_page_gone_draft": "Dein ungespeicherter Text",
@@ -22882,7 +22937,7 @@
       "composer_approval_mode": "Die Auswahl des Freigabemodus in der Steuerleiste des Nachrichtenfelds. Sie legt fest, ob nur Nachschlagen ohne Nachfrage läuft, ob auch seine eigenen Suchen in Erinnerungen, Chats, Skills und Wissen ohne Nachfrage laufen, ob dieser Sitzung vertraut wird oder ob alles automatisch freigegeben wird (YOLO).",
       "composer_project_aws_profile": "Die AWS-Profilzeile unten in der Projektauswahl, die du mit der Ordner-Schaltfläche unter dem Nachrichtenfeld öffnest. Sie nennt den Ordner dieses Chats und das AWS-Profil, das neue Chats in diesem Ordner nutzen; öffne sie, um ein Profil zu wählen, das in der App AWS Control registriert oder in aws.project_profiles bereits an einen Ordner gebunden ist, einen anderen Profilnamen einzugeben oder zur eigenen AWS-Anmeldung des Gateways zurückzukehren. Profile, die nur in der AWS-Konfiguration des Computers stehen, werden nicht aufgeführt: Hat keine der beiden Quellen eines, fehlt die Zeile, also registriere eines unter AWS Control → Konten hinzufügen → Ausgewählte registrieren. Die Doku-Seite Configuration, Abschnitt An AWS profile per project, erklärt das.",
       "composer_voice_input": "Die Mikrofon-Schaltfläche im Nachrichtenfeld. Drücke sie, um zu diktieren statt zu tippen; auf einem Touchscreen wechselt sie zwischen Tastatur und Gedrückthalten zum Sprechen.",
-      "members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen dessen Sitzungen auch in deiner eigenen Sitzungsliste."
+      "members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen die Sitzungen, die dieser Bot öffnet, auch auf der Seite „Sitzungen“ in seinem Ordner. Standardmäßig aus."
     }
   },
   "sessionEnvironments": {

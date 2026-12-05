@@ -7,7 +7,7 @@
 
 import type { KiroCrewAgent } from '../../components/AgentSelector'
 import type { ProjectionsBlock } from '../../state/memberProjectionTypes'
-import type { PublicPrincipal } from '../../types'
+import type { ChatSlot, PublicPrincipal } from '../../types'
 import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
@@ -472,10 +472,13 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       }).then(j),
     /** The model a new session on this Kiro Crew agent would run on. Empty
      *  `agent` resolves the configured default agent; `app` adds the owning
-     *  app's own model setting. */
-    agentResolvedModel: (agent: string, app?: string) =>
+     *  app's own model setting. `kind` is the namespace a chat was stamped in
+     *  (its `agent_kind`), so a template chat named like a Bot is answered for
+     *  the template; omitted, a Bot's name resolves to the Bot. */
+    agentResolvedModel: (agent: string, app?: string, kind?: ChatSlot['agent_kind']) =>
       fetch('/api/agents/resolved-model?agent=' + encodeURIComponent(agent)
-        + (app ? '&app=' + encodeURIComponent(app) : '')).then(j) as Promise<AgentResolvedModel>,
+        + (app ? '&app=' + encodeURIComponent(app) : '')
+        + (kind ? '&kind=' + encodeURIComponent(kind) : '')).then(j) as Promise<AgentResolvedModel>,
     /** Execution choices for a chat: configured members AND installed shared
      *  templates, each row tagged with its `selection_kind`. Read-only -- unlike
      *  the sync route it enrols nothing and allocates no member memory, so

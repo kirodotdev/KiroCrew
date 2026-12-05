@@ -806,6 +806,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
         spec_pins=coerce_spec_pins(section.get("spec_pins")),
         fallback_model=coerce_fallback_model(section.get("fallback_model")),

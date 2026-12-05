@@ -271,6 +271,43 @@ which only refuses and runs nothing.
 
 Level 47 adds the same ``onStatus`` to the dashboard SDK's ``ChatEmbed``; the backend gains
 nothing at that level.
+
+Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter of two
+sandbox tiers under governance's own strictness order, the clamp every spawn path
+applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
+It only answers.
+
+Level 49 completes the JSON the pod CLI's read verbs print for an app that drives the
+CLI: ``pod status --json`` names the checkout the pod's env file pins, opened at its
+own name with no link followed and answered ``unreadable``, with no checkout and a
+denial row, when the file is there but cannot be read positively, and whether the checkout
+``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
+its service unit and home as ``pod status --json`` does.
+
+Level 50 adds ``permissions.slack`` (shown at install, held on an update that adds it)
+and ``ctx.slack``: an app posts and edits only its own messages, only in a channel the
+owner configured under ``slack.channels``, and replies only under a thread it started,
+each call checked against the grant and governance and audited; and the backend
+SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
+classes it raises.
+
+Level 51 adds ``harden_bucket`` on ``ctx.aws_cli``: the gateway locks down a bucket the
+app's own ``create-bucket`` call just made, once, with steps and parameters it sets
+itself (versioning on, then the deploy engine's public access block, ownership
+controls, default encryption and the drive's tags), each step audited and the first
+that fails stopping the run and naming itself. The four bucket-hardening puts stay off
+the ``permissions.awsCli`` table.
+
+Level 52 adds the reads an app that runs its own provider CLI and its own worker slot's
+model took by private name, none gated: the backend SDK's
+``provider_executable_candidates``, where the gateway looks for ``gh``, ``glab`` or
+``az``, which only lists; and ``apply_session_bus_address``, the session-bus pin the
+gateway gives a provider CLI's environment, which sets that one variable. And four state
+fields on ``ctx.chat_slots.status``, with no content: ``model_pick_generation``, the
+count of deliberate model picks on the slot; ``model_pick_by_runtime``, whether the
+newest was the gateway's own write; ``model_withheld``, the backend's verdict on the
+slot's model; and ``retry_queued``, whether a retry of a message sent with consumption
+callbacks waits in the slot's queue.
 """
 
-APP_SDK_LEVEL = 47
+APP_SDK_LEVEL = 52

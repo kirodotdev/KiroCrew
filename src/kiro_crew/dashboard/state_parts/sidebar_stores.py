@@ -496,7 +496,7 @@ def load_chat_pins(self: DashboardState) -> None:
             and isinstance(pin.get("pinned_at"), str)
             and bool(pin.get("pinned_at"))
             # Enforce the create-time length caps at load, so an over-long
-            # record is partitioned into _unparsed rather than served. Guard
+            # record is partitioned into _unparsed_chat_pin_entries rather than served. Guard
             # each optional identity with isinstance before len(): a
             # hand-edited record can carry a non-string mid/message_ts (e.g.
             # a JSON number) while still being valid via the other identity,

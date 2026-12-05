@@ -82,6 +82,9 @@ export function appApiSendWire(api: AppApi, agent?: string, app?: string): SendW
       // The same flag the dashboard wire sends. The gateway decides: it steers a
       // person's send and queues an app-token one (`chat_send.py`).
       ...(payload.steer ? { steer: payload.steer } : {}),
+      // Set by the caller only for text the person did not type: the embed's own
+      // composer sends none.
+      ...(payload.launchOrigin ? { launch_origin: payload.launchOrigin } : {}),
     }).then(
       (parsed: unknown): SendResponseLike => ({ ok: true, json: () => Promise.resolve(parsed) }),
       (err: unknown): SendResponseLike => {

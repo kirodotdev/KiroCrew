@@ -4403,6 +4403,8 @@
         "members_desc": "Ele pode adicionar Bots à sua equipe, dar trabalho a eles e removê-los depois. Ele nunca altera nem remove um Bot que você ou outro app criou.",
         "unattended_heading": "Os próprios agentes dele também trabalham sem ninguém acompanhando",
         "unattended_desc": "Os próprios agentes dele podem executar tarefas sem ninguém acompanhando. Uma chamada de ferramenta é executada sem perguntar só quando a tarefa permite essa ferramenta, cada arquivo que ela toca está na pasta do próprio app e a sua política permite. Qualquer outra chamada é recusada e nunca perguntada, e cada decisão é auditada.",
+        "slack_heading": "Este app também publica no Slack",
+        "slack_desc": "Ele pode publicar e editar as próprias mensagens nos canais do Slack que você configurou para o {{productName}}, e responder nas threads que ele iniciou. Ele nunca edita outra mensagem nem publica em outro canal, e cada publicação é registrada.",
         "host_data_heading": "Este app também pode usar seus perfis da AWS e seus artefatos",
         "host_data_desc": "{{productName}} faz cada uma destas coisas pelo app, então o app nunca abre os arquivos deles.",
         "host_data_aws_profiles_read": "Ver seus perfis da AWS salvos: nomes, regiões e IDs de conta da AWS, nunca as chaves. Também vê os nomes dos perfis nos seus arquivos de configuração da AWS.",
@@ -4710,6 +4712,7 @@
       "close_terminal": "Fechar terminal",
       "focus_popout": "Focar janela destacada",
       "hide_terminal_panel": "Ocultar painel do terminal",
+      "hide": "Ocultar",
       "new_terminal": "Novo terminal",
       "pop_out_to_window": "Destacar em uma janela",
       "resize_terminal_panel": "Redimensionar painel do terminal",
@@ -4722,7 +4725,6 @@
       "closing_terminal": "Fechando terminal…",
       "fullscreen": "Tela cheia",
       "exit_fullscreen": "Sair da tela cheia",
-      "fullscreen_shortcut": "Tela cheia ({{shortcut}})",
       "exit_fullscreen_shortcut": "Sair da tela cheia ({{shortcut}})",
       "copy_all_output": "Copiar toda a saída",
       "find": "Localizar"
@@ -5617,8 +5619,6 @@
       "scroll_suggestions_right": "Rolar sugestões para a direita",
       "send_now": "Enviar agora",
       "send_now_2": "Enviar agora: {{option}}",
-      "action_closes_this_session": "Fechar sessão — {{label}}",
-      "action_click_again_to_close": "Clique de novo para fechar — {{label}}",
       "action_note": "Adicionar ao chat como nota: {{label}}",
       "action_note_failed": "A nota não foi salva. Tente de novo."
     },
@@ -10640,6 +10640,7 @@
       "grants_reconsent_link_open_full_url": "Endereços completos dos links abertos: o app também vê a parte de um link depois de ? ou #, que pode conter um código de login.",
       "grants_reconsent_members": "Adicionar Bots próprios à sua equipe, dar trabalho a eles e removê-los depois.",
       "grants_reconsent_unattended": "Executar tarefas dos próprios agentes sem ninguém acompanhando, só com as ferramentas de cada tarefa e dentro da pasta do próprio app.",
+      "grants_reconsent_slack": "Publicar e editar as próprias mensagens nos canais do Slack que você configurou, e responder nas threads que ele iniciou.",
       "grants_reconsent_worker_auto_approve": "Aprovar chamadas de ferramentas nas suas próprias sessões em segundo plano, para que continuem trabalhando enquanto ninguém acompanha.",
       "worker_auto_approve_desc": "Pode aprovar chamadas de ferramentas nas sessões em segundo plano que ele mesmo inicia, nunca nos seus chats. Cada permissão expira, é auditada e termina quando o app é desativado.",
       "chat_slots_desc": "Executa sessões de chat próprias, listadas sob o app, e pode mantê-las ativas com um temporizador. Nunca os seus chats.",
@@ -10684,7 +10685,15 @@
       "browser_sites_add_back_title": "Adicionar este site de volta?",
       "browser_sites_restore_risk": "Depois, o agente do próprio app poderá abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez. Permita só um site em que você confia.",
       "bots_scope_tools": "Permite a um Bot que você marcar para este app usar suas ferramentas no próprio chat. Outros Bots não mudam.",
-      "bots_scope_tools_preview_off": "Antes de ativar <preview>Ferramentas de apps nos chats de Bots</preview> em Prévias de recursos, os Bots marcados não receberão as ferramentas deste app."
+      "bots_scope_tools_preview_off": "Antes de ativar <preview>Ferramentas de apps nos chats de Bots</preview> em Prévias de recursos, os Bots marcados não receberão as ferramentas deste app.",
+      "auto_update_title": "Atualizações",
+      "auto_update_label": "Atualizar automaticamente",
+      "auto_update_hint": "Sempre instala novas versões deste app sem perguntar. Nunca o mantém nesta versão. Uma atualização que pede novas permissões sempre espera por você.",
+      "auto_update_follow_on": "Igual a Atualizações de apps instalados (ligado)",
+      "auto_update_follow_off": "Igual a Atualizações de apps instalados (desligado)",
+      "auto_update_always": "Sempre",
+      "auto_update_never": "Nunca",
+      "auto_update_save_failed": "Não foi possível salvar a configuração de atualização deste app."
     },
     "appPage": {
       "loading_app": "Carregando app…",
@@ -13448,6 +13457,7 @@
       "sign_in_then_resume": "Entre e depois toque em Retomar",
       "needsMeCard": {
         "card_label": "{{title}}: precisa de você",
+        "close": "Fechar",
         "recap": "Resumo",
         "recap_none": "Ainda não há resumo.",
         "needs_you": "Precisa de você",
@@ -17016,6 +17026,27 @@
         "provider": "Provedor",
         "provider_2": "Provedor:"
       },
+      "planLimits": {
+        "title": "Limites do plano",
+        "intro": "As janelas de uso que cada provedor de agentes informa para a sua conta. Os totais de tokens e custo abaixo contam apenas os turnos desta instalação.",
+        "window_hours": "{{hours}} horas",
+        "window_days": "{{days}} dias",
+        "window_minutes": "{{minutes}} minutos",
+        "window_label": "Janela de {{window}}",
+        "summary_window": "{{window}}: {{used}}",
+        "summary_no_reading": "Ainda sem leitura",
+        "summary_no_limits": "Sem limites do plano",
+        "used_left": "{{used}} usado · {{left}} restante",
+        "resets_at": "Renova {{time}}",
+        "reset_passed": "Renovado às {{time}}, depois desta leitura. Ainda não há uma leitura mais recente.",
+        "reset_unknown": "O provedor não informou o horário de renovação.",
+        "reported_at": "Informado {{relative}}",
+        "reported_unknown": "Horário do informe desconhecido",
+        "source_codex": "Dos logs de sessão que o Codex grava nesta máquina.",
+        "no_reading_codex": "Com um login do ChatGPT, o Codex grava os limites do plano nos logs de sessão depois de cada turno. Nenhum log desta máquina os tem ainda.",
+        "no_windows_codex": "O Codex informa que o login atual não tem limites do plano. Um login com chave de API ou com outro provedor de modelos não tem limites.",
+        "details_label": "Limites do plano do {{provider}}"
+      },
       "usageTab": {
         "avg_messages_session": "Média de mensagens/sessão",
         "billing": "Faturamento",
@@ -18750,10 +18781,18 @@
         "optimize_before_sending": "Otimizar antes de enviar",
         "optimize_before_sending_desc": "Enviar executa primeiro Otimizar prompt e deixa a reescrita no campo de mensagem. Revise ou edite e pressione Enviar de novo para enviá-la; {{chord}} traz de volta o que você digitou. Comandos de barra, mensagens enviadas por voz e mensagens enviadas enquanto o agente trabalha saem como foram digitados. Cada mensagem adiciona uma chamada ao otimizador.",
         "optimize_prompt_model": "Modelo de Otimizar prompt",
-        "optimize_prompt_model_hint": "O modelo em que “Otimizar prompt” é executado. \"Igual ao segundo plano\" o executa no modelo que o seu trabalho em segundo plano usa; escolha um modelo para executar só Otimizar prompt nele.",
+        "optimize_prompt_model_hint": "O modelo em que “Otimizar prompt” é executado. Sem definição, ele usa o Modelo em segundo plano, ou seu Modelo padrão enquanto o Modelo em segundo plano for automático. Escolha um modelo para executar só Otimizar prompt nele.",
         "optimize_prompt_effort": "Esforço de Otimizar prompt",
-        "optimize_prompt_effort_hint": "O esforço de raciocínio com que “Otimizar prompt” é executado. \"Igual ao segundo plano\" usa o seu esforço em segundo plano da aba Modelo. Aplica-se apenas a modelos com raciocínio.",
+        "optimize_prompt_effort_hint": "O esforço de raciocínio com que “Otimizar prompt” é executado. Sem definição, ele usa o Esforço em segundo plano; se esse for o padrão do modelo, vale o esforço do próprio modelo e seu Esforço de raciocínio padrão não é usado. Aplica-se só a modelos com raciocínio.",
         "same_as_background": "Igual ao segundo plano",
+        "same_as_background_model": "Igual ao segundo plano ({{model}})",
+        "same_as_background_auto": "Igual ao segundo plano (automático)",
+        "same_as_background_effort": "Igual ao segundo plano ({{effort}})",
+        "same_as_background_model_default": "Igual ao segundo plano (padrão do modelo)",
+        "optimize_prompt_instructions": "Instruções de Otimizar prompt",
+        "optimize_prompt_instructions_hint": "As regras e os exemplos que “Otimizar prompt” segue ao reescrever um rascunho. Edite-os para mudar como ele reescreve. O enquadramento mostrado em Ver o prompt completo não muda: ele mantém intactos os marcadores de colagem e as menções com @.",
+        "failed_to_load_optimize_prompt_instructions": "Falha ao carregar as instruções de Otimizar prompt",
+        "failed_to_save_optimize_prompt_instructions": "Falha ao salvar as instruções de Otimizar prompt",
         "show_optimize_prompt": "Mostrar Otimizar prompt",
         "show_optimize_prompt_desc": "Mostra “Otimizar prompt” no menu do campo de mensagem e deixa {{chord}} otimizar o que você digitou. Desative para ocultá-lo; Otimizar antes de enviar também fica desativado.",
         "show_pasted_text_in_full": "Mostrar o texto colado por completo",
@@ -19658,6 +19697,11 @@
         "recordMetricsEgressLegacyName": "Seu coletor (config.json)",
         "recordMetricsSaveRefusedEgress": "O registro não foi ativado: há coletores configurados, então ativá-lo aqui começaria a enviar métricas para fora desta máquina. Ative-o em config.json.",
         "recordMetricsStatusUnavailable": "Não foi possível carregar a configuração de gravação de métricas. O interruptor fica bloqueado até carregar."
+      },
+      "promptInstructionsEditor": {
+        "save": "Salvar",
+        "reset_to_default": "Restaurar padrão",
+        "see_the_full_prompt": "Ver o prompt completo"
       },
       "postureDisclosure": {
         "filter": "Filtrar {{label}}",
@@ -21092,6 +21136,7 @@
         "on": "O controle remoto está ativado. Sua conta Kiro pode acessar o {{productName}} de outros dispositivos.",
         "not_connected": "O controle remoto está ativado, mas não está conectado. Se o controle remoto foi ativado ou configurado desde a última inicialização do {{productName}}, reinicie o {{productName}}. Se o bloco Túnel da Visão geral mostrar um erro, esse erro diz o motivo. Se o controle remoto usa o login do Kiro desta Crew e ele não é um login válido com o SSO da sua empresa, entre com o SSO da sua empresa em Configurações → Conta Kiro.",
         "connecting": "O controle remoto está ativado e se conectando. Ele se conecta sozinho, então não é preciso reiniciar.",
+        "restart_needed": "O controle remoto está ativado e se conecta quando o {{productName}} reiniciar. Reinicie abaixo ou execute <command/> em um terminal na máquina que executa o {{productName}}.",
         "locked": "O controle remoto é gerenciado por esta versão e não pode ser ativado aqui.",
         "turn_off": "Desativar",
         "turning_off": "Desativando…",
@@ -21467,6 +21512,13 @@
         "row_label": "Silenciar sessões que {{app}} abre",
         "failed_to_save": "Não foi possível salvar o silenciamento de {{app}}.",
         "config_load_failed": "Não foi possível carregar os silenciamentos salvos dos seus apps. Os interruptores ficam indisponíveis até serem carregados."
+      },
+      "appUpdates": {
+        "title": "Atualizações de apps instalados",
+        "mode_label": "Atualizar apps automaticamente",
+        "mode_hint": "Verifica a cada 6 horas e instala as versões novas quando o app está ocioso. Atualizações que pedem novas permissões esperam por você.",
+        "save_failed": "Não foi possível salvar a configuração de atualização de apps.",
+        "load_failed": "Não foi possível carregar as configurações de atualização de apps."
       }
     },
     "settingsPage": {
@@ -22283,8 +22335,11 @@
       "profile_dashboard_card_send_failed_off": "Não foi possível desativar o envio com um clique. Continua ativado. Tente novamente.",
       "goals_loading": "Carregando metas…",
       "goals_load_failed": "Não foi possível carregar as metas.",
-      "bot_sessions_all_switch": "Mostrar todos os bots nas minhas sessões",
-      "bot_sessions_this_switch": "Mostrar {{name}} nas minhas sessões",
+      "bot_sessions_all_switch": "Mostrar as sessões de todos os bots em Sessões",
+      "bot_sessions_all_switch_desc": "As sessões que os seus bots abrem para o trabalho também aparecem na página Sessões, cada uma na pasta do seu bot.",
+      "bot_sessions_this_switch": "Mostrar as sessões de {{name}} em Sessões",
+      "bot_sessions_this_switch_desc": "As sessões que {{name}} abre para o trabalho também aparecem na página Sessões, numa pasta {{name}}.",
+      "bot_sessions_this_switch_all_on": "Ligado para todos os bots em {{place}}.",
       "goals_save_failed": "Não foi possível salvar a mudança. Tente de novo.",
       "goals_page_gone": "Isto foi removido em outro lugar e não pode ser salvo. Copie seu texto se quiser mantê-lo.",
       "goals_page_gone_draft": "Seu texto não salvo",
@@ -23431,7 +23486,7 @@
       "composer_approval_mode": "O seletor do modo de aprovação na linha de controles da caixa de mensagem. Define se só as consultas rodam sem perguntar, se as próprias buscas na memória, nos chats, nas habilidades e no conhecimento também rodam, se esta sessão é confiável ou se tudo é aprovado automaticamente (YOLO).",
       "composer_project_aws_profile": "A linha do perfil da AWS no fim do seletor de projeto, que o botão de pasta sob a caixa de mensagem abre. Ela mostra a pasta deste chat e o perfil da AWS que os novos chats nessa pasta usam; abra-a para escolher um perfil registrado no app AWS Control ou já vinculado a uma pasta em aws.project_profiles, digitar outro nome de perfil ou voltar ao login da AWS do próprio gateway. Perfis que estão só na configuração da AWS do computador não aparecem: se nenhuma das duas fontes tiver um, a linha não é exibida, então registre um em AWS Control → Adicionar contas → Registrar selecionados. A página de documentação Configuration, seção An AWS profile per project, explica isso.",
       "composer_voice_input": "O botão do microfone na caixa de mensagem. Pressione-o para ditar em vez de digitar; numa tela sensível ao toque, alterna entre o teclado e segurar para falar.",
-      "members_bot_sessions_switch": "O interruptor no topo da aba Sessões, no cartão de perfil de um bot. O rótulo traz o nome do bot; ligado, as sessões desse bot também aparecem na sua própria lista de sessões."
+      "members_bot_sessions_switch": "O interruptor no topo da aba Sessões, no cartão de perfil de um bot. O rótulo traz o nome do bot; ligado, as sessões que esse bot abre também aparecem na página Sessões, na pasta dele. Desligado por padrão."
     }
   },
   "sessionEnvironments": {
