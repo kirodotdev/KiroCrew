@@ -2144,6 +2144,18 @@ the CLI, as a service, or reached over an SSH tunnel) follows its own
 `auto_update` ([where to set it](../../src/kiro_crew/docs/configuration.md#turning-it-off-and-updating-by-hand)). A
 container defers to its image.
 
+Before either update lane replaces the bundle it stops any gateway that runs from
+it (`stopGatewayForUpdate`, `runtime/gateway/shutdown.js`), and refuses the swap
+while one still does. On macOS a gateway that `kirocrew service install`'s
+LaunchAgent runs from the bundle would be restarted at once by `KeepAlive`, so the
+app boots the job out of launchd instead (`runtime/gateway/launchd-service.js`)
+and records the domain it left in its user-data folder. The next gateway start
+(the relaunched new version, or this app after an install that failed or was
+withdrawn) bootstraps the same plist back into that domain and waits for it to
+bind the port before adopting it. The record is kept until the job is loaded
+again, so a restore that fails or is interrupted is retried by the next start. The plist and its enabled state are untouched,
+so a login loads it again too.
+
 Settings → About renders the app's update section in the desktop app's own
 window and the gateway's in a browser. A desktop window also draws the gateway's
 **Update the gateway automatically** switch when that gateway installs updates itself
