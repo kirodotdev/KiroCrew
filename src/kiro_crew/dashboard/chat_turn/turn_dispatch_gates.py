@@ -357,7 +357,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     _replays_prompt = (
         _synthetic_recovery_turn and not turn._synthetic_payload and _prompt_hooks_ran(turn)
     )
-    if _sends_prompt:
+    # An observe turn is not a prompt the person submitted (see _turn_build_prompt).
+    if _sends_prompt and not turn._kas_observe:
         injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, replay=_replays_prompt)
         turn._prompt_hooks_fired = True
     else:
@@ -413,7 +414,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # which is how a click reaches a live agent instead of being reverted by
     # its next full snapshot. A harness that keeps its checklist itself gets
     # neither (see _checklist_resync).
-    if _sends_prompt and not is_slash:
+    if _sends_prompt and not is_slash and not turn._kas_observe:
         full_message, _todo_sync_rendered, _todo_recovery_carried = await _checklist_resync(
             slot,
             full_message,
@@ -497,6 +498,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and not _turn_provenance_restored
         and not _is_synthetic
         and not is_slash
+        and not turn._kas_observe
         and message not in _SYNTHETIC_RECOVERY_MSGS
         and not _synthetic_recovery_turn
     ):

@@ -35,6 +35,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_expired_note,
     format_approval_no_budget_card,
     format_approval_timeout_card,
+    person_wait_window_secs,
 )
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 from kiro_crew.safety_override import yolo_policy_permits
@@ -112,6 +113,7 @@ async def _on_permission_prompt(
     _declined_grant_notices = turn._declined_grant_notices
     _refusal_notices = turn._refusal_notices
     _refusal_reasons = turn._refusal_reasons
+    _kas_person_only = turn._kas_person_only
     client = turn.client
     session_key = turn.session_key
     slot = turn.slot
@@ -230,6 +232,11 @@ async def _on_permission_prompt(
         "request_id": str(event.request_id),
         "tool_call_id": event.tool_call_id or "",
     }
+    if _kas_person_only:
+        # Read by the Trust/YOLO mode-switch sweep
+        # (chat_handlers.api_chat_mode), which approves every other
+        # pending card and must leave this one for the person.
+        perm_meta["person_only"] = "1"
     if event.tool_purpose:
         perm_meta["tool_purpose"] = _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE)
     if event.tool_input:
@@ -687,7 +694,15 @@ async def _on_permission_prompt(
         tool_call_id=event.tool_call_id or "",
         since=_trace_asked,
     )
-    _approval_window = min(state.approval_timeout_for(slot), tool_approval_timeout_secs())
+    _approval_window = (
+        # A KAS plan handoff waits for the person, not
+        # for the approval window (gap 4): bounded only by what is
+        # left of this turn's own ceiling. An unattended slot keeps
+        # its deny-fast window: no person is there to wait for.
+        person_wait_window_secs()
+        if _kas_person_only and not slot.unattended
+        else min(state.approval_timeout_for(slot), tool_approval_timeout_secs())
+    )
     # Whether turning YOLO on would have answered this prompt, for the timeout
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
@@ -695,13 +710,15 @@ async def _on_permission_prompt(
     # permit YOLO, which then cannot be turned on; not for a deny-rules
     # override card, which only the owner's own click approves (deny_override);
     # not when no auto-approve answers this request (a card's turn, a held Bot
-    # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
-    # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
+    # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a KAS
+    # plan handoff, which waits for a person in every mode; not for a child call
+    # the YOLO rung never takes (``child_unconditional_grant_eligible``).
     _yolo_covers = not (
         state.is_yolo_active()
         or not yolo_policy_permits()
         or _override_offer is not None
         or turn._no_auto_approve
+        or _kas_person_only
         or not event.child_unconditional_grant_eligible
     )
     _unattended_wait = slot.unattended
@@ -1013,6 +1030,11 @@ async def _on_permission_prompt(
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False
+        # A Kiro Workflows step that asked under this chat's previous mode
+        # follows the new one, as its next step would.
+        from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+        await recheck_step_approvals()
         outcome = "approved"
     if outcome == "approved" and _override_offer is not None:
         # The click lets the named rule step aside, not the whole gate: judge the

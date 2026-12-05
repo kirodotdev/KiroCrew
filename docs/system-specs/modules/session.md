@@ -2434,9 +2434,8 @@ against sweep completeness, and are torn down at `close_all`.
   just before each idle reset, so a key the hold starts naming while the sweep
   waits on its probes is kept. A held key is exempt on the idle axis only, as a
   listed one is. A source that raises stops that sweep, which then expires
-  nothing. The hold is for the dashboard's chats whose Kiro Workflows run is
-  working or waiting on a person, and no code installs one yet
-  ([kas-workflows.md](kas-workflows.md)).
+  nothing. The one installer is the dashboard's Kiro Workflows triggers
+  (`kas_workflow_triggers.idle_held_sessions`, in learn-cron-dashboard.md).
   Tests: `test/test_session_idle_hold.py`. A listed key that
   no slot ever claimed, such as a cron job that runs without a tab, is reaped on
   neither axis, even after its job is deleted. The RSS recycle, when enabled, or

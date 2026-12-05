@@ -1241,6 +1241,10 @@ class TestRedactionSinkRegistry:
             # redacted_for_app (apps/app_redaction.py) is redact_via_context under
             # always_scan, the same pass in the caller's thread.
             "redacted_for_app(",
+            # _redact_obj (dashboard/handlers/workflows.py) runs redact_exfiltration_urls
+            # THEN redact_credentials on every string, dict keys included; the
+            # Kiro Workflows routes import it rather than defining their own pair.
+            "_redact_obj(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
