@@ -35,6 +35,7 @@ import {
   isGitFilterRefusal,
 } from '../utils/gitStatusError'
 import { normalizeWindowsPath } from '../utils/fileTokens'
+import { WINDOWS_SHAPED_PATH_RE } from '../utils/pathBasename'
 import { treeEntryFromComposedPath, writeTreeEntry } from '../lib/treeEntryDrag'
 import { errMessage } from '../utils/thunkError'
 import { PIERRE_TREE_STATE_ROW_CSS } from './config'
@@ -702,10 +703,17 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
     const repoRoot = status.repoRoot
     const entries: GitStatusEntry[] = []
     const seen = new Set<string>()
+    // A Windows gateway's tree root is native (`C:\proj`) while git names the
+    // repository root with `/` and may spell the drive letter in other case
+    // (`c:/proj`): compare in one spelling, without case, as NTFS does. The
+    // root's own native shape decides, so a POSIX root (`//srv` included)
+    // matches byte for byte.
+    const base = normalizeWindowsPath(root)
+    const fold = WINDOWS_SHAPED_PATH_RE.test(root) ? (p: string) => p.toLowerCase() : (p: string) => p
     for (const f of status.files) {
-      const abs = repoRoot ? `${repoRoot}/${f.path}` : `${root}/${f.path}`
-      if (!abs.startsWith(root + '/')) continue
-      const rel = abs.slice(root.length + 1)
+      const abs = normalizeWindowsPath(repoRoot ? `${repoRoot}/${f.path}` : `${root}/${f.path}`)
+      if (fold(abs.slice(0, base.length + 1)) !== fold(`${base}/`)) continue
+      const rel = abs.slice(base.length + 1)
       const mapped = gitStatusFor(f.status)
       // Staged + unstaged rows for one file: first (staged) entry wins; the
       // lane shows one state per row either way.
