@@ -358,7 +358,7 @@ class _Chat:
         self.task = task
         self.sent: list[str] = []
 
-    def enqueue_or_run_prompt(self, message, *_args):
+    def enqueue_or_run_prompt(self, message, *_args, **_kwargs):
         self.sent.append(message)
         return True
 
@@ -473,9 +473,9 @@ class _ColdChat(_Chat):
         self.window_pending = False
         self.events.append("loaded")
 
-    def enqueue_or_run_prompt(self, message, *args):
+    def enqueue_or_run_prompt(self, message, *args, **kwargs):
         self.events.append("queued with the window pending" if self.window_pending else "queued")
-        return super().enqueue_or_run_prompt(message, *args)
+        return super().enqueue_or_run_prompt(message, *args, **kwargs)
 
 
 @pytest.mark.asyncio

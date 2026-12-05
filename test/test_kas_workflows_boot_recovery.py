@@ -276,7 +276,7 @@ async def test_the_gateway_waits_out_kas_abandonment_then_reconnects(monkeypatch
 
     started: list[str] = []
     slot = SimpleNamespace(key="chat-1", project="/work/app", running=False, task=None)
-    slot.enqueue_or_run_prompt = lambda message, *_a: started.append(message) or True
+    slot.enqueue_or_run_prompt = lambda message, *_a, **_k: started.append(message) or True
     no_project = SimpleNamespace(key="chat-2", project="", running=False, task=None)
     state = SimpleNamespace(
         get_slot=lambda k: slot if k == "chat-1" else None,
@@ -306,7 +306,7 @@ async def test_a_busy_chat_is_left_to_its_own_turn(monkeypatch):
         return None
 
     slot = SimpleNamespace(key="chat-1", project="/work/app", running=True)
-    slot.enqueue_or_run_prompt = lambda *_a: pytest.fail("a busy chat gets no extra turn")
+    slot.enqueue_or_run_prompt = lambda *_a, **_k: pytest.fail("a busy chat gets no extra turn")
     state = SimpleNamespace(get_slot=lambda _k: slot, push_slots_update=lambda: None)
     monkeypatch.setattr(router_mod, "get_router", lambda: _Router())
     result = await handlers.recover_runs_on_boot(
@@ -335,7 +335,7 @@ async def test_a_turn_started_while_a_cold_chat_reads_its_window_is_left_to_itse
 
     slot._lazy_window = SimpleNamespace(read=read)
     slot.load_window = lambda *_p: setattr(slot, "window_pending", False)
-    slot.enqueue_or_run_prompt = lambda *_a: pytest.fail("a busy chat gets no extra turn")
+    slot.enqueue_or_run_prompt = lambda *_a, **_k: pytest.fail("a busy chat gets no extra turn")
     state = SimpleNamespace(get_slot=lambda _k: slot, push_slots_update=lambda: None)
     monkeypatch.setattr(router_mod, "get_router", lambda: _Router())
 

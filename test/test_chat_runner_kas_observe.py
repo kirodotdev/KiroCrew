@@ -160,7 +160,7 @@ class _ColdChat(SimpleNamespace):
         self.window_pending = False
         self.events.append("loaded")
 
-    def enqueue_or_run_prompt(self, message, *_args) -> bool:
+    def enqueue_or_run_prompt(self, message, *_args, **_kwargs) -> bool:
         self.events.append("queued with the window pending" if self.window_pending else "queued")
         return True
 
