@@ -335,6 +335,9 @@ export const center = (s: Shape): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
 /** Height of a section's title tab, drawn above its box. */
 export const SECTION_TITLE_H = 30
 
+/** A shape that carries text to style: a section title and a picture have none. */
+export const hasText = (s: Shape) => s.kind !== 'section' && s.kind !== 'image'
+
 /**
  * How much a section's label is drawn larger than the canvas is, so it keeps its
  * on-screen size as you zoom out (as FigJam's do) and stays easy to grab. At 100%

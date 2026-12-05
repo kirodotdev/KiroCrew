@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { defaultAlign, defaultFontSize, type BorderStyle, type EmphasisStyle, type FillMode, type Shape, type ShapeKind, type StrokeWeight, type Swatch, type TextAlign } from './canvasModel'
+import { useShortcutLabels } from './canvasShortcuts'
 import { STROKE_WIDTH } from './shapeLook'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { FLOAT_SHADOW, TOOLBAR_PANEL } from './canvasPaint'
@@ -63,9 +64,10 @@ export function Item({ label, selected, onClick, children }: { label: string; se
 }
 
 /** A toggle; `'mixed'` is a selection where only some elements have the style. */
-function Toggle({ on, label, onClick, children }: { on: boolean | 'mixed'; label: string; onClick: () => void; children: ReactNode }) {
+function Toggle({ on, label, keys, onClick, children }: { on: boolean | 'mixed'; label: string; keys: string; onClick: () => void; children: ReactNode }) {
+  const { t } = useTranslation()
   return (
-    <button type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick}
+    <button type="button" aria-label={label} title={t('components.canvas.with_shortcut', { label, keys })} aria-pressed={on} onClick={onClick}
       className={`relative rounded-lg p-1.5 ${on === 'mixed' ? 'bg-accent-subtle text-accent' : picked(on)}`}>
       {children}
       {on === 'mixed' && <span aria-hidden="true" data-testid="toggle-mixed-dot" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />}
@@ -80,16 +82,17 @@ function Toggle({ on, label, onClick, children }: { on: boolean | 'mixed'; label
  */
 export function EmphasisToggles({ shapes, onEmphasis }: { shapes: Shape[]; onEmphasis: (style: EmphasisStyle, on: boolean) => void }) {
   const { t } = useTranslation()
-  const styles: { style: EmphasisStyle; label: string; icon: ReactNode }[] = [
-    { style: 'bold', label: t('components.canvas.bold'), icon: <Bold size={16} /> },
-    { style: 'strike', label: t('components.canvas.strikethrough'), icon: <Strikethrough size={16} /> },
+  const { ctrl, shiftCtrl } = useShortcutLabels()
+  const styles: { style: EmphasisStyle; label: string; keys: string; icon: ReactNode }[] = [
+    { style: 'bold', label: t('components.canvas.bold'), keys: ctrl('B'), icon: <Bold size={16} /> },
+    { style: 'strike', label: t('components.canvas.strikethrough'), keys: shiftCtrl('X'), icon: <Strikethrough size={16} /> },
   ]
   return (
     <>
-      {styles.map(({ style, label, icon }) => {
+      {styles.map(({ style, label, keys, icon }) => {
         const all = shapes.length > 0 && shapes.every(s => s[style])
         const state = all ? true : shapes.some(s => s[style]) ? 'mixed' : false
-        return <Toggle key={style} on={state} label={label} onClick={() => onEmphasis(style, !all)}>{icon}</Toggle>
+        return <Toggle key={style} on={state} label={label} keys={keys} onClick={() => onEmphasis(style, !all)}>{icon}</Toggle>
       })}
     </>
   )
