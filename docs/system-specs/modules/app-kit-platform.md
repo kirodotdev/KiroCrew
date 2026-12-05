@@ -4929,7 +4929,8 @@ through the React Query key `['app-contributors', <url>]`. The row hides when no
 GitHub URL resolves or the read returns no entries. A failed read shows a minor
 `ErrorNotice` with a Retry button that reads again with `refresh: true`. When
 `gh` is missing (`executable_not_found`) the error is the short contributors
-notice from `runner._provider_needed_message`: that the row needs the GitHub CLI,
+notice from `runner._provider_needed_message` (through `runner._cli_needed_notice`, which
+the issue reads share): that the row needs the GitHub CLI,
 this OS's install line (winget, Homebrew, or the distro's package manager) and
 `gh auth login`, never the pull-request setup guide. With
 `KIROCREW_PROVIDER_BIN_STRICT` set, the resolver's strict setup guidance passes
@@ -6520,7 +6521,13 @@ stops at a slash boundary, so `/api/source/issue` (one issue) does not admit the
 `useIssues` is a `useInfiniteQuery` keyed by the query minus `cursor`, with the
 response's `nextCursor` as the page parameter: a changed query or filter starts again
 from the first page. `IssueList`'s filter bar edits a copy of its `query` prop (state,
-assignee including `me`, labels, text), and a new prop replaces the edits.
+assignee including `me`, labels, text), and a new prop replaces the edits. A failed
+read over loaded rows shows its error above the paging button, which then reads Retry
+and asks for the failed page again, or reads the list again when a refresh failed. When
+`gh` or `glab` is missing, the list and the single-issue read (`/api/source/issue`)
+answer with the short issues notice from `runner._cli_needed_notice` (the CLI, this
+OS's install line and `auth login`), not the pull-request setup guide; strict provider
+mode keeps that guide.
 
 Provider strings are rendered as React text with `dir="auto"`. Every link and avatar
 url passes `safeHttpUrl` (http(s), no userinfo) before it becomes an `href` or `src`;

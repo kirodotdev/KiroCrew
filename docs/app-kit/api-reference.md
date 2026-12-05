@@ -1173,6 +1173,7 @@ page.
 | `error` | `Error \| null` | The last failure, or the refusal |
 | `hasNextPage`, `fetchNextPage` | `boolean`, `() => void` | Paging |
 | `isFetchingNextPage` | `boolean` | A next page is loading |
+| `isFetchNextPageError` | `boolean` | The last failure was a next-page read; absent on an older host |
 | `refetch` | `() => void` | Read every loaded page again |
 
 | `IssueList` prop | Type | Required | Purpose |

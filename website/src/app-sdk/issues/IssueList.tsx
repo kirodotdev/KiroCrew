@@ -134,7 +134,7 @@ export default function IssueList({ query, view = 'condensed', showFilters = fal
   }
   const setFilters: FilterUpdate = update => setEdited(prev => ({ ...prev, filters: update(prev.filters) }))
   const effective: IssueSearchRequest = { ...query, ...filters }
-  const { issues, isLoading, error, hasNextPage, fetchNextPage, isFetchingNextPage, refetch } = useIssues(effective)
+  const { issues, isLoading, error, hasNextPage, fetchNextPage, isFetchingNextPage, isFetchNextPageError, refetch } = useIssues(effective)
 
   if (error instanceof AppApiPermissionError) {
     const message = i18nT('appSdk.issues.not_declared', { path: ISSUES_PATH })
@@ -185,10 +185,13 @@ export default function IssueList({ query, view = 'condensed', showFilters = fal
             ))}
           </ul>
           {failure && <ErrorNotice variant="inline" testId="app-issue-list-error" message={failure.message || i18nT('appSdk.issues.load_failed')} askAgent />}
-          {hasNextPage && (
-            <button type="button" onClick={fetchNextPage} disabled={isFetchingNextPage}
+          {/* A failure's text can ask for Retry: the button reads that way and
+              asks for the failed page again, or reads the list again when a
+              refresh failed. */}
+          {(hasNextPage || failure) && (
+            <button type="button" onClick={failure && !isFetchNextPageError ? refetch : fetchNextPage} disabled={isFetchingNextPage}
               className="h-8 cursor-pointer self-center rounded-md border border-border bg-transparent px-3 text-[12px] text-muted hover:text-text disabled:cursor-default disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-              {isFetchingNextPage ? i18nT('appSdk.issues.loading_more') : i18nT('appSdk.issues.load_more')}
+              {isFetchingNextPage ? i18nT('appSdk.issues.loading_more') : failure ? i18nT('appSdk.issues.retry') : i18nT('appSdk.issues.load_more')}
             </button>
           )}
         </>
