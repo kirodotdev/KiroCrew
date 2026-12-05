@@ -1484,6 +1484,7 @@ The page uses a left run rail plus a detail/compose area. The rail defaults to
 - **Project detail** (`ProjectDetailPage`): Idea/Tasks tab bar.
   - **Idea tab**: read-only spec content + **Edit in Chat**.
   - **Tasks tab**: DAG/Phased view toggle with `DagView` and `PhasedView`.
+    Typed task edits (`pendingEdits`) stay unsaved until Save, so opening another run or New task from the rail, a run's Chat or Edit in Chat, an in-app route change or a reload asks first through the shared confirm dialog; Discard drops the edits.
 - **Run actions**: planned runs offer Execute/Chat/Discard; running runs offer Pause/Cancel; paused runs offer Resume; terminal runs offer the applicable Chat/Restart/Schedule actions.
 - **Updates**: `push_refresh("taskrunner")` on notifications plus 3s polling.
 
