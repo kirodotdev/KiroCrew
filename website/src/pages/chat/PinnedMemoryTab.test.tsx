@@ -4,11 +4,12 @@
  * when the chat pins nothing or the preview is off.
  */
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../../store'
 import { api } from '../../api/client'
+import { i18nT } from '../../i18n/t'
 import PinnedMemoryTab, { findPinnedMemory, openPinnedMemory } from './PinnedMemoryTab'
 
 const SLOT = 'chat-pm'
@@ -50,6 +51,27 @@ describe('the Pinned memory item', () => {
     await screen.findByTestId('pinned-memory-entry')
     await act(async () => { void qc.invalidateQueries({ queryKey: ['chat-pinned-memory', SLOT] }) })
     expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('pinned-memory-entry')).toHaveTextContent('reply in Chinese')
+  })
+
+  it('says a failed read in a notice the person can close, never as no pins', async () => {
+    vi.spyOn(api, 'chatPinnedMemory').mockRejectedValue(new Error('pinned memory could not be read; try again'))
+    const { container } = renderTab()
+    const notice = await screen.findByTestId('pinned-memory-error')
+    expect(notice).toHaveTextContent(i18nT('components.pinnedMemoryPanel.load_failed'))
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
+    await vi.waitFor(() => expect(container).toBeEmptyDOMElement())
+  })
+
+  it('keeps the last good list on screen when a read again fails', async () => {
+    vi.spyOn(api, 'chatPinnedMemory')
+      .mockResolvedValueOnce({ enabled: true, pins: [{ kind: 'fact', id: 'pref.lang', pinned_at: 20, text: 'reply in Chinese' }] })
+      .mockRejectedValueOnce(new Error('pinned memory could not be read; try again'))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderTab(qc)
+    await screen.findByTestId('pinned-memory-entry')
+    await act(async () => { await qc.refetchQueries({ queryKey: ['chat-pinned-memory', SLOT] }) })
+    expect(await screen.findByTestId('pinned-memory-error')).toBeInTheDocument()
     expect(screen.getByTestId('pinned-memory-entry')).toHaveTextContent('reply in Chinese')
   })
 

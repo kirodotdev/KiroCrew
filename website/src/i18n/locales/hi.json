@@ -9965,6 +9965,9 @@
       "check_updates": "अपडेट देखो",
       "refused": "यह लिंक उस जगह को नहीं खोल सकता।",
       "open_settings": "सेटिंग्स खोलो"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "इस चैट की पिन की गई स्मृति लोड नहीं की जा सकी।"
     }
   },
   "hooks": {

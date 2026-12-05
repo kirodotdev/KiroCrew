@@ -64,7 +64,7 @@ import type { SubagentActivity } from '../../types'
 
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
-import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemory } from './PinnedMemoryTab'
+import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from './PinnedMemoryTab'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
 import { DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
@@ -356,9 +356,10 @@ export default function SidePanel({
     return crewModeRoot(row) || !!crewRootOf(row)
   })
   const [hasDashboardDraft, setHasDashboardDraft] = useState(false)
-  // Pinned memory exists only while the preview is on and the chat pins one. A
-  // stored tab stays stored, withheld, for when the chat pins again.
-  const hasPinnedMemory = !!useChatPinnedMemory(slot)?.length
+  // Pinned memory exists only while the preview is on and the chat pins one, or
+  // its read failed and says so. A stored tab stays stored, withheld, for when
+  // the chat pins again.
+  const hasPinnedMemory = useChatPinnedMemoryShown(slot)
   // A conductor mode chat withholds the Dashboard unless it holds an unsent
   // answer. A stored tab stays stored for when the chat leaves conductor mode.
   const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(() => {

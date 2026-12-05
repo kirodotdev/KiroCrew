@@ -9758,6 +9758,9 @@
       "check_updates": "检查更新",
       "refused": "这个链接打不开那个地方。",
       "open_settings": "打开设置"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "无法加载此聊天的固定记忆。"
     }
   },
   "hooks": {

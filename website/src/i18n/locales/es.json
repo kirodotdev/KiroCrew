@@ -10172,6 +10172,9 @@
       "check_updates": "Buscar actualizaciones",
       "refused": "Este enlace no puede abrir ese lugar.",
       "open_settings": "Abrir Ajustes"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "No se pudo cargar la memoria fijada de este chat."
     }
   },
   "hooks": {

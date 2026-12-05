@@ -6456,8 +6456,9 @@ pin anything.
   per-slot owner checkpoint, a dashboard person only, a 403 for an app token or an
   internal caller; the chat's own pins from its own transcript and store, the
   binding checked again before any text leaves; `{enabled: false}` while the preview
-  is off) and exists only while that answers at least one pin: otherwise the + menu
-  does not offer it and a stored tab is withheld. A bot's own chat draws a pin
+  is off) and exists only while that answers at least one pin, or while its read failed
+  and the closable `ErrorNotice` saying so is open (a failed read keeps the last good
+  list on screen): otherwise the + menu does not offer it and a stored tab is withheld. A bot's own chat draws a pin
   and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
   as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
   of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save

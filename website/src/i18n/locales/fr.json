@@ -10172,6 +10172,9 @@
       "check_updates": "Rechercher des mises à jour",
       "refused": "Ce lien ne peut pas ouvrir cet endroit.",
       "open_settings": "Ouvrir les Paramètres"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
     }
   },
   "hooks": {

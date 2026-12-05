@@ -9965,6 +9965,9 @@
       "check_updates": "আপডেট দেখো",
       "refused": "এই লিংক ওই জায়গাটা খুলতে পারে না।",
       "open_settings": "সেটিংস খোলো"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "এই চ্যাটের পিন করা স্মৃতি লোড করা যায়নি।"
     }
   },
   "hooks": {

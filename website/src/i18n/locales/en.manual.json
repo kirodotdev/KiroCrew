@@ -5175,6 +5175,9 @@
       "check_updates": "Check for updates",
       "refused": "This link can’t open that place.",
       "open_settings": "Open Settings"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Couldn't load this chat's pinned memory."
     }
   },
   "hooks": {
