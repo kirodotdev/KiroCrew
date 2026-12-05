@@ -170,35 +170,31 @@ export default function AppDetailPage() {
   const overflowTriggerRef = useRef<HTMLButtonElement | null>(null)
   const uninstallOpenerRef = useRef<HTMLElement | null>(null)
 
-  // Contributors row (Details panel). Resolved GitHub repo URL for the app's
-  // source, its top contributors, and the fetch's loading state. The row hides
-  // entirely unless a GitHub repo URL resolves and the fetch yields entries.
-  const [repoUrl, setRepoUrl] = useState('')
-  const [contributors, setContributors] = useState<AppContributor[]>([])
-  const [contribLoading, setContribLoading] = useState(false)
-  /** A rejected contributors fetch, kept apart from `[]` so a transport failure
-   *  does not read as "no contributors". */
-  const [contribError, setContribError] = useState('')
-
-  useEffect(() => {
-    // Prefer the registry/manifest repo, then the git URL the app was trusted
-    // from, then its source. GitHub-only in v1; a non-GitHub value leaves the
-    // row hidden (the backend also returns [] for one).
-    const candidates = [app?.repo, app?.manifest?.repo, app?.trustRepository, app?.source]
-    const url = candidates.find(
-      (v): v is string => typeof v === 'string' && /^https:\/\/github\.com\//i.test(v),
-    ) || ''
-    setRepoUrl(url)
-    setContribError('')
-    if (!url) { setContributors([]); setContribLoading(false); return }
-    let cancelled = false
-    setContribLoading(true)
-    api.appContributors(url)
-      .then(res => { if (!cancelled) setContributors(res.contributors || []) })
-      .catch((e: unknown) => { if (!cancelled) { setContributors([]); setContribError(e instanceof Error ? e.message : String(e)) } })
-      .finally(() => { if (!cancelled) setContribLoading(false) })
-    return () => { cancelled = true }
-  }, [app])
+  // Contributors row (Details panel). Prefer the registry/manifest repo, then the
+  // git URL the app was trusted from, then its source. GitHub-only in v1; a
+  // non-GitHub value leaves the row hidden (the backend also returns [] for one).
+  // The row hides entirely unless a GitHub repo URL resolves and the fetch
+  // yields entries or fails; a failure is kept apart from `[]` so it does not
+  // read as "no contributors".
+  const repoUrl = [app?.repo, app?.manifest?.repo, app?.trustRepository, app?.source].find(
+    (v): v is string => typeof v === 'string' && /^https:\/\/github\.com\//i.test(v),
+  ) || ''
+  const contribKey = ['app-contributors', repoUrl]
+  const contribQuery = useQuery({
+    queryKey: contribKey,
+    queryFn: () => api.appContributors(repoUrl),
+    enabled: !!repoUrl,
+    // A missing gh does not fix itself between attempts; the notice's Retry does.
+    retry: false,
+  })
+  const contributors: AppContributor[] = contribQuery.data?.contributors || []
+  const contribLoading = contribQuery.isFetching && !contribQuery.isSuccess
+  const contribError = contribQuery.error ? (contribQuery.error instanceof Error ? contribQuery.error.message : String(contribQuery.error)) : ''
+  /** Retry bypasses the server's cached contributors (`refresh`); a failure
+   *  lands in the query's own error state, so the rejection is not rethrown. */
+  const retryContributors = () => {
+    void queryClient.fetchQuery({ queryKey: contribKey, queryFn: () => api.appContributors(repoUrl, true), staleTime: 0, retry: false }).catch(() => {})
+  }
 
   /** Journal an install failure WITH the tail of its log, then show it.
    *
@@ -1940,7 +1936,10 @@ export default function AppDetailPage() {
                     </div>
                   ) : contribError ? (
                     /* Read-only details row: the hand-off has nothing to lose. */
-                    <ErrorNotice message={contribError} variant="inline" askAgent />
+                    <ErrorNotice
+                      message={contribError} impact="minor" askAgent
+                      actions={<Btn onClick={retryContributors}>{i18nT('pages.appDetailPage.retry')}</Btn>}
+                    />
                   ) : (
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {contributors.slice(0, 6).map(c => (
