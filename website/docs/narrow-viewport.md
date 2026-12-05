@@ -354,7 +354,10 @@ MutationObserver for the breakpoint-crossing case), and derives "the row is in t
 bar" from the ELEMENT, never from `isMobile` -- the two can disagree for a render on
 a crossing, and the inline row, the fixed corner sessions button, the transcript's
 64px header spacer and the split view's inline toggle all key off that one flag so
-the row is in exactly one place. Where the shell renders no slot (the popout
+the row is in exactly one place. The spacer has one more input: it is also off
+while a notice above the transcript already holds the title row's space
+(`headerClearedAbove`, which the run-links notice of `KasRunLinkScope` sets while
+a run read fails). Where the shell renders no slot (the popout
 window, an embedded host, a desktop width) the page keeps its inline row: a missing
 target degrades to yesterday's layout, never to no title.
 
