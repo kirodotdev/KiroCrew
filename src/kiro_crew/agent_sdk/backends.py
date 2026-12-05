@@ -251,7 +251,8 @@ with no row here.
        sends such a harness no ``todo_list`` sync or recovery block), and
        driver-internal everywhere else (whether ``AcpClient`` reads an ACP ``plan``
        update as the agent's read-only checklist, ``EVENT_TODO_UPDATE``, and whether
-       the claude launch asks Claude Code for its checklist tools)
+       the claude launch asks Claude Code for its checklist tools and the codex
+       launch turns on Codex's ``update_plan`` tool)
    * - ``ACP_BACKENDS_HARNESS_NOTICES``
      - driver-internal (whether ``AcpClient`` declares ``session.notices``, reads
        the harness's ``notice`` and ``current_mode_update`` updates as notice rows,

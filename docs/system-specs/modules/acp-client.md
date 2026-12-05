@@ -125,7 +125,7 @@ permission deferral).
 | `acp/client_new_conversation.py` | a fresh conversation on the live process: `new_conversation` for a member of `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` (claude) closes the old session and sets a new one up as a cold start does (see claude-code-provider, *A fresh conversation on the live adapter*) |
 | `acp/disposed_session.py` | not a member owner: the per-harness texts that mean a session's backend was disposed in a live process, and the two answers `_prompt_loop` takes from it (see *A session the harness disposed*) |
 | `acp/claude_background_calls.py` | not a member owner: on the claude backend, the `incomplete_tool_call` prompt error that names only background agents' calls, found in the session's subagent transcripts, which `_prompt_loop` ends as `end_turn` (see claude-code-provider, *A turn that ends while background agents' calls run*) |
-| `acp/plan_checklist.py` | not a member owner: on a backend in `ACP_BACKENDS_PLAN_CHECKLIST` (claude), the `plan` update read as a read-only checklist (see *Claude's checklist, notices and mode changes*) |
+| `acp/plan_checklist.py` | not a member owner: on a backend in `ACP_BACKENDS_PLAN_CHECKLIST` (claude, codex), the `plan` update read as a read-only checklist (see *Claude's checklist, notices and mode changes*) |
 | `acp/compaction_summary.py` | not a member owner: on a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude), a native compaction's summary, the `completed` event's title (see *Native adapter compaction lifecycle*) |
 | `acp/raw_sdk_tasks.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), Claude Code's `_claude/sdkMessage` task and retry messages, which `_read_message` reads into `AcpClient._raw_sdk` (`take`) and returns to no caller, so they move no activity clock or deadline; only a dashboard chat turn draws what they made, Workflow cards through `acp/raw_sdk_workflow_cards.py` (see claude-code-provider, *Claude Code's background tasks, Workflow agents and retries*) |
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
@@ -5251,7 +5251,7 @@ The claude-agent-acp adapter can answer `session/new`, `session/load` or `sessio
 ## Session Update Handling
 
 **Claude's checklist, notices and mode changes.** On a backend in
-`ACP_BACKENDS_PLAN_CHECKLIST` / `ACP_BACKENDS_HARNESS_NOTICES` (claude) `plan`,
+`ACP_BACKENDS_PLAN_CHECKLIST` (claude, codex) / `ACP_BACKENDS_HARNESS_NOTICES` (claude) `plan`,
 `notice` and a mode-changing `current_mode_update` of the client's own session are
 read, not plumbing-only: `plan` as a read-only `EVENT_TODO_UPDATE`
 (`acp/plan_checklist.py`), the other two as notices (`acp/harness_notices.py`); a

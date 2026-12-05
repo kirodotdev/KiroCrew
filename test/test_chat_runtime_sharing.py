@@ -10,6 +10,7 @@ places where a JOINING session must behave differently from a founding one.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -1885,7 +1886,8 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     between two chats that share a key.
 
     ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
-    ``CODEX_CONFIG`` (every configured MCP server disabled) is set only for the
+    ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
+    ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
     ``spec_generation`` are key fields on codex, so neither spawn can be one process
     with a chat. ``CODEX_HOME`` reaches the child from the
@@ -1901,7 +1903,7 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
         CodexHarness().apply_spawn_env(second)
         assert first == second
         assert first["DISABLE_MCP_CONFIG_FILTERING"] == "true"
-        assert "CODEX_CONFIG" not in first
+        assert json.loads(first["CODEX_CONFIG"]) == {"tools": {"update_plan": {"enabled": True}}}
 
     def test_the_background_override_cannot_reach_a_chat_key(self):
         from kiro_crew.session_parts.policy import BACKGROUND_AGENT

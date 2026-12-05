@@ -650,10 +650,16 @@ ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 # 0.113.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
 # checklist tools on (``acp.harness.claude.CLAUDE_TODO_TOOLS_ENV``). The shapes are
 # pinned by ``test/fixtures/acp_frames/claude/plan-checklist.jsonl`` (TodoWrite) and
-# ``plan-checklist-tasks.jsonl`` (the Task* tools). kiro-cli never sends ``plan``
-# (its list is a tool result), and a harness whose ``plan`` is not a checklist, or
-# whose shape no capture shows, stays out.
-ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
+# ``plan-checklist-tasks.jsonl`` (the Task* tools). codex is the second member:
+# codex-acp sends each list Codex's ``update_plan`` tool writes as the same legacy
+# ``plan`` to such a client (codex-acp 2.3.0 ``CodexPlanStream.ts``
+# ``structuredPlanUpdate``; ``inProgress`` mapped to ``in_progress``, priority always
+# ``medium``), and its launch turns that tool on, which Codex otherwise does not
+# offer the model (``acp.harness.codex.CODEX_PLAN_TOOL_CONFIG``). The shape is pinned
+# by ``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``. kiro-cli never
+# sends ``plan`` (its list is a tool result), and a harness whose ``plan`` is not a
+# checklist, or whose shape no capture shows, stays out.
+ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
 
 # Backends told that the client presents notices (``clientCapabilities.session
 # .notices``), whose ``notice`` and ``current_mode_update`` session updates
