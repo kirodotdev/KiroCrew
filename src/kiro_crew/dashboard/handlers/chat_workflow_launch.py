@@ -1,0 +1,153 @@
+"""``POST /api/chat/slots/{slot}/workflow-launch``: the person's "Use workflows" pick for one chat.
+
+Body ``{"value": <a value id the chat offers>}``. What a chat offers is the
+``workflow_launch`` field of ``GET /api/chat/slots/{slot}/selection-capabilities``
+(:func:`kiro_crew.kas_workflows.launch_setting.capability`).
+
+- A chat whose live Kiro Agent session offers the option is written at once with
+  ``session/set_config_option``, and the answer is the option as the agent's reply
+  reads back. The pick is remembered only when the read-back is the picked value.
+- A chat with no session yet keeps the pick for its first session, which takes it
+  before its first prompt (:func:`launch_setting.apply_pick`), and remembers it.
+
+The dashboard owner's alone, so an agent's own pick is never remembered: an app
+token gets 403 ``dashboard_user_required`` and any other caller the owner gate's 403.
+Refusals, none of which changes or remembers anything: 404 for an unknown chat, 400
+``invalid_value`` for a value the chat does not offer, 409
+``workflow_launch_not_offered`` when the chat offers no such option, 409
+``turn_in_flight`` while a turn runs on the chat's session or another holder has its
+turn lease (the write's reply wait would read the agent's output beside the turn),
+502 ``workflow_launch_refused`` when Kiro Agent refuses the write, and 500
+``workflow_launch_not_saved`` when a chat with no session yet could not keep the pick.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+
+from aiohttp import web
+
+logger = logging.getLogger(__name__)
+
+_OPERATION = "chat.slot_workflow_launch"
+
+
+def _refused(error: str, code: str, status: int) -> web.Response:
+    return web.json_response({"error": error, "code": code}, status=status)
+
+
+async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
+    """POST /api/chat/slots/{slot}/workflow-launch — set one chat's "Use workflows" value.
+
+    Answers ``{"ok": true, "workflow_launch": {...}}`` with the chat's option as it now
+    reads (no ``workflow_launch`` key when the agent's reply dropped the option).
+    """
+    from kiro_crew.dashboard import chat_handlers as ch
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers._shared import (
+        read_bounded_json,
+        require_owner_dashboard_request,
+    )
+    from kiro_crew.dashboard.slot_ownership import slot_not_found
+    from kiro_crew.kas_workflows import launch_setting
+
+    if request.get("app"):
+        return _refused("dashboard user required", "dashboard_user_required", 403)
+    denied = await require_owner_dashboard_request(request, _OPERATION)
+    if denied is not None:
+        return denied
+    state = request.app["state"]
+    name = request.match_info["slot"]
+    slot = state._slots.get(name)
+    if slot is None:
+        return slot_not_found()
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    value = body.get("value")
+    if not launch_setting.valid_value(value):
+        return _refused("value must be a workflow use value id", "invalid_value", 400)
+    # The lock order and re-checks of the session switches (slot_effort): a model
+    # switch on the same session must not run its own config write beside this one.
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(slot._lock)
+        if ch._slot_replaced_while_queued(state, slot, name, request, _OPERATION):
+            return slot_not_found()
+        session_key = effective_session_key(slot)
+        await stack.enter_async_context(ch._slot_switch_session_lock(session_key))
+        if ch._slot_replaced_while_queued(state, slot, name, request, _OPERATION):
+            return slot_not_found()
+        provider = state.sessions.get_provider(session_key)
+        if isinstance(provider, ch.AcpProvider):
+            backend = provider.capabilities.backend
+        else:
+            from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+
+            try:
+                backend = await ch._configured_backend_for_slot(slot)
+            except CrewmateHarnessUnavailable as exc:
+                return _refused(str(exc), exc.code, 409)
+        offer = await launch_setting.capability(provider, session_key, backend)
+        if offer is None:
+            return _refused(
+                "this chat offers no Use workflows choice", "workflow_launch_not_offered", 409
+            )
+        if value not in [entry["value"] for entry in offer["options"]]:
+            return _refused("this chat does not offer that value", "invalid_value", 400)
+        if ch._switch_target_busy(state, slot, session_key, provider):
+            return _refused("a turn is in flight", "turn_in_flight", 409)
+        session = launch_setting.live_session(provider)
+        if session is None:
+            try:
+                await launch_setting.record_pick(session_key, value)
+            except OSError as exc:
+                logger.warning("Workflow use pick for slot %s not saved: %s", name, exc)
+                return _refused(
+                    "Kiro Crew could not save this choice. Try again in a moment.",
+                    "workflow_launch_not_saved",
+                    500,
+                )
+            logger.info("Slot %s will start with workflow use %s", name, value)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "workflow_launch": await launch_setting.capability(
+                        provider, session_key, backend
+                    ),
+                }
+            )
+        # The write holds the session's turn lease, taken without waiting: a channel
+        # turn holds it before its prompt is in flight, which the busy probe cannot see.
+        lease_key = state.sessions._fold_key(session_key)
+        if not await state.sessions.try_acquire(lease_key):
+            return _refused("a turn is in flight", "turn_in_flight", 409)
+        try:
+            option = await launch_setting.write_live(session, value)
+        except Exception as exc:
+            logger.warning(
+                "Workflow use write (%s) failed for slot %s: %s", value, name, type(exc).__name__
+            )
+            # A fixed sentence: the exception text can carry agent-authored words.
+            return _refused(
+                "Kiro Agent did not accept the change to Use workflows. "
+                "This chat keeps its earlier setting.",
+                "workflow_launch_refused",
+                502,
+            )
+        finally:
+            state.sessions.release(lease_key, wake_queue=True)
+    if option is not None and option.value == value:
+        try:
+            await launch_setting.record_pick(session_key, value)
+        except OSError as exc:
+            # The session runs the new value, but nothing is remembered: the chat's
+            # earlier pick and the value new chats start on stay as they were, so a
+            # later new session of this chat starts on those, not on this value.
+            logger.warning("Workflow use pick for new chats not saved: %s", exc)
+    logger.info(
+        "Slot %s workflow use set to %s", name, option.value if option is not None else "(none)"
+    )
+    answer = {} if option is None else {"workflow_launch": option.answer()}
+    return web.json_response({"ok": True, **answer})

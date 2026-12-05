@@ -2243,7 +2243,11 @@ graph, the source panel and the Runs list. They read only the core run registry
 render them whether or not the app is installed. The app's own UI is the
 `/workflows` page in `website/src/apps/workflows/` (the Author view over its
 backend, plus the core Runs list), reached from core only through its
-`builtinRegistry.ts` row; `workflowsBoundary.test.ts` pins that.
+`builtinRegistry.ts` row; `workflowsBoundary.test.ts` pins that. The client of
+Kiro Agent's own workflow engine (`agent.kas_workflows`) is core for the same
+reason: `website/src/components/workflows/kas/` holds its run model, query
+hooks, launch helper and rewind guard, which call `/api/workflows/kas/*` and the
+chat routes and never the app's backend.
 
 `/examples` serves the scripts in [`examples/workflows/`](examples/workflows/),
 which `server.py::_examples_dir()` locates by walking up from the module toward the

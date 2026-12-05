@@ -408,6 +408,9 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
         # denial is audited as ``owner_only``, and a later literal broadcast of the
         # name cannot silently start reaching an app token.
         "kas_workflow_revision",
+        # A Kiro Workflows step's transcript changed (``KAS_STEP_TRANSCRIPT_FRAME``,
+        # same module, same reason): a run and step id on the same owner-only surface.
+        "kas_step_transcript_changed",
     }
 )
 
