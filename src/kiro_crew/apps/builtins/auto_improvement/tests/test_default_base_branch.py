@@ -93,7 +93,10 @@ async def _connect(tmp_path: Path) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_the_repository_default_is_the_branch_origin_head_names(tmp_path: Path) -> None:
+async def test_the_repository_default_is_the_branch_origin_head_names(
+    tmp_path: Path, _public_dns: None
+) -> None:
+    """``build_profile`` re-validates the GitHub remote, so DNS is stubbed."""
     connected = await _connect(tmp_path)
     assert clone_setup.configured_base({"clone": str(connected)}) == "origin/trunk"
     assert clone_setup.configured_base({"clone": str(connected), "branch": "feature"}) == "feature"
