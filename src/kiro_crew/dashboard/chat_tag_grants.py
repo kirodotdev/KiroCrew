@@ -46,6 +46,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.board_tag_grammar import DEFAULT_TAG_IDS, is_grantable_tag_id
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard import token_secret
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
@@ -352,11 +353,16 @@ def _read_bounded_json(path: Path, limit: int) -> Any:
     malformed document does, which the callers already treat as
     quarantine-and-reseed.
     """
+    return json.loads(_read_bounded_text(path, limit))
+
+
+def _read_bounded_text(path: Path, limit: int) -> str:
+    """Decode ``path`` as UTF-8, refusing a non-regular file or one over ``limit`` bytes."""
     st = path.stat()
     if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
         raise ValueError(f"{path.name}: not a regular file under {limit} bytes")
     with path.open("rb") as fh:
-        return json.loads(fh.read(limit).decode("utf-8"))
+        return fh.read(limit).decode("utf-8")
 
 
 def _load_store_key() -> tuple[bytes | None, bool]:
@@ -1095,22 +1101,24 @@ def vocabulary_tag_ids() -> set[str]:
 
     A restore keeps a carried grant only for an id this returns. That narrows
     what the owner is offered; it is not authority, since agents can write this
-    file: only the owner's confirm signs a grant. Raises
-    ``OSError`` or ``ValueError`` for a list that is missing or not the shape the
-    tag store writes, so the caller records nothing rather than guessing.
+    file: only the owner's confirm signs a grant. The file is read the way the
+    tag store loads it: one leading UTF-8 byte-order mark is accepted, and a row
+    that is not an object with a non-empty string ``id`` is skipped, as the
+    store keeps such a row on disk without making it a tag. Raises ``OSError``
+    or ``ValueError`` for a file that is missing, unparsable or not a list, so
+    the caller records nothing rather than guessing.
     """
     try:
-        rows = _read_bounded_json(config_dir() / "tags.json", _MAX_STORE_BYTES)
+        rows = loads_user_json(_read_bounded_text(config_dir() / "tags.json", _MAX_STORE_BYTES))
     except RecursionError as exc:
         raise ValueError(str(exc)) from exc
     if not isinstance(rows, list):
         raise ValueError("not a list")
-    ids: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-            raise ValueError("a row has no string id")
-        ids.add(row["id"])
-    return ids
+    return {
+        row["id"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
+    }
 
 
 def add_pending_grants(

@@ -513,8 +513,27 @@ def test_a_restore_that_keeps_nothing_still_prunes_gone_tags(tmp_path, monkeypat
 
 @pytest.mark.parametrize(
     "tags",
-    ["not json", json.dumps({"id": ADD_ONLY}), json.dumps([{"id": 1}]), json.dumps(["x"])],
-    ids=["not-json", "not-a-list", "non-string-id", "non-object-row"],
+    [
+        "\ufeff" + json.dumps(TAGS),
+        json.dumps([*TAGS, {"name": "no id"}, {"id": 1}, {"id": ""}, {"id": [ADD_ONLY]}, "x"]),
+    ],
+    ids=["utf8-bom", "rows-the-tag-store-keeps-but-skips"],
+)
+def test_a_vocabulary_the_tag_store_loads_keeps_the_carried_grants(
+    tmp_path, monkeypatch, capsys, tags
+):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    _restored_host(tmp_path, monkeypatch, bundle, tags=tags)
+
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    assert "2 agent permission(s) carried as pending" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "tags",
+    ["not json", json.dumps({"id": ADD_ONLY}), "\ufeff" + json.dumps({"id": ADD_ONLY})],
+    ids=["not-json", "not-a-list", "bom-not-a-list"],
 )
 def test_an_unreadable_vocabulary_records_no_permission(tmp_path, monkeypatch, capsys, tags):
     bundle = _source_bundle(tmp_path, monkeypatch)
