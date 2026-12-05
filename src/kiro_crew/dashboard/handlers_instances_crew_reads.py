@@ -208,7 +208,8 @@ def _slot_refusal(slot: object) -> "tuple[str, str] | None":
       (``/kirocrew dashboard`` on Telegram, Teams and Webex), whose sends pass the
       resolver's user-sent arm: ``_turn_user_sent`` records that a person sent the
       turn, not which one. The owner mark is the gateway's own record of
-      ``is_owner_dashboard_request`` for the request that dispatched the turn:
+      ``is_host_owner_dashboard_request`` (a Shared Crew teammate is not the
+      owner) for the request that dispatched the turn:
       passed on the turn's own ``_run_chat`` call (``_directive_owner_origin``) by
       the dashboard send, regenerate and rewind handlers, carried on a queued
       entry under the same name and reduced by the drain over every entry it
