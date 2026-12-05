@@ -675,12 +675,14 @@ can prove the work in it is saved. It is moved into the `.quarantine`
 directory beside the others instead, named `<UTC time of the move>-<its own
 name>`, and deleted from there 14 days after the move (later, if something was
 written into it in the last hour). The gateway log names every move in one
-INFO line: `agent-scratch: moved <name> to <path in .quarantine> instead of
-deleting it`, with the date it will be deleted.
+WARNING line, so it is written at the default log level: `agent-scratch: moved
+<name> to <path in .quarantine> instead of deleting it`, with the date it will
+be deleted. The delete at that date logs a WARNING line too: `agent-scratch:
+deleted <path>, whose quarantine expired`.
 
 A directory with no `.owner` file has no process to check, so it is never
 deleted in place either: once nothing in it has been written for 7 days it is
-moved into `.quarantine` the same way, and its INFO line says it has no owner
+moved into `.quarantine` the same way, and its WARNING line says it has no owner
 record. This happens only in the default scratch directory, and only to a
 directory named the way Kiro Crew names one: eight hex characters, such as
 `0123abcd`, or, from older versions, a label, a dash and eight hex characters
@@ -702,7 +704,10 @@ every hourly sweep. It also loses native build output: SwiftPM `.build`
 beside a `Package.swift`, Gradle `.gradle` and `build` beside a
 `build.gradle(.kts)` or `settings.gradle(.kts)`, Cargo `target` beside a
 `Cargo.toml`, and Xcode DerivedData (a folder named `DerivedData`, or directly inside one,
-holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). So edits under
+holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). And it loses tool caches: npm's
+`_cacache` (holding `content-v2` or `index-v5`), Node's `node-compile-cache`,
+and any directory holding a valid `CACHEDIR.TAG` file (one that starts with
+`Signature: 8a477f597d28d172789f06886806bc55`). So edits under
 `node_modules` are not kept and a
 dependency installed inside `.quarantine` is removed again. Nothing inside a
 `.git` directory is touched. A repository that sits only inside one of those, such as
