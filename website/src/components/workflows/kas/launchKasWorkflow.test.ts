@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
 import { createTestStore } from '../../../test/helpers'
+import { i18nT } from '../../../i18n/t'
 import { cleanInputs, kasChatTitle, kasLaunchSteps, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
 
 vi.mock('../../../api/client')
@@ -113,6 +114,33 @@ describe('kasLaunchSteps', () => {
     // Then: only the empty-only discard was asked for, so the chat and its run were never closed
     expect(vi.mocked(api).discardChatSlot).toHaveBeenCalledWith('chat-new')
     expect(vi.mocked(api).deleteChatSlot).not.toHaveBeenCalled()
+  })
+})
+
+describe('kasLaunchSteps folder step', () => {
+  it('files a launch under the Workflows folder that already exists', async () => {
+    // Given: the person's folders hold a Workflows folder
+    vi.mocked(api).chatFolders = vi.fn().mockResolvedValue([{ id: 'f-other', name: 'Notes' }, { id: 'f-wf', name: 'Workflows' }])
+    vi.mocked(api).createChatFolder = vi.fn()
+    const steps = kasLaunchSteps(createTestStore().dispatch)
+
+    // When: the launch looks for its folder
+    const folderId = await steps.ensureFolder()
+
+    // Then: it is that folder, and none is created
+    expect(folderId).toBe('f-wf')
+    expect(vi.mocked(api).createChatFolder).not.toHaveBeenCalled()
+  })
+
+  it('stops the launch with a reason when the Workflows folder cannot be made', async () => {
+    // Given: no Workflows folder, and a create that answers without an id
+    vi.mocked(api).chatFolders = vi.fn().mockResolvedValue([])
+    vi.mocked(api).createChatFolder = vi.fn().mockResolvedValue({})
+    const steps = kasLaunchSteps(createTestStore().dispatch)
+
+    // When / Then: the folder step fails with the folder message, after one create
+    await expect(steps.ensureFolder()).rejects.toThrow(i18nT('apps.workflows.kas.folder_failed'))
+    expect(vi.mocked(api).createChatFolder).toHaveBeenCalledWith('Workflows')
   })
 })
 
