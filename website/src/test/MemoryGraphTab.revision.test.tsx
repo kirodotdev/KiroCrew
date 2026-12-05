@@ -502,6 +502,24 @@ describe('the fixes of the first CI round', () => {
     expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(reads)
   })
 
+  it('keeps a box still being counted through a swap of the same build, and takes its count', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    dragBox()
+    expect(await screen.findByTestId('memory-graph-counting')).toBeTruthy()
+    // The catch-up ends while the box is counted: a new picture of the same build is swapped in.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1', revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', nodes: NODES, cursor: null } as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 2 }) })
+    expect(await handOff()).toBeTruthy()
+  })
+
   it('clears a box counted on another build and reads the picture again', async () => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
