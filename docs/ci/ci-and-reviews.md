@@ -4121,20 +4121,47 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 Every review lane except the fork Security Scope lane reads one diff, built by
 `.github/scripts/review_diff.py`: Opus 5.5, GPT 6.1, Design, UX and First Principles,
 the fork twin of each, and the same-repo Security Scope lane. The builder prints `git diff --no-color <range>` for the
-lane's own range with one difference. Each whole-file deletion (`--diff-filter=D`)
+lane's own range with two differences. Each whole-file deletion (`--diff-filter=D`)
 keeps its git header, through `+++ /dev/null`, and its removed lines are replaced by
 one stub line naming the path and its removed-line count from `git diff --numstat`
 (`-` for a binary file):
 
     [review-diff] body omitted: <path> was deleted whole (removed lines: <n>)
 
-One line at the top of the diff says how many bodies were omitted. A change that
+And in a locale catalog, a file matching `website/src/i18n/locales/*.json` (a JSON
+file directly in that directory), each hunk that removes lines and adds none is
+replaced, `@@` line and context included, by one stub line naming the path and its
+removed-line count:
+
+    [review-diff] hunk omitted: <path> removes lines and adds none (removed lines: <n>)
+
+The key paths those hunks remove are listed once at the top, one
+`[review-diff] removed key: <dotted.path>` line each, names only, never values, so a
+key that every catalog removes is one line. A hunk with even one added line keeps its
+full body, and every other file is untouched by this rule.
+
+One line at the top of the diff says how many bodies each rule omitted. A change that
 deletes a whole tree, such as a built-in app's copy, otherwise sends a diff that is
 mostly removed lines past the 1,000,000-byte cap, and the lane fails closed on lines
-that have no behaviour left to judge. Everything else is git's own output, byte for
-byte: a modified file keeps every hunk, removed lines included, and a rename or a copy
+that have no behaviour left to judge. The same change removes the app's strings from
+every catalog, and those removed values carry no behaviour either: what a reviewer
+judges is which keys went, and `npm run i18n:check`'s `[key-refs]` row still fails a
+removal that leaves a `t('key')` dangling ([i18n gates](i18n-gates.md)). Everything
+else is git's own output, byte for byte: a modified file keeps every hunk, removed
+lines included (a catalog keeps every hunk that adds a line), and a rename or a copy
 keeps the form git prints with its default rename detection, since a file git pairs
 as a rename is never a deletion. With nothing to omit, the output is exactly git's.
+
+**A catalog hunk is stubbed only when the key list can be proved complete**, and
+otherwise keeps its body, so the lane sees more, never less. The builder reads the
+catalog before the change (the blob the section's `index` line names) and stubs a
+hunk only when that blob parses as one JSON object, every line the hunk shows is
+the blob's line at the number its header gives, and each run of removed lines is
+whole, consecutive members of one object, with nothing else on those lines and no
+comma left dangling. A hunk that drops two brace lines, which moves a key into
+another object while the file stays valid JSON, is not whole members and keeps its
+body; so does a run inside an array, whose elements have no key paths. A catalog
+the builder cannot read or parse keeps every hunk, and the step log says so.
 Every git call that renders or counts content reads attributes from the base commit
 (`git --attr-source=<base>`). A git too old for that option renders the patch with
 `--text --no-textconv --no-ext-diff` instead, and the step log says so.
@@ -4163,7 +4190,8 @@ already keeps, read from the base commit with git and parsed, never imported:
   of them removes a check. They are kept out of `SENSITIVE_GLOBS` because adding them
   there would widen what Sensitive Change Review demands.
 
-When a gate list cannot be read at the base, nothing is omitted.
+A catalog on that set keeps every hunk too. When a gate list cannot be read at the
+base, nothing is omitted.
 
 **The builder runs from the base commit, never from the checkout.** A same-repo
 lane's checkout is the merge ref, which is the change under review, and the program
