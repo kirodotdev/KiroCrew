@@ -242,6 +242,79 @@ def test_one_field_keeps_at_most_twice_its_shown_cap():
     assert len(shown["text"]) == step_transcripts.MAX_TEXT_CHARS + 1, "capped, with an ellipsis"
 
 
+def test_a_tool_calls_one_line_fields_keep_at_most_twice_their_shown_cap():
+    # Given: a tool call whose title, kind, status, server and timestamp are each 2,000,000 characters
+    long = "x" * 2_000_000
+    call = _call("c1", long, {"command": "ls"}, kind=long, serverName=long, timestamp=long)
+    call["status"] = long
+    kept = StepTranscripts()
+    kept.open(SID, STEP, complete=True)
+
+    # When: the step's transcript takes the frame
+    kept.observe(SID, call, STEP)
+
+    # Then: every field it keeps from the frame is cut to twice the shown line cap
+    cap = 2 * step_transcripts._MAX_LINE
+    held = kept.snapshot(SID)
+    [raw] = held["entries"]
+    assert [len(raw[k]) for k in ("name", "title", "toolKind", "status", "ts")] == [cap] * 5
+    assert len(held["startedAt"]) == cap and len(held["updatedAt"]) == cap
+
+
+def test_cutting_a_line_where_it_is_kept_changes_nothing_the_step_pane_shows():
+    # Given: a tool call whose title runs long, with a secret across the shown cap
+    title = "x" * 195 + "SECRET" + "y" * 5_000
+    [shown] = _fold([_call("c1", title, {"command": "ls"})])["entries"]
+
+    # When: the same entry is shown as if its title had been kept whole
+    whole = {
+        "entries": [
+            {
+                "kind": "tool",
+                "id": "e0",
+                "ts": None,
+                "toolCallId": "c1",
+                "name": title,
+                "title": title,
+                "toolKind": "execute",
+                "status": "pending",
+                "_input": "ls",
+                "_output": None,
+            }
+        ],
+    }
+    [expected] = render(whole, WID, "investigate", SID)["entries"]
+
+    # Then: the two read the same
+    assert shown == expected
+
+
+def test_a_tool_call_whose_id_is_over_the_id_cap_is_not_kept():
+    from kiro_crew.kas_workflows.asks import MAX_ID_CHARS
+
+    # Given: a call whose id is at the id cap and one whose id is one character over it
+    at_cap, over = "c" * MAX_ID_CHARS, "d" * (MAX_ID_CHARS + 1)
+
+    # When: both reach the step's transcript
+    out = _fold([_call(at_cap, "Run", {"command": "ls"}), _call(over, "Run", {"command": "pwd"})])
+
+    # Then: only the call at the cap is kept, with its id whole
+    assert [e["toolCallId"] for e in out["entries"]] == [at_cap]
+
+
+def test_a_message_id_over_the_id_cap_joins_no_chunks():
+    from kiro_crew.kas_workflows.asks import MAX_ID_CHARS
+
+    # Given: two chunks of one message whose id is one character over the id cap
+    over = "m" * (MAX_ID_CHARS + 1)
+
+    # When: both reach the step's transcript
+    out = _fold([_user("first", message_id=over), _user("second", message_id=over)])
+
+    # Then: an id that is not kept matches nothing, so each chunk is its own entry
+    assert [e["text"] for e in out["entries"]] == ["first", "second"]
+
+
 @pytest.mark.parametrize("cuts", [(), (1,), (4, 9), (1, 2, 3, 5, 8, 13)])
 def test_where_kiro_agent_cuts_its_chunks_does_not_change_the_text(cuts):
     text = "the key=SECRET2, done and more text after it"

@@ -347,7 +347,12 @@ until the next frame for it. A `node_start` naming a session no run in the mirro
 knew opens a complete transcript; a session first seen any other way (a step resumed
 after a restart, one the bound dropped) opens as partial. Text is kept as Kiro Agent
 sent it and is neutralized, redacted and capped only when served (`render`, off the
-loop), so a secret split across streamed chunks is redacted as one. Each change
+loop), so a secret split across streamed chunks is redacted as one. A text field is
+kept to twice its shown cap, and so are a tool call's name, title, kind and status
+and an entry's timestamp, which `render` reads no further anyway. An id is never
+cut: a tool call whose id is over `asks.MAX_ID_CHARS` is not kept, a message id over
+it joins no chunks, and an early model report (`note_early`) is held only for a
+session id the mirror could hold (`mirror.MAX_REASON_CHARS`). Each change
 calls `DashboardHooks.transcript_changed(workflow_id, node_id)`, which must return at
 once. A run deleted through the delete control, or found deleted elsewhere by a
 later list of its project (`_forget_deleted`), drops its steps' transcripts
