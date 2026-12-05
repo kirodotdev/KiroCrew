@@ -117,6 +117,19 @@ def test_the_triggering_turn_is_the_latest_input_row_fail_closed() -> None:
     assert mog.triggering_turn(None) is None
 
 
+def test_a_withdrawn_steer_is_not_a_message_from_the_person() -> None:
+    # The row keeps its place and the person's marker, with its text cleared.
+    withdrawn = {
+        "role": "user",
+        "content": "",
+        "meta": {"steer": True, "steerState": "retracted", "human": True},
+    }
+    assert mog.classify_turn(withdrawn) is None
+    assert mog.has_human_turn([NUDGE, ASSISTANT, withdrawn]) is False
+    assert mog.triggering_turn([NUDGE, ASSISTANT, withdrawn]) == "automatic"
+    assert mog.triggering_turn([PERSON, ASSISTANT, withdrawn]) == "human"
+
+
 # the setting
 
 

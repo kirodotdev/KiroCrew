@@ -46,6 +46,10 @@ from kiro_crew.dashboard.slot_queue_repository import (
 )
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
+    STEER_STATE_RETRACTED,
+    is_retracted_steer_row,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew.attribution import message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
@@ -90,10 +94,11 @@ STEER_UNAVAILABLE = "unavailable"
 STEER_STATE_WRITTEN = "written"
 STEER_STATE_CONSUMED = "consumed"
 STEER_STATE_REQUEUED = "requeued"
-# The fourth state, reached only from `written`: the person took the steer back
-# before the turn read it (`dashboard/steer_retract.py`). The row stays, so the
-# transcript keeps its place, and says what became of the text.
-STEER_STATE_RETRACTED = "retracted"
+# The fourth state, `STEER_STATE_RETRACTED`, is reached only from `written`: the
+# person took the steer back before the turn read it (`dashboard/steer_retract.py`).
+# The row stays, so the transcript keeps its place, and says what became of the
+# text. It is spelled in `history_schema`, beside the human-turn marker, because
+# readers outside the dashboard step past such a row too.
 # Row meta: this `written` steer can be taken back. Stamped only where the take-back
 # works -- the session's own human typed it into the composer, and the running
 # harness can drop a steer its turn has not read -- so the dashboard draws the
@@ -302,22 +307,6 @@ def _queued_entry_id(slot: Any, delivery_id: str) -> str:
         if isinstance(meta, dict) and meta.get("steer_delivery_id") == delivery_id:
             return str(item.get("id") or "")
     return ""
-
-
-def is_retracted_steer_row(row: dict[str, Any]) -> bool:
-    """Whether *row* is a steer the person took back before the turn read it.
-
-    The row keeps its place in the transcript with its text cleared, so a walk
-    that takes the nearest ``user`` row as the request has to step past it: the
-    turn never read it, and there is nothing in it to run again.
-    """
-    meta = row.get("meta")
-    return (
-        row.get("role") == "user"
-        and isinstance(meta, dict)
-        and meta.get("steer") is True
-        and meta.get("steerState") == STEER_STATE_RETRACTED
-    )
 
 
 def find_written_steer_row(

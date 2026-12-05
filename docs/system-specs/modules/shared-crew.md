@@ -1114,7 +1114,7 @@ different people names no one and gets no line. Brackets, parentheses and contro
 characters are stripped from the label. On a Crew others can write in
 (`crew_is_shared`), on a turn that carries a sender line, or in a session where a
 person other than the owner wrote (`attribution.others_wrote`, read off the stored
-authors, so it holds after a restart), a line of the tag's shape in text a person wrote (`[from:`
+authors, so it holds after a restart; a steer the person took back is not counted), a line of the tag's shape in text a person wrote (`[from:`
 where a line opens, after markdown marks, in any case, spacing or compatibility
 form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
 `turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
@@ -1347,7 +1347,7 @@ the job.
 
 Consolidation. `extraction_block` adds one block to the history consolidation prompt,
 just before the conversation, when the span holds a turn a person typed
-(`memory_origin_gate.classify_turn` is `human`) with an author. `writers` reads only
+(`memory_origin_gate.classify_turn` is `human`; a steer the person took back is not) with an author. `writers` reads only
 those turns, so a cron prompt or a subagent result names nobody, and tells people apart
 by principal id, with the owner one writer under every id they write with. A span in which anyone but the owner typed a turn
 (`owner.is_owner_principal`, which folds every id the owner writes under) gets the
@@ -1843,7 +1843,7 @@ when the turn started; a message queued behind the turn writes its row on arriva
 the newest user row can be a person still waiting). A dashboard send and the queue
 drain hand the turn the row they wrote (`_current_message`), so a row another person
 writes before the turn starts never becomes its `_turn_row`; for any other turn (a recovery
-replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+replay, a nudge, a sub-agent completion) the newest user row's stamp, past any steer the person took back. For a
 background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
