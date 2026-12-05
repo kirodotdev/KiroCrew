@@ -1531,6 +1531,7 @@ class SessionMap:
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread

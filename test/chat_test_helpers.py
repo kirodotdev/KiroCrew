@@ -210,7 +210,7 @@ def _make_state(tmp_path, **kwargs):
     def _mint_nonce():
         return f"nonce-{next(_nonce_counter):04d}"
 
-    def _set_slack_link(key, thread_ts, channel_id):
+    def _set_slack_link(key, thread_ts, channel_id, *, owner_dm_mark=""):
         if thread_ts or channel_id:
             if _slack_links.get(key) != (thread_ts, channel_id) or key not in _slack_nonces:
                 _slack_nonces[key] = _mint_nonce()
