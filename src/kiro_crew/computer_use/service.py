@@ -78,9 +78,9 @@ from kiro_crew.computer_use.types import (
 logger = logging.getLogger(__name__)
 
 # Screenshot spool. ``tempfile.gettempdir()`` (never a hardcoded ``/tmp`` or a
-# raw ``TMPDIR`` read) is the exact idiom ``mcp_playwright_proxy`` uses and the
-# one the repo pins by source text: it honors the platform's real temp location,
-# including the per-user private dir macOS hands a sandboxed process.
+# raw ``TMPDIR`` read) is the idiom the repo pins by source text: it honors the
+# platform's real temp location, including the per-user private dir macOS hands a
+# sandboxed process.
 _SHOT_DIR_MODE = 0o700
 # Millisecond resolution in the spooled filename: two captures inside the same
 # second are routine (a get_state followed by a mutating action's re-snapshot), and

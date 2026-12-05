@@ -1153,6 +1153,11 @@ engine instead ([aws-control.md](aws-control.md)).
   cannot be worked out. A relay that kiro-cli's own login starts never
   gets the prompt, also when a sign-in would move new chats to the built-in
   engine (`sign_in_moves_to_engine`): Settings offers that sign-in.
+  When the same reply says `api_key_ignored` (a `KIRO_API_KEY` is set and the
+  engine is started without it), the strip also shows the line Settings shows
+  (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
+  `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
+  enter a key.
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with

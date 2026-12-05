@@ -2578,10 +2578,11 @@ credentials, `ssm:StartSession` denial, missing plugin, target not a connected
 managed node, local bind conflict) rather than running SSM stderr through the ssh
 auth/transport matchers, which would mislabel an `AccessDenied` as an ssh auth
 failure. The detail it quotes is cut to 200 characters (`_BANNER_DETAIL_MAX_CHARS`),
-except an `ssm:StartSession` denial, which keeps 400
-(`_SSM_DENIAL_DETAIL_MAX_CHARS`) so AWS's one sentence still names the action,
-the resource to grant and the policy gap. A denial whose text names StartSession
-(not, say, a refused AssumeRole) also sets
+except an IAM denial, which is kept whole up to the stderr buffer's own bound
+(`_MAX_STDERR_CHARS`), so AWS's one sentence still names the action, the
+resource to grant and the policy gap however long the role, session or resource
+name. A denial whose text names StartSession (not, say, a refused AssumeRole)
+also sets
 `TunnelStatus.error_code = "ssm_start_session_denied"`, kept beside the reason
 after the failed tunnel is dropped (`last_error_code`, read only while
 `last_error` still answers that reason). Settings → Remote Crew shows a plain

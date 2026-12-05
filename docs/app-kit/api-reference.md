@@ -4008,11 +4008,14 @@ the backend SDK's `provider_executable_candidates` and `apply_session_bus_addres
 model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_slots) `status`, and level 53 adds
 `legacy` on the [chat slots'](#chat-slots-ctxchat_slots) `read_log`, and level 54 adds
 [`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
-`read_sealed_record` and `SealedRecordUnreadable`;
+`read_sealed_record` and `SealedRecordUnreadable`, and level 55 adds the backend SDK's
+pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
+`--expect-checkout` on `pod down`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52 and 54 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -4034,7 +4037,8 @@ public-address check for a URL your backend fetches, a publish verdict, a verifi
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
 scan, the exceptions `ctx.job` and `ctx.spawn` raise, the stdio server for your
-app's own MCP tools, and a read of your app's sealed record. Each name calls the control the
+app's own MCP tools, a read of your app's sealed record, and the venv checks a pull and
+rebuild of a Kiro Crew checkout asks. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -4189,6 +4193,11 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `isolated_python_argv(*args, executable=None, force_isolation=False)` | Level 22. The argv for a Python child of the Gateway's own interpreter, with `-s` so a package in the user's site folder cannot shadow an import, such as `isolated_python_argv("-m", "pip", "install", ...)`; run the list yourself. An argv that already has `-s` or `-I` is kept. Pass `force_isolation=True` only when the child finds its imports through `PYTHONPATH` or a script path. It starts nothing. |
 | `reap_stale_tmp_packs(clone)` | Level 22. Removes git's orphaned `tmp_pack_*` files, left by a fetch that was killed, from the object store of a clone you own, once they are older than the Gateway's own threshold. Call it after a fetch that runs on a timer. Never raises; returns the paths it removed. |
 | `checkout_filter_reason(repo)` | Level 22. The Gateway's own check before it creates a worktree: the name of a content filter driver (`filter.<name>.process`, `.smudge` or `.clean`) the repository's own config defines, which a checkout would run, or `"unreadable git config"` when that config cannot be read, or `""` when there is none. Refuse a `git worktree add` or `git checkout` on any answer but `""`. Its git runs through the Gateway's sandbox at the strict tier, and it takes no git binary. On a host with no sandbox backend it goes the way the Gateway's own check does: its git runs unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it, and only when that is off or `config.json` is absent does it raise `SandboxUnavailableError`, with no git run. It blocks, so call it off the event loop. |
+| `locked_console_scripts(target_py)` | Level 55. For a Kiro Crew checkout you pull and rebuild: the venv's `kirocrew` console scripts beside the interpreter `target_py` that a reinstall cannot replace right now, as a list of paths. On Windows that is each `kirocrew*.exe` a running process holds; on every other platform it is `[]`. When it is not empty, `pip install -e .` would fail part way and leave the venv unable to import Kiro Crew, so sync the dependencies alone (`dep_sync_module_path`). It opens files: call it off the event loop. |
+| `installed_package_origin(target_py)` | Level 55. Where the venv of the interpreter `target_py` imports Kiro Crew from, as an absolute path, or `None` when it cannot be found or the interpreter cannot be run. It runs `target_py` once, isolated, with a fixed probe that imports nothing of the package, in your own process: from a spawned backend it runs inside your backend's sandbox. It blocks: call it off the event loop. |
+| `venv_not_mapped_to(origin, repo)` | Level 55. `None` when `origin` (the answer above) lies inside the checkout `repo`, else a sentence saying why that venv cannot be shown to serve it, `origin` of `None` included. Refuse the dependency install and show the sentence when it is not `None`: the venv serves another checkout, and installing into it would change what that checkout runs. |
+| `dep_sync_module_path()` | Level 55. The path of the file the Gateway runs as its dependency-only sync, the step that stands in for `pip install -e .` when a console script is locked. Copy it into a fresh private folder before your merge, then run the copy by path, `[python, copy, repo, target_py]`, through your own sandboxed spawn (`run_sandboxed_async`); it imports only the standard library, so the copy needs no package around it, and it exits `0` when the dependencies are installed. Reading the path opens nothing. |
+| `edition_configured()` | Level 55. `True` when this Gateway runs an edition's dashboard rather than the stock one. A rebuild you drive cannot recompose an edition, so on `True` skip the frontend build and its staging rather than replace the edition's dashboard with a stock one. A spawned backend gets the same answer as the Gateway. |
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |

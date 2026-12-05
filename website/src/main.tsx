@@ -42,6 +42,7 @@ import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/deskto
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
 import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
 import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
@@ -130,6 +131,8 @@ window.addEventListener('vite:preloadError', (event) => {
   // Nor is a hover or startup-mount load of the app registry (appRegistryPrefetch.ts).
   // Cancelled so Vite does not rethrow it; the load sees the failure itself.
   if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the artifact page's idle warm-up of its publish panel (publishPanelLoad.ts).
+  if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
   if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
   const AT_KEY = 'vite-preload-reloaded-at'

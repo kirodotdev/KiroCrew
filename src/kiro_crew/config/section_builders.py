@@ -236,6 +236,8 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     section = SectionReader(MonitoringConfig, data)
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
+        # Only a JSON ``true`` turns it on.
+        require_system_cli=section.get("require_system_cli") is True,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
         budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )

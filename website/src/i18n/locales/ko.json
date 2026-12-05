@@ -5917,6 +5917,7 @@
       "agent_unverified_detail": "{{productName}}이(가) {{name}}의 설치를 확인하지 못했습니다. 이 에이전트를 사용하기 전에 ‘다시 확인’을 눌러 설치를 확인하세요. 선택한 에이전트가 준비될 때까지 설정 화면은 열린 상태로 유지됩니다. 에이전트는 여기에서 전환할 수도 있고, 나중에 설정 > 에이전트 하네스에서 전환할 수도 있습니다.",
       "agent_ready_to_use": "{{name}}이(가) 설치되어 있으며 바로 사용할 수 있습니다.",
       "sandbox_blocked_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 이 호스트는 지금 그 샌드박스를 제공할 수 없으므로, 제공할 수 있을 때까지 {{name}}을(를) 사용할 수 없습니다.",
+      "sandbox_windows_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 네이티브 Windows에서는 {{productName}}이(가) {{name}}용 샌드박스를 만들 수 없으므로 여기서는 {{name}}을(를) 실행할 수 없습니다. 여기에서 Windows에서 실행되는 에이전트를 선택하거나, {{name}}을(를) 사용하려면 {{productName}}을(를) WSL, Linux 또는 macOS에서 실행하세요.",
       "workload_pod_no_sandbox": "이 호스트는 샌드박스를 만들 수 없습니다(예: Kubernetes Restricted 파드). 컨테이너를 유일한 경계로 삼으려면 이 값을 설정하고 {{productName}}을(를) 다시 시작하세요.",
       "container_boundary_guide": "공유 Crew 파드: 컨테이너가 경계",
       "sandbox_off_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행하지만, {{productName}} 설정(agent.sandbox)에서 샌드박스가 꺼져 있습니다. {{name}}을(를) 사용하려면 샌드박스를 다시 켜세요.",
@@ -6637,6 +6638,7 @@
       "title": "누구나 접근할 수 있는 웹사이트가 만들어집니다"
     },
     "publishHub": {
+      "panel_load_failed": "게시 옵션을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "existing_link_check_failed": "기존 공개 링크를 확인할 수 없습니다",
       "existing_link_check_failed_hint": "이 아티팩트가 이미 공개 웹에 있다면 여기서 게시해도 그 페이지가 업데이트되지 않을 수 있습니다.",
       "check_again": "다시 확인",
@@ -9615,6 +9617,7 @@
       "line_curve": "곡선",
       "line_dashed": "파선",
       "line_elbow": "꺾은선",
+      "line_label": "선 레이블",
       "line_straight": "직선",
       "menu_bring_forward": "앞으로 가져오기",
       "menu_bring_to_front": "맨 앞으로 가져오기",

@@ -32,7 +32,7 @@ import {
 } from './runState'
 import { parkActiveTranscript, retainServerTotal, seedContextUsage, setPagingCursor, writeSlotPage } from './slotCache'
 import { hydrateQueuedBubbles } from './queue'
-import { loadSlotActivity } from './activity'
+import { loadSlotActivity, settleToolLogFromRows } from './activity'
 import { walkWindowBackTo } from './windowWalk'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 
@@ -871,6 +871,9 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
         state.slotCursorKey === key ? state.slotOldestIndex : undefined)
       state.slotLoading = false
       seedContextUsage(state, key, action.payload.context)
+      // `pending` restored this slot's cached tool log, which missed any
+      // `tool_result` sent while the socket was down.
+      settleToolLogFromRows(state.toolLog, fetchedMessages, action.payload.readStartedAt)
     })
     .addCase(switchSlot.rejected, (state, action) => {
       // As in `fulfilled`: a later switch owns the pane, so an older read of

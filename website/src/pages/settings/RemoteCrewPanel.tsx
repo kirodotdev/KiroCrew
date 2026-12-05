@@ -1111,7 +1111,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const cardJob =
     activeJob && (
       (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
-      || (isTerminal(activeJob) && activeJob.created_at <= closedBefore)
+      || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
     ) ? null : activeJob
   // Closing a failed launch that left nothing also drops its record. The card is
   // closed either way; a delete that fails is said in the panel's closable notice,

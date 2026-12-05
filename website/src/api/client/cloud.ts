@@ -170,6 +170,9 @@ export interface LaunchJob {
   /** The gateway accepted a cancel the launch has not acted on yet. */
   cancel_requested?: boolean
   error?: string
+  /** AWS's own text for the failure, whole, when `error` is its plain sentence;
+   *  shown folded under it. Absent from an older gateway. */
+  error_detail?: string
   /** True only when a failed provision's rollback found no stack or task for
    *  the launch's tag and its delete confirmed. False or absent (an older
    *  gateway) says nothing either way. */

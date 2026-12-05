@@ -290,9 +290,9 @@ def _repo_template(tmp_path_factory):
 def repo(tmp_path, request):
     """A minimal git repo with one commit on branch `main`.
 
-    Requests :func:`sandbox_can_exec` so every git-touching test skips (rather
-    than fails) on a host where isolation cannot be established — see that
-    fixture for why the backend probe is not sufficient.
+    Calls :func:`_require_sandbox_exec` first so every git-touching test skips
+    (rather than fails) on a host where isolation cannot be established — see that
+    helper for why the backend probe is not sufficient.
 
     The template is resolved through ``request.getfixturevalue`` AFTER that skip
     check, not as a parameter: pytest sets a declared fixture up before the body

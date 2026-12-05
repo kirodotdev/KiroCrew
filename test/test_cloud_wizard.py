@@ -449,7 +449,9 @@ class TestLaunchResume:
             "start_device_login",
             lambda *a, **k: login.LoginPrompt(url="https://device.example/x", code="ABCD-EFGH"),
         )
-        monkeypatch.setattr(login, "wait_until_logged_in", lambda *a, **k: False)
+        monkeypatch.setattr(
+            login, "wait_until_logged_in", lambda *a, on_wait, **k: on_wait(60.0) or False
+        )
         spinners: list[str] = []
         real_spinner = wizard.ui.Spinner
 
@@ -468,8 +470,8 @@ class TestLaunchResume:
             " --license pro --idp-region us-east-1"
         )
         assert rc == 0
-        assert "Waiting for sign-in approval (up to about 2.5 min plus check time)…" in spinners
-        assert "Sign-in not approved within about 2.5 min plus check time." in out
+        assert "Waiting for sign-in approval (up to about 2.5 min)…" in spinners
+        assert "Sign-in not approved within about 2.5 min." in out
         assert "cloud connect" not in out.split("Open the dashboard")[0]
         recovery = [ln for ln in out.splitlines() if "kirocrew cloud login" in ln]
         assert len(recovery) == 3  # the wait, the warning, and the closing summary

@@ -6199,6 +6199,7 @@
       "agent_unverified_detail": "O {{productName}} não conseguiu confirmar que o {{name}} está instalado. Pressione Verificar novamente para confirmar a instalação antes de usar este agente. A configuração continua aberta até que o agente escolhido esteja pronto. Você pode trocar de agente aqui ou, mais tarde, em Configurações > Harness do agente.",
       "agent_ready_to_use": "O {{name}} está instalado e pronto para uso.",
       "sandbox_blocked_agent_detail": "O {{productName}} executa o {{name}} dentro de um sandbox que mantém suas credenciais fora do alcance dele. Este host não consegue fornecer esse sandbox agora, então o {{name}} continua indisponível até que consiga.",
+      "sandbox_windows_agent_detail": "O {{productName}} executa o {{name}} dentro de um sandbox que mantém suas credenciais fora do alcance dele. O {{productName}} não consegue criar esse sandbox para o {{name}} no Windows nativo, então o {{name}} não funciona aqui. Escolha aqui um agente que funcione no Windows, ou execute o {{productName}} no WSL, no Linux ou no macOS para usar o {{name}}.",
       "workload_pod_no_sandbox": "Este host não consegue criar um sandbox, como num pod Restricted do Kubernetes. Para que o contêiner seja o único limite, defina isto e reinicie o {{productName}}.",
       "container_boundary_guide": "Um pod de Crew compartilhada: o contêiner é o limite",
       "sandbox_off_agent_detail": "O {{productName}} executa o {{name}} dentro de um sandbox que mantém suas credenciais fora do alcance dele, mas o sandbox está desligado nas configurações do {{productName}} (agent.sandbox). Ligue-o novamente para usar o {{name}}.",
@@ -6939,6 +6940,7 @@
       "title": "Isto criará um site acessível publicamente"
     },
     "publishHub": {
+      "panel_load_failed": "Não foi possível carregar as opções de publicação. Verifique a conexão com o gateway e tente novamente.",
       "existing_link_check_failed": "Não foi possível verificar se já existe um link público",
       "existing_link_check_failed_hint": "Se este artefato já estiver na web pública, publicar aqui pode não atualizar essa página.",
       "check_again": "Verificar novamente",
@@ -10029,6 +10031,7 @@
       "line_curve": "Linha curva",
       "line_dashed": "Linha tracejada",
       "line_elbow": "Linha em cotovelo",
+      "line_label": "Rótulo da linha",
       "line_straight": "Linha reta",
       "menu_bring_forward": "Trazer para a frente",
       "menu_bring_to_front": "Trazer para o primeiro plano",

@@ -6199,6 +6199,7 @@
       "agent_unverified_detail": "{{productName}} no pudo confirmar que {{name}} esté instalado. Pulsa Comprobar de nuevo para verificar la instalación antes de usar este agente. La configuración sigue abierta hasta que el agente que elijas esté listo. Puedes cambiar de agente aquí o más tarde en Ajustes > Harness del agente.",
       "agent_ready_to_use": "{{name}} está instalado y listo para usar.",
       "sandbox_blocked_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. Este host no puede proporcionar ese sandbox ahora, así que {{name}} sigue sin estar disponible hasta que pueda.",
+      "sandbox_windows_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. {{productName}} no puede crear ese sandbox para {{name}} en Windows nativo, así que {{name}} no funciona aquí. Elige aquí un agente que funcione en Windows, o ejecuta {{productName}} en WSL, Linux o macOS para usar {{name}}.",
       "workload_pod_no_sandbox": "Este host no puede crear un sandbox, como en un pod Restricted de Kubernetes. Para que el contenedor sea el único límite, establece esto y reinicia {{productName}}.",
       "container_boundary_guide": "Un pod de Crew compartida: el contenedor es el límite",
       "sandbox_off_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance, pero el sandbox está desactivado en la configuración de {{productName}} (agent.sandbox). Vuelve a activarlo para usar {{name}}.",
@@ -6939,6 +6940,7 @@
       "title": "Esto creará un sitio web de acceso público"
     },
     "publishHub": {
+      "panel_load_failed": "No se pudieron cargar las opciones de publicación. Revisa la conexión con el gateway y vuelve a intentarlo.",
       "existing_link_check_failed": "No se pudo comprobar si ya hay un enlace público",
       "existing_link_check_failed_hint": "Si este artefacto ya está en la web pública, publicar aquí puede no actualizar esa página.",
       "check_again": "Volver a comprobar",
@@ -10029,6 +10031,7 @@
       "line_curve": "Línea curva",
       "line_dashed": "Línea discontinua",
       "line_elbow": "Línea en codo",
+      "line_label": "Etiqueta de la línea",
       "line_straight": "Línea recta",
       "menu_bring_forward": "Traer adelante",
       "menu_bring_to_front": "Traer al frente",

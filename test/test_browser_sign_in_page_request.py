@@ -231,7 +231,7 @@ async def test_a_takeover_during_the_providers_wait_writes_nothing() -> None:
     guard.held = lambda _t: holds["now"]
     await guard.on_event(TAB, SID, _fetch(API))
     assert len(provider.asked) == 1 and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert guard.take(TAB)[-1]["outcome"] == "held"
 
 
 @pytest.mark.asyncio
@@ -250,7 +250,7 @@ async def test_a_gate_narrowed_during_the_providers_wait_writes_nothing() -> Non
     guard_box["g"] = guard
     await guard.on_event(TAB, SID, _fetch(API))
     assert len(provider.asked) == 1 and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert guard.take(TAB)[-1]["reason"] == "other"
 
 
 @pytest.mark.asyncio
