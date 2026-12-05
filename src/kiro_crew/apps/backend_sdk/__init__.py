@@ -7,7 +7,8 @@ credential or exfiltration-URL check on text it holds, an audit row, a sandboxed
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
 a lock-file open, a long-lived sandboxed child it can read and stop, the trusted
-location of a host tool, the provenance check of an executable it found, the argv for
+location of a host tool, the provenance check of an executable it found, where to look
+for a provider CLI and the session-bus pin its environment takes, the argv for
 a Python child, the
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
@@ -32,7 +33,8 @@ reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten it
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
 text the caller already holds, a tool lookup or the executable check only stops a
-``PATH``-planted binary,
+``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
+one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
@@ -182,10 +184,12 @@ if TYPE_CHECKING:
     )
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
+        apply_session_bus_address,
         find_node_tool,
         isolated_python_argv,
         node_bin_dirs,
         nvm_version_bin_dirs,
+        provider_executable_candidates,
         trusted_git_bin,
         trusted_system_bin,
         uv_executable,
@@ -297,10 +301,12 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sandboxed_argv_async": "spawn",
     "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
+    "apply_session_bus_address": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
     "node_bin_dirs": "tools",
     "nvm_version_bin_dirs": "tools",
+    "provider_executable_candidates": "tools",
     "trusted_git_bin": "tools",
     "trusted_system_bin": "tools",
     "uv_executable": "tools",
@@ -395,6 +401,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AppSlackRefused": 50,
     "AppSlackUnavailable": 50,
     "AppSlackUnrecorded": 50,
+    "apply_session_bus_address": 52,
+    "provider_executable_candidates": 52,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
