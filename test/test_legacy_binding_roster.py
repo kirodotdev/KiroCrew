@@ -20,7 +20,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.config.loader import KiroCrewAgentConfig
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.mate_worker import is_legacy_binding
 
 #: Legacy bindings whose DM thread holds a message.
@@ -31,7 +31,7 @@ UNCHATTED = ("kirocrew-worker", "opened")
 
 def _fake_config():
     builtin = {"source": "builtin", "member_id": ""}
-    return SimpleNamespace(
+    return KiroCrewConfig(
         agents={
             "default": KiroCrewAgentConfig(kiro_agent="kirocrew", source="builtin"),
             "ada": KiroCrewAgentConfig(kiro_agent="ada", source="kirocrew", member_id="m-ada"),
@@ -41,8 +41,6 @@ def _fake_config():
             "opened": KiroCrewAgentConfig(kiro_agent="kirocrew", **builtin),
         },
         default_agent="default",
-        memory_stores={},
-        degraded_sections=frozenset(),
     )
 
 
