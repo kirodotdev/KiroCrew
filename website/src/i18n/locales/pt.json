@@ -7208,6 +7208,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "Última sincronização",
       "loading": "Carregando…",
+      "load_failed": "Não foi possível carregar seus registros.",
+      "retry_load": "Tentar novamente",
       "main": "main",
       "no_external_registries": "Nenhum registro externo",
       "open_repository": "Abrir o repositório {{repo}}",

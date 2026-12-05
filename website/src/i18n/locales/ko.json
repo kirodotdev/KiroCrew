@@ -6884,6 +6884,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "마지막 동기화",
       "loading": "불러오는 중…",
+      "load_failed": "레지스트리를 불러오지 못했습니다.",
+      "retry_load": "다시 시도",
       "main": "main",
       "no_external_registries": "외부 레지스트리 없음",
       "open_repository": "{{repo}} 저장소 열기",

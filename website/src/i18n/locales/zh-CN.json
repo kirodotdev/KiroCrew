@@ -6884,6 +6884,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "上次同步",
       "loading": "正在加载…",
+      "load_failed": "无法加载你的注册表。",
+      "retry_load": "重试",
       "main": "main",
       "no_external_registries": "无外部注册表",
       "open_repository": "打开 {{repo}} 仓库",

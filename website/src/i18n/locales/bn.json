@@ -7046,6 +7046,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "সর্বশেষ সিঙ্ক",
       "loading": "লোড হচ্ছে…",
+      "load_failed": "তোমার রেজিস্ট্রি লোড করা যায়নি।",
+      "retry_load": "আবার চেষ্টা করো",
       "main": "main",
       "no_external_registries": "কোনো এক্সটার্নাল রেজিস্ট্রি নেই",
       "open_repository": "{{repo}} রিপোজিটরি খোলো",

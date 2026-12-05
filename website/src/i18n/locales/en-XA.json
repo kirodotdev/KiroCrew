@@ -6067,6 +6067,8 @@
       "https_github_com_org_app_registry": "[https://github.com/org/app-registry]",
       "last_synced": "[Ĺàşţ şýñçèð ··········]",
       "loading": "[Ĺøàðìñğ… ············]",
+      "load_failed": "[Çøùĺðñ'ţ ĺøàð ýøùŕ ŕèğìşţŕìèş. ·····················]",
+      "retry_load": "[Ŕèţŕý ········]",
       "main": "[ɱàìñ ······]",
       "no_external_registries": "[Ñø èẋţèŕñàĺ ŕèğìşţŕìèş ···············]",
       "repo": "[Ŕèþø * ·········]",
