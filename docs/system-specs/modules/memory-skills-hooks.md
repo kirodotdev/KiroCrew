@@ -1235,6 +1235,16 @@ name and immutable id, its directory is a real directory, nothing sits at
 those side files aside to `<name>.orphaned-<ns>` (never deleting them), creates a
 new empty database with the same identity and owner-only permissions, and logs it
 once (`chat_persistence_parts/member_store.py:_recreate_missing_member_database`).
+A missing file is repaired the same way whether it was deleted, renamed or lost, so
+the pin also puts one bell note (`_notify_member_memory_recreated`, linking to the
+member's page) saying the memory was not found, that the member starts from an
+empty memory, and naming `kirocrew memory restore --store <store> --from <backup>`
+with the newest backup the worker finds just before the repair (`memory_backup.newest_backup`,
+quoted by `shell_quoting.shell_quoted`), so a backup pass cannot have saved the empty
+replacement yet; with none it says no backup could be found. The worker that
+recreated the file schedules it on the event loop (`call_soon_threadsafe`), so it is
+put even when the pin then refuses or its caller was cancelled, and a failing bell
+never fails the pin.
 Before taking the namespace lock, the pin closes this process's cached handles
 (`release_cached_memory_store`), then rechecks repair eligibility and does the
 rename and create under the namespace and store's exclusive use locks
