@@ -67,10 +67,13 @@ __all__ = [
 #: :data:`KAS_PIN_AL2_VERSION`). A ``-node<N>`` suffix names a republish of the
 #: same engine build with a different bundled Node runtime; the engine release is
 #: the part before it.
-#: Engine releases from 0.66.135 apply an organization's sandbox rule by default
-#: and then refuse every tool server the engine would start itself, Crew's own
-#: included. Keep this pin at or below 0.66.134 until Kiro Crew is known to work
-#: with the organization sandbox rule in force.
+#: Engine releases from 0.66.135 apply an organization's sandbox rule by default.
+#: It matters only to an organization that requires the sandbox, on a host where
+#: the engine's sandbox cannot start (Linux without ``bwrap``): the engine then
+#: refuses every stdio tool server it would start and every shell command. Crew's
+#: own servers come back as loopback web entries (``kas_registry_loopback``);
+#: the operator's stdio servers and shell commands stay refused until the
+#: engine's sandbox can start.
 KAS_PIN_VERSION = "0.66.117-node22.23.4"
 
 #: The engine release both pins run: :data:`KAS_PIN_VERSION` without its
