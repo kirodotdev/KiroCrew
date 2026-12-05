@@ -3464,6 +3464,123 @@ an overrun to `timeout` and an exception to `error`. A Stop or shutdown that
 arrives while that bounded window is open waits for it to settle, and the turn
 then ends with the timeout error rather than a plain cancellation.
 
+### Provider-budget banner suppression
+
+Some model backends emit their private context-budget reminder as answer text.
+Dashboard chat recognizes only the exact leading grammar `You have <count>
+weighted tokens left` (a plain or comma-grouped count), ending at a line break,
+at the end of the text, or glued directly to an uppercase letter
+(`chat_utils.strip_provider_budget_banner`). The glued form is the observed
+provider shape: the banner fused to the reply's first word with no separator. A
+lowercase continuation, punctuation before glued text, quoted, embedded,
+suffixed and mid-text mentions are not recognized.
+
+Recognition proves the shape, not who wrote the bytes, so classification is
+separate (`chat_utils.classify_provider_budget_banner`, called from the settle
+phase `_classify_turn_banner` in `chat_turn/turn_settle.py`) and runs in a fixed
+order. The checks that keep the text as the answer come first and hold on every
+turn kind, typed provider recovery included, and each needs no completeness: a
+typed transient retry preserves a repeated answer; any message from the
+session's own human that names tokens, a budget, capacity, a quota or the
+context window keeps the bytes as the answer (`chat_utils.mentions_provider_budget`
+on the human's own words); and a banner whose count appears in the human's own
+words this turn (the message and each steer they typed, in any language: a
+request to translate a sentence that holds the figure names no topic word the
+gate knows) or in a tool result delivered to the model this turn
+(`_turn_tool_result_texts`), with the same number however the digits are grouped
+or scripted (Arabic-Indic `٨١٥٤` names the same whole number as ASCII `8154`, as
+does the integral decimal `8154.0`) and in any case, wording or language: such a
+reply may be echoing, reformatting, translating or repeating text the turn can
+see, so it stays the answer. A count in neither the human's own words this turn
+nor a tool result this turn is the provider's own figure.
+
+No completeness check is needed, because nothing matched is deleted -- only
+demoted. When the keep signals do not fire, a typed provider recovery (below)
+carries host-minted provenance and strips the prefix while the answer after it
+stays, and an ordinary turn strips a banner-only final tail after that turn
+already delivered visible model output. A banner before real answer text, glued
+or line-separated, and ordinary assistant text that merely resembles the banner,
+stay the answer: the strip is leading-only and exact. What it strips is never
+removed from the chat.
+
+The stripped banner is demoted to a collapsed notice row
+(`_append_provider_budget_notice`: a `notice`-role row with
+`meta.kind = provider_budget_artifact`). It shows the banner text as received,
+stays in the transcript after a reload, is never counted as the turn's answer,
+is not mirrored to a linked channel and is not read as the answer by Stop hooks
+-- a `notice` row is not speech (`system_notices.is_speech_row`), so the channel
+mirror, the roster preview and the history projection all pass over it. The
+banner-only turn still recovers once (below). On a typed recovery the cut-off
+banner goes into the same notice row and the rest stays the answer, cut off the
+slot's raw segment copy as well (`_drop_segment_head`) so the flush's hash check
+holds and the answer is saved, not withheld. The settle phase and this
+banner arm live in `chat_turn/turn_settle.py`, split out of `segment_flush` for
+the file-line cap; `compose` binds the module like its siblings, so behaviour is
+unchanged. This is interim and dashboard-chat only: recognising the banner at the
+ACP layer beside `AcpEvent.control_notice`, whose rule this follows -- a guessed
+notice is never dropped and never counted as the answer -- is #18970's follow-up.
+
+The capacity-topic gate (`chat_utils.mentions_provider_budget`) is a topic
+test, not a wording list: it fails open on the words `token`, `budget`,
+`capacity`, `quota`, `allowance` and `context window` in any sentence shape,
+whitespace folded first. A list of question shapes cannot be complete (people
+ask "how many tokens are left", "how many I can still use", "whether I have any
+tokens left", "the number of tokens I have left" and every shape between), and
+the two mistakes are not symmetric: failing open on a turn that mentions tokens
+shows a leaked banner once, which is what such a turn shows without
+suppression, while a missed wording deletes an answer the person asked for. So a message
+about an API token or a project budget fails open too. The gate reads the turn's
+own payload when it is not runner- or app-authored, plus the text of every steer
+this turn positively consumed that this session's human typed. A runner- or app-authored payload, a recovery's own
+continuation text among them, contributes nothing, and cancelled-turn preambles,
+app context and policy text are never part of what it reads. A message another
+session injected (`session_send`, with its provenance envelope) or a scheduled
+job delivered is the turn's own payload and is read like typed text: such a
+message that names a capacity topic keeps a banner visible, which is the
+pre-suppression behaviour and loses nothing. The per-steer origin record
+(`_ChatSlot._steer_user_origin`) is held past the steer RPC's acknowledgement
+while the steer is still pending, because the acknowledgement precedes the
+consumption echo. The turn reads the record when the echo arrives, and
+`_settle_consumed_steers` then releases it; a steer the turn never consumed is
+released by the turn-end requeue, which reads the same record for the requeued
+entry's `directive_user_origin`. The channel mark (`_steer_channel_origin`) is
+held and released in the same lockstep: the requeue reads the two as a pair, so
+a channel human's acknowledged, unconsumed steer re-enters the queue as a channel
+turn, never as a dashboard human's turn with the dashboard-only authority a
+channel turn does not carry.
+
+A banner-only turn sets the structural stop reason `provider_budget_artifact`
+and recovers once with the post-token CONTINUE instruction on the same live
+conversation. An applied terminal directive (`nothing_to_do`) outranks that: a
+banner arriving after it is activity after the sanctioned quiet end, so the
+banner stays out of the transcript but no stop reason, continuation or notice
+follows, and the quiet end stands as a landed turn. A banner-only segment persists no assistant
+answer row (only the collapsed notice row above), so the turn's file chips
+never land on an earlier turn's answer; a regeneration whose prior answers are
+still pending persists its selector row so those answers survive. Otherwise an
+empty assistant frame clears the streamed banner before the segment boundary can
+finalize or speak it. The approval mode does not gate the continuation: under
+YOLO, session trust and scoped unattended trust it is queued and runs exactly as
+the post-token transient retry does, because it re-drives the same request that
+retry re-drives and no harm separates a banner-triggered continuation from a
+5xx-triggered one. The queued entry carries
+`RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT`; the post-token transient retry
+carries `RecoveryProvenance.TRANSIENT_RETRY` for the same text. Every requeue
+within the current recovery episode carries its recognized tag forward; a
+producer that starts a new episode omits it, and an intentional ownership change
+stamps the replacement tag explicitly. A requeue remains in that episode while
+no output has been delivered (`_turn_emitted` is false), or, for refusal
+fallback, while no tool has fired (`_turn_tool_calls == 0`); delivered output or
+a fired tool starts a new episode. Queue drain copies the tag onto the persisted
+inject row, and `_run_chat` reads that row as the sole recovery owner: only
+provider-budget provenance may strip banner text. The provider-budget entry
+arms the continuation replay record and is purged by the same Stop-generation,
+rebind and user-intervention check as the promise-only and compaction
+continuations. A Stop-hook continuation queues behind it. The one-shot
+allowance is shared with the transient retry, so a repeated banner ends in a
+notice instead of a loop. The tag value equals the stop reason so producer and
+consumer cannot drift.
+
 ### Interrupted-turn context restore
 
 kiro-cli appends a prompt to `<sid>.jsonl` only once the model has answered
