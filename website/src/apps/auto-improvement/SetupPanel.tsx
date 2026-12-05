@@ -318,6 +318,13 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
           </span>
         </div>
       ) : null}
+      {/* No hand-off: the repository URL typed above is unsaved, and "Ask the
+          agent" unmounts this panel and discards it. A refused start answers
+          {code, error} and leaves the run idle, so the reason is the only sign
+          the click did anything. */}
+      {configured ? (
+        <ErrorNotice message={startRun.data?.error || startRun.error?.message} />
+      ) : null}
 
       {/* Live activity feed while a run is going */}
       {running && run?.activity && run.activity.length > 0 ? (

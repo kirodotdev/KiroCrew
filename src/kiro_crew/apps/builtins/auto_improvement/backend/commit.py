@@ -35,7 +35,12 @@ from ..spine.push_policy import (
     scan_content_for_secrets,
 )
 from . import store
-from .clone_setup import IsolationProbeError, _repository_is_isolated, resolve_origin_url
+from .clone_setup import (
+    IsolationProbeError,
+    _repository_is_isolated,
+    configured_base,
+    resolve_origin_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +267,11 @@ def _commit_finding_locked(fp: str) -> dict[str, object]:
     if not str(config.get("clone") or "").strip():
         return {"ok": False, "error": "no repository configured"}
 
-    base_ref = str(config.get("branch") or "origin/main")
+    if not str(config.get("branch") or "").strip():
+        # The repository default resolved from origin/HEAD is never a direct-push target:
+        # committing straight to a branch needs the operator to have named that branch.
+        return {"ok": False, "error": "branch refused by push policy: choose a base branch first"}
+    base_ref = configured_base(config)
     branch = normalize_branch(base_ref)
 
     # The gate: commit-to-branch is allowed ONLY for a non-protected branch, the

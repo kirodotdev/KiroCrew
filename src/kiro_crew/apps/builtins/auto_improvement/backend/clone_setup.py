@@ -1311,6 +1311,13 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         names.append(b)
     if not names:
         return [], "no branches found in the clone"
+    default = _origin_head(where, timeout_s=timeout_s)
+    ordered = ([default] if default in names else []) + sorted(n for n in names if n != default)
+    return ordered, ""
+
+
+def _origin_head(where: str, *, timeout_s: int) -> str:
+    """The ``origin/<branch>`` the clone's ``refs/remotes/origin/HEAD`` names, or ``""``."""
     head = subprocess.run(
         ["git", "-C", where, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
         capture_output=True,
@@ -1320,9 +1327,35 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         cwd=where,
         **UTF8_TEXT,
     )
-    default = _branch_choice((head.stdout or "").strip())
-    ordered = ([default] if default in names else []) + sorted(n for n in names if n != default)
-    return ordered, ""
+    return _branch_choice((head.stdout or "").strip())
+
+
+#: The base used when neither a configured branch nor the clone's recorded default is known.
+FALLBACK_BASE = "origin/main"
+
+
+def configured_base(config: dict, *, timeout_s: int = 30) -> str:
+    """The base branch a run, calibration, draft, commit or watcher works from.
+
+    The configured ``branch`` when one is set. Otherwise the picker's "Repository default",
+    which is the branch the clone's ``origin/HEAD`` names: ``origin/trunk`` on a repository
+    whose default is ``trunk``, where a guessed ``main`` exists nowhere and the run refuses
+    to start. :data:`FALLBACK_BASE` only when the clone records no default or fails the
+    safety check, which the caller's own checks then refuse on.
+    """
+    branch = str(config.get("branch") or "").strip()
+    if branch:
+        return branch
+    clone_dir = str(config.get("clone") or "").strip()
+    if not clone_dir or not (Path(clone_dir) / ".git").is_dir():
+        return FALLBACK_BASE
+    clone = Path(clone_dir)
+    try:
+        if not _repository_is_safe(clone):
+            return FALLBACK_BASE
+    except IsolationProbeError:
+        return FALLBACK_BASE
+    return _origin_head(_git_cwd(clone), timeout_s=timeout_s) or FALLBACK_BASE
 
 
 #: Network hosts this app may push to. Mirrors the hosts `validate_target_url` accepts for the

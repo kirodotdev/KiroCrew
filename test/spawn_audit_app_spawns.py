@@ -40,6 +40,8 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # or a value git itself printed. They build the fixture repo, then read two fixed
         # facts (`config --list`, `status`) from the clone `setup_safe_clone` made there.
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py::_git",
+        # Same basis: fixed `git` argv building the base-branch tests' tmp_path fixture repos.
+        "apps/builtins/auto_improvement/tests/test_default_base_branch.py::_git",
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py"
         "::_bare_with_deep_path",
         # Ops Mission Control ledger-sync tests: fixed `git` argv (init --bare / ls-files)
@@ -70,6 +72,9 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/profiles/gitlab_repo/glab_cli.py::glab_prefers_ssh",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_run",
         "apps/builtins/auto_improvement/backend/clone_setup.py::list_clone_branches",
+        # Fixed `symbolic-ref -q refs/remotes/origin/HEAD` argv on the server-controlled
+        # clone, extracted from `list_clone_branches` (the detector keys by function).
+        "apps/builtins/auto_improvement/backend/clone_setup.py::_origin_head",
         # The git-clone spawn's argv is built from validated owner/repo
         # components, never raw user text, so it is benign.
         "apps/builtins/auto_improvement/backend/clone_setup.py::_setup_safe_clone",

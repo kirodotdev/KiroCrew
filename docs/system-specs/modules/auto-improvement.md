@@ -1258,9 +1258,21 @@ without a configured `scopeDiffBase` (which only extends the error message):
 `checkout_branch` already tries the remote-tracking ref and a local ref, so a failure means
 the branch exists nowhere. `TestCheckoutPrecedesProfileBuild` pins the ordering.
 
+With no branch configured (the picker's "Repository default"), every reader of the base
+(the run, calibration, the profile's isolation check and PR recipe, the manual
+draft, the one-click commit and the PR watcher) asks
+`clone_setup.configured_base`, which answers the branch the clone's `origin/HEAD` names.
+A repository whose default is `trunk` therefore starts on `origin/trunk`; `origin/main`
+is used only when the clone records no default. That default is never a direct-push
+target: with no configured branch the runner passes `direct_commit=False`, so the run drafts,
+and the one-click commit refuses until a base branch is chosen. The page shows a refused
+`POST /run`'s `error` under Start run, since the run stays idle and nothing else changes.
+
 **Pinned invariants.**
 
 - A failed `checkout_branch` makes both the run and calibration RAISE rather than operate on the wrong revision. (D-36)
+- With no configured branch, a run on a repository whose default is `trunk` checks out `trunk`, and every listed base starts too (`test_default_base_branch.py`).
+- With no configured branch, `directCommit` is ignored: the run drafts and the one-click commit refuses (`test_direct_commit_applies_only_to_a_named_branch`, `test_the_repository_default_is_never_a_direct_push_target`).
 
 ## Spine / profile seam
 

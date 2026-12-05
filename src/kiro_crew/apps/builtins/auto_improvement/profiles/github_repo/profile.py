@@ -1764,23 +1764,18 @@ def build_profile(config: dict) -> GitHubRepoProfile:
     hand over the config dict. Raises :class:`ValueError` when no clone is configured
     — a profile pointed at nothing would fail later and less legibly.
     """
-    from ...backend import store
+    from ...backend import clone_setup, store
 
     cfg = config or {}
     clone = str(cfg.get("clone") or "").strip()
     if not clone:
         raise ValueError("no repository configured — run setup-clone first")
 
-    branch = str(cfg.get("branch") or "").strip()
+    branch = clone_setup.configured_base(cfg)
     # ``branch`` names the BASE the run forks off. A bare name is normalized to the
     # remote-tracking ref so a fresh clone (which has only origin/* refs for branches
     # it did not check out) can still resolve it.
-    if not branch:
-        base_ref = "origin/main"
-    elif "/" in branch:
-        base_ref = branch
-    else:
-        base_ref = f"origin/{branch}"
+    base_ref = branch if "/" in branch else f"origin/{branch}"
 
     # Which review provider field ⑤ drafts against, from the target URL.
     from .. import target_provider
