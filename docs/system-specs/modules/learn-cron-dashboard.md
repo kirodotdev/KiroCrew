@@ -8674,7 +8674,12 @@ Sessions in the Sessions sidebar. `pick` (a name, accepted only for a plan with 
 choose step whose list's rows carry their entity's name: `agents.crew-list`,
 `members.roster-list`, `schedule.job-list`, `apps.library.app-list`, `artifacts.list`,
 `UI_SHOW_PICKABLE_PICKERS`) is the
-item the user named: the choose step outlines only the row whose
+item the user named. For an app, `find_ui` hands back the app's own display name
+as `named_item` when the question acts on one packaged or installed app it names
+by any of its names, and the `next` line asks for it as `pick`; an installed
+app's name never takes the words of a core page or control
+([mcp](../../architecture/mcp.md#find_ui-and-the-ui-location-index), "A named
+app"). The choose step outlines only the row whose
 registered pick name (`guidePick`) is exactly that name, never a row whose text merely contains
 it; when no row or several carry it, the whole list is outlined for the person
 to choose, never the only row in its place. The step completes only once that
