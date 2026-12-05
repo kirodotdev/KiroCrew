@@ -5619,8 +5619,6 @@
       "scroll_suggestions_right": "Faire défiler les suggestions vers la droite",
       "send_now": "Envoyer maintenant",
       "send_now_2": "Envoyer maintenant : {{option}}",
-      "action_closes_this_session": "Fermer la session — {{label}}",
-      "action_click_again_to_close": "Clique à nouveau pour fermer — {{label}}",
       "action_note": "Ajouter au chat comme note : {{label}}",
       "action_note_failed": "La note n’a pas été enregistrée. Réessaie."
     },

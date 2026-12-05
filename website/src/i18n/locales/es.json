@@ -5619,8 +5619,6 @@
       "scroll_suggestions_right": "Desplazar las sugerencias a la derecha",
       "send_now": "Enviar ahora",
       "send_now_2": "Enviar ahora: {{option}}",
-      "action_closes_this_session": "Cerrar la sesión — {{label}}",
-      "action_click_again_to_close": "Haz clic de nuevo para cerrar — {{label}}",
       "action_note": "Añadir al chat como nota: {{label}}",
       "action_note_failed": "No se guardó la nota. Inténtalo de nuevo."
     },
