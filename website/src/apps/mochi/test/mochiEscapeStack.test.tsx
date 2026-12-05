@@ -10,7 +10,7 @@
  * stack layer under the slot popover took the press while the popover stayed.
  */
 import { useState, type ReactNode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../hooks/useEscapeLayer'
@@ -54,14 +54,18 @@ async function pressEscape() {
   await act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }) })
 }
 
-/** The menu arms its outside-click and blur listeners after 50 ms; wait past it
- *  so the old window listener, armed on the same timer, would hear the press. */
+/** The menu arms its outside-click and blur listeners after 50 ms; step fake
+ *  timers past it so the old window listener, armed on the same timer, would
+ *  hear the press. */
 async function settle() {
-  await act(async () => { await new Promise(r => setTimeout(r, 80)) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(60) })
 }
+
+afterEach(() => { vi.useRealTimers() })
 
 describe('mochi windows on the Escape stack (#25202)', () => {
   it('closes the chat context menu first and leaves the watch panel beside it open', async () => {
+    vi.useFakeTimers()
     const log: string[] = []
     render(
       <MenuHost log={log}>
@@ -78,6 +82,7 @@ describe('mochi windows on the Escape stack (#25202)', () => {
   })
 
   it('closes the context menu before a flyout layer under it', async () => {
+    vi.useFakeTimers()
     const log: string[] = []
     render(<MenuHost log={log}><Below log={log} priority={ESCAPE_PRIORITY.flyout} /></MenuHost>)
     await settle()
