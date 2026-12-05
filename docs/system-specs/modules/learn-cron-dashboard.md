@@ -6253,10 +6253,11 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    permitted). `sandbox_unavailable` remains the
    separate Kiro probe-refusal verdict and still blocks this bypass. KAS remains
    subject to the Kiro ACP compatibility check. Separately,
-   `sandbox_blocked_backends` lists enforced harnesses for which the runtime's
-   `credential_mask_applies(configured_sandbox_mode())` refuses: this includes
-   effective `off` even on a capable host, but honors a governance floor that
-   raises `off` to a sandboxed tier. The server owns the enforcement membership;
+   `sandbox_blocked_backends` lists the enforced harnesses a session start
+   refuses (`tool_gate.sandbox_floor_refusal` at the tier that harness starts
+   at): this includes effective `off` even on a capable host, but honors a
+   governance floor that raises `off` to a sandboxed tier, and leaves out a
+   harness the Windows harness mask runs on native Windows. The server owns the enforcement membership;
    unenforced harnesses do not acquire that refusal. Unknown or failed probes
    do not claim a harness is ready. A missing probe response does not label the configured
    agent as not ready or offer a switch back to Kiro CLI; that warning requires

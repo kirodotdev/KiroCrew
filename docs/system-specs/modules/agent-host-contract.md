@@ -531,7 +531,9 @@ saving it is refused): `tool_gate.sandbox_floor_refusal(backend, mode)` is
 the refusal `enforce_sandbox_floor` raises, returned as a sentence (or `""`). At
 the configured tier it sets each `GET /api/acp-backends` row's `sandbox_refusal`
 (`"host"` when the host has no sandbox backend, `"setting"` when `agent.sandbox`
-leaves the one it has off), which disables **Use** on Settings → Agent Harness
+leaves the one it has off, `"platform"` on native Windows for a harness the
+Windows harness mask does not run, whose sentence says it does not run on native
+Windows and names WSL, Linux or macOS), which disables **Use** on Settings → Agent Harness
 and shows first-run setup's sentence for that cause; and it refuses
 `PATCH agent.acp_backend` (409 `acp_backend_sandbox_refused`) and a crewmate's
 `agents.<name>.acp_backend` pin with the launch's own sentence. The tier each of
