@@ -13148,7 +13148,7 @@
         "kas_cmd_no_run": "इस चैट में कोई वर्कफ़्लो नहीं चल रहा।",
         "kas_cmd_ambiguous": "कई वर्कफ़्लो चल रहे हैं — रन id जोड़ो, जैसे /workflow-resume wf_1234।",
         "kas_cmd_no_recipe": "इस चैट के प्रोजेक्ट में {{name}} नाम का कोई वर्कफ़्लो नहीं है।",
-        "kas_cmd_several_recipes": "{{name}} नाम के कई वर्कफ़्लो हैं।"
+        "kas_cmd_several_recipes": "{{name}} नाम के कई वर्कफ़्लो हैं। इसके बजाय उसका पूरा पाथ लिखो।"
       },
       "initialPrompt": {
         "copied": "कॉपी हो गया",

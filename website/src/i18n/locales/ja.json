@@ -12846,7 +12846,7 @@
         "kas_cmd_no_run": "このチャットでは実行中のワークフローはありません。",
         "kas_cmd_ambiguous": "複数のワークフローが実行中です。実行 ID を追加してください。例: /workflow-resume wf_1234",
         "kas_cmd_no_recipe": "このチャットのプロジェクトに {{name}} という名前のワークフローはありません。",
-        "kas_cmd_several_recipes": "{{name}} という名前のワークフローが複数あります。"
+        "kas_cmd_several_recipes": "{{name}} という名前のワークフローが複数あります。代わりにフルパスを入力してください。"
       },
       "initialPrompt": {
         "copied": "コピーしました",

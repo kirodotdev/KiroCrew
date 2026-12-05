@@ -12846,7 +12846,7 @@
         "kas_cmd_no_run": "此对话中没有正在运行的工作流。",
         "kas_cmd_ambiguous": "有多个工作流正在运行——请加上运行 id，例如 /workflow-resume wf_1234。",
         "kas_cmd_no_recipe": "此对话的项目中没有名为 {{name}} 的工作流。",
-        "kas_cmd_several_recipes": "有多个工作流名为 {{name}}。"
+        "kas_cmd_several_recipes": "有多个工作流名为 {{name}}。请改为输入其完整路径。"
       },
       "initialPrompt": {
         "copied": "已复制",

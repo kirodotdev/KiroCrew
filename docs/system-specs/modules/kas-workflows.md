@@ -931,6 +931,8 @@ Stop only.
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`).
+  When several share the name, the reason asks for the workflow's full path,
+  the source Kiro Agent lists for a user workflow, which launches that one.
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an

@@ -13450,7 +13450,7 @@
         "kas_cmd_no_run": "No hay ningún flujo de trabajo en ejecución en este chat.",
         "kas_cmd_ambiguous": "Hay varios flujos de trabajo en ejecución: añade el id de la ejecución, p. ej. /workflow-resume wf_1234.",
         "kas_cmd_no_recipe": "No hay ningún flujo de trabajo llamado {{name}} en el proyecto de este chat.",
-        "kas_cmd_several_recipes": "Hay varios flujos de trabajo llamados {{name}}."
+        "kas_cmd_several_recipes": "Hay varios flujos de trabajo llamados {{name}}. Escribe su ruta completa en su lugar."
       },
       "initialPrompt": {
         "copied": "Copiado",
