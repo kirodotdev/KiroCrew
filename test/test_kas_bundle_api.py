@@ -137,6 +137,29 @@ async def test_status_says_when_one_sign_in_moves_chats_to_the_engine(
     assert body["sign_in_moves_to_engine"] is expected
 
 
+@pytest.mark.asyncio
+async def test_status_suppresses_moves_to_engine_when_api_key_is_in_use(cfg, monkeypatch):
+    from kiro_crew.agent_sdk import engine_sign_in as esi
+
+    cfg.acp_backend = "kas"
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: False)
+    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: True)
+    monkeypatch.setattr(
+        handler,
+        "_reply_payload",
+        handler._reply_payload,
+    )
+    monkeypatch.setattr(
+        esi,
+        "engine_sign_in",
+        lambda **_k: esi.EngineSignIn(kind=esi.API_KEY, key_ignored=False),
+    )
+    body = _body(await handler.api_kas_bundle_status(_FakeRequest(owner=True)))
+    assert body["api_key_in_use"] is True
+    assert body["sign_in_moves_to_engine"] is False
+
+
 def _glibc_too_old():
     raise kas_bundle.KasHostUnsupported(
         "this host's glibc (2.26) is older than KAS requires (glibc 2.28+). Nothing was installed."
