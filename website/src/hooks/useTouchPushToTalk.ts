@@ -353,12 +353,20 @@ export function useTouchPushToTalk(
    *
    * `intent` comes only from a release the person chose; the cap timer and a
    * hidden page commit without one, so they never send.
+   *
+   * A hold whose capture already ended on its own (the browser ended or muted
+   * the track, or another surface stopped it) has nothing left to decide: its
+   * transcript is draining, and `cancel()` would throw that away. A startup
+   * still pending is different: only `cancel()` can end that window.
    */
   const disarm = useCallback((commit: boolean, intent?: StopIntent) => {
     const was = phaseRef.current
+    // Read before `setOwner(null)`, which disowns a pending startup.
+    const startPending = session.startPending()
     toIdle()
     if (was === 'idle') return
     session.setOwner(null)
+    if (was === 'holding' && !voiceRef.current.recording && !startPending) return
     // `arming` never commits: the press never became a hold, so there is at most
     // a locally-buffered fragment and `cancel()` drops it unsent.
     if (commit && was === 'holding' && voiceRef.current.recording) {
