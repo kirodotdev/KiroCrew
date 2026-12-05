@@ -10467,6 +10467,11 @@ reads either. The facade also keeps the per-target store caches and their routin
 (`store_of_session`, `prepare_store_vectors`, `_build_store_vectors`), the transcript
 reads a prompt replays and the redaction of the session replay
 (`build_session_replay`), every async function, and each name callers rebind on it.
+A `ws:<name>` store follows its workspace's folder: `ContextBuilder.__init__` registers
+`forget_moved_workspace_stores` on `workspaces` once per process, and a live edit that
+changes or removes a workspace's entry drops that workspace's cached memory and lesson
+stores, so the next read opens the new folder. The default and named stores are not
+keyed by `workspaces` and stay open.
 The rest is composed from `src/kiro_crew/context_assembly/`, and every name stays
 importable from `kiro_crew.context`:
 
