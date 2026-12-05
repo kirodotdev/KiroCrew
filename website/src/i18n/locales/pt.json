@@ -10512,6 +10512,17 @@
         "this_gate_blocks_force_approval_true": "Este gate bloqueia. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "Executar ao carregar o painel",
+      "on": "Ativado",
+      "needs_approval": "Aprovação necessária",
+      "denied": "Não está em execução",
+      "approve": "Aprovar ou aprovar novamente em um terminal",
+      "withdraw": "Retirar a aprovação em um terminal",
+      "terminal_hint": "Execute isto na máquina que hospeda o {{productName}}, em um terminal fora do painel. Depois, selecione Verificar novamente.",
+      "update_note": "A aprovação abrange os arquivos instalados do aplicativo. Aprove novamente quando uma atualização os alterar.",
+      "check_again": "Verificar novamente"
+    },
     "appDetailPage": {
       "after_installation_run": "Após a instalação, execute:",
       "api_access": "Acesso à API",
