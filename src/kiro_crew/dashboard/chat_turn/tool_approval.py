@@ -753,8 +753,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # or the AWS access tool takes the same path; a plan handoff takes its own below.
     from kiro_crew import person_ask
 
-    _web_ask = await person_ask.needs_person(event)
-    turn._web_ask = _web_ask = "" if _web_ask == person_ask.PLAN_TERM else _web_ask
+    _web_term = await person_ask.needs_person(event)
+    _web_ask = "" if _web_term == person_ask.PLAN_TERM else _web_term
+    turn._web_ask = _web_ask
     _card_turn = _card_turn or bool(_held) or bool(_web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve, YOLO included,
     # answers this request.
