@@ -320,6 +320,8 @@ PINNED_MEMORY_SCHEMA = ToolSchema(
         FieldSpec("kind", str, allowed=frozenset({"fact", "directive", "episode"})),
         FieldSpec("id", str, max_len=512),
         FieldSpec("content", str, max_len=2000),
+        # The worker a starter acts on: a session key session_create returned.
+        FieldSpec("chat", str, max_len=512),
     ],
 )
 
