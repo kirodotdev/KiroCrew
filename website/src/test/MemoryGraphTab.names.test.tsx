@@ -196,8 +196,6 @@ const pointer = (type: string, target: EventTarget, init: Record<string, unknown
   act(() => { target.dispatchEvent(event) })
 }
 
-/** The copy the gateway finished, as the outgoing list reads it back. */
-let copiedJob: object = {}
 beforeEach(() => {
   dropKeptTiles()
   vi.clearAllMocks()
@@ -215,7 +213,6 @@ beforeEach(() => {
   vi.mocked(api.memoryCopyJobStart).mockResolvedValue({ store: 'member-juniper', stale: false, job: job({}) } as never)
   vi.mocked(api.memoryCopyJobs).mockResolvedValue({ jobs: [], epoch: '' } as never)
   vi.mocked(api.memoryCopyJobsOutgoing).mockResolvedValue({ store: 'member-a', targets: [] } as never)
-  copiedJob = job({ phase: 'done', state: 'done', actions: ['undo'], version: 3, revision: 2, percent: 100, checked: 4324, copied: 4321, existing: 3, undo: { forgot: 0, kept: 0, absent: 0, unchecked: 0, left: 4321 } })
   vi.mocked(api.kirocrewAgents).mockResolvedValue({ agents: [] } as never)
 })
 const STORE_ROW = (name: string) => ({ name, is_default: false, lineage: 'crew', exists: true, semantic_count: 1, episodic_count: 0, lessons_count: 0, facets_supported: true, backup_count: 0, newest_backup: null, memory_version: 2, owner_member: name.replace('member-', '') })
