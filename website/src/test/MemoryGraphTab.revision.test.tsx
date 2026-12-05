@@ -630,4 +630,58 @@ describe('a forget drops every graph answer started before it and asks again (on
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2), LAZY_INIT)
     expect(screen.queryByText(i18nT('memoryPage.graph_found', { count: 1, formatted: '1' }))).toBeNull()
   })
+
+  const dragBox = () => {
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+      act(() => { target.dispatchEvent(event) })
+    }
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+  }
+  const selected = (n: number) => i18nT('memoryPage.graph_selected', { count: n, formatted: String(n) })
+
+  it('path 9, a drawn box\'s count: answered after a forget made while it ran, it is counted again', async () => {
+    store(() => new Promise(() => {}))
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      .mockReturnValue(new Promise(() => {}) as never)
+    dragBox()
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1), LAZY_INIT)
+    await forgetCc()
+    // It still counts cc, the memory just forgotten: the count is not shown, and the box is counted again.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    expect(screen.queryByText(selected(3))).toBeNull()
+  })
+
+  it('path 9, a kept box counted again over a swap: answered after a forget, it is counted again', async () => {
+    const dots = (layout: string) => ({ status: 'ready', layout, nodes: NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight })), cursor: null })
+    store(() => new Promise(() => {}))
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), layout: 'B1.0' } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue(dots('B1.0') as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 3 } as never)
+    renderTab()
+    const g = await drawn()
+    dragBox()
+    expect(await screen.findByText(selected(3), {}, LAZY_INIT)).toBeTruthy()
+    const forgetCc = await openCc(g)
+    // A write elsewhere placed a row: the same build, so the box is counted again after the swap.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), layout: 'B1.1' } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue(dots('B1.1') as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      .mockReturnValue(new Promise(() => {}) as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await forgetCc()
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 3 }) })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(3), LAZY_INIT)
+  })
 })

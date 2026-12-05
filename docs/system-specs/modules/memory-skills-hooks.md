@@ -2688,13 +2688,15 @@ from the Graph tab's detail leaves the canvas with its name and links in the
 frame the forget succeeds, before any read, and stays when the forget
 fails. The page keeps one forget count per store (`useGraphPicture`'s `forgets`): a forget
 on the page raises it and drops the browser's kept picture of that store (`dropPicture`).
-Every answer that can put a dot, a topic name or a title on the graph takes the count when
-it starts, and one that started under an older count is dropped whole and asked again
-(`startedBeforeForget`, the one check): a picture read, the names for a kept picture, the
-kept picture's look-up, a view's titles, a hovered or focused dot's title, a tapped dot's
-read, an edited dot's re-read and a search. A recall's live lights and a box count carry
-no name or title and are not checked. Neither a forget nor an edit in the detail starts a
-graph read of its own. During a new build's hold or a running morph it leaves when that ends.
+Every graph read the page asks for takes the count when it starts, whether its answer
+carries text, ids or only a number, and one that started under an older count is dropped
+whole and asked again (`startedBeforeForget`, the one check): a picture read, the names for
+a kept picture, the kept picture's look-up, a view's titles, a hovered or focused dot's
+title, a tapped dot's read, an edited dot's re-read, a search, and a box count (a drawn box
+and a kept box counted again over a swap). A recall's live lights are pushed, not asked
+for, and carry ids only: the page lights only an id that is in the drawn picture and drops
+every other one, so a forgotten memory's id lights nothing. A forget starts no graph read
+of its own. During a new build's hold or a running morph it leaves when that ends.
 Another open page of the same store (another browser tab or device), and the
 mounted Graph tab after a forget from the Memories tab, show it at their next
 refresh. A memory moved by a placement can sit at its old place for the

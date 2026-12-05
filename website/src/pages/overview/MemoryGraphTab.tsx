@@ -985,12 +985,18 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const kept = boxPickRef.current
     if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) {
       const gen = ++selectGen.current
-      void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
-        if (gen !== selectGen.current) return
-        // The same rule as a fresh box: any placement of this build is the same box.
-        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
-        setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-      }, () => { if (gen === selectGen.current) clearSelection() })
+      const recount = () => {
+        const stamp = picRef.current.forgetStamp()
+        void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
+          if (gen !== selectGen.current) return
+          // Counted before a forget: the count may hold the memory; count again.
+          if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
+          // The same rule as a fresh box: any placement of this build is the same box.
+          if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
+          setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
+        }, () => { if (gen === selectGen.current) clearSelection() })
+      }
+      recount()
     } else if (was !== overview?.layout) clearSelection()
     // One step: the drawn marks hold until the view's tiles are read from the new
     // picture, then each moves from where it was (at once under reduced motion).
@@ -1208,8 +1214,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           // A box drawn over another build's held picture means that build's memories.
           if (!sameBuild(layoutRef.current, drawnLayout)) { clearSelection(); return }
           setSelectPending(true)
+          const stamp = picRef.current.forgetStamp()
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined, askMode).then(r => {
             if (gen !== selectGen.current) return
+            // Counted before a forget: the count may hold the memory; count again.
+            if (picRef.current.startedBeforeForget(stamp)) { select(); return }
             setSelectPending(false)
             // Counted on another build: the box means other memories now, and the build is read.
             if (!sameBuild(r.layout, drawnLayout)) { clearSelection(); liveFns.current.relayout(); return }
