@@ -298,7 +298,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
       )}
       {status && !ready && !blockedByPolicy && (
         <button
-          onClick={() => { onClose(); navigate(settingsPath({ tab: 'overview' })) }}
+          onClick={() => { onClose(); navigate(settingsPath({ tab: 'instances' })) }}
           className="w-full flex items-center justify-between gap-2 bg-bg-elevated border border-border rounded-lg px-3 py-2.5 mb-2 text-left cursor-pointer hover:bg-bg-hover transition-colors"
         >
           <span className="text-[12px] text-muted">

@@ -696,6 +696,8 @@ export default function OnboardingFlow({
               type="button"
               onClick={() => setColorTheme(t.value as ColorTheme)}
               {...radioChip(colorTheme === t.value)}
+              translate={t.translated ? undefined : 'no'}
+              data-i18n-opaque={t.translated ? undefined : ''}
               className={`focus-ring-accent flex min-w-0 items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-1.5 text-[13px] cursor-pointer transition-colors ${
                 colorTheme === t.value
                   ? 'border-accent font-medium'

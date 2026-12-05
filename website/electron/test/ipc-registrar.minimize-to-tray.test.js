@@ -83,7 +83,7 @@ function harness({ sender = "main" } = {}) {
   return { get: handlers.get("minimize-to-tray:get"), set: handlers.get("minimize-to-tray:set"), calls };
 }
 
-function topFrameEvent(url = `${BACKEND}/settings/display/view`) {
+function topFrameEvent(url = `${BACKEND}/settings/general`) {
   const frame = { url };
   return { sender: { id: "main-view", mainFrame: frame }, senderFrame: frame };
 }

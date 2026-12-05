@@ -12,11 +12,11 @@
 const CLOSE_HIDE_NOTICE_KEY = "closeHideNoticeShown";
 
 /**
- * Where the close-button switch lives: Settings → Display → View, scrolled to and
+ * Where the close-button switch lives: Settings → General, scrolled to and
  * highlighted (the route the settings registry generates for this row).
  */
 const CLOSE_ACTION_SETTING_ROUTE =
-  "/settings/display/view?highlight=display.keep-running-in-the-background-after-closing-the-window";
+  "/settings/general?highlight=general.keep-running-in-the-background-after-closing-the-window";
 
 /**
  * The tray menu's quit item. It names the background sessions when quitting
@@ -67,7 +67,7 @@ function closeHideNotice({ appName, isMac, stopsGateway }) {
       : `${appName} is still running`,
     body:
       `Quit it from ${where}. To make the close button quit, click here or open ` +
-      "Settings → Display → View → Desktop app.",
+      "Settings → General → Desktop app.",
   };
 }
 

@@ -363,10 +363,10 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     const { i18nT } = await import('../i18n/t')
     const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
 
-    // `display.language` carries no configKey, so the label-derived id is its
+    // `general.language` carries no configKey, so the label-derived id is its
     // only route — and it is one of the anchors the curated tips pool ships.
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'display.language')
-    expect(entry, 'display.language must exist in the registry').toBeTruthy()
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'general.language')
+    expect(entry, 'general.language must exist in the registry').toBeTruthy()
     expect(entry!.labelKey, 'the generator must record its catalog key').toBeTruthy()
 
     await i18next.changeLanguage('ja')
@@ -387,7 +387,7 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
 
     vi.useFakeTimers()
     renderHook(() => useSettingHighlight(), {
-      wrapper: wrapper(['/settings?tab=display&highlight=display.language']),
+      wrapper: wrapper(['/settings/general?highlight=general.language']),
     })
     act(() => {
       vi.advanceTimersByTime(150)

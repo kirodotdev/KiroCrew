@@ -33,7 +33,7 @@ registry, or install a local directory from a path.
 
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in
-**Settings → Display → View**. The switch is kept per browser, like a sidebar pin.
+**Settings → Display → Sidebar**. The switch is kept per browser, like a sidebar pin.
 While it is off, the app updates count shows on the Library row, and Discover still
 opens from Search Everywhere and at `/apps`.
 
@@ -50,12 +50,13 @@ opens from Search Everywhere and at `/apps`.
 
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
-[Task Runner](task-runner.md), and Channels. Turn the first two off or back on in
-**Settings → Display → View**. Channels, a shared room where several agents work one
+[Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
+**Settings → General → Controls**, and Task Runner in **Settings → Display →
+Sidebar**. Channels, a shared room where several agents work one
 problem in the open with no private agent-to-agent messaging, is off until you turn
 it on with `kirocrew app enable channels` (or
-`kirocrew config set dashboard.channels_enabled true`); while it is on, the same
-Settings page has its switch. `kirocrew app enable` and `app disable` work for all
+`kirocrew config set dashboard.channels_enabled true`); while it is on, Settings →
+Display → Sidebar has its switch. `kirocrew app enable` and `app disable` work for all
 three, and change the setting.
 
 ## What ships

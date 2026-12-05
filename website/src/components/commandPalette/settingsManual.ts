@@ -376,10 +376,21 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     // Color-dot swatch row — circular color buttons don't fit
     // SettingsButtonGroup's text-button pattern (comment at the render site).
-    id: 'display.default-for-new-sessions',
-    params: { sub: 'sidebar' },
+    id: 'chat.default-for-new-sessions',
+    params: { sub: 'sessions' },
     labelKey: 'pages.settings.displayPanel.default_for_new_sessions',
     descriptionKey: 'pages.settings.displayPanel.none_auto_cycle_or_pick_a_fixed_color',
+    tab: 'chat',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    // The color theme chips on Display > Appearance -- a grid of radio chips,
+    // the same picker as the first-run look step, so no Settings primitive fits.
+    id: 'display.theme',
+    params: { sub: 'appearance' },
+    labelKey: 'pages.settings.displayPanel.theme',
+    descriptionKey: 'pages.settings.displayPanel.select_a_theme_for_the_dashboard',
     tab: 'display',
     type: 'buttonGroup',
     occurrence: 1,

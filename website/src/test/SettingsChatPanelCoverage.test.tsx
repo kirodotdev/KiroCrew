@@ -24,6 +24,14 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => layout.phone,
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -121,6 +129,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
@@ -150,7 +159,7 @@ function wrap(sub = 'transcript', opts: { onCommit?: () => void } = {}) {
       {/* `onRender` runs in the commit phase, after the DOM is written and before
           passive effects, so a probe there sees exactly what one commit shows. */}
       <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
-        <ChatPanel />
+        <UIModeProvider><ChatPanel /></UIModeProvider>
       </React.Profiler>
     </QueryClientProvider>
     </Provider>
@@ -1109,7 +1118,7 @@ describe('ChatPanel — Context', () => {
         <Provider store={createTestStore()}>
           <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <Highlighter />
-            <ChatPanel />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
           </QueryClientProvider>
         </Provider>
       </MemoryRouter>
