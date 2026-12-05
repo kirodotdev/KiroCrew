@@ -55,6 +55,13 @@ def _call(world, monkeypatch, caller, body, state):  # noqa: F811
     return json.loads(asyncio.run(route.api_pinned_memory(request)).text)
 
 
+def _body_of(body):
+    async def _body(request):
+        return body, None
+
+    return _body
+
+
 def _pin(key: str = "user.target", **extra):
     return {"op": "pin", "kind": "fact", "id": key, "chat": _WORKER, **extra}
 
@@ -144,6 +151,34 @@ class TestWho:
 
 
 class TestUnpinAndList:
+    def test_a_person_s_turn_unpins_a_starters_pin(self, world, monkeypatch):  # noqa: F811
+        """The starter may be gone; the person asks the worker, and that turn may unpin."""
+        from kiro_crew.memory_origin_gate import HUMAN_TURN_META_KEY
+
+        state = _state(world)
+        _fact(world.store(""))
+        _call(world, monkeypatch, _STARTER, _pin(), state)
+        worker = state._slots[_WORKER]
+
+        def _worker_unpin():
+            route = _patch_route(world, monkeypatch)
+            # The worker's own call runs in its own slot, whose turn is read.
+            monkeypatch.setattr(route, "_slot", lambda state, sk: worker)
+            monkeypatch.setattr(route, "read_bounded_json", _body_of(_own("unpin")))
+            request = make_mocked_request(
+                "POST", "/api/pinned-memory", headers={"X-Session-Key": _KEY}, app={"state": state}
+            )
+            request["internal_auth"] = True
+            return json.loads(asyncio.run(route.api_pinned_memory(request)).text)
+
+        nudge = {"role": "nudge", "content": "cycle", "meta": {}}
+        worker._turn_row, worker.messages = nudge, [nudge]
+        assert _worker_unpin()["reason"] == "pinned_by_starter"
+        person = {"role": "user", "content": "drop that rule", "meta": {HUMAN_TURN_META_KEY: True}}
+        worker._turn_row, worker.messages = person, [person]
+        out = _worker_unpin()
+        assert out["outcome"] == "unpinned" and pm.load(_KEY).pins == ()
+
     def test_the_worker_cannot_unpin_its_starters_pin(self, world, monkeypatch):  # noqa: F811
         state = _state(world)
         _fact(world.store(""))
