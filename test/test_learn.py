@@ -660,14 +660,21 @@ class TestSaveOrEnrich:
         ) == "unchanged"
         assert len(store.load_all()) == 1
 
-    def test_a_whitespace_only_clause_never_overwrites_a_stored_one(self, tmp_path: Path) -> None:
-        """Same defect class as the vector store's: a truthy blank clause replaced a
-        real stored one. Both stores are reached directly by the CLI, the route,
-        consolidation and the task runner, so both normalise."""
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            pytest.param("   ", id="a_whitespace_only_clause"),
+            pytest.param(123, id="a_non_string_clause"),
+        ],
+    )
+    def test_a_bad_clause_never_overwrites_a_stored_one(self, tmp_path: Path, clause) -> None:
+        """Same defect class as the vector store's: a truthy blank clause must not
+        replace a real stored one. Both stores are reached directly by the CLI, the
+        route, consolidation and the task runner, so both normalise."""
         store = LessonStore(base_dir=tmp_path)
         store.save_or_enrich(_make_lesson("Pin the port", "tool", "Do not autopick"))
 
-        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", "   ")) == "unchanged"
+        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", clause)) == "unchanged"
         assert [le.negative for le in store.load_all()] == ["Do not autopick"]
 
     def test_a_whitespace_only_clause_is_not_stored_on_insert(self, tmp_path: Path) -> None:
@@ -681,13 +688,6 @@ class TestSaveOrEnrich:
         store = LessonStore(base_dir=tmp_path)
         assert store.save_or_enrich(_make_lesson("Pin the port", "tool", 123)) == "inserted"
         assert [le.negative for le in store.load_all()] == [None]
-
-    def test_a_non_string_clause_never_overwrites_a_stored_one(self, tmp_path: Path) -> None:
-        store = LessonStore(base_dir=tmp_path)
-        store.save_or_enrich(_make_lesson("Pin the port", "tool", "Do not autopick"))
-
-        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", 123)) == "unchanged"
-        assert [le.negative for le in store.load_all()] == ["Do not autopick"]
 
     def test_save_returns_its_outcome(self, tmp_path: Path) -> None:
         """Automatic callers need the outcome to avoid reporting a refused write."""

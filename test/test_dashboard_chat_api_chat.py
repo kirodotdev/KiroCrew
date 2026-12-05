@@ -289,29 +289,23 @@ class TestApiChatModeForwarding:
         # "" surface — the recreated worker must not serialize it.
         assert slot.mode != ""
 
-    async def test_bogus_mode_is_dropped(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("slot_key", "mode"),
+        [
+            pytest.param("bogus-mode-slot", "not-a-mode", id="bogus_mode"),
+            pytest.param("nonstring-mode-slot", 42, id="non_string_mode"),
+        ],
+    )
+    async def test_invalid_mode_is_dropped(self, tmp_path, monkeypatch, slot_key, mode):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
 
         await self._post_chat(
             state,
-            {"message": "hello", "slot": "bogus-mode-slot", "mode": "not-a-mode"},
+            {"message": "hello", "slot": slot_key, "mode": mode},
         )
 
-        slot = state._slots.get("bogus-mode-slot")
-        assert slot is not None
-        assert slot.mode == ""
-
-    async def test_non_string_mode_is_dropped(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-
-        await self._post_chat(
-            state,
-            {"message": "hello", "slot": "nonstring-mode-slot", "mode": 42},
-        )
-
-        slot = state._slots.get("nonstring-mode-slot")
+        slot = state._slots.get(slot_key)
         assert slot is not None
         assert slot.mode == ""
 
