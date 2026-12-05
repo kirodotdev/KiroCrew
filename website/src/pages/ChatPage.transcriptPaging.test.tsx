@@ -29,7 +29,7 @@ vi.mock('../hooks/virtualizer/useVirtualChat', () => ({
 
 import { abortActiveOlderFetch } from '../store/chatSlice'
 import { useTranscriptPaging, useTranscriptScrollRefs } from './chat/page/transcriptPaging'
-import { slashRefusal } from './chat/page/turnActions'
+import { slashRefusal } from './chat/refusedPressTitles'
 
 type Props = Parameters<typeof useTranscriptPaging>[0]
 

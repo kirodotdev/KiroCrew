@@ -42,7 +42,7 @@ import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/c
 import { extractKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
-import { slashRefusal, type RefusedPressAction } from './turnActions'
+import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
 
 /** Delay (ms) before scrolling to bottom after a state update, giving React time to commit. */
 const SCROLL_AFTER_RENDER_MS = 100
