@@ -17,6 +17,8 @@
  * visible in the browser console, not only from server-side rotation counts.
  */
 
+import { noteNotSignedIn } from './signInState'
+
 export interface RefreshResult {
   ok: boolean
   status: number
@@ -36,6 +38,10 @@ export function refreshOnce(): Promise<RefreshResult> {
       status = resp.status
       ok = resp.ok
       try { body = await resp.json() } catch { /* no / invalid JSON body */ }
+      if (ok) noteNotSignedIn(false)
+      else if (status === 401) {
+        noteNotSignedIn((body as { error?: unknown } | null)?.error === 'no_refresh_cookie')
+      }
       if (ok) {
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')
@@ -74,4 +80,5 @@ export function pendingRefresh(): Promise<RefreshResult> | null {
 /** Test-only: clear the single-flight slot between cases. */
 export function __resetRefreshOnceForTests(): void {
   _inFlight = null
+  noteNotSignedIn(false)
 }

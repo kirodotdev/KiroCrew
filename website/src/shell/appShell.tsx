@@ -44,6 +44,7 @@ import { useNotificationSound } from '../hooks/useNotificationSound'
 import { recordSessionStart } from '../rum'
 import { api, isAuthBannerShown } from '../api/client'
 import { noteSignInCommand } from '../api/signInCommand'
+import { useNotSignedIn } from '../api/signInState'
 import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
@@ -265,8 +266,13 @@ export function useAppShell() {
   // session can expire while the socket is still up, and "Gateway connected"
   // would then be a reassuring lie nothing else corrects. Before the first
   // socket has opened or closed nothing has failed, so it says connecting.
+  // A browser that never signed in got its refusal FROM the gateway, so the
+  // gateway is running and nothing expired.
+  const notSignedIn = useNotSignedIn()
   const gatewayStatusMsg = authRequired
-    ? i18nT('app.gateway_offline_session_expired_see_banner_above')
+    ? notSignedIn
+      ? i18nT('app.gateway_running_not_signed_in_see_banner_above')
+      : i18nT('app.gateway_offline_session_expired_see_banner_above')
     : connected
       ? i18nT('app.gateway_connected')
       : gatewayConnecting
