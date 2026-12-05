@@ -12275,6 +12275,9 @@
         "copy_link_failed": "Link konnte nicht kopiert werden. Prüfe, ob diese Seite die Zwischenablage nutzen darf, und versuch es noch einmal.",
         "jump_to_named_message": "Zur Nachricht springen, {{author}}: {{label}}",
         "jump_to_message": "Zur Nachricht springen",
+        "pinned_mark": "Angeheftet",
+        "show_all_pinned": "Alle angehefteten Nachrichten anzeigen",
+        "pinned_mark_view_pins": "Angeheftet · Alle anzeigen",
         "copy_failed": "Kopieren fehlgeschlagen"
       },
       "earlierMessagesBar": {

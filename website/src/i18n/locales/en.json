@@ -6139,7 +6139,10 @@
         "copy_text_failed": "Couldn’t copy the text. Jump to the message and select the text to copy it.",
         "copy_link_failed": "Couldn’t copy the link. Check that this page may use the clipboard, then try again.",
         "jump_to_named_message": "Jump to message, {{author}}: {{label}}",
-        "jump_to_message": "Jump to message"
+        "jump_to_message": "Jump to message",
+        "pinned_mark": "Pinned",
+        "show_all_pinned": "Show all pinned messages",
+        "pinned_mark_view_pins": "Pinned · View pins"
       },
       "earlierMessagesBar": {
         "load_earlier_messages": "Load earlier messages"
