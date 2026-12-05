@@ -24,6 +24,7 @@ import weakref
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
+from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
     BOOT_RECOVERY_CONCURRENCY,
@@ -122,7 +123,10 @@ async def _reask_plans(
 
     The step's runtime is recorded first: the re-asked request arrives right
     after the load answers and must reach this router, not the runtime's
-    auto-reject. True when at least one load was accepted.
+    auto-reject. The load replays the step's whole history, so the kept
+    transcript starts over before it and is complete once it answers, under the
+    same one-load-per-step guard as a step chat read. True when at least one
+    load was accepted.
     """
     if not cwd:
         return False
@@ -130,12 +134,21 @@ async def _reask_plans(
     asked = False
     for session_id in sessions:
         self._route_step(session_id, ref)
-        try:
-            await self._call(
+
+        async def _load(session_id: str = session_id) -> None:
+            step = self.mirror.run_for_step_session(session_id)
+            if step is not None:
+                self._step_transcripts.open(session_id, step, complete=False)
+            answer = await self._call(
                 runtime,
                 wire.METHOD_SESSION_LOAD,
                 {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
             )
+            self._step_transcripts.note_models(session_id, answer.get("configOptions"))
+            self._step_transcripts.finish_replay(session_id, replayed=True)
+
+        try:
+            await _r_reads._load_once(self, workflow_id, session_id, _load)
         except KasWorkflowError:
             logger.info("plan approval step session did not load for %s", workflow_id)
             continue

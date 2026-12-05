@@ -85,6 +85,29 @@ def _forget_seen_notifications_file(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
 
 
+@per_test_guard
+def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
+    """Start every test with no Kiro Workflows boot recovery, trigger install or death listener.
+
+    ``handlers.kas_workflows._BOOT_RECOVERY`` holds the one boot-recovery task a process
+    starts, so a task one test started, bound to that test's loop, would make every later
+    ``start_kas_boot_recovery`` on the worker return without starting one.
+    ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
+    install would call into an earlier test's dashboard state. ``runtime_death._listeners``
+    holds the crash listener that install subscribes, so a death a later test announces
+    would schedule a reconnect for an earlier test's chats. Each module is only reset when
+    it is loaded, so the floor imports nothing.
+    """
+    for name, attr in (
+        ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
+        ("kiro_crew.runtime_death", "_listeners"),
+    ):
+        module = sys.modules.get(name)
+        if module is not None:
+            _floor_monkeypatch.setattr(module, attr, [])
+
+
 _DASH = "kiro_crew.dashboard."
 
 #: Module -> the dicts and ordered maps production code only fills in place. Each is a memo

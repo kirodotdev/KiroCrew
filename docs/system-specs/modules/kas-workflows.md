@@ -325,7 +325,8 @@ transcript (below); that `session/load` takes over no run.
 - Every project directory a request names is confined first
   (`project_root.confine_project_dir`): it must sit under the home directory, the
   gateway's project directory (`KIROCREW_PROJECT_DIR`) or a recent project, checked
-  on the normalized string and again after `realpath`.
+  on the normalized string and again after `realpath`. The check reads the
+  recent-projects file and resolves every root, so it runs off the event loop.
 
 ### Step transcript
 
@@ -350,7 +351,12 @@ until the next frame for it. A `node_start` naming a session no run in the mirro
 knew opens a complete transcript; a session first seen any other way (a step resumed
 after a restart, one the bound dropped) opens as partial. Text is kept as Kiro Agent
 sent it and is neutralized, redacted and capped only when served (`render`, off the
-loop), so a secret split across streamed chunks is redacted as one. Each change
+loop), so a secret split across streamed chunks is redacted as one. A text field is
+kept to twice its shown cap, and so are a tool call's name, title, kind and status
+and an entry's timestamp, which `render` reads no further anyway. An id is never
+cut: a tool call whose id is over `asks.MAX_ID_CHARS` is not kept, a message id over
+it joins no chunks, and an early model report (`note_early`) is held only for a
+session id the mirror could hold (`mirror.MAX_REASON_CHARS`). Each change
 calls `DashboardHooks.transcript_changed(workflow_id, node_id)`, which must return at
 once. A run deleted through the delete control, or found deleted elsewhere by a
 later list of its project (`_forget_deleted`), drops its steps' transcripts
@@ -436,7 +442,10 @@ any other reason, a finished one and one with no live process hold nothing.
   chat's live process. A run KAS reconciled to paused with
   `STALE_RUNNING_PAUSE_REASON` is resumed there, which is where KAS hands that process
   ownership. A run paused on a plan approval KAS kept across the restart is attached,
-  its step session is loaded so KAS asks again, and the run stays paused. A run
+  its step session is loaded so KAS asks again, and the run stays paused. That load
+  replays the step's history, so the step's kept transcript starts over before it and
+  is complete once it answers, under the same one-load-per-step guard as a step chat
+  read. A run
   paused for any other reason is attached and left paused, since that pause is
   someone's decision. A run still `running` belongs to another live process and is
   left for a later try.
@@ -489,12 +498,18 @@ chat's turns to it.
   Kiro Agent backend whose router still holds a run, the reads (the state, a run, a
   project's runs, a chat's runs, a step transcript) and Stop stay open, so a run the
   switch went off under can still be watched and stopped. A project directory a
-  request names is confined first ("Reads and controls"), a launch runs in its
+  request names is confined first ("Reads and controls"), off the event loop like a
+  recipe directory's check, a launch runs in its
   chat's own project, every answer passes the dashboard's recursive redaction, and
   the module is a registered redaction sink.
 - A launch (`POST /api/workflows/kas/runs`) names an open chat. The route registers
   the pending launch (`prepare_launch`), queues the launch marker as that chat's next
   turn and answers 202; the run starts on the chat's own session when that turn runs.
+  Before it queues, it loads the chat's transcript window off the loop
+  (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
+  meanwhile. The observe starter loads it the same way: for a chat restored at
+  gateway start the observe turn is queued once the window is loaded, after the
+  same closed and busy checks, and its token is dropped when it does not start.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
   start a run, so a launched run and one the model starts both find their chat. The
