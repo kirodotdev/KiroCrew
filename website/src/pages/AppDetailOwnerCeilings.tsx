@@ -25,10 +25,11 @@ import { CeilingField, CeilingFormProblem, toForm, toWire, type CeilingFormValue
 /** The fragment an app's page links to; the page scrolls here once the ceilings load. */
 export const OWNER_CEILINGS_ANCHOR = 'owner-ceilings'
 
-const STATE_TEXT: Record<string, () => string> = {
-  unreadable: () => i18nT('pages.appDetailPage.owner_ceilings_state_unreadable'),
-  corrupt: () => i18nT('pages.appDetailPage.owner_ceilings_state_corrupt'),
-  outside_shape: () => i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape'),
+/** Why a ceiling shows no form, and what the owner can do about it (nothing in the product can). */
+const STATE_TEXT: Record<string, (c: AppOwnerCeiling) => string> = {
+  unreadable: c => i18nT('pages.appDetailPage.owner_ceilings_state_unreadable', { file: c.file }),
+  corrupt: c => i18nT('pages.appDetailPage.owner_ceilings_state_corrupt', { file: c.file }),
+  outside_shape: c => i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', { file: c.file, detail: c.error ?? '' }),
   refused: () => i18nT('pages.appDetailPage.owner_ceilings_state_refused'),
 }
 
@@ -48,6 +49,8 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+  // What to change before the form can be sent: a hint about this form, not a failure.
+  const [hint, setHint] = useState('')
   // A new revision or declaration (a save here, the page reading a change made elsewhere,
   // an app update) replaces the form in this same render, so no control ever renders
   // against a draft made for other fields.
@@ -61,6 +64,7 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
   const save = async () => {
     setSaved(false)
     setError('')
+    setHint('')
     const values: Record<string, unknown> = {}
     try {
       for (const f of ceiling.fields) {
@@ -69,7 +73,7 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
       }
     } catch (e) {
       if (!(e instanceof CeilingFormProblem)) throw e
-      setError(e.message)
+      setHint(e.message)
       return
     }
     setSaving(true)
@@ -93,7 +97,11 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
       {ceiling.description && <div className="mt-1 text-[13px] text-text">{ceiling.description}</div>}
       <div className="mt-1 text-[12px] text-muted">{i18nT('pages.appDetailPage.owner_ceilings_hint')}</div>
       {!editable ? (
-        <ErrorNotice message={STATE_TEXT[ceiling.state]?.() ?? ceiling.state} variant="inline" askAgent />
+        <ErrorNotice
+          message={STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state}
+          variant="inline"
+          noHandoffReason="The agent cannot change this file: it is outside the agent's reach by design, so a hand-off could not fix it."
+        />
       ) : (
         <>
           <div className="mt-3 grid gap-3">
@@ -104,13 +112,15 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
                 value={draft[f.key]}
                 id={`owner-ceiling-${appName}-${ceiling.file}-${f.key}`}
                 disabled={saving}
-                onChange={next => { setDraft(d => ({ ...d, [f.key]: next })); setDirty(true); setSaved(false) }}
+                onChange={next => { setDraft(d => ({ ...d, [f.key]: next })); setDirty(true); setSaved(false); setHint('') }}
               />
             ))}
           </div>
           {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
           {error && <ErrorNotice message={error} variant="inline" />}
-          <div className="mt-3 flex items-center gap-2">
+          {hint && <div className="mt-2 text-[12px] text-warn" data-testid="owner-ceiling-hint">{hint}</div>}
+          {/* Sticky, so Save stays in view at the bottom of a long form. */}
+          <div className="sticky bottom-0 z-10 mt-3 flex items-center gap-2 bg-card py-2">
             <Btn primary onClick={() => void save()} disabled={saving || !dirty} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
             {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
           </div>

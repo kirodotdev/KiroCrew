@@ -10743,12 +10743,14 @@
       "owner_ceilings_saved": "Salvato.",
       "owner_ceilings_save_failed": "Non salvato: {{error}}",
       "owner_ceilings_changed": "Questa impostazione è cambiata mentre la modificavi, quindi la tua modifica non è stata salvata. Ora sono mostrati i valori attuali. Ripeti la modifica.",
-      "owner_ceilings_state_unreadable": "{{productName}} non riesce a leggere questa impostazione in questo momento, quindi non si può cambiare qui.",
-      "owner_ceilings_state_corrupt": "Il file di questa impostazione è danneggiato, quindi non si può cambiare qui.",
-      "owner_ceilings_state_outside_shape": "Questa impostazione contiene valori che questa pagina non può mostrare, quindi non si può cambiare qui.",
-      "owner_ceilings_state_refused": "{{productName}} non conserva questa impostazione per questa app, quindi non si può cambiare qui.",
+      "owner_ceilings_state_unreadable": "{{productName}} non riesce a leggere {{file}} in questo momento, quindi questa impostazione non si può cambiare qui. Ricarica la pagina per riprovare. Se continua a non funzionare, controlla quel file nella cartella dati di {{productName}}.",
+      "owner_ceilings_state_corrupt": "{{file}} è danneggiato, quindi questa impostazione non si può cambiare qui. Ripara o sostituisci quel file a mano nella cartella dati di {{productName}}, poi ricarica questa pagina.",
+      "owner_ceilings_state_outside_shape": "{{file}} contiene un valore che questa pagina non può mostrare ({{detail}}), quindi questa impostazione non si può cambiare qui. Cambia quel valore a mano nel file, nella cartella dati di {{productName}}, poi ricarica questa pagina.",
+      "owner_ceilings_state_refused": "{{productName}} non conserva questa impostazione per questa app, quindi non si può cambiare qui. Chi pubblica l'app deve cambiare il modo in cui l'app la dichiara.",
       "owner_ceilings_pair_unnamed": "In {{label}}, una riga ha un valore ma nessun nome. Aggiungi un nome o rimuovi la riga.",
-      "owner_ceilings_pair_duplicate": "In {{label}}, due righe usano il nome {{name}}. Dai a ogni riga un nome diverso."
+      "owner_ceilings_pair_duplicate": "In {{label}}, due righe usano il nome {{name}}. Dai a ogni riga un nome diverso.",
+      "owner_ceilings_add_row": "Aggiungi riga",
+      "owner_ceilings_remove_row": "Rimuovi riga"
     },
     "appPage": {
       "loading_app": "Caricamento dell'app…",

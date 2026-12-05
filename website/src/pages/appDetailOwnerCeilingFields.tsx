@@ -6,9 +6,10 @@
  *
  * Empty is spelled the way the gateway stores it (`apps/owner_ceiling_shape.py`): an empty
  * choice, choice list, text or name and value list leaves its key out, and a list with no
- * rows is `[]`. Name and value rows that cannot become one object as entered (two rows with
- * one name, a value with no name) stop the save with a {@link CeilingFormProblem} instead
- * of losing a row.
+ * rows is `[]`. Text is sent exactly as entered: the gateway is the one place that trims
+ * it, so a value the page shows unchanged is saved back byte for byte. Name and value rows
+ * that cannot become one object as entered (two rows with one name, a value with no name)
+ * stop the save with a {@link CeilingFormProblem} instead of losing a row.
  */
 import { Btn, Checkbox, Input } from '../components/ui'
 import type { AppOwnerCeilingField } from '../api/client/apps'
@@ -72,17 +73,13 @@ export function toWire(field: AppOwnerCeilingField, raw: unknown): unknown {
   const value = formValueFor(field, raw)
   switch (field.type) {
     case 'choice':
-    case 'text': {
-      const text = (value as string).trim()
-      return text ? text : undefined
-    }
+    case 'text':
+      return value === '' ? undefined : value
     case 'choices':
       return (value as string[]).length ? value : undefined
     case 'pairs': {
       const pairs = new Map<string, string>()
-      for (const [k, v] of value as [string, string][]) {
-        const name = k.trim()
-        const text = v.trim()
+      for (const [name, text] of value as [string, string][]) {
         if (!name && !text) continue
         if (!name) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_unnamed', { label: field.label }))
         if (pairs.has(name)) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: field.label, name }))
@@ -215,13 +212,13 @@ function ListField({ field, value, onChange, id, disabled }: FieldProps) {
             />
           ))}
           <div>
-            <Btn onClick={() => onChange(rows.filter((_, i) => i !== index))}>{i18nT('pages.appDetailPage.owner_ceilings_remove')}</Btn>
+            <Btn onClick={() => onChange(rows.filter((_, i) => i !== index))}>{i18nT('pages.appDetailPage.owner_ceilings_remove_row')}</Btn>
           </div>
         </div>
       ))}
       <div>
         <Btn onClick={() => onChange([...rows, toFormRow(fields, {})])} disabled={disabled || rows.length >= (field.maxItems ?? 0)}>
-          {i18nT('pages.appDetailPage.owner_ceilings_add')}
+          {i18nT('pages.appDetailPage.owner_ceilings_add_row')}
         </Btn>
       </div>
     </fieldset>

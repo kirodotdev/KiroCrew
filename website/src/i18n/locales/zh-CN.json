@@ -10311,12 +10311,14 @@
       "owner_ceilings_saved": "已保存。",
       "owner_ceilings_save_failed": "未保存：{{error}}",
       "owner_ceilings_changed": "你编辑时这项设置已在别处被修改，所以你的修改没有保存。现在显示的是当前的值，请重新修改。",
-      "owner_ceilings_state_unreadable": "{{productName}} 现在读不到这项设置，所以无法在这里修改。",
-      "owner_ceilings_state_corrupt": "这项设置的文件已损坏，所以无法在这里修改。",
-      "owner_ceilings_state_outside_shape": "这项设置里有本页无法显示的值，所以无法在这里修改。",
-      "owner_ceilings_state_refused": "{{productName}} 不为这个应用保存这项设置，所以无法在这里修改。",
+      "owner_ceilings_state_unreadable": "{{productName}} 现在读不到 {{file}}，所以无法在这里修改这项设置。请刷新页面重试；如果一直失败，请检查 {{productName}} 数据文件夹里的这个文件。",
+      "owner_ceilings_state_corrupt": "{{file}} 已损坏，所以无法在这里修改这项设置。请在 {{productName}} 数据文件夹里手动修复或替换这个文件，然后刷新本页。",
+      "owner_ceilings_state_outside_shape": "{{file}} 里有本页无法显示的值（{{detail}}），所以无法在这里修改这项设置。请在 {{productName}} 数据文件夹里手动修改这个文件中的值，然后刷新本页。",
+      "owner_ceilings_state_refused": "{{productName}} 不为这个应用保存这项设置，所以无法在这里修改。需要由应用的发布者修改应用声明它的方式。",
       "owner_ceilings_pair_unnamed": "“{{label}}”中有一行填了值但没有名称。请添加名称或移除这一行。",
-      "owner_ceilings_pair_duplicate": "“{{label}}”中有两行都用了名称 {{name}}。请给每一行不同的名称。"
+      "owner_ceilings_pair_duplicate": "“{{label}}”中有两行都用了名称 {{name}}。请给每一行不同的名称。",
+      "owner_ceilings_add_row": "添加一行",
+      "owner_ceilings_remove_row": "移除这一行"
     },
     "appPage": {
       "loading_app": "加载应用…",

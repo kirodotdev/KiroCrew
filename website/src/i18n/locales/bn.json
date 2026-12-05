@@ -10527,12 +10527,14 @@
       "owner_ceilings_saved": "সেভ হয়েছে।",
       "owner_ceilings_save_failed": "সেভ হয়নি: {{error}}",
       "owner_ceilings_changed": "তুমি সম্পাদনা করার সময় এই সেটিং অন্য কোথাও বদলে গেছে, তাই তোমার পরিবর্তন সেভ হয়নি। এখন বর্তমান মানগুলো দেখানো হচ্ছে। আবার পরিবর্তন করো।",
-      "owner_ceilings_state_unreadable": "{{productName}} এখন এই সেটিং পড়তে পারছে না, তাই এখানে এটি বদলানো যাবে না।",
-      "owner_ceilings_state_corrupt": "এই সেটিংয়ের ফাইল নষ্ট হয়ে গেছে, তাই এখানে এটি বদলানো যাবে না।",
-      "owner_ceilings_state_outside_shape": "এই সেটিংয়ে এমন মান আছে যা এই পেজ দেখাতে পারে না, তাই এখানে এটি বদলানো যাবে না।",
-      "owner_ceilings_state_refused": "{{productName}} এই অ্যাপের জন্য এই সেটিং রাখে না, তাই এখানে এটি বদলানো যাবে না।",
+      "owner_ceilings_state_unreadable": "{{productName}} এখন {{file}} পড়তে পারছে না, তাই এখানে এই সেটিং বদলানো যাবে না। আবার চেষ্টা করতে পেজটি রিলোড করো। বারবার ব্যর্থ হলে {{productName}} ডেটা ফোল্ডারে ফাইলটি দেখো।",
+      "owner_ceilings_state_corrupt": "{{file}} নষ্ট হয়ে গেছে, তাই এখানে এই সেটিং বদলানো যাবে না। {{productName}} ডেটা ফোল্ডারে ফাইলটি হাতে ঠিক করো বা বদলাও, তারপর এই পেজটি রিলোড করো।",
+      "owner_ceilings_state_outside_shape": "{{file}}-এ এমন মান আছে যা এই পেজ দেখাতে পারে না ({{detail}}), তাই এখানে এই সেটিং বদলানো যাবে না। {{productName}} ডেটা ফোল্ডারে ফাইলটির সেই মান হাতে বদলাও, তারপর এই পেজটি রিলোড করো।",
+      "owner_ceilings_state_refused": "{{productName}} এই অ্যাপের জন্য এই সেটিং রাখে না, তাই এখানে এটি বদলানো যাবে না। অ্যাপটি এটি কীভাবে ঘোষণা করে, তা অ্যাপের প্রকাশককে বদলাতে হবে।",
       "owner_ceilings_pair_unnamed": "{{label}}-এ একটি সারিতে মান আছে কিন্তু নাম নেই। একটি নাম যোগ করো বা সারিটি সরাও।",
-      "owner_ceilings_pair_duplicate": "{{label}}-এ দুটি সারি একই নাম {{name}} ব্যবহার করছে। প্রতিটি সারিকে আলাদা নাম দাও।"
+      "owner_ceilings_pair_duplicate": "{{label}}-এ দুটি সারি একই নাম {{name}} ব্যবহার করছে। প্রতিটি সারিকে আলাদা নাম দাও।",
+      "owner_ceilings_add_row": "সারি যোগ করো",
+      "owner_ceilings_remove_row": "সারি সরাও"
     },
     "appPage": {
       "loading_app": "অ্যাপ লোড হচ্ছে…",
