@@ -261,8 +261,10 @@ const mdComponents: Components = {
       if (typeof child !== 'string') return child
       // Match absolute file paths (not inside backticks — those go through code component)
       // The drive-qualified alternative comes first so `D:/x/y.md` is matched whole
-      // instead of from the character after the colon.
-      const fileRe = /((?:(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s,;:'"<>()]+|\/(?:Users|home|tmp|var|etc)\/[^\s,;:'"<>()]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv))/g
+      // instead of from the character after the colon. Forward slashes only here: the
+      // markdown parser has already eaten the backslash of `\.`, `\_` and `\-` in running
+      // text, so a backslash path would chip a different file. Inline code keeps both.
+      const fileRe = /((?:(?<![A-Za-z0-9])[A-Za-z]:\/[^\s,;:'"<>()]+|\/(?:Users|home|tmp|var|etc)\/[^\s,;:'"<>()]+|[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+)\.(?:md|txt|json|yaml|yml|toml|py|ts|js|sh|cfg|conf|log|csv))/g
       const parts: (string | React.ReactElement)[] = []
       let lastIdx = 0
       let match: RegExpExecArray | null
