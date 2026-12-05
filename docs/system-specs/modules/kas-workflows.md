@@ -644,7 +644,11 @@ maps a run row's server-decided controls, waits and steps onto what a surface dr
 folder, sets its project and starts the run in it (`launchKasWorkflow.ts`), the
 rewind guard that disables an edit past a live run before the gateway's 409
 (`kasRewindGuard.ts`), and the folder name and chat title prefix a launch uses,
-which are lookup keys and never translated (`wireNames.ts`). A run's time counts
+which are lookup keys and never translated (`wireNames.ts`). A launch that fails
+removes the chat it created through the empty-only discard
+(`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
+runs, waits or was written in the chat, so a launch the gateway accepted whose
+reply was lost keeps its chat and its run. A run's time counts
 from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
 each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
