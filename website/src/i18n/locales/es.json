@@ -21141,6 +21141,7 @@
         "not_connected": "El control remoto está activado, pero no está conectado. Si el control remoto se activó o se configuró después del último inicio de {{productName}}, reinicia {{productName}}. Si el panel Túnel de Resumen muestra un error, ese error indica el motivo. Si el control remoto usa el inicio de sesión de Kiro de esta Crew y no es un inicio de sesión vigente con el SSO de tu empresa, inicia sesión con el SSO de tu empresa en Ajustes → Cuenta de Kiro.",
         "connecting": "El control remoto está activado y conectándose. Se conecta solo, así que no hace falta reiniciar.",
         "restart_needed": "El control remoto está activado y se conecta cuando {{productName}} se reinicia. Reinícialo abajo o ejecuta <command/> en una terminal de la máquina que ejecuta {{productName}}.",
+        "cannot_host_yet": "El control remoto está esperando un inicio de sesión con el SSO de tu empresa que permita el acceso remoto (Ajustes → Cuenta de Kiro). Hasta entonces, nada puede llegar a esta Crew.",
         "locked": "Esta compilación gestiona el control remoto y no se puede activar aquí.",
         "turn_off": "Desactivar",
         "turning_off": "Desactivando…",
