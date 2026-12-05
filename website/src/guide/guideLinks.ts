@@ -9,8 +9,9 @@
  * - B1: a link opens `settings.show` or `ui.show` and nothing else, and a
  *   `ui.show` only of a curated location (never an `auto:` id).
  * - B2: `ui.show` takes `location_id` only.
- * - B3: no setting the gateway's rule leaves out (the registry's `guidable`
- *   flag, plus `isSensitiveSetting`), no trust-root location, no plan whose
+ * - B3: no setting the gateway's rule leaves out (`guideLinkRule.ts`, the same
+ *   function that writes the agent registry's `guidable` flag the gateway is
+ *   pinned against, plus `isSensitiveSetting`), no trust-root location, no plan whose
  *   gate step names such a setting.
  * - B4: no removal: a caution location, or a plan with a caution step.
  */
@@ -22,10 +23,10 @@ import { GUIDE_BUILD_DIGEST, GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiL
 import type { UiGuidePlan } from '../uiLocations/types'
 import { isSensitiveSetting, isTrustRootLocationId, isTrustRootPath } from './findTargetPolicy'
 import { guideClaimPlacements, resolveGuideAction } from './guideActions'
+import { parseGuideLink, type GuideLinkKind } from './guideLinkHref'
+import { isLinkGuidableSetting } from './guideLinkRule'
 
-export const GO_PREFIX = '/go/'
-
-export type GuideLinkKind = 'setting' | 'place'
+export { GO_PREFIX, guideLinkPath, isGuideLinkHref, parseGuideLink, type GuideLinkKind } from './guideLinkHref'
 
 /** Why a link opens nothing: the id is not in this build, or a link may not open it. */
 export type GuideLinkRefusal = 'unknown' | 'refused'
@@ -36,31 +37,6 @@ export type GuideLinkResolution =
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/
 
-/** The `/go/<kind>/<id>` path for a link, for authors (`GoLink`). */
-export function guideLinkPath(kind: GuideLinkKind, id: string): string {
-  return `${GO_PREFIX}${kind}/${encodeURIComponent(id)}`
-}
-
-/** `{kind, id}` of a `/go/...` href, or null for any other href. */
-export function parseGuideLink(href: string | undefined | null): { kind: string; id: string } | null {
-  if (!href || !href.startsWith(GO_PREFIX)) return null
-  const rest = href.slice(GO_PREFIX.length).replace(/[?#].*$/, '')
-  const parts = rest.split('/')
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null
-  let id: string
-  try {
-    id = decodeURIComponent(parts[1])
-  } catch {
-    return null
-  }
-  return { kind: parts[0], id }
-}
-
-/** Whether *href* is a guide link (whatever it names). */
-export function isGuideLinkHref(href: string | undefined | null): boolean {
-  return parseGuideLink(href) !== null
-}
-
 function settingEntry(id: string): SettingEntry | undefined {
   return SETTINGS_REGISTRY.find(e => e.id === id)
 }
@@ -68,7 +44,7 @@ function settingEntry(id: string): SettingEntry | undefined {
 function resolveSetting(id: string): GuideLinkResolution {
   const entry = settingEntry(id)
   if (!entry) return { ok: false, reason: 'unknown' }
-  if (entry.guidable !== true || isSensitiveSetting(entry)) return { ok: false, reason: 'refused' }
+  if (!isLinkGuidableSetting(entry) || isSensitiveSetting(entry)) return { ok: false, reason: 'refused' }
   return {
     ok: true,
     kind: 'setting',
@@ -88,7 +64,7 @@ function placeIsLinkable(id: string, plan: UiGuidePlan): boolean {
       if (step.location && (isTrustRootLocationId(step.location) || GUIDE_CAUTION_LOCATIONS.includes(step.location))) return false
       if (step.kind === 'gate' && step.setting_id) {
         const gate = settingEntry(step.setting_id)
-        if (!gate || gate.guidable !== true || isSensitiveSetting(gate)) return false
+        if (!gate || !isLinkGuidableSetting(gate) || isSensitiveSetting(gate)) return false
       }
     }
   }

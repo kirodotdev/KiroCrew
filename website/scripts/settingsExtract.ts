@@ -654,8 +654,7 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
   // Sort deterministically
   allEntries.sort((a, b) => a.tab.localeCompare(b.tab) || a.label.localeCompare(b.label))
 
-  // `guidable`: whether a guide link may open the entry (`guideLinkRule.ts`).
-  return { entries: allEntries.map(entry => ({ ...entry, guidable: isLinkGuidableSetting(entry) })), skipped: totalSkipped }
+  return { entries: allEntries, skipped: totalSkipped }
 }
 
 /**
@@ -780,7 +779,9 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
-    guidable: entry.guidable === true,
+    // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
+    // runs on its own entries); the gateway pins this against its own rule.
+    guidable: isLinkGuidableSetting(entry),
   }))
 }
 

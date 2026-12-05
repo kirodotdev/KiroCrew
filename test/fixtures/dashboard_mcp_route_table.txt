@@ -99,6 +99,9 @@ POST /api/guide/replay api_guide_replay
 POST /api/guide/refuse api_guide_refuse
 POST /api/guide/replan api_guide_replan
 POST /api/guide/observe api_guide_observe
+POST /api/guide/open api_guide_open
+HEAD /go/{kind}/{target} go_page
+GET /go/{kind}/{target} go_page
 POST /api/member/self/update api_member_self_update
 POST /api/member/self/propose api_member_self_propose
 POST /api/members/{slug}/self-changes/{change_id}/undo api_member_self_undo

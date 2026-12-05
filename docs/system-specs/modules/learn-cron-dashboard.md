@@ -8604,8 +8604,8 @@ Phase 1). A link `/go/setting/<id>` or `/go/place/<id>` names a registered place
 its id. `GoLink` (`website/src/guide/GoLink.tsx`) renders it, and chat markdown's
 anchor hands every `/go/` href to it before any file probe or unfurl. Rendering
 sends nothing; a plain press calls `openLink` in `GuideContext`, which checks the
-link in the tab (`guideLinks.ts`: `settings.show` of a setting whose registry
-`guidable` flag is true, or `ui.show` of a curated, non-ceiling, non-removal
+link in the tab (`guideLinks.ts`: `settings.show` of a setting `guideLinkRule.ts`
+allows, or `ui.show` of a curated, non-ceiling, non-removal
 location, never `auto:`) and then `POST /api/guide/open`
 (`handlers/guide_link.py`). That route refuses any agent identity (the internal secret or
 an app token), is owner-only behind the CSRF Origin check, accepts a
@@ -8626,7 +8626,7 @@ only when the browser marked the load `Sec-Fetch-User: ?1`; any other load is
 redirected to the plain route, or to `/` for a link the rules refuse. The same mark
 gates the signed-out cold-start shell for `/go/` (`_is_spa_shell_request`), and the
 service worker leaves `/go/` to the browser, because its re-fetch would drop the mark. The settings
-generator writes `guidable` from `guide/guideLinkRule.ts`, and
+generator writes the same rule's answer as `guidable` in the agent registry, and
 `test_guide_link_routes.py` pins it equal to `guidable_settings()` for every entry.
 
 **The offering agent's own words.** The dashboard stays the source of truth for where and

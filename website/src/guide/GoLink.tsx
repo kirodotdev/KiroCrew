@@ -7,18 +7,18 @@
  * Chat markdown renders `[Which browser](/go/setting/browser.which-browser)`
  * through this same component (`MarkdownRenderer`'s anchor).
  *
- * A plain press starts the guide in this tab (`useGuide().openLink`).
+ * A plain press starts the guide in this tab: the guide provider registers its
+ * `openLink` as this window's opener (`guideLinkEvents.ts`). The component reads
+ * no registry and no guide state, so chat markdown can carry it in its first load.
  * Rendering does nothing (B5): no request is sent and no route changes until
  * the press. A modified press (Cmd/Ctrl, middle) keeps the real `/go/...`
  * href, so the browser opens it in a new tab, where the gateway's `/go` route
- * starts the guide for the person's own navigation. Outside the guide's
- * provider the press is handed to the provider in this window; a window with
- * none (a popout) opens the place's plain route instead.
+ * starts the guide for the person's own navigation. A window with no provider
+ * (a popout) loads the address, which the gateway answers the same way.
  */
 import type { MouseEvent, ReactNode } from 'react'
-import { useGuide } from './GuideContext'
-import { guideLinkPath, resolveGuideLink, type GuideLinkKind } from './guideLinks'
-import { announceGuideLinkNotice, requestGuideLinkOpen } from './guideLinkEvents'
+import { guideLinkPath, type GuideLinkKind } from './guideLinkHref'
+import { requestGuideLinkOpen } from './guideLinkEvents'
 
 type GoLinkProps = ({ href: string; kind?: never; id?: never } | { kind: GuideLinkKind; id: string; href?: never }) & {
   children: ReactNode
@@ -28,22 +28,14 @@ type GoLinkProps = ({ href: string; kind?: never; id?: never } | { kind: GuideLi
 }
 
 export default function GoLink(props: GoLinkProps) {
-  const guide = useGuide()
   const href = props.href ?? guideLinkPath(props.kind, props.id)
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     e.preventDefault()
     props.onOpen?.()
-    if (guide) {
-      guide.openLink(href)
-      return
-    }
-    // Rendered outside the provider (the notification region): the provider
-    // in this window takes the press.
-    if (requestGuideLinkOpen(href)) return
-    const res = resolveGuideLink(href)
-    if (!res.ok) announceGuideLinkNotice(res.reason)
-    else window.location.assign(res.fallbackRoute)
+    // The guide provider in this window takes the press. A window with none (a
+    // popout) loads the address itself, which the gateway's `/go` route answers.
+    if (!requestGuideLinkOpen(href)) window.location.assign(href)
   }
   return (
     <a href={href} onClick={onClick} className={props.className}>

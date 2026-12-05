@@ -36,6 +36,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import AskAgentButton from './components/AskAgentButton'
 import { Lightbox } from './components/MarkdownRenderer'
+const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -95,7 +96,6 @@ const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
 import RemoteUpdateOffer from './components/RemoteUpdateOffer'
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
-import GoLinkPage from './guide/GoLinkPage'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
 import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
@@ -441,7 +441,7 @@ const MainRoutes = memo(function MainRoutes() {
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
-      <Route path="/go/:kind/:id" element={<GoLinkPage />} />
+      <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />

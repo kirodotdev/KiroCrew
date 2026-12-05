@@ -12,8 +12,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Downloads new versions in the background and installs them the next time you quit the app.",
     "tab": "about",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "about.release-notes",
@@ -24,8 +23,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "release": "notes"
     },
-    "label": "Release notes",
-    "guidable": true
+    "label": "Release notes"
   },
   {
     "id": "about.update-apps-automatically",
@@ -43,8 +41,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "about",
     "type": "buttonGroup",
     "occurrence": 1,
-    "label": "Update channel",
-    "guidable": true
+    "label": "Update channel"
   },
   {
     "id": "about.update-the-gateway-automatically",
@@ -54,8 +51,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "auto_update",
-    "guidable": true
+    "configKey": "auto_update"
   },
   {
     "id": "about.version",
@@ -64,8 +60,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Version",
-    "description": "Version, update channel, check for updates, and license",
-    "guidable": true
+    "description": "Version, update channel, check for updates, and license"
   },
   {
     "id": "agent.engine",
@@ -76,8 +71,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "buttonGroup",
     "occurrence": 1,
     "configKey": "agent.kas_bundle",
-    "settingId": "agent.engine",
-    "guidable": true
+    "settingId": "agent.engine"
   },
   {
     "id": "agent.kiro-memory",
@@ -88,8 +82,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "agent.orchestrator_memory",
-    "guidable": true
+    "configKey": "agent.orchestrator_memory"
   },
   {
     "id": "browser.browser-isolation",
@@ -99,8 +92,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
-    "configKey": "browser.isolation",
-    "guidable": true
+    "configKey": "browser.isolation"
   },
   {
     "id": "browser.max-frame-rate",
@@ -110,8 +102,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
-    "configKey": "browser.live.max_fps",
-    "guidable": true
+    "configKey": "browser.live.max_fps"
   },
   {
     "id": "browser.quality",
@@ -121,8 +112,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
-    "configKey": "browser.live.quality",
-    "guidable": true
+    "configKey": "browser.live.quality"
   },
   {
     "id": "browser.run-with-no-window",
@@ -131,8 +121,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Kiro’s Chromium runs with no window, for a machine with no display. Turning this off keeps Kiro’s Chromium, with a window.",
     "tab": "browser",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "browser.show-the-live-view-in-chat",
@@ -142,8 +131,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "browser",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "browser.live.enabled",
-    "guidable": true
+    "configKey": "browser.live.enabled"
   },
   {
     "id": "browser.which-browser",
@@ -153,8 +141,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
-    "configKey": "browser.choice",
-    "guidable": true
+    "configKey": "browser.choice"
   },
   {
     "id": "channels.agent-sessions-slack",
@@ -168,8 +155,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.agent_sessions",
-    "guidable": true
+    "configKey": "slack.agent_sessions"
   },
   {
     "id": "channels.allowed-emails-webex",
@@ -183,8 +169,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-enterprise-orgs-slack",
@@ -198,8 +183,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-handles-imessage",
@@ -213,8 +197,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-numbers-whatsapp",
@@ -227,8 +210,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-space-ids-webex",
@@ -242,8 +224,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-user-ids-discord",
@@ -255,8 +236,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "discord"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-user-ids-feishu",
@@ -268,8 +248,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "feishu"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-user-ids-telegram",
@@ -281,8 +260,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "telegram"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-user-ids-wechat",
@@ -295,8 +273,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "weixin"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-user-ids-wecom",
@@ -308,8 +285,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "wecom"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.allowed-users-email-or-aad-object-id-teams",
@@ -323,8 +299,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "teams"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.always-use-conductor-mode-slack",
@@ -338,8 +313,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.conductor_mode",
-    "guidable": true
+    "configKey": "slack.conductor_mode"
   },
   {
     "id": "channels.answer-in-group-spaces-webex",
@@ -353,8 +327,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.app-client-id-teams",
@@ -367,8 +340,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "teams"
     },
-    "configKey": "teams.app_id",
-    "guidable": false
+    "configKey": "teams.app_id"
   },
   {
     "id": "channels.app-password-client-secret-teams",
@@ -381,8 +353,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "teams"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.code-channels-slack",
@@ -396,8 +367,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.code_channels",
-    "guidable": true
+    "configKey": "slack.code_channels"
   },
   {
     "id": "channels.connect-new-sessions-to-slack-automatically-slack",
@@ -412,8 +382,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.auto_link_sessions",
-    "guidable": true
+    "configKey": "slack.auto_link_sessions"
   },
   {
     "id": "channels.discord-bot-token",
@@ -425,8 +394,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "discord"
     },
     "label": "Discord bot token",
-    "description": "From the Developer Portal's Bot page (Reset Token to view it once).",
-    "guidable": false
+    "description": "From the Developer Portal's Bot page (Reset Token to view it once)."
   },
   {
     "id": "channels.enable-imessage-channel-imessage",
@@ -439,8 +407,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.enable-teams-channel-teams",
@@ -453,8 +420,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "teams"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.enable-the-wechat-channel-wechat",
@@ -466,8 +432,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "weixin"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.enable-the-whatsapp-channel-whatsapp",
@@ -479,8 +444,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.enable-webex-channel-webex",
@@ -493,8 +457,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.feishu-app-id",
@@ -506,8 +469,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "feishu"
     },
     "label": "Feishu app ID",
-    "description": "The App ID from your custom app’s Credentials page in the Feishu developer console.",
-    "guidable": true
+    "description": "The App ID from your custom app’s Credentials page in the Feishu developer console."
   },
   {
     "id": "channels.feishu-app-secret",
@@ -519,8 +481,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "feishu"
     },
     "label": "Feishu app secret",
-    "description": "The App Secret shown next to the App ID on the same Credentials page.",
-    "guidable": false
+    "description": "The App Secret shown next to the App ID on the same Credentials page."
   },
   {
     "id": "channels.file-sessions-in-a-different-folder-slack",
@@ -533,8 +494,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-discord",
@@ -546,8 +506,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "discord"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-feishu",
@@ -559,8 +518,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "feishu"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-imessage",
@@ -572,8 +530,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-teams",
@@ -585,8 +542,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "teams"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-telegram",
@@ -598,8 +554,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "telegram"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-webex",
@@ -611,8 +566,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-wechat",
@@ -624,8 +578,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "weixin"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-wecom",
@@ -637,8 +590,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "wecom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.file-sessions-in-a-folder-whatsapp",
@@ -650,8 +602,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-discord",
@@ -664,8 +615,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "discord"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-feishu",
@@ -678,8 +628,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "feishu"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-imessage",
@@ -692,8 +641,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-slack",
@@ -706,8 +654,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-teams",
@@ -720,8 +667,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "teams"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-telegram",
@@ -734,8 +680,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "telegram"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-webex",
@@ -748,8 +693,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-wechat",
@@ -762,8 +706,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "weixin"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-wecom",
@@ -776,8 +719,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "wecom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.folder-name-whatsapp",
@@ -790,8 +732,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.hard-context-threshold-teams",
@@ -805,8 +746,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "teams"
     },
-    "configKey": "teams.hard_threshold_pct",
-    "guidable": true
+    "configKey": "teams.hard_threshold_pct"
   },
   {
     "id": "channels.hard-context-threshold-webex",
@@ -819,8 +759,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.how-the-agent-joins-in-whatsapp",
@@ -832,8 +771,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.let-code-channels-start-helper-agents-slack",
@@ -847,8 +785,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.code_channel_dispatch",
-    "guidable": true
+    "configKey": "slack.code_channel_dispatch"
   },
   {
     "id": "channels.messages-database-path-imessage",
@@ -861,8 +798,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.owner-slack-member-id-slack",
@@ -875,8 +811,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.phase-reactions-slack",
@@ -889,8 +824,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.reply-in-thread-webex",
@@ -903,8 +837,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.seconds-between-unprompted-replies-whatsapp",
@@ -916,8 +849,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.send-replies-over-imessage",
@@ -930,8 +862,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "imessage"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.share-slack-access-slack",
@@ -945,8 +876,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.shared_access.enabled",
-    "guidable": true
+    "configKey": "slack.shared_access.enabled"
   },
   {
     "id": "channels.show-slack-conversations-in-the-session-list-slack",
@@ -961,8 +891,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.show_in_session_list",
-    "guidable": true
+    "configKey": "slack.show_in_session_list"
   },
   {
     "id": "channels.show-thinking-slack",
@@ -975,8 +904,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.slack-app-token-slack",
@@ -989,8 +917,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.slack-bot-token-slack",
@@ -1003,8 +930,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.slack-tools-for-your-agents-slack",
@@ -1018,8 +944,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.slack_mcp",
-    "guidable": true
+    "configKey": "slack.slack_mcp"
   },
   {
     "id": "channels.slash-command-slack",
@@ -1032,8 +957,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.soft-context-threshold-discord",
@@ -1045,8 +969,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "discord"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.soft-context-threshold-feishu",
@@ -1058,8 +981,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "feishu"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.soft-context-threshold-teams",
@@ -1072,8 +994,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "teams"
     },
-    "configKey": "teams.soft_threshold_pct",
-    "guidable": true
+    "configKey": "teams.soft_threshold_pct"
   },
   {
     "id": "channels.soft-context-threshold-telegram",
@@ -1085,8 +1006,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "telegram"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.soft-context-threshold-webex",
@@ -1099,8 +1019,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.soft-context-threshold-wecom",
@@ -1112,8 +1031,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "wecom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.telegram-bot-token",
@@ -1125,8 +1043,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "telegram"
     },
     "label": "Telegram bot token",
-    "description": "From @BotFather after creating your bot (looks like 110201543:AAHdqT…).",
-    "guidable": false
+    "description": "From @BotFather after creating your bot (looks like 110201543:AAHdqT…)."
   },
   {
     "id": "channels.tenant-id-teams",
@@ -1140,8 +1057,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "channel": "teams"
     },
-    "configKey": "teams.tenant_id",
-    "guidable": true
+    "configKey": "teams.tenant_id"
   },
   {
     "id": "channels.tracked-channels-slack",
@@ -1155,8 +1071,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "slack"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.webex-bot-token-webex",
@@ -1169,8 +1084,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "webex"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.wecom-bot-id",
@@ -1182,8 +1096,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "wecom"
     },
     "label": "WeCom bot ID",
-    "description": "The Bot ID from your AI bot’s settings page in the WeCom admin console.",
-    "guidable": true
+    "description": "The Bot ID from your AI bot’s settings page in the WeCom admin console."
   },
   {
     "id": "channels.wecom-bot-secret",
@@ -1195,8 +1108,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "channel": "wecom"
     },
     "label": "WeCom bot secret",
-    "description": "The Secret shown next to the Bot ID on the same settings page.",
-    "guidable": false
+    "description": "The Secret shown next to the Bot ID on the same settings page."
   },
   {
     "id": "channels.when-the-agent-may-speak-whatsapp",
@@ -1208,8 +1120,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "channels.who-can-message-the-agent-wechat",
@@ -1221,8 +1132,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "weixin"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "channels.who-can-message-the-agent-whatsapp",
@@ -1234,8 +1144,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "channel": "whatsapp"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "chat.apply-folder-suggestions-automatically",
@@ -1248,8 +1157,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.folder_suggestions_auto_apply",
-    "guidable": true
+    "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
     "id": "chat.auto-compact-threshold",
@@ -1262,8 +1170,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "session.autocompact_pct",
-    "guidable": true
+    "configKey": "session.autocompact_pct"
   },
   {
     "id": "chat.auto-open-board-in-side-panel",
@@ -1276,8 +1183,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sidepanel"
     },
-    "configKey": "dashboard.auto_open_conductor_board",
-    "guidable": true
+    "configKey": "dashboard.auto_open_conductor_board"
   },
   {
     "id": "chat.auto-open-git-in-side-panel",
@@ -1289,8 +1195,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidepanel"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.auto-title-refresh-interval-turns",
@@ -1304,8 +1209,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.title_refresh_every_turns",
-    "guidable": true
+    "configKey": "dashboard.title_refresh_every_turns"
   },
   {
     "id": "chat.background-effort",
@@ -1317,8 +1221,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.background-model",
@@ -1330,8 +1233,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.compact-empty-folders",
@@ -1343,8 +1245,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.compact-idle-chats-before-cache-expiry",
@@ -1358,8 +1259,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "session.idle_compaction",
-    "guidable": true
+    "configKey": "session.idle_compaction"
   },
   {
     "id": "chat.compaction-time-limit-seconds",
@@ -1373,8 +1273,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "session.compact_wait_secs",
-    "guidable": true
+    "configKey": "session.compact_wait_secs"
   },
   {
     "id": "chat.completion-event-characters",
@@ -1385,8 +1284,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "advanced"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.completion-event-truncation",
@@ -1398,8 +1296,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "advanced"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.confirm-before-closing-session",
@@ -1411,8 +1308,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.content-width",
@@ -1424,8 +1320,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.content-filter-fallback-model",
@@ -1438,8 +1333,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "models"
     },
-    "configKey": "agent.refusal_fallback_model",
-    "guidable": true
+    "configKey": "agent.refusal_fallback_model"
   },
   {
     "id": "chat.copy-on-select",
@@ -1451,8 +1345,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.default-memory-mode",
@@ -1466,8 +1359,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.default_memory_mode",
-    "guidable": true
+    "configKey": "dashboard.default_memory_mode"
   },
   {
     "id": "chat.default-model",
@@ -1479,8 +1371,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.default-reasoning-effort",
@@ -1492,8 +1383,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.default-sidebar-folder-for-new-chats",
@@ -1506,8 +1396,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.default_session_folder",
-    "guidable": true
+    "configKey": "dashboard.default_session_folder"
   },
   {
     "id": "chat.describe-your-role",
@@ -1519,8 +1408,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "aboutyou"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.dim-inactive-panes",
@@ -1532,8 +1420,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.double-click-to-edit-your-messages",
@@ -1545,8 +1432,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.exact-threshold",
@@ -1557,8 +1443,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "advanced"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.fallback-model",
@@ -1571,8 +1456,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "models"
     },
-    "configKey": "agent.fallback_model",
-    "guidable": true
+    "configKey": "agent.fallback_model"
   },
   {
     "id": "chat.feature-tips",
@@ -1584,8 +1468,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "discovery"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.file-change-chips",
@@ -1597,8 +1480,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.folder-suggestions",
@@ -1610,8 +1492,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.follow-up-bar-layout",
@@ -1623,8 +1504,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.hide-empty-folders",
@@ -1636,8 +1516,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.history-expanded",
@@ -1649,8 +1528,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.idle-compaction-minimum-context",
@@ -1662,8 +1540,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "session.idle_compaction_min_context_pct",
-    "guidable": true
+    "configKey": "session.idle_compaction_min_context_pct"
   },
   {
     "id": "chat.include-subfolder-contents-in-folder-counts",
@@ -1675,8 +1552,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.jump-to-the-bottom-when-you-send",
@@ -1688,8 +1564,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.keep-side-panel-open",
@@ -1702,8 +1577,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sidepanel"
     },
-    "configKey": "dashboard.side_panel_always_open",
-    "guidable": true
+    "configKey": "dashboard.side_panel_always_open"
   },
   {
     "id": "chat.link-previews",
@@ -1716,8 +1590,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.mcp-apps-in-side-panel",
@@ -1729,8 +1602,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidepanel"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.merge-queued-messages",
@@ -1742,8 +1614,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.message-font-size",
@@ -1755,8 +1626,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.minimap-location",
@@ -1768,8 +1638,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.new-session-folders",
@@ -1783,8 +1652,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.session_folder_root",
-    "guidable": true
+    "configKey": "dashboard.session_folder_root"
   },
   {
     "id": "chat.open-sidebar-sessions-in-a-session-tab",
@@ -1796,8 +1664,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.optimize-before-sending",
@@ -1808,8 +1675,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.optimize-prompt-effort",
@@ -1821,8 +1687,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.optimize-prompt-instructions",
@@ -1835,8 +1700,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "composer"
     },
-    "configKey": "agent.optimizer_instructions",
-    "guidable": true
+    "configKey": "agent.optimizer_instructions"
   },
   {
     "id": "chat.optimize-prompt-model",
@@ -1848,8 +1712,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.paste-code-as-a-code-block",
@@ -1860,8 +1723,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.pin-forks-of-pinned-sessions",
@@ -1873,8 +1735,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.pin-summary-in-side-panel",
@@ -1887,8 +1748,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sidepanel"
     },
-    "configKey": "dashboard.side_panel_pin_summary",
-    "guidable": true
+    "configKey": "dashboard.side_panel_pin_summary"
   },
   {
     "id": "chat.pin-the-latest-turn",
@@ -1900,8 +1760,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.plain-diffs",
@@ -1913,8 +1772,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.pr-and-issue-chips-on-session-cards",
@@ -1926,8 +1784,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.preferred-reply-language",
@@ -1939,8 +1796,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.prevent-sleep-while-running",
@@ -1953,8 +1809,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "dashboard.prevent_sleep",
-    "guidable": true
+    "configKey": "dashboard.prevent_sleep"
   },
   {
     "id": "chat.preview-lines-on-session-cards",
@@ -1966,8 +1821,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.project-tags",
@@ -1980,8 +1834,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.project_tags_enabled",
-    "guidable": true
+    "configKey": "dashboard.project_tags_enabled"
   },
   {
     "id": "chat.quick-reply-card-on-hover",
@@ -1993,8 +1846,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.quick-send",
@@ -2005,8 +1857,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.reasoning-starts-expanded",
@@ -2018,8 +1869,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.recall-sent-messages-with-arrow-keys",
@@ -2031,8 +1881,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.response-verbosity",
@@ -2044,8 +1893,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.restore-sessions",
@@ -2057,8 +1905,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.restore-window",
@@ -2070,8 +1917,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.selectable-models",
@@ -2085,8 +1931,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "models"
     },
     "configKey": "dashboard.model_picker_hidden_models",
-    "settingId": "chat.selectable-models",
-    "guidable": true
+    "settingId": "chat.selectable-models"
   },
   {
     "id": "chat.send-follow-ups-with-one-click",
@@ -2098,8 +1943,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.send-shortcut",
@@ -2110,8 +1954,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.session-summaries",
@@ -2124,8 +1967,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.sessions-per-creator",
@@ -2139,8 +1981,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "session.max_per_creator",
-    "guidable": true
+    "configKey": "session.max_per_creator"
   },
   {
     "id": "chat.show-agent-name-on-session-cards",
@@ -2152,8 +1993,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-context-percentage",
@@ -2165,8 +2005,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-context-tokens",
@@ -2178,8 +2017,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-every-bot-s-sessions-in-sessions",
@@ -2192,8 +2030,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.show_bot_sessions_in_list",
-    "guidable": true
+    "configKey": "dashboard.show_bot_sessions_in_list"
   },
   {
     "id": "chat.show-full-titles-while-scrolling",
@@ -2205,8 +2042,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-optimize-prompt",
@@ -2217,8 +2053,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-pasted-text-in-full",
@@ -2230,8 +2065,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-thinking-inline",
@@ -2243,8 +2077,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.show-timestamps",
@@ -2256,8 +2089,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.simplified-tool-call-names",
@@ -2269,8 +2101,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.since-you-left-briefs",
@@ -2284,8 +2115,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.warm_task_brief",
-    "guidable": true
+    "configKey": "dashboard.warm_task_brief"
   },
   {
     "id": "chat.soft-stop-budget-seconds",
@@ -2298,8 +2128,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.spell-check-message-input",
@@ -2311,8 +2140,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.split-side-by-side-diffs",
@@ -2324,8 +2152,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.split-view-session-grid",
@@ -2336,8 +2163,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.start-new-chats-in-conductor-mode",
@@ -2351,8 +2177,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.new_chat_crew_mode",
-    "guidable": true
+    "configKey": "dashboard.new_chat_crew_mode"
   },
   {
     "id": "chat.style-markdown-while-typing",
@@ -2364,8 +2189,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.subagent-effort",
@@ -2377,8 +2201,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.subagent-model",
@@ -2390,8 +2213,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "models"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.swipe-to-open-and-close-side-panel",
@@ -2403,8 +2225,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidepanel"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.tail-only-fork",
@@ -2416,8 +2237,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.technical-comfort",
@@ -2429,8 +2249,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "aboutyou"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.text-link-patterns",
@@ -2442,8 +2261,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     },
-    "configKey": "dashboard.link_patterns",
-    "guidable": true
+    "configKey": "dashboard.link_patterns"
   },
   {
     "id": "chat.text-streaming-style",
@@ -2455,8 +2273,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.title-lines-on-session-cards",
@@ -2468,8 +2285,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.title-only-session-cards",
@@ -2481,8 +2297,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.tool-calls-start-expanded",
@@ -2494,8 +2309,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.topic-tags",
@@ -2508,8 +2322,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.topic_tags_enabled",
-    "guidable": true
+    "configKey": "dashboard.topic_tags_enabled"
   },
   {
     "id": "chat.turn-time-limit-seconds",
@@ -2523,8 +2336,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "advanced"
     },
-    "configKey": "agent.chat_turn_timeout_secs",
-    "guidable": true
+    "configKey": "agent.chat_turn_timeout_secs"
   },
   {
     "id": "chat.use-the-previous-chat-s-working-directory-for-new-chats",
@@ -2538,8 +2350,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     },
-    "configKey": "dashboard.new_chat_previous_project",
-    "guidable": true
+    "configKey": "dashboard.new_chat_previous_project"
   },
   {
     "id": "chat.what-enter-does-while-the-agent-is-working",
@@ -2551,8 +2362,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "composer"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.widget-density",
@@ -2564,8 +2374,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "transcript"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "chat.your-role",
@@ -2577,8 +2386,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "aboutyou"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "computer-use.attach-screenshots",
@@ -2588,8 +2396,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Also capture the target window and pass its file path. The accessibility tree stays the primary channel; windows containing a password field are never captured.",
     "tab": "computer-use",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "computer-use.enable-computer-use",
@@ -2598,8 +2405,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Let the agent read desktop app windows through accessibility and act on their controls. Off until you turn it on here — an agent cannot enable it.",
     "tab": "computer-use",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "computer-use.max-tree-nodes",
@@ -2608,8 +2414,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "How many controls one window reading returns. A window with more than this gets truncated, and the agent is told so. Raise it for dense apps (a spreadsheet, an IDE); lower it to spend fewer tokens per reading.",
     "tab": "computer-use",
     "type": "input",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "computer-use.screenshot-width",
@@ -2618,8 +2423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Longest edge of the screenshot, in pixels. Smaller is cheaper and faster to read; larger keeps small text legible if the agent has to fall back to the image.",
     "tab": "computer-use",
     "type": "input",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "computer-use.show-cursor-motion",
@@ -2628,8 +2432,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Draw a cursor that glides to each target and pulses when it clicks, so you can follow along on screen. Purely visual — it changes nothing about what the agent is allowed to do, and it only appears for clicks that move the real pointer.",
     "tab": "computer-use",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "connections.oauth-client-github",
@@ -2640,8 +2443,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "connections-oauth-client-github",
     "label": "OAuth app",
-    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
-    "guidable": false
+    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app"
   },
   {
     "id": "connections.oauth-client-asana",
@@ -2652,8 +2454,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "connections-oauth-client-asana",
     "label": "OAuth app",
-    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
-    "guidable": false
+    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app"
   },
   {
     "id": "connections.oauth-client-slack",
@@ -2664,8 +2465,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "connections-oauth-client-slack",
     "label": "OAuth app",
-    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
-    "guidable": false
+    "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app"
   },
   {
     "id": "connections.oauth-client-google",
@@ -2676,8 +2476,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "connections-oauth-client-google",
     "label": "OAuth app",
-    "description": "One Google OAuth client for Gmail, Drive, Calendar, Sheets, Docs and Slides",
-    "guidable": false
+    "description": "One Google OAuth client for Gmail, Drive, Calendar, Sheets, Docs and Slides"
   },
   {
     "id": "connections.remember-mcp-sign-ins-across-sessions",
@@ -2688,8 +2487,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "agent.kas_persist_mcp_sign_in",
-    "settingId": "connections.remember-mcp-sign-ins-across-sessions",
-    "guidable": false
+    "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },
   {
     "id": "developer.acp-runtime-sharing",
@@ -2702,8 +2500,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.agent-harness-for-worker-chats",
@@ -2716,8 +2513,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.also-send-screenshots-of-the-agent-s-browser-tab",
@@ -2730,8 +2526,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help",
@@ -2743,8 +2538,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send snippets of recalled memories so the decision model can drop the ones that do not help",
-    "description": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on.",
-    "guidable": true
+    "description": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on."
   },
   {
     "id": "developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction",
@@ -2756,8 +2550,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send the conversation and tool-call inputs so the decision model can score compaction",
-    "description": "Every time context fills up and Kiro Crew compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to.",
-    "guidable": true
+    "description": "Every time context fills up and Kiro Crew compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to."
   },
   {
     "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
@@ -2769,8 +2562,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send tool-call arguments so the decision model can flag risky calls",
-    "description": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on.",
-    "guidable": true
+    "description": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on."
   },
   {
     "id": "developer.app-browser-access",
@@ -2783,8 +2575,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.app-tools-in-bot-chats",
@@ -2797,8 +2588,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.artifact-deploy",
@@ -2811,8 +2601,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.automatic-cards-for-all-sessions",
@@ -2825,8 +2614,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     },
-    "configKey": "dashboard.dynamic_dashboard_cards",
-    "guidable": true
+    "configKey": "dashboard.dynamic_dashboard_cards"
   },
   {
     "id": "developer.chat-on-a-crew",
@@ -2839,8 +2627,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": false
+    }
   },
   {
     "id": "developer.connected-computers",
@@ -2853,8 +2640,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.decisions",
@@ -2866,8 +2652,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.earlier-conversation-one-decision-may-carry-in-characters",
@@ -2880,8 +2665,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.explore",
@@ -2894,8 +2678,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.folder-conductor",
@@ -2908,8 +2691,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.jev-api-key",
@@ -2922,8 +2704,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "developer.jev-api-key",
     "label": "Jev API key",
-    "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it.",
-    "guidable": false
+    "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
     "id": "developer.kas-sub-agents",
@@ -2936,8 +2717,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.kiro-managed-environments",
@@ -2950,8 +2730,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.let-agents-control-your-other-sessions",
@@ -2965,8 +2744,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     },
-    "configKey": "agent.session_control",
-    "guidable": true
+    "configKey": "agent.session_control"
   },
   {
     "id": "developer.mark-out-of-date-dashboard-fields",
@@ -2979,8 +2757,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.mcp-sign-in-by-kiro-crew",
@@ -2993,8 +2770,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.model-for-the-small-model-judge",
@@ -3006,8 +2782,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.phone-widgets",
@@ -3020,8 +2795,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.quick-worker-check-before-a-hard-choice",
@@ -3034,8 +2808,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.remote-dispatch",
@@ -3049,8 +2822,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     },
-    "configKey": "work_ledger.remote_dispatch",
-    "guidable": true
+    "configKey": "work_ledger.remote_dispatch"
   },
   {
     "id": "developer.reply-threads-on-bot-chat-messages",
@@ -3062,8 +2834,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.run-a-local-gateway",
@@ -3076,8 +2847,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.send-pending-approvals-to-chat-apps",
@@ -3090,8 +2860,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.session-environments",
@@ -3104,8 +2873,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.shared-crew",
@@ -3117,8 +2885,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.visual-refresh",
@@ -3131,8 +2898,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.wake-bots-to-update-out-of-date-fields",
@@ -3145,8 +2911,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.webhooks",
@@ -3158,8 +2923,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.which-judge-answers",
@@ -3170,8 +2934,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3184,8 +2947,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.color-the-thread-header",
@@ -3197,8 +2959,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidebar"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.command-completion",
@@ -3211,8 +2972,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "terminal"
     },
-    "configKey": "dashboard.terminal.completion.enabled",
-    "guidable": true
+    "configKey": "dashboard.terminal.completion.enabled"
   },
   {
     "id": "display.copy-on-select",
@@ -3224,8 +2984,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.ctrl-c-and-ctrl-v-copy-and-paste",
@@ -3237,8 +2996,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.cursor-style",
@@ -3250,8 +3008,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.custom-font",
@@ -3263,8 +3020,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "zoom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.dark-from",
@@ -3277,8 +3033,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "theme"
     },
-    "configKey": "dashboard.theme_schedule_dark",
-    "guidable": true
+    "configKey": "dashboard.theme_schedule_dark"
   },
   {
     "id": "display.default-for-new-sessions",
@@ -3290,8 +3045,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "buttonGroup",
     "occurrence": 1,
     "label": "Default for New Sessions",
-    "description": "None, auto-cycle, or pick a fixed color.",
-    "guidable": true
+    "description": "None, auto-cycle, or pick a fixed color."
   },
   {
     "id": "display.default-shell",
@@ -3305,8 +3059,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "terminal"
     },
-    "configKey": "dashboard.terminal.shell",
-    "guidable": true
+    "configKey": "dashboard.terminal.shell"
   },
   {
     "id": "display.display-mode",
@@ -3318,8 +3071,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidebar"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.editor",
@@ -3332,8 +3084,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "remote-editor"
     },
-    "configKey": "dashboard.remote_editor.editor",
-    "guidable": true
+    "configKey": "dashboard.remote_editor.editor"
   },
   {
     "id": "display.enable-ligatures",
@@ -3345,8 +3096,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "zoom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.explore",
@@ -3359,8 +3109,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "configKey": "dashboard.milestones_enabled",
-    "guidable": true
+    "configKey": "dashboard.milestones_enabled"
   },
   {
     "id": "display.external-terminal-app",
@@ -3372,8 +3121,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "terminal"
     },
-    "configKey": "dashboard.terminal.external_app",
-    "guidable": true
+    "configKey": "dashboard.terminal.external_app"
   },
   {
     "id": "display.font",
@@ -3385,8 +3133,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.font-family",
@@ -3398,8 +3145,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "zoom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.font-size",
@@ -3411,8 +3157,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.highlight-recent-sessions",
@@ -3424,8 +3169,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidebar"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.intensity",
@@ -3437,8 +3181,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidebar"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.interface",
@@ -3450,8 +3193,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.keep-running-in-the-background-after-closing-the-window",
@@ -3464,8 +3206,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "settingId": "display.keep-running-in-the-background-after-closing-the-window",
-    "guidable": true
+    "settingId": "display.keep-running-in-the-background-after-closing-the-window"
   },
   {
     "id": "display.language",
@@ -3477,8 +3218,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.latitude",
@@ -3490,8 +3230,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.light-from",
@@ -3504,8 +3243,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "theme"
     },
-    "configKey": "dashboard.theme_schedule_light",
-    "guidable": true
+    "configKey": "dashboard.theme_schedule_light"
   },
   {
     "id": "display.longitude",
@@ -3517,8 +3255,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.minimize-to-tray",
@@ -3531,8 +3268,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "settingId": "display.minimize-to-tray",
-    "guidable": true
+    "settingId": "display.minimize-to-tray"
   },
   {
     "id": "display.mode",
@@ -3544,8 +3280,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.overlays",
@@ -3556,8 +3291,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.palette",
@@ -3569,8 +3303,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sidebar"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.persona",
@@ -3581,8 +3314,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.reopen-where-i-left-off",
@@ -3594,8 +3326,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.reuse-the-current-terminal",
@@ -3609,8 +3340,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "terminal"
     },
-    "configKey": "dashboard.terminal.reuse_current",
-    "guidable": true
+    "configKey": "dashboard.terminal.reuse_current"
   },
   {
     "id": "display.reverse-trackpad-swipe",
@@ -3622,8 +3352,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.show-channels",
@@ -3636,8 +3365,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "configKey": "dashboard.channels_enabled",
-    "guidable": true
+    "configKey": "dashboard.channels_enabled"
   },
   {
     "id": "display.show-discover-in-the-sidebar",
@@ -3649,8 +3377,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.show-linked-items-expanded-on-session-cards",
@@ -3663,8 +3390,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sidebar"
     },
-    "configKey": "dashboard.expand_linked_items",
-    "guidable": true
+    "configKey": "dashboard.expand_linked_items"
   },
   {
     "id": "display.show-search-in-the-top-bar",
@@ -3676,8 +3402,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.show-task-runner",
@@ -3690,8 +3415,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "configKey": "taskrunner.enabled",
-    "guidable": true
+    "configKey": "taskrunner.enabled"
   },
   {
     "id": "display.show-tray-icon",
@@ -3704,8 +3428,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "settingId": "display.show-tray-icon",
-    "guidable": true
+    "settingId": "display.show-tray-icon"
   },
   {
     "id": "display.show-unread-dot-on-session-cards",
@@ -3717,8 +3440,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sidebar"
     },
-    "configKey": "dashboard.show_unread_dot",
-    "guidable": true
+    "configKey": "dashboard.show_unread_dot"
   },
   {
     "id": "display.sounds",
@@ -3729,8 +3451,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.ssh-host",
@@ -3743,8 +3464,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "remote-editor"
     },
-    "configKey": "dashboard.remote_editor.host",
-    "guidable": true
+    "configKey": "dashboard.remote_editor.host"
   },
   {
     "id": "display.switch-at",
@@ -3755,8 +3475,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.theme",
@@ -3768,8 +3487,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "theme"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.touch-screen-layout",
@@ -3781,8 +3499,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.translucent-panels",
@@ -3794,8 +3511,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "view"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "display.use-command-bar",
@@ -3808,8 +3524,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "view"
     },
-    "configKey": "dashboard.command_bar_enabled",
-    "guidable": true
+    "configKey": "dashboard.command_bar_enabled"
   },
   {
     "id": "display.zoom-level",
@@ -3820,8 +3535,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "zoom"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "instances.auto-connect-crews",
@@ -3830,8 +3544,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "When on, opening the web app connects every crew automatically, and reconnects them when you come back to the tab. Turn off to connect a crew only when you switch to it.",
     "tab": "instances",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "instances.crews-kept-loaded",
@@ -3839,8 +3552,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.remoteCrewPanel.warm_cap",
     "tab": "instances",
     "type": "stepper",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "instances.enable-remote-crew-management",
@@ -3849,8 +3561,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "instances.enabled",
-    "label": "Enable remote crew management",
-    "guidable": true
+    "label": "Enable remote crew management"
   },
   {
     "id": "instances.remote-control",
@@ -3859,8 +3570,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "instances.remote-control",
-    "label": "Remote Control",
-    "guidable": true
+    "label": "Remote Control"
   },
   {
     "id": "kiro-account.kiro-sign-in",
@@ -3870,8 +3580,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "settingId": "kiro-sign-in",
     "label": "Sign out or switch Kiro account",
-    "description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
-    "guidable": true
+    "description": "Log out of the Kiro sign-in your agents use, or sign in with another account."
   },
   {
     "id": "notifications.sound-category-approval",
@@ -3883,8 +3592,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error",
-    "guidable": true
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3896,8 +3604,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead.",
-    "guidable": true
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",
@@ -3909,8 +3616,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Cron",
-    "description": "Scheduled job completions",
-    "guidable": true
+    "description": "Scheduled job completions"
   },
   {
     "id": "notifications.sound-category-all",
@@ -3922,8 +3628,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Default (all categories)",
-    "description": "Fallback sound when no category-specific override is set",
-    "guidable": true
+    "description": "Fallback sound when no category-specific override is set"
   },
   {
     "id": "notifications.sound-category-heartbeat",
@@ -3935,8 +3640,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Heartbeat",
-    "description": "Heartbeat task results",
-    "guidable": true
+    "description": "Heartbeat task results"
   },
   {
     "id": "notifications.sound-category-dictation",
@@ -3948,8 +3652,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Interrupted dictation",
-    "description": "Plays a sound when dictation stops before you end it",
-    "guidable": true
+    "description": "Plays a sound when dictation stops before you end it"
   },
   {
     "id": "notifications.mark-sessions-unread-only-when-they-need-you",
@@ -3961,8 +3664,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "alerts"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.mute-sounds",
@@ -3974,8 +3676,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sound"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.notify-me-even-when-kiro-crew-is-closed",
@@ -3987,8 +3688,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "alerts"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.notify-when-a-background-chat-finishes",
@@ -4000,8 +3700,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "alerts"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.only-notify-for-longer-turns",
@@ -4013,8 +3712,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "alerts"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.play-sound-on-new-notifications",
@@ -4025,8 +3723,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sound"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.play-sounds-only-during-set-hours",
@@ -4038,8 +3735,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sound"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.sound-category-agent",
@@ -4051,8 +3747,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Proactive agent messages",
-    "description": "When the agent proactively messages you outside a chat",
-    "guidable": true
+    "description": "When the agent proactively messages you outside a chat"
   },
   {
     "id": "notifications.show-a-banner-while-this-window-is-open",
@@ -4064,8 +3759,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "alerts"
-    },
-    "guidable": true
+    }
   },
   {
     "id": "notifications.sound-category-skills",
@@ -4077,8 +3771,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Skills",
-    "description": "New skill candidates awaiting your approval",
-    "guidable": true
+    "description": "New skill candidates awaiting your approval"
   },
   {
     "id": "notifications.sources",
@@ -4090,8 +3783,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Sources",
-    "description": "Mute notification sources or override their priority. Muted notifications stay in history but never badge, sound, or banner.",
-    "guidable": true
+    "description": "Mute notification sources or override their priority. Muted notifications stay in history but never badge, sound, or banner."
   },
   {
     "id": "notifications.sound-category-subagent",
@@ -4103,8 +3795,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Subagent",
-    "description": "Background subagent completions",
-    "guidable": true
+    "description": "Background subagent completions"
   },
   {
     "id": "notifications.sound-category-taskrunner",
@@ -4116,8 +3807,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Tasks",
-    "description": "Task Runner completions",
-    "guidable": true
+    "description": "Task Runner completions"
   },
   {
     "id": "notifications.volume",
@@ -4128,8 +3818,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "notifications",
     "type": "stepper",
     "occurrence": 1,
-    "label": "Volume",
-    "guidable": true
+    "label": "Volume"
   },
   {
     "id": "notifications.sound-category-hook",
@@ -4141,8 +3830,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Webhook",
-    "description": "External hook triggers",
-    "guidable": true
+    "description": "External hook triggers"
   },
   {
     "id": "privacy.record-metrics",
@@ -4151,8 +3839,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "privacy",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "telemetry.enabled",
-    "guidable": true
+    "configKey": "telemetry.enabled"
   },
   {
     "id": "privacy.send-anonymous-usage-heartbeat",
@@ -4162,8 +3849,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "privacy",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "telemetry.beacon_enabled",
-    "guidable": true
+    "configKey": "telemetry.beacon_enabled"
   },
   {
     "id": "secrets.jira-api-token",
@@ -4172,8 +3858,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "label": "Jira API token",
-    "description": "Authenticates Jira issue lookups for the configured instance.",
-    "guidable": false
+    "description": "Authenticates Jira issue lookups for the configured instance."
   },
   {
     "id": "secrets.wakatime-api-key",
@@ -4182,8 +3867,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "label": "WakaTime API key",
-    "description": "Authenticates coding-activity sync when WakaTime is enabled.",
-    "guidable": false
+    "description": "Authenticates coding-activity sync when WakaTime is enabled."
   },
   {
     "id": "security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings",
@@ -4196,8 +3880,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     },
     "configKey": "mcp.honour_auto_approve",
     "label": "Ask me before running tools set to auto-approve in a tool server's settings",
-    "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
-    "guidable": false
+    "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking."
   },
   {
     "id": "security.denied-commands",
@@ -4208,8 +3891,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "section": "rules"
     },
-    "label": "Denied Commands",
-    "guidable": false
+    "label": "Denied Commands"
   },
   {
     "id": "security.governance-policy",
@@ -4220,8 +3902,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "section": "governance"
     },
-    "label": "Governance Policy",
-    "guidable": false
+    "label": "Governance Policy"
   },
   {
     "id": "security.how-long-auto-approve-stays-on",
@@ -4233,8 +3914,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "approval"
     },
     "configKey": "agent.yolo_duration",
-    "label": "How long auto-approve stays on",
-    "guidable": false
+    "label": "How long auto-approve stays on"
   },
   {
     "id": "security.live-security-posture",
@@ -4245,8 +3925,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "section": "posture"
     },
-    "label": "Live Security Posture",
-    "guidable": false
+    "label": "Live Security Posture"
   },
   {
     "id": "security.redact-credentials",
@@ -4258,8 +3937,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "redaction"
     },
     "label": "Redact credentials",
-    "description": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",
-    "guidable": false
+    "description": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs."
   },
   {
     "id": "security.config-pending",
@@ -4272,8 +3950,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     },
     "settingId": "security.config-pending",
     "label": "Settings files changed outside Kiro Crew",
-    "description": "Review edits made to settings files outside Kiro Crew, then apply or discard them.",
-    "guidable": false
+    "description": "Review edits made to settings files outside Kiro Crew, then apply or discard them."
   },
   {
     "id": "security.stop-the-agent-from-editing-its-own-permission-rules",
@@ -4286,8 +3963,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     },
     "configKey": "mcp.protect_kiro_permission_rules",
     "label": "Stop the agent from editing its own permission rules",
-    "description": "On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can.",
-    "guidable": false
+    "description": "On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can."
   },
   {
     "id": "security.trust-every-third-party-app",
@@ -4299,8 +3975,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "apps"
     },
     "label": "Trust every third-party app",
-    "description": "Off by default. When on, every third-party app you install can run its own code straight away, without asking you first.",
-    "guidable": false
+    "description": "Off by default. When on, every third-party app you install can run its own code straight away, without asking you first."
   },
   {
     "id": "security.trust-this-machine-s-tailnet-name",
@@ -4311,8 +3986,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "section": "tailnet"
     },
-    "label": "Trust this machine's tailnet name",
-    "guidable": false
+    "label": "Trust this machine's tailnet name"
   },
   {
     "id": "security.your-custom-denies",
@@ -4324,8 +3998,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "rules"
     },
     "label": "Your custom denies",
-    "description": "Add your own deny patterns (Python-compatible regex). These are enforced at Kiro Crew's PreToolUse gate alongside the built-in rules.",
-    "guidable": false
+    "description": "Add your own deny patterns (Python-compatible regex). These are enforced at Kiro Crew's PreToolUse gate alongside the built-in rules."
   },
   {
     "id": "session-environments.coder-url",
@@ -4335,8 +4008,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "session-environments",
     "type": "input",
     "occurrence": 1,
-    "configKey": "session_environments.coder_url",
-    "guidable": true
+    "configKey": "session_environments.coder_url"
   },
   {
     "id": "session-environments.default-for-new-chats",
@@ -4345,8 +4017,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "New chats you start in the dashboard run here unless you pick another profile in the “Run this chat on” menu before the first message. Existing chats, scheduled jobs and channel conversations keep running where they do now.",
     "tab": "session-environments",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "session-environments.machine-size",
@@ -4356,8 +4027,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "A snapshot keeps the size it was saved with, so this applies only to profiles without one. Larger sizes bill more while the machine runs.",
     "tab": "session-environments",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "session-environments.secret-name-for-the-token-usually-sprites-token",
@@ -4366,8 +4036,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "The name the token is stored under in Settings → Secrets. Change it only to use a different saved token.",
     "tab": "session-environments",
     "type": "input",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "session-environments.start-new-chats-on-a-profile",
@@ -4376,8 +4045,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "session-environments",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "session_environments.default_profile",
-    "guidable": true
+    "configKey": "session_environments.default_profile"
   },
   {
     "id": "session-environments.stop-workspaces-when-kiro-crew-shuts-down",
@@ -4386,8 +4054,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "session-environments",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "session_environments.stop_on_shutdown",
-    "guidable": true
+    "configKey": "session_environments.stop_on_shutdown"
   },
   {
     "id": "shortcuts.enable-shortcuts",
@@ -4395,8 +4062,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.shortcutsPanel.enable_shortcuts",
     "tab": "shortcuts",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "shortcuts.search-everywhere",
@@ -4404,8 +4070,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "components.shortcutsModal.search_everywhere",
     "tab": "shortcuts",
     "type": "buttonGroup",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "shortcuts.use-ctrl-not-option-for-chat-1-9",
@@ -4414,8 +4079,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Bind chat-tab switching to Ctrl+digit instead of Option+digit. Option+digit does not switch chats while a text field has focus.",
     "tab": "shortcuts",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "skills.auto-generate-skills-from-sessions",
@@ -4425,8 +4089,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "skills",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "skills.auto_create_from_sessions",
-    "guidable": true
+    "configKey": "skills.auto_create_from_sessions"
   },
   {
     "id": "skills.extra-skill-paths",
@@ -4437,8 +4100,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "skills",
     "type": "input",
     "occurrence": 1,
-    "configKey": "skills.extra_paths",
-    "guidable": true
+    "configKey": "skills.extra_paths"
   },
   {
     "id": "skills.require-approval-before-generated-skills-go-live",
@@ -4449,8 +4111,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "skills",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "skills.approval_required",
-    "guidable": false
+    "configKey": "skills.approval_required"
   },
   {
     "id": "voice.auto-speak-responses",
@@ -4459,8 +4120,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Speak every assistant reply automatically",
     "tab": "voice",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.auto-submit-when-i-finish-speaking",
@@ -4470,8 +4130,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.endpointing",
-    "guidable": true
+    "configKey": "stt.endpointing"
   },
   {
     "id": "voice.aws-profile-amazon-polly",
@@ -4480,8 +4139,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "AWS credentials profile for Amazon Polly",
     "tab": "voice",
     "type": "input",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.aws-profile-transcribe",
@@ -4490,8 +4148,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "AWS credentials profile for Transcribe (blank = default chain)",
     "tab": "voice",
     "type": "input",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.aws-region-amazon-polly",
@@ -4500,8 +4157,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "AWS region for Amazon Polly API",
     "tab": "voice",
     "type": "input",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.aws-region-transcribe",
@@ -4509,8 +4165,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.sttSettings.aws_region_transcribe",
     "tab": "voice",
     "type": "input",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.custom-model-file",
@@ -4520,8 +4175,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "input",
     "occurrence": 1,
-    "configKey": "stt.custom_model_path",
-    "guidable": true
+    "configKey": "stt.custom_model_path"
   },
   {
     "id": "voice.custom-vocabulary",
@@ -4531,8 +4185,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.transcribe_vocabulary",
-    "guidable": true
+    "configKey": "stt.transcribe_vocabulary"
   },
   {
     "id": "voice.decode-threads",
@@ -4542,8 +4195,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.threads",
-    "guidable": true
+    "configKey": "stt.threads"
   },
   {
     "id": "voice.dictation-panel",
@@ -4552,8 +4204,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Show an animated panel while recording instead of the thin status bar. Falls back to the bar when your system requests reduced motion.",
     "tab": "voice",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.enabled",
@@ -4562,8 +4213,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Transcribe voice into the message box when you click the mic",
     "tab": "voice",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.engine",
@@ -4572,8 +4222,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Amazon Polly engine type",
     "tab": "voice",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.file-fingerprint-sha-256",
@@ -4584,8 +4233,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "input",
     "occurrence": 1,
-    "configKey": "stt.custom_model_sha256",
-    "guidable": true
+    "configKey": "stt.custom_model_sha256"
   },
   {
     "id": "voice.hold-the-message-box-to-talk",
@@ -4594,8 +4242,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Turn this off and a press on the message box only places the cursor.",
     "tab": "voice",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.hold-time",
@@ -4604,8 +4251,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "How long the button stays down before dictation starts. Shorter starts sooner; longer keeps a slow click from starting it.",
     "tab": "voice",
     "type": "stepper",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.how-the-key-works",
@@ -4613,8 +4259,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.sttSettings.ptt_mode",
     "tab": "voice",
     "type": "buttonGroup",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "voice.language",
@@ -4624,8 +4269,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.language_code",
-    "guidable": true
+    "configKey": "stt.language_code"
   },
   {
     "id": "voice.language-2",
@@ -4635,8 +4279,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2,
-    "settingId": "voice.language-2",
-    "guidable": true
+    "settingId": "voice.language-2"
   },
   {
     "id": "voice.microphone",
@@ -4645,8 +4288,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Input device used to capture your voice",
     "tab": "voice",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.mixed-languages",
@@ -4656,8 +4298,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.transcribe_languages",
-    "guidable": true
+    "configKey": "stt.transcribe_languages"
   },
   {
     "id": "voice.model",
@@ -4667,8 +4308,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.model",
-    "guidable": true
+    "configKey": "stt.model"
   },
   {
     "id": "voice.provider",
@@ -4678,8 +4318,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
-    "configKey": "stt.provider",
-    "guidable": true
+    "configKey": "stt.provider"
   },
   {
     "id": "voice.provider-2",
@@ -4689,8 +4328,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2,
-    "settingId": "voice.provider-2",
-    "guidable": true
+    "settingId": "voice.provider-2"
   },
   {
     "id": "voice.send-when-i-stop-recording",
@@ -4700,8 +4338,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.submit_on_release",
-    "guidable": true
+    "configKey": "stt.submit_on_release"
   },
   {
     "id": "voice.shortcut-key",
@@ -4709,8 +4346,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.sttSettings.ptt_key",
     "tab": "voice",
     "type": "select",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "voice.slide-up-and-right-to-send",
@@ -4720,8 +4356,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.slide_to_send",
-    "guidable": true
+    "configKey": "stt.slide_to_send"
   },
   {
     "id": "voice.speed",
@@ -4730,8 +4365,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Speech rate for spoken replies (built-in engine)",
     "tab": "voice",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.speed-2",
@@ -4740,8 +4374,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Speech rate for spoken replies (Amazon Polly)",
     "tab": "voice",
     "type": "select",
-    "occurrence": 2,
-    "guidable": true
+    "occurrence": 2
   },
   {
     "id": "voice.streaming",
@@ -4751,8 +4384,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.streaming",
-    "guidable": true
+    "configKey": "stt.streaming"
   },
   {
     "id": "voice.tap-vs-hold-cutoff",
@@ -4761,8 +4393,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Only used by “Both”. Hold the key longer than this to talk; a quicker tap starts recording and leaves it on.",
     "tab": "voice",
     "type": "stepper",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.tell-the-agent-this-was-dictated",
@@ -4772,8 +4403,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.dictation_note",
-    "guidable": true
+    "configKey": "stt.dictation_note"
   },
   {
     "id": "voice.tidy-up-transcripts-with-ai",
@@ -4784,8 +4414,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "stt.polish",
-    "guidable": true
+    "configKey": "stt.polish"
   },
   {
     "id": "voice.use-a-key-to-start-dictation",
@@ -4794,8 +4423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Turn this off to stop a key from starting dictation — you can still dictate from the microphone button.",
     "tab": "voice",
     "type": "toggle",
-    "occurrence": 1,
-    "guidable": false
+    "occurrence": 1
   },
   {
     "id": "voice.voice",
@@ -4804,8 +4432,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Voice from the host's built-in speech engine",
     "tab": "voice",
     "type": "select",
-    "occurrence": 1,
-    "guidable": true
+    "occurrence": 1
   },
   {
     "id": "voice.voice-2",
@@ -4814,7 +4441,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "Amazon Polly voice for TTS",
     "tab": "voice",
     "type": "select",
-    "occurrence": 2,
-    "guidable": true
+    "occurrence": 2
   }
 ]

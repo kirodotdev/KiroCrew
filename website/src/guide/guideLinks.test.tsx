@@ -30,12 +30,13 @@ import GoLinkPage from './GoLinkPage'
 import GoLink from './GoLink'
 import { guideLinkPath, isGuideLinkHref, parseGuideLink, resolveGuideLink } from './guideLinks'
 import { isSensitiveSetting, isTrustRootLocationId } from './findTargetPolicy'
+import { isLinkGuidableSetting } from './guideLinkRule'
 import { LocationProbe } from '../test/GuideLayerTestUtils'
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { announceGuideLinkNotice } from './guideLinkEvents'
 
-const guidable = SETTINGS_REGISTRY.find(e => e.guidable === true && e.tab === 'browser')!
-const leftOut = SETTINGS_REGISTRY.find(e => e.guidable === false && !isSensitiveSetting(e))!
+const guidable = SETTINGS_REGISTRY.find(e => isLinkGuidableSetting(e) && e.tab === 'browser')!
+const leftOut = SETTINGS_REGISTRY.find(e => !isLinkGuidableSetting(e) && !isSensitiveSetting(e))!
 const sensitive = SETTINGS_REGISTRY.find(e => e.tab === 'security')!
 
 describe('what a link may open (B1-B4)', () => {
@@ -57,7 +58,7 @@ describe('what a link may open (B1-B4)', () => {
     expect(resolveGuideLink(guideLinkPath('setting', leftOut.id))).toEqual({ ok: false, reason: 'refused' })
     expect(resolveGuideLink(guideLinkPath('setting', sensitive.id))).toEqual({ ok: false, reason: 'refused' })
     for (const e of SETTINGS_REGISTRY) {
-      if (e.guidable !== true || isSensitiveSetting(e)) expect(resolveGuideLink(guideLinkPath('setting', e.id)).ok, e.id).toBe(false)
+      if (!isLinkGuidableSetting(e) || isSensitiveSetting(e)) expect(resolveGuideLink(guideLinkPath('setting', e.id)).ok, e.id).toBe(false)
     }
   })
 
@@ -257,7 +258,7 @@ describe('review fixes', () => {
   })
 
   it('the latest press wins over a slower earlier answer', async () => {
-    const other = SETTINGS_REGISTRY.find(e => e.guidable === true && e.tab === 'about')!
+    const other = SETTINGS_REGISTRY.find(e => isLinkGuidableSetting(e) && e.tab === 'about')!
     let release: () => void = () => undefined
     const gate = new Promise<void>(r => { release = r })
     const cancels: unknown[] = []

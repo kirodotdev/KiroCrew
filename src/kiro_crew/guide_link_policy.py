@@ -38,7 +38,7 @@ GO_PREFIX = "/go/"
 LINK_UNKNOWN = "link_unknown"
 LINK_REFUSED = "link_refused"
 
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$")
+_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
 
 
 class GuideLinkError(Exception):
@@ -57,7 +57,7 @@ def link_action(kind: object, target: object) -> dict[str, Any]:
     :func:`guide_catalog.validate_actions`; this only decides whether a LINK may
     ask for it.
     """
-    if not isinstance(target, str) or not _ID_RE.match(target):
+    if not isinstance(target, str) or not _ID_RE.fullmatch(target):
         raise GuideLinkError(LINK_UNKNOWN, "not a guide link id")
     if kind == KIND_SETTING:
         return _setting_action(target)

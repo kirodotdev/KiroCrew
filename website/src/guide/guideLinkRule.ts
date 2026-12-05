@@ -6,10 +6,11 @@
  * `src/kiro_crew/guide_catalog.py`, which is wider than the guide's own
  * `isSensitiveSetting`: it also leaves out the Connections tab and every id or
  * config key with a segment that marks a credential or who may reach the agent.
- * `npm run gen:settings` writes its answer on every registry entry
- * (`guidable`), and `test_guide_link_policy.py` pins that flag equal to the
- * gateway's own answer for every entry, so a tab with an older gateway still
- * cannot open a setting the gateway would refuse.
+ * `npm run gen:settings` writes its answer on every entry of the agent registry
+ * (`guidable` in `settings-registry.generated.json`), and
+ * `test_guide_link_routes.py` pins that flag equal to the gateway's own answer
+ * for every entry. The tab runs this same function on its own entries, so a tab
+ * with an older gateway still cannot open a setting the gateway would refuse.
  *
  * A leaf module with no imports: the registry generator reads it too.
  */

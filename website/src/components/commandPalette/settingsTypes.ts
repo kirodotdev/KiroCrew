@@ -75,11 +75,6 @@ export interface SettingEntry {
    * rather than substituting another control with the same translated label.
    */
   settingId?: string
-  /**
-   * Whether a guide link may open this setting, written by the generator from
-   * `guide/guideLinkRule.ts`. Only `true` opens: an entry without it does not.
-   */
-  guidable?: boolean
 }
 
 /**
