@@ -111,6 +111,14 @@ describe('the memory list', () => {
     expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
   })
 
+  it('shows a stale box refusal over a meaning hand-off as the stale box, not as meaning unavailable', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2, q: 'zebra', mode: 'meaning' }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
   it('asks for the newest first with facet counts, and labels each pill and score', async () => {
     renderWithProviders(<List />)
     expect(await screen.findByText('Work in a worktree')).toBeVisible()
