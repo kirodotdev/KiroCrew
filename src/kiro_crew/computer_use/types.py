@@ -628,10 +628,11 @@ PERMISSION_UNKNOWN = "unknown"
 PERMISSION_UNSUPPORTED = "unsupported"
 
 # ── Refusal / error text ──
-# Every tool result is TEXT ONLY (``validation.build_tool_response`` cannot
-# express an image block), and an error is the literal string ``"Error: ..."``
-# — ``mcp_shared.call_tool_with_logging`` classifies that prefix as a failed
-# SEL outcome, so the prefix is load-bearing, not cosmetic.
+# A tool result is text (the one image is the one ``computer_get_state`` with
+# ``inline: true`` asks for, carried beside the text by ``validation.TextWithImage``),
+# and an error is the literal string ``"Error: ..."`` —
+# ``mcp_shared.call_tool_with_logging`` classifies that prefix as a failed SEL
+# outcome, so the prefix is load-bearing, not cosmetic.
 ERROR_PREFIX = "Error: "
 REFUSAL_UNSUPPORTED = "computer use is not supported on this platform ({platform}): {reason}"
 REFUSAL_DISABLED = (
@@ -1165,8 +1166,9 @@ class Snapshot:
     ``image_jpeg`` holds the encoded bytes exactly as the backend produced
     them; ``image_path`` is set once those bytes have been persisted to the
     screenshot dir. A backend MAY return bytes without a path (the persisting
-    layer then fills it in via ``dataclasses.replace``), and only ``image_path``
-    is ever relayed to the model — the bytes themselves never reach a result.
+    layer then fills it in via ``dataclasses.replace``). ``image_path`` is what the
+    reply text names; the bytes reach a result only as the image a
+    ``computer_get_state`` call with ``inline: true`` asks for (``inline_image``).
     """
 
     app: AppRef

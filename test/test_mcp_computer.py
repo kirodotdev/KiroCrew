@@ -789,11 +789,12 @@ def test_dispatcher_never_raises_on_a_driver_failure(
 def test_no_result_ever_carries_an_image_content_block(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """**Text only, by construction.**
+    """**Text only for a call that does not ask for an image.**
 
     ``validation.build_tool_response`` is the transport's single exit and adds an image
-    block only to a ``TextWithImage`` answer, which no computer-use handler returns, so a
-    screenshot can only travel as a path.
+    block only to a ``TextWithImage`` answer. The one computer-use call that can return
+    one is ``computer_get_state`` with ``inline: true``; these calls omit it, so this
+    pins the default reply as text alone.
     """
     from kiro_crew.validation import build_tool_response
 
@@ -807,7 +808,7 @@ def test_no_result_ever_carries_an_image_content_block(
 
 
 def test_get_state_relays_a_path_not_bytes(keystone: Path, fake_backend: FakeComputerUseBackend):
-    """Only the screenshot PATH reaches the model; the bytes never do."""
+    """Without ``inline: true`` only the screenshot PATH reaches the model, never the bytes."""
     import base64
 
     from kiro_crew.testing.fake_computer_use import FAKE_JPEG_BYTES

@@ -368,7 +368,7 @@ namespace-distinct from every other server's tools.
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
-| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
+| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config), `inline` (bool, no default) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
 | `computer_drag` | `app`, `from_x`, `from_y`, `to_x`, `to_y` | `mouse_button`, `click_method`, `steps` (1..512, d=1), `path` (`straight`\|`curved`, d=straight) | mutate, pointer |
 | `computer_type_text` | `app`, `text` (≤10000), `element_index` | — | mutate, keyboard, text_entry |
@@ -443,7 +443,7 @@ and password managers appear in the list like everything else. Every listing end
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
 
-### Result shape: text only, by construction
+### Result shape: text, and an image only when asked
 
 Exactly what `validation.build_tool_response` emits:
 
@@ -451,13 +451,124 @@ Exactly what `validation.build_tool_response` emits:
 {"content": [{"type": "text", "text": "…"}]}
 ```
 
-Text only, capped at `MAX_RESPONSE_LEN`. **There is no `isError` field and no
-image block** — `build_tool_response` adds an image block only to an answer that
-is a `validation.TextWithImage`, and no computer-use handler returns one (the one
-producer is the browser `screenshot` op with `inline: true`), so "tree-first,
-relay the screenshot as a path" holds for every computer-use result. An error is the literal string
-`"Error: …"`; `mcp_shared.call_tool_with_logging` classifies that prefix as SEL
+Text, capped at `MAX_RESPONSE_LEN`. **There is no `isError` field**, and an image
+block follows the text only for an answer that is a `validation.TextWithImage`.
+Computer Use produces one in a single place: `computer_get_state` with
+`inline: true`, when every condition below holds (the other producer is the browser
+`screenshot` op with `inline: true`). A call without the argument, and every other
+tool, gets the text alone, byte for byte, so "tree-first, relay the screenshot as a
+path" stays the default. An error is the literal string `"Error: …"`;
+`mcp_shared.call_tool_with_logging` classifies that prefix as SEL
 `outcome="failed"`, so the prefix is load-bearing.
+
+**The inline image** (`computer_use/inline_image.py`). `inline: true` takes a
+screenshot the way `screenshot: true` does, and `screenshot: false` beside it is
+refused as contradictory at the chokepoint's shape step. The executor renders the
+reply text exactly as without the argument and, as the last step of the dispatch,
+decides the image, because any string operation on a `TextWithImage` returns a
+plain `str` without it. It attaches the image only when all of these hold, checked
+in this order:
+
+1. the call set `inline: true`;
+2. the shaped snapshot still holds image bytes after the capture floors (no secure
+   field, no truncated walk) and `gate.permitted_observation_channels`;
+3. the invoke request's declared `X-Session-Key` equals the body's `session_key`,
+   and `member_memory_auth.session_key_is_attested(request, key)` holds for it. That
+   helper accepts `request["peer_verified"]`, which the auth middleware sets only
+   after it checked the declared key against the calling process, or an
+   `X-Session-Token` that `session_token_sig.verify_session_token` maps back to the
+   key, which the shim sends with a declared key whenever it holds one. The token
+   branch reads a file, so the handler runs the helper off the event loop. An
+   `unresolved:` placeholder (sent with no header), a key with neither proof, and a
+   header unlike the body get no image;
+4. the gateway holds a live runtime for that key, and its `AcpRuntime.acp_backend`
+   is in `ACP_BACKENDS_TOOL_RESULT_IMAGES` (KAS only; never the configured
+   `agent.acp_backend`, so a per-member or per-spawn harness is judged as the
+   harness it runs on). A `spawn_run` shared subagent's session lives on its
+   parent's provider and is not registered with the session manager, so it finds
+   no live runtime and gets no image (`harness`);
+5. that runtime's `supports_image_prompt` is true (`promptCapabilities.image`);
+6. `gate_decision(ceiling, resolve_active_scope(key, agent=, app=), "Reading
+   <spool path>")` permits, with the platform context's ceiling and the session's
+   agent and app from the gateway's own records (the session manager's agent,
+   `effective_request_app`), never the invoke body. `resolve_active_scope` returns
+   the deny-all profile for a sentinel key (`_bg`, `_hb`, `_consolidate`) on an
+   unattended surface and while the profile store is unloaded; a real key with no
+   bound profile, attended or unattended (a cron job, a subagent), gets none, so the
+   ceiling alone decides. A capture with bytes but no spooled file, an agent or app
+   the gateway cannot read, and an evaluation error all refuse;
+7. `imaging.downscale_image_block` fits the bytes to `MAX_IMAGE_EDGE_PX` and
+   `MAX_IMAGE_B64_BYTES`.
+
+The invoke handler gathers conditions 3 to 5 and the agent and app into one
+`InlineFacts` (`dashboard/handlers/computer_use_inline.py`) and passes it to
+`dispatch_tool`. A caller that passes none gets no image: the CLI's `call` harness
+and the async `tools.dispatch`.
+
+A spool write that fails drops the capture's bytes together with its path
+(`capture_snapshot_image` in `capture_macos.py` and `capture_windows.py`, and
+`service._persist_image` for a backend that returns bytes without a path), so the
+reply has no `Screenshot:` line and the call is withheld as `floor`, not `spool`.
+`spool` is the fail-closed answer for a snapshot that carries bytes without a path,
+which the dispatch does not produce.
+
+The pixels are `Snapshot.image_jpeg`, the in-memory capture the floors passed; the
+spooled file is never read back, because the agent can write to the spool
+directory. On a yes the reply text gains a line saying the image is attached (the
+text still names the spooled path) and the answer is a `TextWithImage`; the invoke
+reply then carries `"image": {"data", "mimeType"}`, and `mcp_computer._call_tool_inner`
+rebuilds the `TextWithImage` from a well-formed member (both strings, `mimeType`
+`image/jpeg` or `image/png`) and relays plain text otherwise. On a no the reply is
+today's `screenshot: true` text plus ``Warning: `inline` left out: <reason>``, in
+the browser op's wording. The per-call SEL record from `tools._audit_allowed` carries
+`inline` metadata, `attached` or `withheld:<reason>` with the reason one of `floor`,
+`session`, `harness`, `image_support`, `spool`, `governance` and `budget`; for such a
+call it is written once the image is decided, so it stands where a separate file
+read of the screenshot leaves its own record.
+
+**Approval of the call is unchanged.** A `computer_get_state` call with
+`inline: true` is approved exactly as the same call without it.
+
+- Attended, Normal or Reads mode: it asks the person.
+- Attended, Trust or YOLO: the mode approves it.
+- An operator grant on the tool (an `auto_approve_tools` pattern or "Always allow
+  this tool") approves it, unless a `hooks.confirm_tools` entry names the tool.
+- `ToolApprovalPolicy.AUTO_APPROVE` (a cron job with `approval_mode: auto`, a
+  workflow step): approved with no prompt once the permission floor passes.
+- A cron job's `ToolApprovalPolicy.HOOK_BASED`: a grant approves it, otherwise the
+  job's card asks a person.
+- `ToolApprovalPolicy.READ_ONLY` (the side chat) and the heartbeat approver refuse it.
+
+A session whose call is approved with no person, such as an `AUTO_APPROVE` cron job,
+gets the image with no prompt under the same conditions as any session, as its file
+read of the spooled JPEG reaches the model with no prompt today. Its key is real, so
+with no bound profile condition 6 follows the ceiling, and a ceiling
+`filesystem.read` deny on the spool directory stops the image there too.
+
+**The operator's off switches for the pixels.**
+
+- Pixels only, keeping the tree: a governance `filesystem.read` deny on
+  `<tmp>/kirocrew-computer-shots` (the directory `service._shot_dir` names) stops
+  both the file read and the inline image on every surface. Matching is lexical
+  (`governance_parts/matching.py`, no `realpath`), so the rule must spell the
+  directory as the reply's path does, under the gateway's `tempfile.gettempdir()`:
+  on macOS a `/private/var/...` rule misses a `/var/...` path. The image follows the
+  reply's spelling, but the model's own file read can spell the path
+  `/private/var/...` or reach it through a symlink, so an operator who wants the
+  read stopped too denies both spellings (a gap that exists without the image).
+- The tool: a governance `mcp` deny of `@kirocrew-computer/computer_get_state`.
+- The feature: the keystone opt-in or `capabilities.computer_use`.
+- Capture itself: no setting stops a screenshot a call asks for, and the image does
+  not change that.
+
+The pixels are not redacted, as the spooled file is not; the secure-field floor keeps
+a password box out of the frame. An attached image stays in the harness's
+conversation and is sent again on every later turn, about 8K tokens at the 1280px /
+q55 defaults; the budget bounds one image, not how many a session holds.
+
+The image rule lands with a decision entry that supersedes the browser entry's "No
+other tool returns an image" (`docs/decisions/`); until it does, this section
+describes a prototype.
 
 Rendered body:
 
@@ -701,6 +812,8 @@ order still matters:
    for secure fields and sensitive text.
 7. **Driver and egress** — perform the operation, re-snapshot after mutations, apply
    the observation shim, and redact model-facing text.
+8. **The inline image** — for `computer_get_state` with `inline: true` only, once
+   the text is final (`inline_image.decide` and `attach`; see "Result shape").
 
 `gate.require_computer_use` keeps the same signature at step 4, but it now only
 **audits**: there is no governance decision left to make.
@@ -1788,8 +1901,16 @@ one call.
 Files land in `os.path.join(tempfile.gettempdir(), "kirocrew-computer-shots")`
 (the idiom its test pins by source text), created `mode=0o700`, each file passed
 through `platform_compat.restrict_to_owner`, ring-trimmed to
-`SCREENSHOT_KEEP = 200`. Only the **path** is ever relayed; the bytes never enter
-a result.
+`SCREENSHOT_KEEP = 200`. The reply text relays the **path**. The bytes enter a result
+only as the inline image `computer_get_state` attaches on `inline: true` (see
+"Result shape"), and that image is the in-memory capture, never a read of the spooled
+file. The operator's off switches for those pixels are the ones "Result shape"
+lists. A governance `filesystem.read` deny on this directory stops both the file read
+and the inline image (matching is lexical, so the rule spells the directory as the
+reply's path does, and a macOS `/private/var/...` rule misses a `/var/...` path). A
+governance `mcp` deny of `@kirocrew-computer/computer_get_state` stops the tool, the
+keystone opt-in or `capabilities.computer_use` stops the feature, and no setting
+stops a screenshot a call asks for.
 
 ---
 
@@ -3081,6 +3202,7 @@ computer use.
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch |
 | `computer_use/gate.py` | The SEL audit of every call and every real-pointer gesture, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping |
+| `computer_use/inline_image.py` | Whether a `computer_get_state` reply with `inline: true` carries its screenshot as an image: the attach conditions, the warning line and the SEL outcome |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend; no policy decisions |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/windows_ffi.py` | The Windows-native surface's import path and patch surface (a `_facade_mirror` facade over the three owners below), and the `SendInput` keyboard and mouse synthesis |
@@ -3123,6 +3245,7 @@ computer use.
 | `mcp_computer.py` | The thin stdio shim (`kirocrew mcp-computer`) |
 | `testing/fake_computer_use.py` | `FakeComputerUseBackend`, shipped in the wheel |
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
+| `dashboard/handlers/computer_use_inline.py` | The verified facts about the calling session an inline image is decided on (`InlineFacts`) |
 | `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline, document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
 | `website/src/pages/settings/ComputerUseSetupStatus.tsx` | the Setup card on that page |

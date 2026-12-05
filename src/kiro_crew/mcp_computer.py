@@ -142,7 +142,12 @@ from kiro_crew.mcp_core import (
 )
 from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
-from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args
+from kiro_crew.validation import (
+    MCP_COMPUTER_SCHEMAS,
+    TextWithImage,
+    ValidationError,
+    validate_tool_args,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +303,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
     point — this is advertisement, so a mismatch would only produce a confusing
     error rather than a hole). Descriptions carry the operating discipline the
     model must follow, because there is no other place it will read it: call
-    ``computer_get_state`` first, address by ``element_index``, read the
-    screenshot only if the tree is insufficient.
+    ``computer_get_state`` first, address by ``element_index``, and look at the
+    screenshot (``inline: true``, or a read of its file) only if the tree is
+    insufficient. ``inline`` is advertised on every harness, because one server's
+    tool list is shared by its callers; the reply says whether the image came.
     """
     # Windows has no bundle id: its resolver matches an app name or an image name.
     if platform_id_for_current_os() == PLATFORM_WINDOWS:
@@ -377,10 +384,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "the path to a compressed screenshot. CALL THIS FIRST every turn "
                 "before any click/type/scroll: the other tools address elements by "
                 "the index this returns and refuse a stale one. The tree is the "
-                "primary channel — read the screenshot file only when the tree is "
-                "insufficient. Password fields are reported as present but their "
-                "contents are never readable, and a window containing one is not "
-                "captured."
+                "primary channel — look at the screenshot only when the tree is "
+                "insufficient, by passing inline: true or by reading its file. "
+                "Password fields are reported as present but their contents are "
+                "never readable, and a window containing one is not captured."
             ),
             "inputSchema": {
                 "type": "object",
@@ -409,6 +416,18 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "description": (
                             "Attach a screenshot path. Defaults to the user's "
                             "setting; may be refused by policy."
+                        ),
+                    },
+                    "inline": {
+                        "type": "boolean",
+                        "description": (
+                            "Also return the screenshot itself as an image, so you "
+                            "can see the window without reading the file. Ask only "
+                            "when you need the pixels: each image is sent again on "
+                            "every later turn. Takes a screenshot; do not combine "
+                            "with screenshot: false. The reply says whether the "
+                            "image is attached, and if not, why; then read the "
+                            "file instead."
                         ),
                     },
                 },
@@ -774,7 +793,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     # checked second — a body carrying both would be reporting a real result.
     text = payload.get("text")
     if isinstance(text, str) and text:
-        return text
+        # The gateway's image for ``computer_get_state`` with ``inline: true``,
+        # rebuilt into the answer ``build_tool_response`` frames as an image block.
+        image = _reply_image(payload.get("image"))
+        return TextWithImage(text, image) if image is not None else text
     error = payload.get("error")
     if error:
         # The gateway's refusals are already model-facing prose that deliberately
@@ -785,6 +807,28 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         detail = str(error)
         return detail if detail.startswith(ERROR_PREFIX) else f"{ERROR_PREFIX}{detail}"
     return f"{ERROR_PREFIX}the gateway returned no result for '{name}'"
+
+
+#: The MIME types an invoke reply's ``image`` member may name.
+_REPLY_IMAGE_MIMES = frozenset({"image/jpeg", "image/png"})
+
+
+def _reply_image(member: Any) -> "tuple[str, str] | None":
+    """The ``(data, mimeType)`` of a well-formed invoke reply ``image`` member, else None.
+
+    Well formed means a JSON object whose ``data`` is a non-empty string and whose
+    ``mimeType`` is one of :data:`_REPLY_IMAGE_MIMES`. Anything else is dropped and
+    the text is relayed alone, which still names the screenshot's path.
+    """
+    if not isinstance(member, dict):
+        return None
+    data = member.get("data")
+    mime = member.get("mimeType")
+    if not isinstance(data, str) or not data or not isinstance(mime, str):
+        return None
+    if mime not in _REPLY_IMAGE_MIMES:
+        return None
+    return data, mime
 
 
 def _invoke(session_key: str, name: str, args: dict[str, Any]) -> dict[str, Any]:

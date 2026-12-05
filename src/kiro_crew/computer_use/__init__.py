@@ -12,7 +12,9 @@ enable, then governance, then the target policy, then the snapshot index's
 freshness and fingerprint, and only then calls a
 :class:`~kiro_crew.computer_use.backend.ComputerUseBackend`. The accessibility
 tree is the primary channel; a screenshot is compressed, persisted to an
-owner-only temp dir, and relayed only as a path.
+owner-only temp dir, and relayed as a path. A ``computer_get_state`` call that
+asks with ``inline: true`` also gets it as an image when every condition in
+:mod:`~kiro_crew.computer_use.inline_image` holds.
 
 See ``docs/system-specs/modules/computer-use.md``.
 """

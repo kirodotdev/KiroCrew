@@ -638,6 +638,21 @@ ACP_BACKENDS_KIRO_FAMILY = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # it may interpret as an ordinary user request.
 ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 
+# Backends whose model sees an MCP tool-result ``{"type": "image"}`` block, so a
+# ``computer_get_state`` call with ``inline: true`` may carry its screenshot as one
+# (``computer_use.inline_image``). Read off the session's LIVE runtime
+# (``AcpRuntime.acp_backend``), never the configured ``agent.acp_backend``, so a
+# per-member or per-spawn harness is judged as the harness it runs on. Membership is
+# measured with a model, not an ACP capture: the image travels over MCP stdio and
+# nothing on the ACP wire changes. Through ``kiro-cli chat --agent-engine v3`` (KAS)
+# the model named a random shape and colour shown only in a real window's
+# screenshot every time and answered "none" when no image came back; through the v2
+# engine (kiro-cli, ``ACP_BACKEND_KIRO``) it never named both in nine runs, so
+# kiro-cli is out. KAS is provisional until the same probe passes through Kiro
+# Crew's own KAS launch, on the relay route and the bundle route. Every other
+# harness stays out until it passes that probe.
+ACP_BACKENDS_TOOL_RESULT_IMAGES = frozenset({ACP_BACKEND_KAS})
+
 # Backends whose ACP ``plan`` session update IS the agent's own checklist, so
 # ``AcpClient`` reads it into the ``EVENT_TODO_UPDATE`` kiro-cli's ``todo_list``
 # tool result produces (``acp.plan_checklist``) and the dashboard's task progress

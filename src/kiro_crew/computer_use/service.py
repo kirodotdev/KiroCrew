@@ -384,9 +384,10 @@ class ComputerUseService:
     def _persist_image(self, snap: Snapshot) -> Snapshot:
         """Spool *snap*'s JPEG bytes to an owner-only file and record the path.
 
-        Only the PATH is ever relayed to the model; the bytes never enter a tool
-        result (the MCP transport cannot express an image block, so this is a
-        property of the transport rather than a policy that can regress).
+        The model is given the PATH. The bytes reach a tool result only as the
+        image a ``computer_get_state`` call with ``inline: true`` asks for
+        (``inline_image``), and that image is the in-memory bytes, never a read of
+        the file written here: the agent can write to the spool directory.
 
         Fail-soft: a spool failure degrades to a tree-only result. Refusing the
         whole call because a temp write failed would turn a cosmetic problem into

@@ -246,6 +246,8 @@ with no row here.
        the kiro-cli / KAS branch), and the card's kiro-family marker
    * - ``ACP_BACKENDS_NATIVE_TODOS``
      - semantic question (``SessionCapabilities.supports_native_todos``)
+   * - ``ACP_BACKENDS_TOOL_RESULT_IMAGES``
+     - driver-internal (whether ``computer_get_state`` may attach an inline image)
    * - ``ACP_BACKENDS_PLAN_CHECKLIST``
      - semantic question (``SessionCapabilities.keeps_own_checklist``: the dashboard
        sends such a harness no ``todo_list`` sync or recovery block), and
@@ -1617,6 +1619,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_STEERING_REQUEST,
     ACP_BACKENDS_STRUCTURED_REFUSAL,
     ACP_BACKENDS_SUMMARIZED_THINKING,
+    ACP_BACKENDS_TOOL_RESULT_IMAGES,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,

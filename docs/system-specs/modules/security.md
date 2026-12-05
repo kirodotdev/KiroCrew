@@ -6262,6 +6262,29 @@ browser tab), which is bounded by per-window capture only (never full-screen) an
 the whole-window suppression above. The design does not widen the posture and
 does not claim to close it.
 
+The same pixels reach the model a second way: `computer_get_state` with
+`inline: true` attaches the in-memory capture as an image
+([computer-use.md](computer-use.md), "Result shape"). It is held to the governance
+rule a file read of the spooled frame meets, `filesystem.read` on `Reading <spool
+path>` against the ceiling and the calling session's profile, so a deny on the
+directory or an allow-mode read confinement that does not cover it stops the image
+as it stops the read. It is no wider than a governed file read in that respect.
+Path matching is lexical (`governance_parts/matching.py`, no `realpath`), so such a
+rule must spell the directory as the reply's path does, under the gateway's
+`tempfile.gettempdir()`: on macOS a `/private/var/...` rule misses the `/var/...`
+path the image is judged by. The model's own file read can spell the path either way
+or reach it through a symlink, so an operator who wants both stopped writes the rule
+for both spellings, a gap the file read already has. The image does not carry over
+the read's own approval, deny rules that match the read's title or command
+(`hooks.auto_deny_tools`, the user patterns in `denied_commands.json`), a governance
+`tools` deny of the file-read tool, an agent spec that grants no file-read tool, or
+kiro-cli's own sandbox where Kiro Crew delegates confinement to it: the
+`computer_get_state` call that asks is approved instead, and an operator who wants it
+to ask despite a grant names it in `hooks.confirm_tools`. Beside the `filesystem.read`
+rule, a governance `mcp` deny of `@kirocrew-computer/computer_get_state` stops the
+tool and the keystone opt-in or `capabilities.computer_use` stops the feature; no
+setting stops a screenshot a call asks for.
+
 Two further boundaries this module does **not** cover, stated so nobody assumes
 otherwise: shell GUI automation (`osascript`, `cliclick`, `xdotool`,
 `screencapture`, …) is a `commands`-scope item governed by the deny floor, never
