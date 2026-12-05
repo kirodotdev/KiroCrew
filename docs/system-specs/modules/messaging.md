@@ -3140,7 +3140,12 @@ summary (falling back to the user's own steer text recorded by `note_steer`):
 real post-steer text exists in the segment, so a marker at the very end of the
 stream (the steer was already covered by the answer) posts **no tail message at
 all** and the reaction remains the only acknowledgement. Without the laziness
-every trailing steer would leave a chip-only bubble carrying no content.
+every trailing steer would leave a chip-only bubble carrying no content. The same
+holds for a continuation that ends with nothing of its own to seal (the turn
+stopped, failed or timed out during a tool call): Telegram deletes the live bubble
+its `🔧 {tool}…` footer opened when the turn ended well (a normal end or a cancel),
+and shows the failure text in it otherwise, an `error:` stop such as a tool stall
+included.
 
 A trailing `[OPTIONS:]` block belongs to the visible pre-steer answer, so it is
 extracted before the seal and shipped as a keyboard on the sealed message,

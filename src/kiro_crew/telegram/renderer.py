@@ -1256,15 +1256,23 @@ class TelegramRenderer(Renderer):
                 self._buf = [summary + ("\n\n" + body if body else "")]
         await self._rotate_on_length()
         if not self._segment_text().strip():
-            # Nothing to post. Earlier rotated segments carried the turn -> stay
-            # silent; otherwise show a placeholder. An extracted keyboard (an
-            # options-only body) is user-facing content and must ALWAYS reach
-            # the user — attach it to the placeholder instead of dropping it.
+            # Nothing to post. Earlier rotated segments carried a turn that ended well -> stay
+            # silent; otherwise show a placeholder. An extracted keyboard (an options-only body)
+            # is user-facing content and must ALWAYS reach the user — attach it to the placeholder.
+            failed = not ok
             if self._seal_count > 0 and keyboard is None:
-                await self._post_thinking()
-                await self._maybe_send_redaction_notice()
-                return
-            placeholder = "…" if ok else (self._failure_reason or _GENERIC_ERROR_TEXT)
+                # A synthesised ``error:`` stop (a tool stall) fails too. A good end retires
+                # the bubble a tool call or stall mark opened after the last steer: no answer.
+                from kiro_crew.agent_sdk.drivers import acp_vocab as vocab
+
+                stop_class = vocab.classify_stop_reason(stop_reason).name
+                if stop_class in (vocab.STOP_CLASS_SUCCEEDED, vocab.STOP_CLASS_CANCELLED):
+                    await self._retire_live_frame()
+                    await self._post_thinking()
+                    await self._maybe_send_redaction_notice()
+                    return
+                failed = True
+            placeholder = (self._failure_reason or _GENERIC_ERROR_TEXT) if failed else "…"
             # A failed edit falls through to a send that replaces the frame, as the seal does.
             async with self._frame_lock:
                 stale_mid = self._stream_mid
