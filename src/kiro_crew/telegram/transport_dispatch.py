@@ -453,6 +453,10 @@ class TelegramDispatcher:
         # that, so a button carries an INDEX into one of these tables.
         self._model_pickers: dict[str, _Picker] = {}
         self._agent_pickers: dict[str, _Picker] = {}
+        # "chat:message" of each [OPTIONS:] keyboard a press already answered,
+        # oldest first, so a second tap on it is a no-op. The value says whether
+        # the keyboard's removal landed; only those entries may be evicted.
+        self._answered_options: dict[str, bool] = {}
 
     @property
     def dashboard_state(self) -> Any:
