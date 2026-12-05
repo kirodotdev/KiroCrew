@@ -79,6 +79,8 @@ _OWNER_DATA_ROUTES: dict[str, frozenset[_Shape]] = {
             ),
         }
     ),
+    # ``spawn_stop``; no tool a shared turn keeps deletes under ``/api/spawn``.
+    "DELETE": frozenset({("spawn", None)}),
 }
 #: ``GET /api/spawn/<name>`` routes that are not a run's id: tools outside the list
 #: (``resource_status``, the session memory block) read them.

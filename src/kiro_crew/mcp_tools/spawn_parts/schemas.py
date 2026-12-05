@@ -719,6 +719,27 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "spawn_stop",
+            "description": (
+                "Stop a subagent run YOU started that is running or still queued, "
+                "the same stop as the dashboard card's Stop; a queued run never "
+                "starts. The run's completion event carries its outcome. A run "
+                "another session started is refused, a finished run answers "
+                "not_running, and a harness-native sub-agent (native:*) answers "
+                "not_stoppable."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "The run's id (from spawn_run/spawn_list)",
+                    },
+                },
+                "required": ["agent_id"],
+            },
+        },
+        {
             "name": "spawn_list",
             "description": (
                 "List all running, queued (accepted, not yet started) and completed "

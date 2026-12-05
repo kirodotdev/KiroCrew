@@ -26,6 +26,7 @@ import sys as _sys
 import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from kiro_crew import _facade_mirror, mcp_core
 from kiro_crew import resource_status as host_status
@@ -48,6 +49,7 @@ from kiro_crew.validation import (
     SPAWN_RELEASE_SCHEMA,
     SPAWN_RUN_SCHEMA,
     SPAWN_STEER_SCHEMA,
+    SPAWN_STOP_SCHEMA,
     validate_tool_args,
 )
 
@@ -820,6 +822,36 @@ def spawn_release(name: str, args: dict[str, Any]) -> str:
     return f"Released conversation {conv} — it can no longer be continued."
 
 
+def spawn_stop(name: str, args: dict[str, Any]) -> str:
+    """Stop a running or queued run this session started.
+
+    The same stop the dashboard's per-card Stop sends (``DELETE /api/spawn/{id}``),
+    behind the same ownership check as every other ``spawn_*`` control. ``stop_only``
+    keeps the route from dismissing a run that has already finished.
+    """
+    args = validate_tool_args(args, SPAWN_STOP_SCHEMA)
+    agent_id = (args.get("agent_id") or "").strip()
+    if not agent_id:
+        return "Error: agent_id is required"
+    d = mcp_core._delete(
+        f"/api/spawn/{quote(agent_id, safe=':')}?stop_only=1", mark_transport_error=True
+    )
+    if d.get("transport_error"):
+        return (
+            f"The stop for run {agent_id} was sent, but no answer came back "
+            f"({d.get('error')}): the stop may still be finishing. Check spawn_status "
+            "before stopping it again; the run's completion event carries its outcome."
+        )
+    if d.get("error"):
+        return f"Error: {d['error']}"
+    if d.get("queued"):
+        return (
+            f"Cancelled run {agent_id} before it started: it will not start. The run's "
+            "completion event carries its outcome."
+        )
+    return f"Stop sent to run {agent_id}. The run's completion event carries its outcome."
+
+
 def _live_adaptive_state() -> dict[str, Any] | None:
     """The adaptive controller's state, however this process can reach it.
 
@@ -950,6 +982,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "spawn_continue": spawn_continue,
     "spawn_steer": spawn_steer,
     "spawn_release": spawn_release,
+    "spawn_stop": spawn_stop,
     "spawn_list": spawn_list,
     "spawn_status": spawn_status,
     "spawn_sub_agents": spawn_sub_agents,
