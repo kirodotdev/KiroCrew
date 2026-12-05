@@ -252,6 +252,15 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             ),
             source="local fallback",
         )
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
+
+    if backend == ACP_BACKEND_ANTIGRAVITY:
+        # What this session advertised for its model, so a later empty draft on it can
+        # show the control before any message. Read from the session's own option, not
+        # from ``levels``, which can be the local fallback menu.
+        from kiro_crew.dashboard.handlers.agents_harness_effort import remember_reported_effort
+
+        remember_reported_effort(provider, backend, provider.served_model)
     # The slot's level stays picked when this model does not offer it; the
     # composer chip names the level that runs instead. With no pick the chip
     # names the level a session on this slot inherits, from the crew its

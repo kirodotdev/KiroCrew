@@ -391,6 +391,9 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
 )
+from conftest_resets_advertised_effort import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_advertised_effort_cache,
+)
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,
