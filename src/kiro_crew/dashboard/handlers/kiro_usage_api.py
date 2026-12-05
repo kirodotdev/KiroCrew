@@ -103,7 +103,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from kiro_crew import hooks
+from kiro_crew import hooks, kiro_cps_hosts
 
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
@@ -120,16 +120,12 @@ from kiro_crew.sqlite_uri import read_only_uri
 logger = logging.getLogger(__name__)
 
 # Kiro control-plane hosts (control 1): source literals, never config-derived.
-# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to, and the
-# same entries as sign-in's ``auth/login/control_plane._CPS_ENDPOINTS`` (a test
-# holds the two equal). A copy rather than an import, because importing
-# ``kiro_crew.auth`` here would load it and aiohttp at dashboard boot. A missing
-# ARN or a region outside this table falls back to us-east-1.
-_USAGE_ENDPOINTS = {
-    "us-east-1": "https://management.us-east-1.kiro.dev/",
-    "eu-central-1": "https://management.eu-central-1.kiro.dev/",
-    "eu-west-1": "https://management.eu-central-1.kiro.dev/",
-}
+# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to: sign-in's
+# own table, read from ``kiro_cps_hosts``, which imports nothing, so this module
+# still loads without ``kiro_crew.auth`` and aiohttp at dashboard boot. A missing
+# ARN falls back to us-east-1; a region outside this table falls back to its own
+# partition's default, never to another partition's host.
+_USAGE_ENDPOINTS = kiro_cps_hosts.CPS_ENDPOINTS
 _DEFAULT_USAGE_REGION = "us-east-1"
 _USAGE_ENDPOINT = _USAGE_ENDPOINTS[_DEFAULT_USAGE_REGION]
 _SVC = "com.amazon.aws.codewhisperer.runtime.AmazonCodeWhispererService"
@@ -647,17 +643,17 @@ def _load_bearer_token() -> str | None:
 def _region_from_arn(arn: str | None) -> str:
     """Return the CodeWhisperer region in ``arn``, or the commercial default.
 
-    Profile ARNs are ``arn:aws:codewhisperer:<region>:<account>:profile/<name>``.
-    A missing or malformed ARN, or a region not in :data:`_USAGE_ENDPOINTS`,
-    falls back to us-east-1 so the request still goes to a known AWS prod host.
+    Profile ARNs are ``arn:<partition>:codewhisperer:<region>:<account>:profile/<name>``.
+    A missing or malformed ARN falls back to us-east-1, and a region not in
+    :data:`_USAGE_ENDPOINTS` to its partition's default (us-gov-west-1 for a
+    GovCloud one), so the request still goes to a known prod host of its partition.
     """
     if not isinstance(arn, str) or not arn:
         return _DEFAULT_USAGE_REGION
     parts = arn.split(":")
     if len(parts) < 6 or parts[2] != "codewhisperer":
         return _DEFAULT_USAGE_REGION
-    region = parts[3]
-    return region if region in _USAGE_ENDPOINTS else _DEFAULT_USAGE_REGION
+    return kiro_cps_hosts.cps_region(parts[3])
 
 
 def _usage_endpoint(arn: str | None = None) -> str:

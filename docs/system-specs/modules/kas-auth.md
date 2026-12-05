@@ -458,9 +458,20 @@ An approved IdC token carries no profile ARN, so `_poll_oidc` resolves it with t
 control plane's `ListAvailableProfiles` (`auth/login/control_plane.py`). The Identity
 Center region does not name the control plane that serves the profile (a `us-east-1`
 instance can hold an `eu-central-1` profile), and one account can hold profiles on
-two, so every company sign-in asks every host in `_CPS_ENDPOINTS`, one after another,
+two, so every company sign-in asks every host of its AWS partition, one after another,
 the login region's own first: a token from an EU sign-in reaches the `us-east-1` host
-too. While the relay viewer is on, its own host is asked before them, and a listing
+too. The hosts are the ones kiro-cli's `cps_for_region` names, kept in one table both
+sign-in and the usage pill read (`kiro_cps_hosts.py`, which imports nothing so the
+dashboard can read it without loading `kiro_crew.auth`). The commercial partition is
+`us-east-1`, `eu-central-1` and `eu-west-1` (served by the Frankfurt host); AWS GovCloud
+(US) is `us-gov-west-1` and `us-gov-east-1`. A token never leaves its partition, as
+kiro-cli's `token_stays_in_partition` holds: a GovCloud sign-in asks only the GovCloud
+hosts, a commercial one never a GovCloud host, and a region with no host of its own
+falls back to its partition's default (`us-east-1`, or `us-gov-west-1`), never to the
+other partition. The relay lease Regions (`CONTROL_PLANE_REGIONS`,
+`tunnel.relay_lease_region`) stay commercial, since the relay has no GovCloud host, and a
+`KIRO_API_KEY` usage read, whose key names no partition, asks the commercial hosts only.
+While the relay viewer is on, its own host is asked before them, and a listing
 there with any profile is final. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
