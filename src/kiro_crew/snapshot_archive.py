@@ -26,6 +26,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
@@ -1239,7 +1240,7 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
                     if handle is None:
                         return False
                     with closing(handle):
-                        raw = handle.read(limit + 1)
+                        raw = bounded_read(handle, limit + 1)
                     if len(raw) > limit:
                         return False
                     try:
