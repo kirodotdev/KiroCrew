@@ -452,6 +452,14 @@ describe('the picture hook', () => {
       expect(result.current.overview?.clusters?.[0].label).toBeNull()
     })
 
+    it("a kept picture's names that cannot be read say so, and the picture stays", async () => {
+      await savePicture(picture('u1', 's', { savedAt: 5000 }))
+      vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new Error('names refused'))
+      const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper('u1') })
+      await waitFor(() => expect((result.current.error as Error | null)?.message).toBe('names refused'))
+      expect(result.current.picture?.ids).toEqual([A, B])
+    })
+
     it('path 3, the kept picture: looked up before the forget, it is not drawn, and the forget drops what was kept', async () => {
       await savePicture(picture('u1', 's', { savedAt: 5000 }))
       afterForget()

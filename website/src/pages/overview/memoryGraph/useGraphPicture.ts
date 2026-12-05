@@ -176,7 +176,13 @@ function askNames(key: string, store: string, user: string, now: () => number): 
     if (!e || e.picture !== entry.picture) return
     const names = namesFor(e.picture, o)
     if (names) { pictures.set(key, { ...e, names }); notify() } else if (o.status === 'ready') start(key, store, user, now, false)
-  }, () => {})
+  }, (error: unknown) => {
+    // Asked before a forget: dropped whole, as an answer would be; asked again.
+    if (startedBeforeForget(key, stamp)) { askNames(key, store, user, now); return }
+    // The names stay missing, and the page says so with Retry (a read of the picture).
+    failures.set(key, error)
+    notify()
+  })
 }
 
 export type GraphPicture = {

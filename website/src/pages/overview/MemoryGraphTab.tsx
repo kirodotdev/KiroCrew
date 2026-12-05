@@ -189,10 +189,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // The same rule as a fresh box: any placement of this build is the same box.
         if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
         setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-      }, () => { if (gen === selectGen.current) clearSelection() })
+      }, error => { if (gen === selectGen.current) setLiveError({ error, retry: () => recountRef.current(kept) }) })
     }
     recount()
   }, [clearSelection, store])
+  const recountRef = useRef(recountBox)
+  recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
   // Escape closes an opened memory first; the graph behind it keeps its view.
@@ -1473,6 +1475,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setReloads(n => n + 1)
   }
   const failed = !overview && !!pic.error
+  /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
+  const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
+    title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
+    actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself; on a narrow screen the age and Refresh
   // wrap below it as one group, and the bar sits under them.
   const title = <CardTitle className="flex-wrap gap-y-1">
@@ -1489,7 +1495,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While who is signed in, or the browser's store, has not answered: the title alone.
   if (!overview) return <Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}</Card>
-  if (!ready) return <Card>{title}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
+  if (!ready) return <Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
 
   const counts = { fact: totals.fact || 0, directive: totals.lesson || 0, episode: totals.episode || 0 }
   // Until the canvas's first frame of dots the controls hold their place unseen
@@ -1512,9 +1518,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     </div>
     {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
         through Retry too, while the bar under Refresh shows that read. */}
-    {!!pic.error && <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
-      title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
-      actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
+    {!!pic.error && loadError}
     {meaningUnavailable != null && <ErrorNotice askAgent testId="memory-graph-meaning-unavailable" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}

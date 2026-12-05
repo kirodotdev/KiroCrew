@@ -742,6 +742,35 @@ describe('a forget drops every graph answer started before it and asks again (on
     await waitFor(() => expect(screen.getByTestId('memory-graph-labels').textContent).not.toContain('cc'), LAZY_INIT)
   })
 
+  it("a kept box whose recount fails says so, and Retry counts it again", async () => {
+    store(() => Promise.resolve({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }))
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 3 } as never)
+    renderTab()
+    const g = await drawn()
+    dragBox()
+    expect(await screen.findByText(selected(3), {}, LAZY_INIT)).toBeTruthy()
+    const forgetCc = await openCc(g)
+    vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(new Error('count refused'))
+    await forgetCc()
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(notice.textContent).toContain('count refused')
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    expect(await screen.findByText(selected(2), {}, LAZY_INIT)).toBeTruthy()
+  })
+
+  it('a failed Refresh over an empty picture says so, beside the empty text', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(0), totals: {} } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    renderTab()
+    const refresh = await screen.findByTestId('memory-graph-refresh', {}, LAZY_INIT)
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(refresh)
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(notice.textContent).toContain('refresh refused')
+    expect(screen.getByText(/No memory data/i)).toBeTruthy()
+  })
+
   it("a failed read of a hovered dot's title says so, and Retry reads it again", async () => {
     store(() => new Promise(() => {}))
     const plain = vi.mocked(api.memoryGraphNodes).getMockImplementation()!
