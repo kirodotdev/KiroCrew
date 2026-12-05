@@ -99,6 +99,10 @@ export interface AppOwnerCeiling {
   revision: string
   values?: Record<string, unknown>
   error?: string
+  /** In a state the page cannot show (not `refused`): where the file is, to fix it by hand. */
+  path?: string
+  /** For `outside_shape`: the declared key whose stored value does not fit. */
+  errorField?: string
 }
 
 export interface AppOwnerCeilings {

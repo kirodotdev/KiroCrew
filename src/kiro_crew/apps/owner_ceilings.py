@@ -97,13 +97,20 @@ class CeilingView:
     values: dict[str, Any] = field(default_factory=dict)
     revision: str = ""
     error: str = ""
+    #: The declared top-level key an ``outside_shape`` file fails on.
+    error_field: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         body: dict[str, Any] = {**self.declaration, "state": self.state, "revision": self.revision}
         if self.state in WRITABLE_STATES:
             body["values"] = self.values
+        elif self.state != STATE_REFUSED:
+            # Only the owner reads this, and fixing the file by hand is the only way on.
+            body["path"] = str(ceiling_path(self.declaration["file"]))
         if self.error:
             body["error"] = self.error
+        if self.error_field:
+            body["errorField"] = self.error_field
         return body
 
 
@@ -216,7 +223,10 @@ def _read_view(declaration: dict[str, Any]) -> tuple[CeilingView, dict[str, Any]
     try:
         values = owner_ceiling_shape.stored_values(declaration["fields"], document)
     except owner_ceiling_shape.ValuesRefused as exc:
-        return CeilingView(declaration, STATE_OUTSIDE_SHAPE, revision=revision, error=str(exc)), {}
+        view = CeilingView(
+            declaration, STATE_OUTSIDE_SHAPE, revision=revision, error=str(exc), error_field=exc.key
+        )
+        return view, {}
     return CeilingView(declaration, STATE_OK, values=values, revision=revision), document
 
 

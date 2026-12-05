@@ -418,6 +418,23 @@ def test_a_state_it_cannot_show_refuses_the_write(content: bytes, state: str) ->
     assert _path().read_bytes() == content
 
 
+def test_a_state_it_cannot_show_names_the_file_path_and_the_field() -> None:
+    """The owner fixes such a file by hand, so the page needs where it is and what is wrong."""
+    _path().write_text(json.dumps({"mode": "observe", "autonomy_rules": None}), encoding="utf-8")
+    body = owner_ceilings.read_ceiling(APP, _declared()).to_dict()
+    assert (body["state"], body["errorField"], body["path"]) == (
+        "outside_shape",
+        "autonomy_rules",
+        str(_path()),
+    )
+    _path().write_bytes(b"{not json")
+    body = owner_ceilings.read_ceiling(APP, _declared()).to_dict()
+    assert (body["state"], body["path"]) == ("corrupt", str(_path()))
+    assert "errorField" not in body
+    _path().unlink()
+    assert "path" not in owner_ceilings.read_ceiling(APP, _declared()).to_dict()
+
+
 def test_a_file_with_a_second_name_is_unreadable(tmp_path: Path) -> None:
     _path().write_text(json.dumps({"mode": "observe"}), encoding="utf-8")
     os.link(_path(), tmp_path / "second-name.json")

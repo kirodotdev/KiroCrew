@@ -25,11 +25,15 @@ import { CeilingField, CeilingFormProblem, toForm, toWire, type CeilingFormValue
 /** The fragment an app's page links to; the page scrolls here once the ceilings load. */
 export const OWNER_CEILINGS_ANCHOR = 'owner-ceilings'
 
-/** Why a ceiling shows no form, and what the owner can do about it (nothing in the product can). */
+/** The label the app gave a declared key, for naming it to the owner. */
+const labelOf = (c: AppOwnerCeiling, key: string | undefined) =>
+  c.fields.find(f => f.key === key)?.label ?? key ?? ''
+
+/** Why a ceiling shows no form, and where the owner fixes it (nothing in the product can). */
 const STATE_TEXT: Record<string, (c: AppOwnerCeiling) => string> = {
-  unreadable: c => i18nT('pages.appDetailPage.owner_ceilings_state_unreadable', { file: c.file }),
-  corrupt: c => i18nT('pages.appDetailPage.owner_ceilings_state_corrupt', { file: c.file }),
-  outside_shape: c => i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', { file: c.file, detail: c.error ?? '' }),
+  unreadable: c => i18nT('pages.appDetailPage.owner_ceilings_state_unreadable', { file: c.file, path: c.path ?? c.file }),
+  corrupt: c => i18nT('pages.appDetailPage.owner_ceilings_state_corrupt', { file: c.file, path: c.path ?? c.file }),
+  outside_shape: c => i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', { file: c.file, path: c.path ?? c.file, field: labelOf(c, c.errorField) }),
   refused: () => i18nT('pages.appDetailPage.owner_ceilings_state_refused'),
 }
 
@@ -104,7 +108,13 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
       {!editable ? (
         // No form, so no draft to lose: the hand-off explains the failure. The text itself
         // says the file is fixed by hand, since no agent can reach it.
-        <ErrorNotice message={STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state} variant="inline" askAgent />
+        <ErrorNotice
+          message={STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state}
+          variant="inline"
+          askAgent
+          askAgentLabel={i18nT('pages.appDetailPage.owner_ceilings_ask_why')}
+          askAgentPrompt={i18nT('pages.appDetailPage.owner_ceilings_ask_why_prompt', { message: STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state })}
+        />
       ) : (
         <>
           <div className="mt-3 grid gap-3">
@@ -124,7 +134,11 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
           {/* Sticky, so Save stays in view at the bottom of a long form. */}
           <div className="sticky bottom-0 z-10 mt-3 flex items-center gap-2 bg-card py-2">
             <Btn primary onClick={() => void save()} disabled={saving || !dirty || Boolean(problem)} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
-            {problem && <span className="text-[12px] text-warn" data-testid="owner-ceiling-hint">{problem}</span>}
+            {problem && (
+              <span className="text-[12px] text-warn" data-testid="owner-ceiling-hint">
+                {i18nT('pages.appDetailPage.owner_ceilings_save_failed', { error: problem })}
+              </span>
+            )}
             {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
           </div>
         </>
