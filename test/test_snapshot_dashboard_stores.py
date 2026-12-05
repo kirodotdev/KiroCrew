@@ -258,6 +258,7 @@ def test_a_merge_that_stops_before_installing_removes_its_record(tmp_path, monke
     dst = _home(tmp_path, monkeypatch, "fresh")
 
     def refuse(*_a, **_k):
+        assert approvals.store_path().exists()  # the seal was written first
         raise OSError("disk full")
 
     monkeypatch.setattr(snap, "_do_merge", refuse)

@@ -501,7 +501,7 @@ def remove_seal(home: str | os.PathLike[str] | None = None) -> None:
             if os.path.islink(path) or _read_store(path) != _sealed_doc():
                 return
             path.unlink()
-        except OSError:
+        except (OSError, ValueError, RecursionError):
             logger.warning("project MCP approvals: could not remove the restore's seal")
 
 
