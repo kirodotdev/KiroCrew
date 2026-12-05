@@ -6381,7 +6381,11 @@
         "kiro_cli_on_kas_title": "이제 Kiro CLI가 Kiro Agent에서 실행됩니다",
         "kiro_cli_on_kas_body": "이제 Kiro CLI가 Kiro Agent에서 실행되므로 새 세션은 이미 Kiro Agent를 사용합니다. 에이전트 하네스를 열어 Kiro Agent를 설정으로 저장하세요.",
         "bots_follow_settings_harness_title": "이제 Bot이 {{harness}}을(를) 사용합니다",
-        "bots_follow_settings_harness_body": "이제 Bot은 자체 에이전트가 설정되지 않은 한 Kiro Agent가 아니라 설정 → 에이전트 하네스에서 고른 에이전트({{harness}})를 사용합니다. Bot의 다음 메시지부터 새 대화가 시작됩니다. Bot을 Kiro Agent에서 계속 실행하려면 Bot 페이지에서 해당 Bot의 프로필 → 설정에 있는 에이전트 하네스를 설정하세요."
+        "bots_follow_settings_harness_body": "이제 Bot은 자체 에이전트가 설정되지 않은 한 Kiro Agent가 아니라 설정 → 에이전트 하네스에서 고른 에이전트({{harness}})를 사용합니다. Bot의 다음 메시지부터 새 대화가 시작됩니다. Bot을 Kiro Agent에서 계속 실행하려면 Bot 페이지에서 해당 Bot의 프로필 → 설정에 있는 에이전트 하네스를 설정하세요.",
+        "terminal_exited_title": "터미널이 비정상적으로 종료되었습니다",
+        "terminal_exited_code_body": "셸이 종료 코드 {{code}}(으)로 종료되었습니다.",
+        "terminal_exited_signal_body": "셸이 {{signal}}에 의해 강제 종료되었습니다.",
+        "terminal_exited_signal_number_body": "셸이 시그널 {{signal}}에 의해 강제 종료되었습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",

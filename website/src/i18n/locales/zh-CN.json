@@ -6381,7 +6381,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI 现在运行在 Kiro Agent 上",
         "kiro_cli_on_kas_body": "Kiro CLI 现在运行在 Kiro Agent 上，所以新会话已经在用它。打开“代理运行框架”，把 Kiro Agent 保存为你的设置。",
         "bots_follow_settings_harness_title": "Bot 现在使用 {{harness}}",
-        "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。"
+        "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。",
+        "terminal_exited_title": "终端异常退出",
+        "terminal_exited_code_body": "shell 已退出，退出码为 {{code}}。",
+        "terminal_exited_signal_body": "shell 被 {{signal}} 终止。",
+        "terminal_exited_signal_number_body": "shell 被信号 {{signal}} 终止。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
