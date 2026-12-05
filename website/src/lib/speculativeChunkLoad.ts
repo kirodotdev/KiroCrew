@@ -14,7 +14,7 @@ export interface SpeculativeChunkLoad<M> {
 
 export function speculativeChunkLoad<M>(
   importChunk: () => Promise<M>,
-  { chunk, what }: { chunk: RegExp; what: string },
+  { chunk, loadError }: { chunk: RegExp; loadError: () => Error },
 ): SpeculativeChunkLoad<M> {
   let loaded: Promise<M> | null = null
   /** The load still in flight: who is waiting on it, or null once it settled. */
@@ -35,7 +35,7 @@ export function speculativeChunkLoad<M>(
           settle()
           // main.tsx cancels the preload error of a speculative load; Vite then
           // resolves to undefined instead of rejecting.
-          if (!m) throw new Error(`${what} chunk failed to load`)
+          if (!m) throw loadError()
           return m
         },
         (e: unknown) => { settle(); throw e },

@@ -12,7 +12,7 @@ import { speculativeChunkLoad } from '../lib/speculativeChunkLoad'
 
 const registry = speculativeChunkLoad<unknown>(() => import('../app-sdk/shared-modules'), {
   chunk: /\/assets\/shared-modules-[^/\s]*\.(?:js|css)\b/,
-  what: 'app registry',
+  loadError: () => new Error('app registry chunk failed to load'),
 })
 
 /**

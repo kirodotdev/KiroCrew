@@ -9,7 +9,7 @@ import { speculativeChunkLoad } from '../lib/speculativeChunkLoad'
 
 const panel = speculativeChunkLoad(() => import('./PublishHub'), {
   chunk: /\/assets\/PublishHub-[^/\s]*\.(?:js|css)\b/,
-  what: 'publish panel',
+  loadError: () => new Error('publish panel chunk failed to load'),
 })
 
 export function loadPublishPanel(opts?: { demanded?: boolean }) {
