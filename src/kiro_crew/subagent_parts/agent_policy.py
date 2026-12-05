@@ -236,10 +236,20 @@ def _spawning_agents(runs: Iterable[Any], parent_session_key: str) -> tuple[str,
     3. else ``""``: the surface profile alone, as that run's own tool gate
        reads it. A template the run only inherits adds no name.
 
+    A ``cron:`` key names a cron session, not a sub-agent run: while a scheduled
+    turn runs on it, its spawning agent is the one that turn's tool gate judges
+    it as (``cron_turn_agents``). So the turn's own task profile decides its
+    spawns, as it decides its other calls.
+
     A caller vets every name and refuses on the first refusal; ``""`` is vetted
     with no ``parent_agent``. Empty when the key names no sub-agent run this
-    manager holds.
+    manager holds and no running cron turn.
     """
+    if parent_session_key.startswith("cron:"):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        cron_agent = running_cron_agent(parent_session_key)
+        return (cron_agent,) if cron_agent else ()
     prefix = "subagent:"
     if not parent_session_key.startswith(prefix):
         return ()

@@ -1249,6 +1249,7 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.cron_turn_agents", "_AGENTS"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)
