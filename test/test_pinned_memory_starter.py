@@ -70,6 +70,22 @@ def _own(op: str, key: str = "user.target"):
     return {"op": op, "kind": "fact", "id": key}
 
 
+def _unpin_on_a_person_s_turn(world, monkeypatch, state, key, slot):  # noqa: F811
+    """*key*'s own unpin, on a turn a person opened in *slot*."""
+    from kiro_crew.memory_origin_gate import HUMAN_TURN_META_KEY
+
+    person = {"role": "user", "content": "drop that rule", "meta": {HUMAN_TURN_META_KEY: True}}
+    slot._turn_row, slot.messages = person, [person]
+    route = _patch_route(world, monkeypatch)
+    monkeypatch.setattr(route, "_slot", lambda state, sk: slot)
+    monkeypatch.setattr(route, "read_bounded_json", _body_of(_own("unpin")))
+    request = make_mocked_request(
+        "POST", "/api/pinned-memory", headers={"X-Session-Key": key}, app={"state": state}
+    )
+    request["internal_auth"] = True
+    return json.loads(asyncio.run(route.api_pinned_memory(request)).text)
+
+
 class TestWho:
     def test_the_starter_pins_onto_its_worker(self, world, monkeypatch):  # noqa: F811
         state = _state(world)
@@ -178,6 +194,34 @@ class TestUnpinAndList:
         worker._turn_row, worker.messages = person, [person]
         out = _worker_unpin()
         assert out["outcome"] == "unpinned" and pm.load(_KEY).pins == ()
+
+    def test_after_the_starters_chat_closed_a_person_s_turn_still_unpins(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        state = _state(world)
+        _fact(world.store(""))
+        _call(world, monkeypatch, _STARTER, _pin(), state)
+        del state._slots["starter"]
+        gone = _call(world, monkeypatch, _STARTER, {**_own("unpin"), "chat": _WORKER}, state)
+        assert gone["reason"] == "not_your_worker"
+        out = _unpin_on_a_person_s_turn(world, monkeypatch, state, _KEY, state._slots[_WORKER])
+        assert out["outcome"] == "unpinned" and pm.load(_KEY).pins == ()
+
+    def test_a_fork_of_the_worker_unpins_the_starters_pin_on_a_person_s_turn(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        from kiro_crew.dashboard.chat_fork_pins import carry_pins
+
+        state = _state(world)
+        _fact(world.store(""))
+        _call(world, monkeypatch, _STARTER, _pin(), state)
+        fork_key = "dashboard:fork"
+        world.log.touch(fork_key)
+        assert carry_pins(world.log, _KEY, fork_key)
+        assert [p.by for p in pm.load(fork_key).pins] == ["starter"]
+        fork = state._slots["fork"] = _slot("fork")
+        out = _unpin_on_a_person_s_turn(world, monkeypatch, state, fork_key, fork)
+        assert out["outcome"] == "unpinned" and pm.load(fork_key).pins == ()
 
     def test_the_worker_cannot_unpin_its_starters_pin(self, world, monkeypatch):  # noqa: F811
         state = _state(world)
