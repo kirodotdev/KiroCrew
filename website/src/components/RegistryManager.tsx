@@ -466,6 +466,8 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
               <label htmlFor="registry-repo" className="text-[12px] text-muted mb-1 block">{i18nT('components.registryManager.repo')}</label>
               <Input
                 id="registry-repo"
+                aria-describedby={repoRequired ? 'registry-repo-required' : undefined}
+                aria-invalid={repoRequired ? true : undefined}
                 className="w-full"
                 placeholder={i18nT('components.registryManager.https_github_com_org_app_registry')}
                 value={editRepo}
@@ -483,7 +485,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                   handleAdd()
                 }}
               />
-              {repoRequired && <div className="text-danger text-[13px] mt-1">{i18nT('components.registryManager.repo_name_is_required')}</div>}
+              {repoRequired && <div id="registry-repo-required" className="text-danger text-[13px] mt-1">{i18nT('components.registryManager.repo_name_is_required')}</div>}
             </div>
             <div>
               <label htmlFor="registry-branch" className="text-[12px] text-muted mb-1 block">{i18nT('components.registryManager.branch')}</label>

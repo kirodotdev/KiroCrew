@@ -116,6 +116,23 @@ describe('RegistryManager', () => {
     expect(screen.getByText(/git URL or an alphanumeric name/)).toBeInTheDocument()
   })
 
+  it('ties the required hint to the repo input and drops it on Cancel', async () => {
+    mockListRegistries.mockResolvedValue({ registries: [] })
+    render(<RegistryManager />, { wrapper: Wrapper })
+    await waitFor(() => screen.getByText('Add Registry'))
+    fireEvent.click(screen.getByText('Add Registry'))
+    fireEvent.click(screen.getByText('Add Registry'))
+    const hint = await waitFor(() => screen.getByText('Repo name is required'))
+    const repoInput = screen.getByPlaceholderText(/app-registry/)
+    expect(repoInput).toHaveAttribute('aria-invalid', 'true')
+    expect(repoInput).toHaveAttribute('aria-describedby', hint.id)
+
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Add Registry'))
+    expect(screen.queryByText('Repo name is required')).not.toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/app-registry/)).not.toHaveAttribute('aria-invalid')
+  })
+
   it('rejects junk / shell metacharacters', async () => {
     mockListRegistries.mockResolvedValue({ registries: [] })
     render(<RegistryManager />, { wrapper: Wrapper })
