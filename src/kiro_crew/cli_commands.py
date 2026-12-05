@@ -947,6 +947,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,
+        _refuse_sandboxed_app_cron_write,
         _refuse_session_approval_from_cli,
         _refuse_unsafe_app_name,
         _register_app_crons_to_scheduler,

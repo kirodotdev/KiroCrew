@@ -32,7 +32,7 @@ def test_enable_of_an_app_with_crons_refuses_before_it_is_enabled(
 ) -> None:
     with (
         patch(
-            "kiro_crew.apps.bridges_crons._admitted_app_cron_defs",
+            "kiro_crew.apps.bridges._admitted_app_cron_defs",
             return_value=([{"name": "tick"}], Path("/nonexistent")),
         ),
         patch("kiro_crew.cli_commands.enable_app") as enable,
@@ -73,7 +73,7 @@ def test_removal_of_an_app_that_owns_jobs_refuses_before_anything_changes(
 def test_an_app_with_no_crons_is_not_refused() -> None:
     with (
         patch(
-            "kiro_crew.apps.bridges_crons._admitted_app_cron_defs",
+            "kiro_crew.apps.bridges._admitted_app_cron_defs",
             return_value=([], Path("/nonexistent")),
         ),
         patch("kiro_crew.cli_commands._register_unrecorded_builtin"),

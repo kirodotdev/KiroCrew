@@ -425,7 +425,7 @@ def _refuse_sandboxed_app_cron_write(app_name: str, command: str, *, enabling: b
     half-enabled. Only an app that has cron jobs to register or remove is refused;
     one with none touches no store.
     """
-    from kiro_crew.apps.bridges_crons import _admitted_app_cron_defs
+    from kiro_crew.apps.bridges import _admitted_app_cron_defs
     from kiro_crew.cron_service.store import _read_job_records
     from kiro_crew.cron_service.store_location import sandbox_store_refusal, store_path
 
