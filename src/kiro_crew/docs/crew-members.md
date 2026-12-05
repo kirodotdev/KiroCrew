@@ -147,15 +147,14 @@ Tapping it opens a page with two cards:
   Last used can fall just after Paused since, and what the card does not count
   can run without moving Last used.
 
-The sessions a Bot opens are listed in its **Sessions** tab and, by default,
-in your own Sessions list too. Two switches at the top of that tab decide:
-**Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, on by
-default) lists that Bot's sessions, and turning it off leaves them out of your
-list. **Show all bots in my Sessions**
-(`dashboard.show_bot_sessions_in_list`, off by default, also in
-Settings > Chat > Sessions) lists every Bot's. While the global switch is on, no Bot's own
-switch applies.
-A listed session sits in its Bot's folder in your Sessions list.
+The sessions a Bot opens are listed in its **Sessions** tab. To see them on
+the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
+top of that tab (the Bot's `show_sessions_in_list`, off by default).
+**Show every bot's sessions in Sessions**
+(`dashboard.show_bot_sessions_in_list`, off by default, in
+Settings > Chat > Sessions) lists every Bot's. While that Settings switch is on,
+no Bot's own switch applies, and the Bot's switch says so.
+A listed session sits in its Bot's folder on the Sessions page.
 
 A few situations make Kiro Crew refuse to open a thread rather than guess:
 

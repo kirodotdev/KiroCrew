@@ -369,18 +369,49 @@ def test_a_gateway_server_with_env_or_headers_reaches_the_card_masked(
         assert routes.gateway_matches(card["params"]) == {"github"}
 
 
+#: A remote server whose address carries a query string, as a hosted MCP's project id does.
+QUERY_URL = "https://mcp.example.test/mcp?project_ref=prj-4417"
+
+
+def test_a_gateway_server_whose_url_has_a_query_reaches_the_card_masked(
+    crewmate, proposed, monkeypatch
+):
+    """The card names the server and hides its address; it is not refused for it."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: {"url": QUERY_URL} if name == "github" else None,
+    )
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": "github", "source": "gateway"}]})
+    assert status == 200, body
+    (card,) = proposed
+    assert card["params"]["draft"]["operations"][0]["value"] == {"url": "[REDACTED]"}
+    assert "prj-4417" not in json.dumps(card) and "mcp.example.test" not in json.dumps(card)
+    assert card["params"]["origins"] == {"github": {"source": "gateway"}}
+    # The masked entry still reads on the card as this gateway's own server.
+    assert routes.gateway_matches(card["params"]) == {"github"}
+
+
 @pytest.mark.parametrize(
     "origins",
     [None, {"github": {"source": "registry", "registry_id": "io/github"}}],
     ids=["raw_draft", "registry_origin"],
 )
-def test_a_masked_entry_the_gateway_did_not_resolve_raises_no_card(origins):
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"command": "gh-mcp", "args": ["--stdio"], "env": {"GITHUB_TOKEN": "[REDACTED]"}},
+        {"url": "[REDACTED]"},
+    ],
+    ids=["masked_env", "masked_url"],
+)
+def test_a_masked_entry_the_gateway_did_not_resolve_raises_no_card(origins, value):
     """Its apply fills a masked entry in from the gateway, so only a gateway addition carries one."""
     import asyncio
 
     from kiro_crew.dashboard import change_cards_readers as readers
 
-    value = {"command": "gh-mcp", "args": ["--stdio"], "env": {"GITHUB_TOKEN": "[REDACTED]"}}
     params: dict[str, Any] = {
         "member": MEMBER,
         "draft": {

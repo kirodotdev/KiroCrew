@@ -5663,14 +5663,21 @@ The gateway announces them with the `app_reload` frame, which the dashboard
 socket re-dispatches as `mc:app-reload`. Every route that replaces an app's files
 sends it once on success, through `_announce_app_ui_changed`: `handle_install_app`,
 both branches of `handle_update_app` (`kirocrew app update` and the Sync button),
-`handle_registry_install` and `handle_registry_install_stream`. The dev-mode
-watcher sends the same frame on a `ui/` edit. A failed install or update replaced
+`handle_registry_install` and `handle_registry_install_stream`. The automatic
+app updater (§58) sends it after an update it applied, through
+`_announce_app_ui_changed_to`, the same step for a caller with no request. The
+dev-mode watcher sends the same frame on a `ui/` edit. A failed install or update replaced
 nothing and sends nothing. A mounted host on screen reloads at once, unless another
 app's page is kept hidden (below): then it shows the reload notice instead, so the
 reload does not end the hidden page's work unasked. Every host under the kept-page
 provider reads that hold itself (`keptAppReloadHold.ts`), a routed page and a chat
 side-panel tab alike; `appHostRenderSites.test.ts` lists each render site. A hidden kept host is released
-instead of reloading. A document that
+instead of reloading. The automatic updater's idle check runs on the gateway and
+cannot see a kept page, so its frame carries `unattended: true`, and for that frame
+neither step runs: a mounted host on screen neither reloads nor shows the notice,
+and a hidden kept host is not released. The page keeps the module it loaded until
+it is released or the window reloads, because a reload nobody asked for would end
+what the page is doing. A document that
 imported the app's bundle earlier and hears the announcement while no host shows
 the app records it, and the next host that mounts that app reloads the window
 instead of importing, because the import would return the module the page already
@@ -5776,8 +5783,9 @@ with its callers `website/src/pages/AppPage.tsx` and
 `website/src/apps/BuiltinAppRoute.tsx` (the not-installed views), `apps/manifest_sections.py` (the manifest `entry`
 field), `apps/routes_static.py` (static UI serving),
 `apps/routes_lifecycle.py::_announce_app_ui_changed` with its callers in
-`apps/routes_install.py` and `apps/routes_registry.py` (the `app_reload`
-announcement), `dashboard/server.py` (the CSP allowances the CDN import map needs),
+`apps/routes_install.py` and `apps/routes_registry.py`, and
+`_announce_app_ui_changed_to` with its caller in `apps/auto_update.py` (the
+`app_reload` announcement), `dashboard/server.py` (the CSP allowances the CDN import map needs),
 `apps/frame_sources.py` (the `ui.frameSources` origins in `frame-src`).
 
 ## 18a. A link-preview card runs in an opaque-origin frame, never in the dashboard
@@ -7886,10 +7894,10 @@ records which module owns which part, so a change lands in its owner.
 | Module under `src/kiro_crew/apps/` | Owns |
 |---|---|
 | `routes.py` | The facade: the only import path and patch surface, installing `kiro_crew._facade_mirror` over the owners below, and the route table (`register_app_routes`) |
-| `routes_lifecycle.py` | The steps the install, update, uninstall, enable and disable handlers share: `_check_min_version`, the dual-pass warning redactor `_redact_warning`, `_register_app_off_loop` / `_deregister_app_off_loop`, `_start_backend_after_install`, `_stop_backend_and_observe`, `_app_may_run_after_install`, `_restore_app_after_failed_update`, `_prune_dropped_resources`, `_reinstall_from_registry`, `_suspend_app_for_session_approval_reconsent`, `_refuse_while_startup_hook_runs`, `_unregister_notification_channels`, the `app_reload` announcement after a route replaced an app's files (`_announce_app_ui_changed`), and the `setup.onEnable` runner Enable and every update of an enabled app share (`_run_on_enable_script`, `_rerun_on_enable_after_update`) with the client-install platform check (`_client_install_manifest`) and the bell note for a failed re-run (`_note_on_enable_failed_after_update`) |
+| `routes_lifecycle.py` | The steps the install, update, uninstall, enable and disable handlers share: `_check_min_version`, the dual-pass warning redactor `_redact_warning`, `_register_app_off_loop` / `_deregister_app_off_loop`, `_start_backend_after_install`, `_stop_backend_and_observe`, `_app_may_run_after_install`, `_restore_app_after_failed_update`, `_prune_dropped_resources`, `_reinstall_from_registry`, `_suspend_app_for_session_approval_reconsent`, `_refuse_while_startup_hook_runs`, `_unregister_notification_channels`, the `app_reload` announcement after a route or the automatic updater replaced an app's files (`_announce_app_ui_changed`, `_announce_app_ui_changed_to`), and the `setup.onEnable` runner Enable and every update of an enabled app share (`_run_on_enable_script`, `_rerun_on_enable_after_update`, and `_rerun_on_enable_after_update_to` for the automatic updater, which holds the gateway state and no request) with the client-install platform check (`_client_install_manifest`) and the bell note for a failed re-run (`_note_on_enable_failed_after_update`, `_note_on_enable_failed_after_update_to`) |
 | `routes_proxy.py` | The reverse proxy from an app's dashboard UI to its own backend (`handle_app_api_proxy`): `_resolve_app_backend_url`, the per-app secret cache it signs with (`_get_app_secret`, `invalidate_app_secret_cache`), the principal claim (`_proxy_principal`), the headers and the `token` query credential it strips (`_forwarded_query`) and the event-stream relay |
 | `routes_static.py` | An installed app's UI bundle (`handle_app_ui_file`, `_open_ui_file` and the stream bounds), the content types the UI and art routes answer with, and `handle_app_dev_mode` |
-| `routes_art.py` | The installed-art route (`handle_app_art_file`) over an app's manifest-declared art (`_declared_art_paths`, `_read_declared_art`), and the git blob proxy (`handle_blob_proxy`, `_fetch_git_blob`) with the repository and ref validators (`_is_safe_repo_identifier`, `_SAFE_REF_RE`), the fetch timeout and concurrency bound, and the blob-cache touch. Both art paths screen on one extension set |
+| `routes_art.py` | The installed-art route (`handle_app_art_file`) over an app's manifest-declared art (`_declared_art_paths`, `_read_declared_art`), and the git blob proxy (`handle_blob_proxy`, `_fetch_git_blob`) with the repository and ref validators (`_is_safe_repo_identifier`, `_SAFE_REF_RE`), the fetch timeout (the clone leads its own process group and waits through `_communicate_with_timeout`, so a timed-out or cancelled clone ends with its transport helper and gives its slot back, as the registry's clones do) and concurrency bound, and the blob-cache touch. Both art paths screen on one extension set |
 | `routes_listing.py` | `handle_list_apps`, `handle_get_app` and `handle_get_manifest` with the trust repository each app is stamped with, `handle_app_config`, and `handle_publish_providers` over `collect_publish_providers` |
 | `routes_bot_grants.py` | `GET/PUT /api/apps/{name}/bot-grants`, the owner-only list of Bots an app is granted (`handle_bot_grants`) |
 | `routes_install.py` | `handle_install_app` (a local-path install), `handle_update_app` with the cron resync an update drives (`_resync_app_crons_after_update`, which the registry install routes also call over an installed app), and `handle_register_external` |
@@ -8830,10 +8838,13 @@ level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
 level 49 adds the checkout pin and build state to `pod status --json` and the service unit
 and home to each `pod ls --json` row (§40).
 level 51 adds `harden_bucket` on `ctx.aws_cli`, the gateway's own fixed hardening of a
-bucket the app just created (§51).
+bucket the app just created (§51);
+level 52 adds the backend SDK's `provider_executable_candidates` and
+`apply_session_bus_address` (§40) and the `model_pick_generation`, `model_pick_by_runtime`,
+`model_withheld` and `retry_queued` fields of `ctx.chat_slots.status` (§41).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46 and 52, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11828,6 +11839,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Host tools (level 46) | `vetted_executable(path)` | `github_runner.validate_provider_executable`, called with the path, plus `require_protected=True` in a process Kiro Crew started that was not told the strict mode; a refusal (`ValueError`, `OSError`, `RuntimeError`) answered as `None` |
+| Host tools (level 52) | `provider_executable_candidates(executable)`, `apply_session_bus_address(env)` | `github_runner.provider_executable_candidates`, after a type check and with a name holding a `/` or `\` answered `()`; `github_runner.apply_session_bus_address`, after a check that *env* is a `dict` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
@@ -12018,6 +12030,30 @@ nothing and lifts no fence: a file it accepts runs only through a spawn the call
 under that spawn's own sandbox (`run_sandboxed` for a backend that uses the SDK). Neither name writes a Security Event Log row, as
 neither private owner does for these answers: each is a check the app's own process could
 make, and its refusal is the app's to report.
+The provider CLI pair (level 52) is for an app that runs `glab` or `az` itself, as Issue
+Radar's built-in ran both; `gh` is the gateway's to run (`ctx.github_cli`, §50, ruling D5 A
+on #26967, whose note keeps the `glab` and `az` spawns the app's own). The search list is
+the one the gateway walks for its own provider CLIs (`dashboard/source_providers/runner.py`,
+`monitoring/provider_cli.py`, `github_runner.resolve_gh`): the well-known install paths
+(`PROVIDER_EXECUTABLE_CANDIDATES` on POSIX, listed whether or not a file is there, and the
+machine-wide install folders under the Program Files roots on Windows), then each `PATH`
+hit that lies in the folder it was found in, and no `PATH` hit in the operator's strict
+mode. It judges nothing: each path goes through `vetted_executable`, which refuses a `PATH`
+hit the strict rule refuses, in a process Kiro Crew started that was not told the strict
+mode too, so the list needs no strict rule of its own there. A name that is empty or
+holds a path separator lists nothing, so the list is never a probe of a path the app
+names. The bus pin is the step every allowlist-built provider CLI environment takes before
+its spawn (`session_bus_address`): `gh`, `glab` and `az` reach a stored login over the
+user's D-Bus session bus, and a child handed no address finds none, execs `dbus-launch` and
+leaves a private bus and keyring daemon behind on every call, so the variable is set to the
+user's bus socket when one is there and to the inert `disabled:` otherwise, and removed
+where there is no uid (Windows). It sets that one variable on the environment the app
+built and copies nothing else into it; the address comes from the process's
+`XDG_RUNTIME_DIR` and uid, never its own `DBUS_SESSION_BUS_ADDRESS`. In a spawned backend,
+which starts with `minimal_env`, the uid's standard path is still tried, and a socket the
+sandbox does not show reads as none, so the answer is the inert address. Neither name runs
+anything or writes a Security Event Log row, as neither private owner does: the app's spawn
+and its audit stay the app's (`audit_log().record_or_raise` for an audit-or-deny row).
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -12599,7 +12635,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. Level 46 adds `read_prefix_nofollow` and
 `vetted_executable`. Level 48 adds `stricter_sandbox_mode`. Level 50 adds `AppSlackRefused`,
 `AppSlackUnavailable` and `AppSlackUnrecorded`, the classes the context member `ctx.slack`
-raises (`_CONTEXT_SEAMS`, §57). A host from level 7
+raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` and
+`apply_session_bus_address`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -12825,6 +12862,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`,
+`test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
@@ -12940,7 +12978,31 @@ the role of each row it holds in memory (`loaded_messages()`, so a status read o
 loop never loads a restored row's window; `slot.messages` would) and `window_pending`;
 never the rows, the last message, the
 title or a link preview the row also carries. A row that cannot be built leaves `running`
-from the slot's own property and every other state field `None`. `set_title` stores the
+from the slot's own property and every other state field `None`. Level 52 adds what an app
+that moves its own slot's model with `set_model` needs to leave a person's pick alone,
+and what one that sends with consumption callbacks needs to know a retry is still owed,
+each a count or a flag and none of it content: `model_withheld`, the row's own verdict on
+`model` (`slot.model_withheld`: `True` the account cannot run it, `False` it can, `None`
+not known), one of `STATUS_ROW_FIELDS`; `model_pick_generation`, the slot's
+`_model_pick_gen` when it is an `int` (else `None`), which every deliberate pick bumps
+(the picker, the bulk pick, a committed `session_set_model` pick, `set_model` itself) and
+the runtime's respelling of a pin it holds does not; `model_pick_by_runtime`, whether that
+generation equals `_model_runtime_pick_gen`, the stamp the gateway's own model writes leave
+(the provider switch clearing every slot's model in `server_runtime/config_watch.py`, the
+engine fallback moving a pinned slot in `engine_fallback.py`), so a generation nobody picked
+reads as no pick (`model_pick_state`); and `retry_queued`, whether the slot's queue holds an
+entry carrying `_on_consumed` or `_on_irreversibly_consumed`, the retry the runner queues of
+a message whose turn failed before it was consumed (`chat_turn/turn_ledgers.py`,
+`queue_insert`), which on an app's slot is one the app sent with `send`'s callbacks
+(`retry_queued`). The entry, its text and the callbacks are never returned. These are read
+from the slot the gateway holds after the same ownership check, so a slot that is not the
+app's answers no status at all, and a rebuilt slot (closed and resumed, archived and
+restored) is a new object whose generation starts again. Publishing the generation makes
+its writers' rule an App Kit contract: a deliberate pick bumps it, a pick the picker rolls
+back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin leaves it,
+and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
+produced. A writer added later keeps that rule;
+`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
@@ -13292,6 +13354,7 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_close_hooks.py`,
 `test/test_app_chat_slot_sdk_nudge_admission.py`, `test/test_app_chat_slot_sdk_nudge_update.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
+`test/test_app_chat_slot_status_model_pick.py`,
 `test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_app_chat_slot_crew_log.py`,
 `test/test_crew_log_session_app_guest.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
@@ -13390,7 +13453,8 @@ and no manifest permission that reaches these routes; the owner switches with
 **Consent for egress.** A provider that states `egress: "remote"` answers only after the
 owner agreed at the switch; the grant is in the keystone `memory_provider_consent.json`
 (READONLY in every sandbox mode) and is bound to the app version, so an update asks
-again.
+again. For that reason the automatic app updater leaves an app whose grant names its
+installed version to the owner (`consent.update_would_end_consent`, § 58).
 
 The seam is level 8; `APP_SDK_LEVEL` is mirrored on both sides (`apps/app_sdk_level.py`,
 `website/src/app-sdk/sdkLevel.ts`, pinned by `test_app_sdk_level_mirror.py`).
@@ -15386,6 +15450,186 @@ Writers: `apps/slack_sdk.py`, `apps/slack_grant.py`, `apps/app_slack_posts.py`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_slack_sdk.py`,
 `website/src/test/TrustAppModalSlack.test.tsx`. App authors: `docs/app-kit/api-reference.md`
 § Slack, `docs/app-kit/manifest-reference.md` (`permissions.slack`).
+
+## 58. Installed apps update themselves only when the owner chose it
+
+`app_updates.mode` sets it for every app: `off` (the default) keeps the one bell
+note per new version that `update_notify` posts, and `on` installs the version. There
+is no other mode and no interval setting: a check runs every 6 hours
+(`auto_update.CHECK_INTERVAL_SECS`), as the
+[2026-11-13 decision](../../decisions/2026-11-13-installed-apps-update-on-one-setting.md) on #25511 settled.
+`apps.<name>.auto_update` overrides it for one app: `always` acts as `on`, `never`
+pins the app at its version, and the empty value follows the global mode. An unknown
+spelling of either reads as `off` or as follow, so a hand edit can never opt an app
+into an install; an `ask` an earlier build wrote reads as `off`. Settings → About →
+Installed app updates writes the global mode and the app page's Updates card writes
+the override, both through the generic config PATCH
+(`core_config_schema._editable_config_spec`).
+
+`apps.auto_update.run_forever` is started by `service_boot` beside the gateway's own
+update coordinator and stopped first in `exit_path` (cancelled while idle, drained but
+never cancelled while an update applies; see below). It re-reads the config every
+`POLL_SECS` and runs `run_check` once per `CHECK_INTERVAL_SECS` while `checks_wanted` is true, so
+with nothing set to update it costs a config read and no network. A check reads the
+catalog through `list_catalog_apps`, which refetches past its one-hour TTL the way
+the store listing does (it never drops a cache still within its TTL, as Discover's
+refresh button does), and refetches every registry index with fetch-then-swap. Then
+`find_candidates` keeps the apps `judge` passes: those whose effective mode is
+`on`, whose source is `registry:` (a catalog or trusted-registry install), whose
+lifecycle is `gateway`, and whose published version from
+`update_status.published_index` is strictly newer by `_version_newer`. A downgrade
+or an unpublishable version is never a candidate. Candidates are applied one at a
+time.
+
+Each apply first reads the stop flag (`stop_reason`) and the restart hold, then
+the memory consent (below), then asks `idle_reason`: a session the app owns with a turn
+in flight (the session manager holds the session's turn lease and its provider's
+`owning_app` names the app, which covers the app's dashboard and worker slots, its
+`ctx.turns.run` turns and the subagents spawned under it), one of its cron jobs running (`CronSDK(name).list_jobs` plus
+`CronService.is_running`), a Job SDK run this process holds live
+(`get_sdk(name).cancelling_and_live_ids`, the runs the hook reconciler's
+`on_app_disable` would cancel), or a retained startup hook not yet settled
+(`LifecycleDispatcher.startup_hooks_running`) puts it off to the next check. A
+`running` job record nothing in this process owns does not count: that cleanup does
+not stop it, and counting it would pin the app at its version. The cron job list
+and the Job SDK runs are read off the loop and awaited first. The app's turns, its
+startup hooks and the cron service's run claims are read after them, in the loop
+step that returns the answer, so work that starts on the loop while the off-loop
+reads run is still seen. Then it
+calls `routes_install.apply_app_update`, the sequence `handle_update_app` runs for the
+Update endpoint: lifecycle lock, startup-hook preflight, then for a registry app
+`_reinstall_from_registry`, which runs `install_from_registry` (provenance pin,
+admission, clone, build) and takes the app down, backend stop and deregistration,
+only right before `update_app` copies the new files with `data/` kept, restoring it
+through `_restore_app_after_failed_update` when that fails. Re-registration including
+the running scheduler's crons, the backend start and the new version's
+`setup.onEnable` re-run (`_rerun_on_enable_after_update_to`, given the gateway state
+for its failure note) follow. A local-source app is
+taken down before its copy. After an update it applied, the loop sends the
+`app_reload` frame the Update route sends (§18) with `unattended: true`, so a tab
+leaves a page of the app it has mounted running and loads the new files the next
+time it mounts the app, and calls `bot_chat_app_tools.after_app_change` as every update route does,
+so a Bot chat whose app tools the new version moved catches up on its next turn.
+Once it holds the lock,
+`_locked_preflight` reads the installed record again (an uninstall that won the lock
+ends the update with 404, so a queued update never reinstalls a removed app), the
+registry branch refuses a record whose source changed meanwhile, and the updater's
+`still_idle` callback runs the idle check a second time, so work that started after
+the first look puts the update off with a retryable 409 instead of being cut off. On
+the registry path it runs a third time as `_reinstall_from_registry` starts the
+take-down, after the clone and build: a busy answer there raises out of
+`before_replace`, so `install_from_registry` replaces nothing and the update ends
+with the same 409.
+`still_idle` reads the stop flag and the restart hold after its last await, so
+nothing awaited sits between those reads and its answer. Once `request_stop` has
+run, an update still cloning, building or making that look is put off there,
+before its backend is taken down, so the exit that follows never cuts a swap in
+half.
+`still_idle` also runs `still_candidate_reason`, which reads the saved config, the
+installed record and the published index again and applies `judge`, the one test
+`find_candidates` uses. So a Never or Off saved, an Update pressed, an uninstall, or
+an Update from a local checkout with a `source` override (the same version, but
+`apply_app_update` would take its directory branch) puts a queued update off.
+
+It runs inside `update_consent.refusing_permission_widening`, a ContextVar that
+`asyncio.to_thread` and the route's `copy_context` carry into the copy worker.
+`update_consent.widened_permissions` names every permission the new manifest grants
+beyond the installed one: an added `api`, `events`, `mcpTools`, `exposeToApps`,
+`reachableByUserSessions`, `desktopCapabilities`, `browserSites`, `browser`, `bots`,
+`kiroOperations`, `githubCli`, `awsCli`, `workflows` or `hostData` entry, a `browserRecipes` recipe added or changed in any step (its grant
+entry is its whole definition), an `mcpTools` list emptied (an empty list means unrestricted), a boolean grant
+turned on (`memberThreads`, the scope of `sessionApproval` that reaches Bot threads,
+`agentTurns`, `workerAutoApprove`, `chatSlots`, `hiddenSessions`, `webhookSource`,
+`mcpInventory`, `sandboxedChildren`, `members`, `unattended` and `slack` among them), a `chatLaunch` that admits a chat
+the installed one did not (`ChatLaunch.within`), or `memory` moved up its scale.
+`update_app` adds what the Update button would install held back or turned off: each
+staged grant family with an entry the owner has not approved (`_widening_entries`, so
+`agentTools`, `ui.frameSources` and the `contributes` points count too) and newly
+reached session control (`_session_control_widening`), each named by family.
+Inside the scope
+`install_from_registry` refuses on the prefetched manifest before the clone (to skip a
+build and `onInstall` whose result would be refused), and `update_app` refuses again on
+the copied manifest before any file moves, with `code` `app_update_needs_consent`. On
+the registry path that second refusal comes after the take-down, which
+`_reinstall_from_registry` then undoes. The
+same scope makes `update_app` refuse a source whose version is not newer than the
+installed one (`app_update_not_newer`), so an index row ahead of its source cannot
+downgrade an app, and makes `install_from_registry` refuse a registry entry that has
+turned self-managed (`resources: "app"`), whose registration would bypass
+`update_app`. The
+manual Update path is unchanged: there an added `api`/`events` entry is held back and
+an added `sessionApproval` disables the app until re-consent.
+
+`auto-app-updates.json` under the data home records, per app, the version last tried
+and its outcome (an app uninstalled while the check ran records nothing and posts
+nothing), with a copy kept in memory for the life of the process so a ledger
+write that fails does not make a settled version a candidate again. `updated` posts "`<name>` updated to `<version>`", the version the
+installed record reports afterwards. An apply that succeeds but leaves the installed
+version where it was (the clone carries an older `app.json` than the index row says)
+is `no_change`: one note, and that published version is not retried, so the app is
+not rebuilt every interval. `needs_consent`
+posts one needs-consent note, titled `<name> <version> wants new permissions` with a body
+that starts with the permissions it adds (the feed truncates a row at its end), whose
+"Review update" action (id `review`) only opens the app page, and that version is not
+retried; a newer one is. `failed` posts the error once per version, leaves the old
+version running and is retried on later checks, up to `MAX_FAILED_ATTEMPTS` (3) tries
+at one published version: each try stops and restarts the app, so a refusal that recurs
+every time (an admission denial, a withdrawn trust grant) settles instead of repeating. A retryable refusal (a startup hook
+still running) records nothing. All notes go on `system.apps`. `update_notify` skips an
+app whose effective mode is `on`, so one release is never announced by both producers;
+a `never` app is still announced, and so is an `on` app the updater cannot touch
+(`eligible_names`: not a `registry:` source).
+
+An update would also end a memory consent: a `memory_provider.consent` grant holds
+only for the app version it names, so the owner would be asked again. While a grant
+for a provider the app offers names the installed version of this install
+(`consent.update_would_end_consent`), `update_one` records `needs_consent` without
+calling the Update sequence and posts the same note, titled `<name> <version> needs
+your review` with the body "Updating it would end the memory consent you gave this
+version. Review to update." `still_idle` asks again (`memory_consent_reason`), so a
+consent given while the app clones puts the update off.
+
+On gateway shutdown `exit_path` calls `request_stop`, so no further update starts and
+one not yet past its take-down is put off at its next look. An
+update mid-apply (`applying()`) is awaited within the installer stop budget rather than
+cancelled, because its copy runs in a worker thread a cancel cannot stop and the
+registry pipeline's checkout restore would race it. One that outlives the budget is
+never cancelled: it is left to end with the process, as a crash during a pressed Update
+does, rather than have the restore run beside a copy still reading the checkout.
+The stop request, the restart holds and the outcomes kept in memory are process state,
+so the gateway calls `reset_for_boot` before it starts the loop. A second boot in the
+same process then runs its first check instead of returning on the first boot's stop.
+The applying set is kept, because a worker thread can still be copying that update.
+The suite clears all four around every test (`_forget_app_auto_update_state` in
+`test/conftest_resets_apps.py`).
+
+The restarts that replace or end the process skip that drain, so each fences the loop
+itself with a restart hold. While any restart holds it, `update_one` and its locked
+re-check put every update off as `RESTART_HOLD_REASON`. Holds are counted, so one
+restart releasing its own never lifts another's.
+`update_one` adds the app to `applying()` before the locked re-check reads the hold,
+so a restart and an update cannot both pass. A running gateway never restarts itself
+for an update (slack-gateway, "Update arms, the start applies"), so every restart
+that skips the drain has a person waiting: the dashboard's `_restart_gateway` and the
+Slack `/restart` command (`events_slash._handle_restart`, which ends in `hard_exit`).
+They call `settle_for_restart`, which takes the hold before it waits, so no second
+update starts during the wait, and waits up to the installer stop budget shutdown
+uses. An update still applying at that deadline refuses the restart, because the exec
+or exit would end its copy with the old `installed.json` already moved aside: the
+dashboard's puts `RESTART_REFUSED_DETAIL` on the update progress stream and `/restart`
+answers it in Slack, and each gives its hold back, so the update finishes and the loop
+goes on. Only shutdown, which no one can refuse, keeps the residual of an update that
+outlives its budget. The in-flight census does not count an applying app update, so a
+restart pressed during one lists no holder for it and takes up to that budget longer.
+
+`test_app_auto_update.py` pins the parsing, the PATCH specs, the widening rules, the
+`update_app` refusal and its absence outside the scope, candidate selection, the idle
+check, each outcome's ledger entry and note, the poll cadence, the note hand-off and the
+restart hold. `test_app_auto_update_holds.py` pins the real Update sequence refusing an
+added `network` from a folder and from a registry, an added `ui.frameSources` origin
+from a folder, the memory consent hold and the stop flag at both looks. `test_restart_waits_for_app_update.py` pins both restarts
+waiting for an applying update and refused when it outlives the wait, and the
+in-flight census that leaves one out.
 
 ## Windows stale-backend cleanup capacity
 

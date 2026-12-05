@@ -153,6 +153,11 @@ class McpToolClient:
     _bridge: Any = None
     _answer_by: float | None = None
     _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
+    #: A call given up on reads it on its own thread once the stop closes the server's
+    #: stdout, and Windows refuses to delete a file that is still open. One lock serves
+    #: every client in the process; each hold is one tail read or one delete.
+    _capture_lock = threading.Lock()
 
     def __init__(self, server_name: str, session_key: str = "", answer_by: float | None = None):
         self._server_name = server_name
@@ -441,7 +446,8 @@ class McpToolClient:
             msg = self._recv()
             if msg is None:
                 rc = self._proc.poll()
-                tail = self._stderr_tail()
+                with self._capture_lock:
+                    tail = self._stderr_tail()
                 raise RuntimeError(
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
@@ -550,17 +556,18 @@ class McpToolClient:
         finally:
             stderr_file = getattr(self, "_stderr_file", None)
             if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    # A failed close must not stop the unlink below.
-                    pass
-                try:
-                    Path(stderr_file.name).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
-                    )
+                with self._capture_lock:
+                    try:
+                        stderr_file.close()
+                    except Exception:
+                        # A failed close must not stop the unlink below.
+                        pass
+                    try:
+                        Path(stderr_file.name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
+                        )
             if self._sandbox_cleanup:
                 Path(self._sandbox_cleanup).unlink(missing_ok=True)
 

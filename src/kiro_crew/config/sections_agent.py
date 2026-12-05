@@ -1488,9 +1488,10 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "Kiro Workflows on Kiro Agent",
-            "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by "
-            "default. This build has no surface that reads it yet, so setting it "
-            "changes nothing. No effect unless the backend is Kiro Agent.",
+            "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
+            "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
+            "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
+            "when it starts. No effect unless the backend is Kiro Agent.",
         ),
     )
     subagent_mem_buffer_pct: int = field(

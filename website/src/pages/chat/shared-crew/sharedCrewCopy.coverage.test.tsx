@@ -62,14 +62,14 @@ describe('SessionCreatorByline', () => {
   const bob: SessionAttribution = { creator: human('p_bob', 'Bob'), trigger: null } as unknown as SessionAttribution
 
   it('names the creator, and reads You for the viewer', () => {
-    render(<SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_me' }}><SessionCreatorByline attribution={bob} /></SharedCrewBylineContext.Provider>)
+    render(<SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: ['p_me'] }}><SessionCreatorByline attribution={bob} /></SharedCrewBylineContext.Provider>)
     expect(screen.getByTestId('session-creator-byline')).toHaveTextContent('Bob')
-    expect(creatorLabel(bob, 'p_bob')).not.toBe(creatorLabel(bob, 'p_me'))
+    expect(creatorLabel(bob, ['p_me', 'p_bob'])).not.toBe(creatorLabel(bob, ['p_me']))
   })
 
   it('draws nothing on a personal Crew or without attribution', () => {
     const { container } = render(
-      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerId: '' }}>
+      <SharedCrewBylineContext.Provider value={{ hidden: true, viewerIds: [] }}>
         <SessionCreatorByline attribution={bob} />
         <SessionCreatorByline attribution={null} />
       </SharedCrewBylineContext.Provider>,

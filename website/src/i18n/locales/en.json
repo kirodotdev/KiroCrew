@@ -7860,8 +7860,11 @@
       "profile_dashboard_card_send_failed_off": "Couldn't turn off one-click send. It's still on. Try again.",
       "goals_loading": "Loading goals…",
       "goals_load_failed": "Couldn't load the goals.",
-      "bot_sessions_all_switch": "Show all bots in my Sessions",
-      "bot_sessions_this_switch": "Show {{name}} in my Sessions",
+      "bot_sessions_all_switch": "Show every bot's sessions in Sessions",
+      "bot_sessions_all_switch_desc": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+      "bot_sessions_this_switch": "Show {{name}}'s sessions in Sessions",
+      "bot_sessions_this_switch_desc": "Sessions {{name}} opens for its work also show on the Sessions page, in the {{name}} folder.",
+      "bot_sessions_this_switch_all_on": "On for all bots in {{place}}.",
       "goals_save_failed": "Couldn't save that change. Please try again.",
       "goals_page_gone": "This was removed somewhere else, so it can't be saved. Copy your text if you want to keep it.",
       "goals_page_gone_draft": "Your unsaved text",
@@ -8463,6 +8466,27 @@
         "output": "Output",
         "provider": "Provider",
         "provider_2": "Provider:"
+      },
+      "planLimits": {
+        "title": "Plan Limits",
+        "intro": "The usage windows that each agent provider reports for your account. The token and cost totals below count only the turns on this install.",
+        "window_hours": "{{hours}}-hour",
+        "window_days": "{{days}}-day",
+        "window_minutes": "{{minutes}}-minute",
+        "window_label": "{{window}} window",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "No reading yet",
+        "summary_no_limits": "No plan limits",
+        "used_left": "{{used}} used · {{left}} left",
+        "resets_at": "Resets {{time}}",
+        "reset_passed": "Reset at {{time}}, after this reading. No newer reading yet.",
+        "reset_unknown": "The provider did not report a reset time.",
+        "reported_at": "Reported {{relative}}",
+        "reported_unknown": "Report time unknown",
+        "source_codex": "From the session logs that Codex writes on this machine.",
+        "no_reading_codex": "Codex writes plan limits to its session logs after each turn on a ChatGPT sign-in. No log on this machine has them yet.",
+        "no_windows_codex": "Codex reports no plan limits for its current sign-in. A sign-in with an API key or another model provider has none.",
+        "details_label": "{{provider}} plan limits"
       },
       "usageTab": {
         "avg_messages_session": "Avg messages/session",
@@ -10973,7 +10997,7 @@
       "composer_approval_mode": "The approval-mode picker in the message box's control row. It sets whether only lookups run without asking (Normal), its own memory, chat, skill and knowledge searches run too (Reads), this session is trusted (Trust), or everything is auto-approved (YOLO).",
       "composer_project_aws_profile": "The AWS profile row at the bottom of the project picker, which the folder button under the message box opens. It names this chat's folder and the AWS profile that new chats in that folder use; open it to pick a profile registered in the AWS Control app or already bound to a folder in aws.project_profiles, type another profile name, or go back to the gateway's own AWS sign-in. Profiles that are only in the computer's AWS config are not listed: when neither source has one, the row is not drawn, so register one in AWS Control → Add accounts → Register selected. The docs page Configuration, section An AWS profile per project, explains it.",
       "composer_voice_input": "The microphone button in the message box. Press it to dictate instead of typing; on a touchscreen it switches between the keyboard and hold-to-talk.",
-      "members_bot_sessions_switch": "The switch at the top of a bot's Sessions tab, on its profile card. Its label names the bot; on, that bot's sessions also show in your own Sessions list."
+      "members_bot_sessions_switch": "The switch at the top of a bot's Sessions tab, on its profile card. Its label names the bot; on, the sessions that bot opens also show on the Sessions page, in its folder. Off by default."
     }
   },
   "sharedCrew": {

@@ -297,6 +297,17 @@ itself (versioning on, then the deploy engine's public access block, ownership
 controls, default encryption and the drive's tags), each step audited and the first
 that fails stopping the run and naming itself. The four bucket-hardening puts stay off
 the ``permissions.awsCli`` table.
+
+Level 52 adds the reads an app that runs its own provider CLI and its own worker slot's
+model took by private name, none gated: the backend SDK's
+``provider_executable_candidates``, where the gateway looks for ``gh``, ``glab`` or
+``az``, which only lists; and ``apply_session_bus_address``, the session-bus pin the
+gateway gives a provider CLI's environment, which sets that one variable. And four state
+fields on ``ctx.chat_slots.status``, with no content: ``model_pick_generation``, the
+count of deliberate model picks on the slot; ``model_pick_by_runtime``, whether the
+newest was the gateway's own write; ``model_withheld``, the backend's verdict on the
+slot's model; and ``retry_queued``, whether a retry of a message sent with consumption
+callbacks waits in the slot's queue.
 """
 
-APP_SDK_LEVEL = 51
+APP_SDK_LEVEL = 52
