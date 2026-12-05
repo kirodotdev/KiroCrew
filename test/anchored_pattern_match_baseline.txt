@@ -135,7 +135,6 @@
  1 lts_signin_gateway.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
- 7 member_goals.py
  1 member_memory_auth.py
  2 memory_kind_routing.py
  1 memory_provider/contract.py

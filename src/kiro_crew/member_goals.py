@@ -163,7 +163,7 @@ LEGACY_GOAL_ID = "g00000000"
 
 def is_goal_id(value: Any) -> bool:
     """Whether *value* has the shape of a goal id (``g`` and 8 hex digits)."""
-    return isinstance(value, str) and bool(_GOAL_ID_RE.match(value))
+    return isinstance(value, str) and bool(_GOAL_ID_RE.fullmatch(value))
 
 
 _LOCKS: dict[str, threading.Lock] = {}
@@ -480,7 +480,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
         out = rec["schedules"]
         for cadence in CADENCES:
             out[cadence] = sched.get(cadence) is True
-        if isinstance(sched.get("time"), str) and _TIME_RE.match(sched["time"]):
+        if isinstance(sched.get("time"), str) and _TIME_RE.fullmatch(sched["time"]):
             out["time"] = sched["time"]
         if isinstance(sched.get("timezone"), str):
             out["timezone"] = sched["timezone"][:64]
@@ -984,7 +984,7 @@ def _clean_kr_items(items: Any) -> list[dict[str, Any]]:
         if kid is not None:
             # The owner's editor names the key result it edits, so a reworded
             # one keeps its readings; set_key_results checks it is in the set.
-            if not isinstance(kid, str) or not _KR_ID_RE.match(kid):
+            if not isinstance(kid, str) or not _KR_ID_RE.fullmatch(kid):
                 raise GoalError("invalid_key_results", "a key result id is k and 8 hex digits")
             if any(k.get("id") == kid for k in out):
                 raise GoalError("duplicate_key_result", "two key results have the same id")
@@ -1151,7 +1151,7 @@ def restore_key_results(
     if not all(_valid_kr(r) for r in records):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     if len({r["id"] for r in records}) != len(records) or not all(
-        _KR_ID_RE.match(r["id"]) for r in records
+        _KR_ID_RE.fullmatch(r["id"]) for r in records
     ):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     clean = _loose_krs(records)
@@ -1264,7 +1264,7 @@ def _new_kr_id(taken: set[str]) -> str:
 
 def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[str, Any]:
     """Record a new reading for one key result (the crewmate's, no sign-off)."""
-    if not isinstance(kr_id, str) or not _KR_ID_RE.match(kr_id):
+    if not isinstance(kr_id, str) or not _KR_ID_RE.fullmatch(kr_id):
         raise GoalError("invalid_id", "that is not a key result id")
     reading = _clean_text(
         current, max_chars=KR_READING_MAX_CHARS, multiline=False, what="a reading"
@@ -1289,7 +1289,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
 
 def is_check_in_time(value: str) -> bool:
     """Whether *value* is a check-in time the record accepts (``HH:MM``, 24-hour)."""
-    return bool(_TIME_RE.match(value))
+    return bool(_TIME_RE.fullmatch(value))
 
 
 def interval_label(minutes: Any) -> str:
@@ -1348,7 +1348,7 @@ def _validate_schedules(changes: Any) -> None:
         if cadence in changes and not isinstance(changes[cadence], bool):
             raise GoalError("invalid_schedule", f"{cadence} must be true or false")
     if "time" in changes and (
-        not isinstance(changes["time"], str) or not _TIME_RE.match(changes["time"])
+        not isinstance(changes["time"], str) or not _TIME_RE.fullmatch(changes["time"])
     ):
         raise GoalError("invalid_time", "time must be HH:MM (24-hour)")
     if "timezone" in changes and (
