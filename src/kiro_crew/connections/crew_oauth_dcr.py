@@ -685,11 +685,13 @@ def _client_auth(client: Client, form: dict[str, str]) -> Any:
     """Add the client's credentials to *form*; the Basic header when that is the method."""
     import aiohttp
 
+    # RFC 6749 §3.2.1 lets client_id ride beside Basic; some servers
+    # (O'Reilly) read the id only from the form.
+    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_basic" and client.client_secret:
         # RFC 6749 §2.3.1: both halves form-encoded before Basic.
         quote = urllib.parse.quote_plus
         return aiohttp.BasicAuth(quote(client.client_id), quote(client.client_secret))
-    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_post" and client.client_secret:
         form["client_secret"] = client.client_secret
     return None
