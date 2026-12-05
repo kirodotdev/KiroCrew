@@ -113,6 +113,7 @@ from kiro_crew.telegram.client import (
     TELEGRAM_RICH_MAX_CHARS,
     truncate_html_safe,
 )
+from kiro_crew.telegram.html_nesting import nest_tags
 from kiro_crew.telegram.renderer_display import (
     _MIN_SPLIT_LIMIT,
     _delivered_form,
@@ -382,7 +383,7 @@ def _md_to_telegram_html(text: str) -> str:
         text,
     )
     text = re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], text)
-    return text
+    return nest_tags(text)
 
 
 def _rendered_len(source: str) -> int:
