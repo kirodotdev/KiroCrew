@@ -28,7 +28,8 @@ import { withDeadline } from '../lib/withDeadline'
 export interface InlineLimits {
   /** Largest single image inlined, in bytes. */
   imageBytes: number
-  /** Total bytes of images inlined into one document. */
+  /** Total length of the `data:` URLs written into one document, in characters,
+   *  counted once per `<img>` that carries one. */
   documentBytes: number
   /** Image reads in flight at once. */
   parallel: number
@@ -89,6 +90,11 @@ export function planRelativeImages(content: string, filePath: string): InlinePla
   const folder = folderUrl(filePath)
   if (!folder) return null
   const doc = new DOMParser().parseFromString(content, 'text/html')
+  // Every element costs at least three characters of source (`<b>`), so a tree
+  // larger than that is the parser rebuilding unclosed formatting elements, which
+  // grows with the square of the text. Such a file is left to the frame as before:
+  // serializing it here could take the dashboard tab down.
+  if (doc.getElementsByTagName('*').length > content.length / 3 + 8) return null
   let base = folder.url
   const baseHref = doc.querySelector('base[href]')?.getAttribute('href')
   if (baseHref != null && urlText(baseHref) !== '') {
@@ -102,7 +108,8 @@ export function planRelativeImages(content: string, filePath: string): InlinePla
     if (!isRelativeRef(ref)) continue
     const resolved = new URL(ref, base)
     if (resolved.origin !== ORIGIN) continue
-    let path = decodeLocalPath(resolved.pathname)
+    // `a//b` and `a/b` open the same file; one key keeps it to one read.
+    let path = decodeLocalPath(resolved.pathname.replace(/\/{2,}/g, '/'))
     if (!folder.rooted || folder.windows) path = path.slice(1)
     if (folder.windows && !WINDOWS_ABS_PATH_RE.test(path)) continue
     const list = targets.get(path)
@@ -179,32 +186,50 @@ export async function inlineRelativeImages(
 ): Promise<InlineResult> {
   const plan = planRelativeImages(content, filePath)
   if (!plan) return { html: content, failure: null }
-  const queue = Array.from(plan.targets.keys())
+  const paths = Array.from(plan.targets.keys())
   const ready = new Map<string, string>()
   let failure: InlineFailure | null = null
   let used = 0
-  const worker = async (signal: AbortSignal) => {
-    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-      if (signal.aborted || used >= limits.documentBytes) return
-      const blob = await readImage(path, limits.imageBytes, signal).catch((e: unknown) => (
+  // Reads go out `parallel` at a time, and each batch is admitted in document
+  // order once all of it has answered, so which files are kept never depends on
+  // which response came back first. Held in memory: the kept URLs, at most the
+  // budget, plus one batch.
+  const readAll = async (signal: AbortSignal) => {
+    for (let i = 0; i < paths.length && used < limits.documentBytes && !signal.aborted; i += limits.parallel) {
+      const batch = paths.slice(i, i + limits.parallel)
+      const blobs = await Promise.all(batch.map((path) => readImage(path, limits.imageBytes, signal).catch((e: unknown) => (
         signal.aborted ? null : { message: e instanceof Error ? e.message : String(e), status: null }
-      ))
-      if (blob && !(blob instanceof Blob)) failure ??= blob
-      if (!(blob instanceof Blob) || signal.aborted || used + blob.size > limits.documentBytes) continue
-      used += blob.size
-      const url = await dataUrlOf(blob).catch(() => null)
-      if (url && !signal.aborted) ready.set(path, url)
+      ))))
+      for (const [k, blob] of blobs.entries()) {
+        if (blob && !(blob instanceof Blob)) failure ??= blob
+        if (!(blob instanceof Blob) || signal.aborted) continue
+        const url = await dataUrlOf(blob).catch(() => null)
+        // A file whose URL cannot fit once is not kept.
+        if (!url || signal.aborted || used + url.length > limits.documentBytes) continue
+        used += url.length
+        ready.set(batch[k], url)
+      }
     }
   }
   await withDeadline(limits.timeoutMs, outer, (signal) => Promise.race([
-    Promise.all(Array.from({ length: limits.parallel }, () => worker(signal))),
+    readAll(signal),
     // A read that ignores its abort must not hold the text past the deadline.
     new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
   ])).catch(() => {})
-  if (!ready.size) return { html: content, failure }
-  for (const [path, url] of ready) {
-    for (const img of plan.targets.get(path) ?? []) img.setAttribute('src', url)
+  // Every <img> carries its own copy of the data: URL, so the output budget is
+  // charged per occurrence, in document order. One that does not fit keeps its
+  // src as written, like a file over the limit.
+  const pathOf = new Map<Element, string>()
+  for (const [path, imgs] of plan.targets) for (const img of imgs) pathOf.set(img, path)
+  let written = 0
+  for (const img of Array.from(plan.doc.querySelectorAll('img'))) {
+    const path = pathOf.get(img)
+    const url = path === undefined ? undefined : ready.get(path)
+    if (url === undefined || written + url.length > limits.documentBytes) continue
+    written += url.length
+    img.setAttribute('src', url)
   }
+  if (!written) return { html: content, failure }
   // The file's own policy would intersect with this one, and one that leaves out
   // `data:` would block the very images inlined here. Dropping it opens no load
   // this one blocks, and the frame still runs no script.

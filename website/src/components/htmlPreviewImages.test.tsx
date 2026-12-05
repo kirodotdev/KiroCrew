@@ -91,6 +91,13 @@ describe('HtmlViewer relative images', () => {
     expect(requested).toEqual(['/home/u/site/pages/my pic.png'])
   })
 
+  it('reads a path spelled with doubled slashes once', async () => {
+    const requested = serveFiles({ '/home/u/site/pages/a.png': PNG })
+    renderViewer(<HtmlViewer filePath={FILE} content={'<img src="a.png"><img src=".//a.png"><img src=".///a.png">'} />)
+    await waitFor(() => expect(frameImageSrcs()).toEqual([PNG_DATA_URL, PNG_DATA_URL, PNG_DATA_URL]))
+    expect(requested).toEqual(['/home/u/site/pages/a.png'])
+  })
+
   it('leaves scheme, protocol-relative, site-root and drive sources as written and reads nothing', () => {
     const requested = serveFiles({})
     const content = [
@@ -214,17 +221,76 @@ describe('HtmlViewer relative images', () => {
 })
 
 describe('inlineRelativeImages document budget', () => {
-  it('leaves an image that would pass the document budget as written', async () => {
-    serveFiles({
-      '/home/u/site/pages/a.png': PNG,
-      '/home/u/site/pages/b.png': PNG,
+  it('charges each of 100 references to one large image, leaving the rest as written', async () => {
+    const big = new Uint8Array(1024 * 1024)
+    big.set(PNG)
+    const requested = serveFiles({ '/home/u/site/pages/big.png': big })
+    const content = '<img src="big.png">'.repeat(100)
+    // The budget is under test, not the deadline: give the read all the time it needs.
+    const { html } = await inlineRelativeImages(content, FILE, undefined, { ...INLINE_LIMITS, timeoutMs: 60_000 })
+    const urlLength = 'data:image/png;base64,'.length + Math.ceil(big.byteLength / 3) * 4
+    const fits = Math.floor(INLINE_LIMITS.documentBytes / urlLength)
+    const srcs = imageSrcs(html)
+    expect(requested).toEqual(['/home/u/site/pages/big.png'])
+    expect(srcs.filter((src) => src.startsWith('data:'))).toHaveLength(fits)
+    expect(srcs.slice(fits)).toEqual(Array(100 - fits).fill('big.png'))
+    expect(html.length).toBeLessThan(INLINE_LIMITS.documentBytes + content.length + INLINED_PREFIX.length)
+  })
+
+  it('keeps files in document order however the parallel reads come back', async () => {
+    // Large enough that the data: prefix is small beside the base64 text, so the
+    // budget can hold exactly two of the three files.
+    const img = new Uint8Array(3000)
+    img.set(PNG)
+    const url = `data:image/png;base64,${btoa(String.fromCharCode(...img))}`
+    // shouldAdvanceTime keeps the reads' own zero-delay timers running.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    const events: string[] = []
+    let cRequested!: () => void
+    const c = new Promise<void>((resolve) => { cRequested = resolve })
+    serveFiles({}, async (path) => {
+      if (path.endsWith('c.png')) { events.push('c requested'); cRequested() }
+      // The first image answers last: once the third is asked for, or a fake second later.
+      if (path.endsWith('a.png')) { await Promise.race([c, delay(1000)]); events.push('a answered') }
+      if (path.endsWith('b.png')) events.push('b answered')
+      return new HttpResponse(img, { headers: { 'Content-Type': 'image/png' } })
     })
-    const content = '<img src="a.png"><img src="b.png">'
+    const content = '<img src="a.png"><img src="b.png"><img src="c.png">'
+    const pass = inlineRelativeImages(content, FILE, undefined, {
+      ...INLINE_LIMITS,
+      parallel: 2,
+      documentBytes: url.length * 2,
+    })
+    await vi.waitFor(() => expect(events).toContain('b answered'))
+    await vi.advanceTimersByTimeAsync(1000)
+    const { html } = await pass
+    // The third file is not asked for while the first is still out.
+    expect(events.indexOf('c requested') === -1 || events.indexOf('c requested') > events.indexOf('a answered')).toBe(true)
+    expect(imageSrcs(html)).toEqual([url, url, 'c.png'])
+  })
+
+  it('charges two repeated images in document order', async () => {
+    serveFiles({ '/home/u/site/pages/a.png': PNG, '/home/u/site/pages/b.png': PNG })
+    const content = '<img src="a.png"><img src="b.png"><img src="a.png"><img src="b.png">'
     const { html } = await inlineRelativeImages(content, FILE, undefined, {
       ...INLINE_LIMITS,
-      parallel: 1,
-      documentBytes: PNG.byteLength + 1,
+      documentBytes: PNG_DATA_URL.length * 3,
     })
-    expect(imageSrcs(html)).toEqual([PNG_DATA_URL, 'b.png'])
+    expect(imageSrcs(html)).toEqual([PNG_DATA_URL, PNG_DATA_URL, PNG_DATA_URL, 'b.png'])
+  })
+
+  it('inlines an occurrence that fills the budget exactly, and not one past it', async () => {
+    serveFiles({ '/home/u/site/pages/a.png': PNG })
+    const content = '<img src="a.png"><img src="a.png">'
+    const exact = await inlineRelativeImages(content, FILE, undefined, {
+      ...INLINE_LIMITS,
+      documentBytes: PNG_DATA_URL.length * 2,
+    })
+    expect(imageSrcs(exact.html)).toEqual([PNG_DATA_URL, PNG_DATA_URL])
+    const short = await inlineRelativeImages(content, FILE, undefined, {
+      ...INLINE_LIMITS,
+      documentBytes: PNG_DATA_URL.length * 2 - 1,
+    })
+    expect(imageSrcs(short.html)).toEqual([PNG_DATA_URL, 'a.png'])
   })
 })
