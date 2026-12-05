@@ -104,9 +104,13 @@ describe('the browser sheet chunk', () => {
     expect(browserStageStore.get(S)?.surface).toBe('sheet')
     // While the chunk loads: the folded card and nothing under it.
     expect(screen.getByTestId('browser-live-staged')).toBeInTheDocument()
-    expect(screen.queryByTestId('browser-live-sheet')).toBeNull()
+    const cardSlot = screen.getByTestId('browser-live-card').parentElement!
+    expect(cardSlot.children).toHaveLength(1)
     const failed = await screen.findByText(i18next.t('pages.chat.browserLiveStage.stage_load_failed'), undefined, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
     expect(failed).toBeInTheDocument()
+    expect(cardSlot.children).toHaveLength(2)
+    // No hand-off: the composer below the card can hold an unsent draft.
+    expect(screen.queryByRole('button', { name: i18next.t('components.askAgent.ask_the_agent') })).toBeNull()
     expect(screen.getByTestId('browser-live-card')).toBeInTheDocument()
     chunk.fail = false
     fireEvent.click(screen.getByRole('button', { name: i18next.t('components.errorBoundary.try_again') }))
