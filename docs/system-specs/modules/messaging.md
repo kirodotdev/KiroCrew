@@ -7108,7 +7108,10 @@ JID once per sender (`client.phone_for_lid`, cached) before anything compares it
 to the allowlist. Without that fold, `dm_policy="allowlist"` silently ignores a
 person the operator explicitly allowed: it fails closed, which is the safe
 direction, but presents as the channel being broken. An unresolvable alias keeps
-the `@lid` form and therefore stays denied.
+the `@lid` form and therefore stays denied. Only a resolved alias is cached: the
+client answers `""` both for a mapping it does not hold yet and for a lookup that
+raised, so a miss is asked again on the sender's next message rather than kept
+until the gateway restarts.
 
 **Capabilities.** `streaming=True`, `edit=True`, `reactions=True`,
 `files_inbound=True`, `files_outbound=True`, `rich_blocks=False`,
