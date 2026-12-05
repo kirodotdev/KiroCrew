@@ -27,6 +27,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     variant_from_row,
 )
+from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -338,7 +339,6 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # with the same limits as the first run (no auto-approval, no person's authority
         # over session directives).
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
         _card_row = (msgs[u_idx].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
         _regen_kwargs: dict = {}
@@ -381,7 +381,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # A regenerated row is not new typed text (it may be an API
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
-                _directive_owner_origin=is_owner_dashboard_request(request),
+                _directive_owner_origin=source_providers.is_host_owner_dashboard_request(request),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
@@ -868,9 +868,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # Decided at request time, carried by the dispatch: see ``api_chat``.
         # The edited words are whoever sent THIS request's, so the turn's owner
         # mark is this request's, not the original row's.
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-
-        _owner_sent = is_owner_dashboard_request(request)
+        _owner_sent = source_providers.is_host_owner_dashboard_request(request)
 
         async def _edit_resend_dispatch() -> None:
             await dispatch_ready.wait()

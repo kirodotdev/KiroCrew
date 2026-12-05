@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils import (
     reject_if_slot_under_construction,
     slot_history_key,
 )
+from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -480,9 +481,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         dispatch_commit = False
 
         # Decided at request time, carried by the dispatch: see ``api_chat``.
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-
-        _owner_sent = is_owner_dashboard_request(request)
+        _owner_sent = source_providers.is_host_owner_dashboard_request(request)
 
         async def _rewind_dispatch() -> None:
             await dispatch_ready.wait()
