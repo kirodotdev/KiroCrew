@@ -58,7 +58,7 @@ const BOARD = { conductor: { schema: 1, slot_key: 'root', goal: 'Ship the stack.
 
 describe('a needs_human ask whose worker keeps working after the report', () => {
   beforeEach(() => {
-    Object.values(api).forEach(m => m.mockReset())
+    vi.resetAllMocks()
     api.sessionSummary.mockResolvedValue({ enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null })
   })
 
