@@ -432,6 +432,18 @@ async def _on_permission_prompt(
             slack_reply_client(
                 state, session_key, slot._slack_channel, turn=turn, notice=APPROVAL_NOTICE
             )
+    # A thread an app linked takes the prompt only while a post of the app's there would
+    # pass. Asked here, BEFORE the card's future exists, as the reconnect wait is, and
+    # with no await from here to the post below, so the thread asked is the one posted to.
+    _approval_link_withheld = bool(
+        "resolved" not in perm_meta
+        and _override_offer is None
+        and slot._slack_linked
+        and slot._slack_channel
+        and slot._slack_thread_ts
+        and state.slack_client
+        and await slack_approval_withheld(turn, slot)
+    )
     permission_row = slot.append(
         "permission",
         f"{_child_lf_warning}{_safe_title}" if _child_lf_warning else _safe_title,
@@ -488,8 +500,8 @@ async def _on_permission_prompt(
         # would solicit an answer where they are not looking;
         # the dashboard carries the same prompt.
         and not slack_mirror_is_paused(state, session_key)
-        # Nor into a thread an app linked whose turns the dispatch withheld.
-        and not slack_approval_withheld(turn, slot)
+        # Nor into a thread an app linked whose rules withhold it (asked above).
+        and not _approval_link_withheld
     ):
         try:
             # A Slack Code channel's own session posts top-level,

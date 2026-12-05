@@ -657,8 +657,7 @@ async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[str
     Asked once, when the turn is dispatched (:func:`app_link_withheld`), for the session's
     link (``get_slack_link``, the thread the mirror posts into) and for the slot's own
     (``_slack_thread_ts``, the one an approval prompt posts under) when they differ. The
-    mirror reads its thread's answer, and :func:`slack_approval_withheld`, which must not
-    await, reads the slot's.
+    mirror reads its thread's answer, and :func:`slack_approval_withheld` the slot's.
     """
     pairs: dict[str, str] = {}
     sessions = getattr(state, "sessions", None)
@@ -678,18 +677,26 @@ async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[str
     return {thread: await app_link_withheld(chan, thread) for thread, chan in pairs.items()}
 
 
-def slack_approval_withheld(turn: Any, slot: Any) -> bool:
+async def slack_approval_withheld(turn: Any, slot: Any) -> bool:
     """Whether an approval prompt may not go into the slot's Slack thread, as an app's link.
 
-    The answer :func:`app_link_verdicts` gave when the turn was dispatched, read with no
-    await: the prompt's post is the one cancellable await before its future is popped. A
-    thread the slot was linked to after that, which no verdict covers, withholds, so that
-    one prompt is answered on the dashboard alone.
+    The answer :func:`app_link_verdicts` gave when the turn was dispatched when it covers
+    the slot's thread, with no await. A thread the slot was linked to after that is asked
+    now (:func:`app_link_withheld`), so a thread a person linked during the turn takes its
+    prompt as before and one an app linked is held to the app's rules. The caller asks
+    before the card's future exists: the prompt's post is the one cancellable await
+    between that future and the block that pops it.
     """
     thread_ts = getattr(slot, "_slack_thread_ts", "")
     if not thread_ts:
         return False
-    return bool(turn._slack_link_verdicts.get(thread_ts, True))
+    try:
+        verdicts = turn._slack_link_verdicts
+    except (AttributeError, NameError):
+        verdicts = {}
+    if isinstance(verdicts, dict) and thread_ts in verdicts:
+        return bool(verdicts[thread_ts])
+    return await app_link_withheld(getattr(slot, "_slack_channel", ""), thread_ts)
 
 
 async def _deliver_linked_slack_message(

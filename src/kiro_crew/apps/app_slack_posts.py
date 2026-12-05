@@ -28,10 +28,11 @@ the only place that says a Slack binding is an app's. The session map holds the 
 routing fields (``session_map.json``, which sandboxed code can rewrite), and nothing there
 says who made it, so a field stripped from that file or forged into it changes nothing:
 the gateway asks :func:`link_owner` by the thread's timestamp alone, whichever session the
-map says holds it. A link record is written before the binding is, kept for as long as a
-binding into its thread could stand (no age, no uninstall drops it: an uninstall that did
-would turn the removed app's links into a person's), and at most :data:`MAX_LINKS` threads
-per app; an unreadable links file is never replaced, since what it held decides governance.
+map says holds it. A link record is written and synced before the binding is, kept for as
+long as a binding into its thread could stand (no age, no uninstall drops it: an uninstall
+that did would turn the removed app's links into a person's; a link that failed after its
+binding reached the map's writer keeps it too), and at most :data:`MAX_LINKS` threads per
+app; an unreadable links file is never replaced, since what it held decides governance.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from kiro_crew import member_records
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE, INSTALLED_AT_MAX_CHARS
 from kiro_crew.apps.slack_sdk import CHANNEL_RE, TS_RE
-from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
 logger = logging.getLogger(__name__)
@@ -214,8 +215,9 @@ def _read_links(path: Path) -> dict[str, Any]:
 def record_link(app: str, channel: str, ts: str) -> bool:
     """Record that *app* linked its own thread *ts* in *channel*; whether this call made it. Blocking.
 
-    Written under *app*'s lock before the binding itself, so no binding of the app's stands
-    without it. ``False``, writing nothing, when the thread is on record for this install
+    Written under *app*'s lock before the binding itself, and synced to disk with its
+    directory before this returns, so no binding of the app's stands without it, a power
+    loss included. ``False``, writing nothing, when the thread is on record for this install
     already. Raises ``ValueError`` for a malformed channel or timestamp or an install record
     no install writes, :class:`LinkLimitReached` when the file names :data:`MAX_LINKS` other
     threads, and what reading or writing the file raised. A file that cannot be parsed is
@@ -237,16 +239,17 @@ def record_link(app: str, channel: str, ts: str) -> bool:
             raise LinkLimitReached(f"app {app} has linked {MAX_LINKS} Slack threads")
         links[key] = {"at": _now(), "installedAt": installed_at}
         mkdirs_owner_only(path.parent)
-        atomic_write(path, json.dumps({"links": links}, sort_keys=True) + "\n")
+        atomic_write(path, json.dumps({"links": links}, sort_keys=True) + "\n", fsync=True)
+        fsync_dir(path.parent)
     return True
 
 
 def forget_link(app: str, channel: str, ts: str) -> None:
     """Drop *app*'s record of thread *ts* in *channel*. Blocking.
 
-    Only for the call whose :func:`record_link` made the record and whose binding then never
-    stood (its write failed, or the thread was taken meanwhile). Raises what reading or
-    writing the file raised, which leaves the record, the stricter state, in place.
+    Only for the call whose :func:`record_link` made the record and whose binding no write
+    ever carried (the session map refused to stage it). Raises what reading or writing the
+    file raised, which leaves the record, the stricter state, in place.
     """
     path = _links_path(app)
     with _lock(app):

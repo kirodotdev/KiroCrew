@@ -596,15 +596,19 @@ async def alink_slack(
     nor the outbound mirror reads it, ``aflush`` writes it, and only then, with no await
     between, are the slot, the thread and the agent checked again and the claim committed
     (``commit_slack_link``) and the slot routed. A failed write, or a check that fails the
-    second time, drops the claim (``drop_slack_link_claim``) and the record this call made
-    (``forget_link``), and raises, so nothing was ever routed by it. An identical link
-    that stands writes no binding and only routes the slot. Raises
-    ``app_slack_posts.LinkLimitReached`` from the record, ``RuntimeError`` for a slot that
-    is gone or was superseded, and whatever a write raised.
+    second time, drops the claim (``drop_slack_link_claim``) and raises, so nothing was
+    ever routed by it. The record goes with it (``forget_link``) only when the session map
+    refused to stage the claim, so no write ever carried it: once a write may have, the
+    file can hold the binding until a later write lands without it, and a binding must
+    never stand without its record, so the record stays, the stricter state, governing a
+    thread that is the app's own post. An identical link that stands writes no binding and
+    only routes the slot. Raises ``app_slack_posts.LinkLimitReached`` from the record,
+    ``RuntimeError`` for a slot that is gone or was superseded, and whatever a write raised.
     """
-    slot = self.get_slot(slot_name)
-    if slot is None:
+    found = self.get_slot(slot_name)
+    if found is None:
         raise RuntimeError(f"no live slot {slot_name!r} to link")
+    slot: _ChatSlot = found
     from kiro_crew.apps import app_slack_posts
     from kiro_crew.dashboard.chat_slack import _slack_link_lock
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -631,16 +635,6 @@ async def alink_slack(
             raise SlackChannelAgentMismatch("the channel is pinned to another agent")
         recorded = await asyncio.to_thread(app_slack_posts.record_link, app, channel_id, thread_ts)
 
-        async def undo(nonce: str) -> None:
-            # Nothing routed by the claim; the record goes only if this call made it.
-            if nonce and sessions:
-                sessions.drop_slack_link_claim(key, nonce)
-            if recorded:
-                try:
-                    await asyncio.to_thread(app_slack_posts.forget_link, app, channel_id, thread_ts)
-                except Exception:
-                    logger.warning("an unused Slack link record was kept", exc_info=True)
-
         held = sessions.get_slack_link(key) if sessions else (thread_ts, channel_id)
         if held == (thread_ts, channel_id) and slot._slack_thread_ts == thread_ts:
             return  # The identical link already stands: nothing to write or route.
@@ -649,12 +643,20 @@ async def alink_slack(
         if sessions and held != (thread_ts, channel_id):
             nonce = sessions.stage_slack_link(key, thread_ts, channel_id)
             if not nonce:
-                await undo("")
+                # Nothing was staged, so no write carried a claim: the record this call
+                # made describes no binding and goes.
+                if recorded:
+                    try:
+                        await asyncio.to_thread(
+                            app_slack_posts.forget_link, app, channel_id, thread_ts
+                        )
+                    except Exception:
+                        logger.warning("an unused Slack link record was kept", exc_info=True)
                 raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
             try:
                 await sessions.aflush()
             except BaseException:
-                await undo(nonce)
+                sessions.drop_slack_link_claim(key, nonce)
                 raise
         # From here to the routing below there is no await: what is checked is what commits.
         still = (
@@ -665,10 +667,10 @@ async def alink_slack(
             and link_agent_mismatch(channel_id, slot, record) is None
         )
         if not still:
-            await undo(nonce)
+            if nonce and sessions:
+                sessions.drop_slack_link_claim(key, nonce)
             raise RuntimeError("the slack link was superseded while it was written")
         if nonce and sessions and not sessions.commit_slack_link(key, nonce):
-            await undo("")
             raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
         slot._slack_linked = True
         slot._slack_channel = channel_id

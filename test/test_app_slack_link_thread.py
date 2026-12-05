@@ -392,6 +392,7 @@ def test_a_pending_link_is_invisible_both_ways_until_its_write_lands(monkeypatch
 
 
 def test_a_failed_flush_leaves_nothing_behind(monkeypatch) -> None:
+    """Nothing routes, mirrors or is written; the app's record of its own thread stays."""
     state, sessions, slot = _dashboard(monkeypatch)
 
     def _disk_full(payload: str, seq: int) -> None:
@@ -405,8 +406,9 @@ def test_a_failed_flush_leaves_nothing_behind(monkeypatch) -> None:
     assert sessions.get_slack_link("dashboard:1") == (None, None)
     assert sessions.get_session_for_thread(TS) is None
     assert sessions.get_slack_link("slack:other") == (FOREIGN_TS, CHANNEL)
-    # The record this call made goes with it.
-    assert app_slack_posts.link_owner(TS) is None
+    # A write may have carried the claim, so the record stays: no binding ever stands
+    # without it, and it governs only the app's own post, which nothing now holds.
+    assert app_slack_posts.link_owner(TS) == (APP, True)
     # The next write carries no trace of it.
     payloads: list[str] = []
     monkeypatch.setattr(sessions, "_write_payload", lambda payload, seq: payloads.append(payload))
@@ -461,7 +463,48 @@ def test_a_link_written_meanwhile_is_kept_and_this_claim_dropped(monkeypatch, ri
     assert sessions.get_slack_link(rival) == (newer, CHANNEL)
     assert sessions._staged_slack_links == {}
     assert state._slack_to_slot == {} and state.pushed == []
-    assert app_slack_posts.link_owner(TS) is None
+    # The claim was on disk, so the record stays.
+    assert app_slack_posts.link_owner(TS) == (APP, True)
+
+
+def test_a_link_superseded_after_its_write_keeps_its_record(monkeypatch) -> None:
+    """The slot closes while the claim is written: a restart from that write finds the record."""
+    state, sessions, slot = _dashboard(monkeypatch)
+    real_aflush = sessions.aflush
+    real_write = sessions._write_payload
+    payloads: list[str] = []
+
+    def _recorded(payload: str, seq: int) -> None:
+        payloads.append(payload)
+        real_write(payload, seq)
+
+    async def _slot_closes_meanwhile() -> None:
+        await real_aflush()
+        state._slots.pop("a-1")
+
+    monkeypatch.setattr(sessions, "_write_payload", _recorded)
+    monkeypatch.setattr(sessions, "aflush", _slot_closes_meanwhile)
+    with pytest.raises(RuntimeError):
+        _run(_alink(state))
+    assert json.loads(payloads[0])["dashboard:1"]["slack_thread_ts"] == TS
+    assert sessions.get_slack_link("dashboard:1") == (None, None)
+    assert state._slack_to_slot == {} and state.pushed == []
+    assert app_slack_posts.link_owner(TS) == (APP, True)
+
+
+def test_the_record_is_on_disk_before_the_binding_is_staged(monkeypatch) -> None:
+    state, sessions, slot = _dashboard(monkeypatch)
+    synced: list[dict[str, Any]] = []
+    real_sync = app_slack_posts.fsync_dir
+
+    def _sync(path: Any, **kwargs: Any) -> None:
+        synced.append(dict(sessions._staged_slack_links))
+        real_sync(path, **kwargs)
+
+    monkeypatch.setattr(app_slack_posts, "fsync_dir", _sync)
+    _run(_alink(state))
+    assert synced == [{}]
+    assert sessions.get_slack_link("dashboard:1") == (TS, CHANNEL)
 
 
 def test_two_links_of_one_thread_leave_one_owner(monkeypatch) -> None:
@@ -590,18 +633,117 @@ def test_the_dispatch_verdicts_cover_the_mirror_and_the_approval_prompt(granted,
     verdicts = _run(chat_runner.app_link_verdicts(state, slot, "dashboard:1"))
     assert verdicts == {TS: True, PERSON_TS: False}
     turn = SimpleNamespace(_slack_link_verdicts=verdicts)
-    assert chat_runner.slack_approval_withheld(turn, slot) is False
-    assert chat_runner.slack_approval_withheld(
-        turn, SimpleNamespace(_slack_thread_ts=TS, _slack_channel=CHANNEL)
-    )
-    # A thread the slot was linked to after dispatch has no verdict, and withholds.
-    assert chat_runner.slack_approval_withheld(
-        turn, SimpleNamespace(_slack_thread_ts=FOREIGN_TS, _slack_channel=CHANNEL)
-    )
-    assert chat_runner.slack_approval_withheld(turn, SimpleNamespace(_slack_thread_ts="")) is False
+
+    def _approval(thread_ts: str) -> bool:
+        target = SimpleNamespace(_slack_thread_ts=thread_ts, _slack_channel=CHANNEL)
+        return bool(_run(chat_runner.slack_approval_withheld(turn, target)))
+
+    assert _approval(PERSON_TS) is False and _approval(TS) is True
+    assert _approval("") is False
     # No link at all asks nothing.
     unlinked = SimpleNamespace(sessions=SessionMap())
     assert _run(chat_runner.app_link_verdicts(unlinked, SimpleNamespace(), "dashboard:9")) == {}
+
+
+def test_a_thread_linked_after_dispatch_is_asked_at_prompt_time(granted, rows) -> None:
+    """No verdict covers it: a person's thread prompts as before, an app's is held to its rules."""
+    from kiro_crew.dashboard import chat_runner
+
+    turn = SimpleNamespace(_slack_link_verdicts={})
+
+    def _approval(thread_ts: str) -> bool:
+        target = SimpleNamespace(_slack_thread_ts=thread_ts, _slack_channel=CHANNEL)
+        return bool(_run(chat_runner.slack_approval_withheld(turn, target)))
+
+    assert _approval(PERSON_TS) is False and granted["vets"] == []
+    _app_link()
+    assert _approval(PERSON_TS) is False
+    assert _approval(TS) is False and granted["vets"]
+    granted["refusal"] = slack.NOT_ENABLED
+    assert _approval(TS) is True
+    assert rows[-1]["operation"] == "slack_mirror" and rows[-1]["caller"] == f"app:{APP}"
+    # A links file that cannot be read says nothing about any thread: both withhold.
+    app_slack_posts._links_path(APP).write_text("{not json", encoding="utf-8")
+    assert _approval(PERSON_TS) is True and _approval(TS) is True
+
+
+def _linked_mid_turn(monkeypatch, thread_ts: str) -> None:
+    """The dispatch runs with the slot unlinked; the slot is linked to *thread_ts* right after."""
+    from kiro_crew.dashboard import chat_runner
+
+    async def _dispatch_then_link(state: Any, slot: Any, session_key: str) -> dict[str, bool]:
+        verdicts = await real(state, slot, session_key)
+        slot._slack_linked, slot._slack_channel, slot._slack_thread_ts = True, CHANNEL, thread_ts
+        return verdicts
+
+    real = chat_runner.app_link_verdicts
+    monkeypatch.setattr(chat_runner, "app_link_verdicts", _dispatch_then_link)
+
+
+def _approval_turn(tmp_path, mirror: Any, *, answer: bool) -> Any:
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from dashboard_approval_helpers import (
+        _answer_approval,
+        _complete_event,
+        _context_builder,
+        _make_slot,
+        _make_state,
+        _patch_stats,
+        _permission_event,
+        _set_stream,
+    )
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+
+    async def _scenario() -> Any:
+        state, client = _make_state(tmp_path, context_builder=_context_builder())
+        state.slack_client = AsyncMock()
+        state.sessions.get_slack_link = MagicMock(return_value=("", ""))
+        slot = _make_slot()
+        _set_stream(client, [_permission_event(), _complete_event()])
+        with _patch_stats(), patch.object(chat_runner, "post_linked_approval", mirror):
+            if answer:
+                await asyncio.gather(
+                    _run_chat(state, slot, "hello"), _answer_approval(slot, "req-1", "rejected")
+                )
+            else:
+                await _run_chat(state, slot, "hello")
+        return slot
+
+    return _run(_scenario())
+
+
+def test_a_thread_a_person_links_mid_turn_still_takes_that_turns_prompt(
+    tmp_path, granted, rows, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    _app_link()
+    granted["refusal"] = slack.NOT_ENABLED
+    _linked_mid_turn(monkeypatch, PERSON_TS)
+    # A failed post auto-rejects the card, which ends the turn without an answer.
+    mirror = AsyncMock(return_value=None)
+    slot = _approval_turn(tmp_path, mirror, answer=False)
+    mirror.assert_awaited_once()
+    assert mirror.await_args.args[1:3] == (CHANNEL, PERSON_TS)
+    assert slot._slack_thread_ts == PERSON_TS
+    assert not any(r.get("operation") == "slack_mirror" for r in rows)
+
+
+def test_a_thread_an_app_links_mid_turn_is_held_to_the_apps_rules(
+    tmp_path, granted, rows, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    _app_link()
+    granted["refusal"] = slack.NOT_ENABLED
+    _linked_mid_turn(monkeypatch, TS)
+    mirror = AsyncMock(return_value=None)
+    _approval_turn(tmp_path, mirror, answer=True)
+    mirror.assert_not_awaited()
+    assert any(r["operation"] == "slack_mirror" and r["outcome"] == "denied" for r in rows)
 
 
 def _restart() -> Any:

@@ -15615,10 +15615,13 @@ in a worker thread. Only after that, with no await between, does `alink_slack` c
 slot, the thread and the agent again and commit (`commit_slack_link`: the claim moves into
 the entry and the index in one guarded step, refused if the thread or the session was
 linked meanwhile) and route the slot. A failed write, a check that fails the second time or
-a refused commit drops the claim (`drop_slack_link_claim`) and the link record the call
-made (`forget_link`; one that cannot be dropped stays, the stricter state) and raises:
-nothing ever routed or mirrored by it, so there is nothing to roll back, and the file is
-owed a write without it. Because the thread is the app's own message, a link never takes
+a refused commit drops the claim (`drop_slack_link_claim`) and raises: nothing ever routed
+or mirrored by it, so there is nothing to roll back, and the file is owed a write without
+it. The link record goes with it (`forget_link`) only when the map refused to stage the
+claim, so no write carried it. Once a write may have, the file can hold the binding until
+a later write lands without it, so the record stays, governing a thread that is the app's
+own post and that no binding then holds: a binding never stands without its record. The
+record itself is synced to disk with its directory before the binding is staged. Because the thread is the app's own message, a link never takes
 over another conversation's thread.
 
 **A thread the app linked stays under its governance.** Every leg of the gateway's that
@@ -15631,10 +15634,11 @@ asks it once, off the loop, for the session's link and the slot's own
 between that answer and the mirror read, so a refusal empties the mirror for the echo, the
 placeholder, the tool stream, the reply and the teardown at once, as a disconnect does; the
 turn's notices to the thread ask it too (`recipient._deliver_linked_slack_message`), and an
-approval prompt, which must not await, reads the dispatch's answer for its thread off the
-turn (`recipient.slack_approval_withheld`), withholding for a thread the slot was linked to
-after dispatch, so that one prompt is answered on the dashboard alone. The turn itself
-still runs and shows on the dashboard. A revocation after the link therefore holds from
+approval prompt asks before its card's future exists (`recipient.slack_approval_withheld`):
+the dispatch's answer when it covers the slot's thread, else the same check asked then, so a
+thread a person linked during the turn takes its prompt as on any linked thread and one an
+app linked is held to the app's rules. The turn itself still runs and shows on the
+dashboard. A revocation after the link therefore holds from
 the next turn. The scope is the turn mirror's, the one `chat_utils.slack_mirror_is_paused`
 documents: a delivery that only uses the thread as an address (a cron result, a subagent
 completion, a requested file) keeps its own egress gate, and a reply typed in the thread
