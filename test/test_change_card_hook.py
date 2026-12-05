@@ -354,6 +354,56 @@ def test_a_folder_swapped_for_a_link_during_the_bot_check_creates_nothing(tmp_pa
     _run(state, go, monkeypatch, folder=folder)
 
 
+def test_the_tool_sends_only_the_hook_fields_under_the_strict_key(monkeypatch):
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import server_request as tools
+
+    sent: list[tuple[str, dict[str, Any], str | None]] = []
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda refusal: (SK, ""))
+
+    def post(path, body=None, *, session_key=None, **_kw):
+        sent.append((path, dict(body or {}), session_key))
+        return {"id": "cc_1", "status": "pending", "title": "Add", "risk": "x", "params": {}}
+
+    monkeypatch.setattr(mcp_core, "_post", post)
+    out = json.loads(tools.propose_hook("propose_hook", {**ASK, "scope_bot": "", "x": 1}))
+    assert sent == [(tools.REQUEST_HOOK_PATH, ASK, SK)]
+    assert out["card"] == {"id": "cc_1", "status": "pending", "title": "Add", "risk": "x"}
+    assert "end your turn" in out["next"]
+
+
+def test_the_tool_refuses_without_a_strict_identity(monkeypatch):
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import server_request as tools
+
+    monkeypatch.setattr(
+        mcp_core, "require_strict_session_key", lambda refusal: ("", refusal + " (why)")
+    )
+    monkeypatch.setattr(mcp_core, "_post", lambda *a, **k: pytest.fail("posted"))
+    out = tools.propose_hook("propose_hook", ASK)
+    assert out.startswith("Error: propose_hook needs an identified session")
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ({"error": "not here", "code": "unattended"}, "Error: not here (unattended)"),
+        ({"error": "not here"}, "Error: not here"),
+        (["not", "a", "dict"], "Error: unexpected gateway answer"),
+    ],
+)
+def test_a_refused_or_odd_gateway_answer_is_said_plainly(monkeypatch, answer, said):
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import server_request as tools
+
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda refusal: (SK, ""))
+    monkeypatch.setattr(mcp_core, "_post", lambda *a, **k: answer)
+    out = tools.propose_hook("propose_hook", ASK)
+    assert out.startswith(said)
+    if isinstance(answer, dict):
+        assert out.endswith("No card was shown.")
+
+
 def test_a_confirmed_folder_is_saved_as_checked_and_a_moved_one_raises(tmp_path):
     store = ScriptHookStore(tmp_path)
     real = tmp_path / "real"
