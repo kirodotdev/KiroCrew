@@ -449,15 +449,36 @@ def test_an_app_job_spelling_crons_in_another_case_is_paused(tmp_path, monkeypat
     dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
     # A case-insensitive file system: `Crons/` is the same folder as `crons/`.
-    (dst / "Crons").mkdir()
+    (dst / "Crons").mkdir(exist_ok=True)
     (dst / "Crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "job.py").write_text(SCRIPT, encoding="utf-8")
     real_samefile = os.path.samefile
 
     def samefile(a, b):
         return str(a).lower() == str(b).lower() or real_samefile(a, b)
 
     monkeypatch.setattr(os.path, "samefile", samefile)
+    svc = CronService(base_dir=dst)
     spec = f"{dst / 'Crons' / 'job.py'}:run"
+    svc.add_job("app-job", "", every_secs=600, script=spec, created_by="app:x")
+    bundle_spec = f"{app / 'job.py'}:run"
+    svc.add_job("bundle-job", "", every_secs=600, script=bundle_spec, created_by="app:x")
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False, "bundle-job": True}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_whose_bundle_script_is_gone_is_paused(tmp_path, monkeypatch, mode):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    spec = f"{tmp_path / 'app-bundle' / 'gone.py'}:run"
     CronService(base_dir=dst).add_job(
         "app-job", "", every_secs=600, script=spec, created_by="app:x"
     )

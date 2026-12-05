@@ -1211,7 +1211,8 @@ def _script_outside_crons(spec: str, mc: Path) -> bool:
     Both the path as stored and the file it resolves to must be outside: a link
     under ``crons/`` is replaced by the restore whatever it points at. A relative
     spec resolves against the running process's directory, and a spec that cannot
-    be read or resolved is unknown, so neither is taken as outside.
+    be read or resolved, a missing bundle script included, is unknown, so neither
+    is taken as outside.
     Inside is decided by file identity as well as by spelling, so on a
     case-insensitive file system a ``Crons/`` spelling is inside too.
     """
