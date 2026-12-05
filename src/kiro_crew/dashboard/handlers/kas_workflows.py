@@ -110,6 +110,8 @@ def _project_dir(raw: Any, *, server_held: str = "") -> str | None:
     The roots are server-held (home, the gateway's project directory, the
     recent-projects list); *server_held* adds one more, for a value the gateway
     itself holds (a chat's own project), never one taken from the request.
+    Blocking: it reads the recent-projects file and resolves every root, so a
+    route runs it with ``asyncio.to_thread``, as it does :func:`_recipe_dir_allowed`.
     """
     from kiro_crew.kas_workflows.project_root import allowed_project_roots, confine_project_dir
 
@@ -280,17 +282,52 @@ def observe_turn_starter(state: Any) -> Any:
     is no separate engine turn to read and the chat is skipped (an observe
     queued behind that turn would only read nothing and say so). A closed chat
     is skipped too.
+
+    A chat restored at gateway start has not read its transcript window, and
+    queuing a turn reads it. For such a chat the window is read off the loop
+    first (``load_window_off_loop``), then the same checks run and the turn is
+    queued; when it is not started then, the router's observe token is dropped
+    (``take_observe``), as the router drops it for a start refused at once.
     """
 
-    def start(slot_key: str, message: str) -> bool:
+    def enqueue(slot: Any, message: str) -> bool:
         from kiro_crew.dashboard.chat import _run_chat
 
-        slot = state.get_slot(slot_key)
-        if slot is None or getattr(slot, "running", False):
-            return False
         started = bool(slot.enqueue_or_run_prompt(message, _run_chat, state))
         state.push_slots_update()
         return started
+
+    async def start_after_window(slot_key: str, message: str) -> None:
+        from kiro_crew.dashboard.state import load_window_off_loop
+        from kiro_crew.kas_workflows import router as router_mod
+
+        started = False
+        try:
+            slot = state.get_slot(slot_key)
+            if slot is not None:
+                await load_window_off_loop(slot)
+                slot = state.get_slot(slot_key)
+            if slot is not None and not getattr(slot, "running", False):
+                started = enqueue(slot, message)
+        except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
+            logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
+        router = getattr(router_mod, "_ROUTER", None)
+        token = router.observe_token(message) if router is not None else None
+        if not started and router is not None and token:
+            router.take_observe(slot_key, token)
+
+    def start(slot_key: str, message: str) -> bool:
+        slot = state.get_slot(slot_key)
+        if slot is None or getattr(slot, "running", False):
+            return False
+        if getattr(slot, "window_pending", False) is not True:
+            return enqueue(slot, message)
+        task = asyncio.get_running_loop().create_task(start_after_window(slot_key, message))
+        tasks = getattr(state, "_background_tasks", None)
+        if isinstance(tasks, set):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        return True
 
     return start
 
@@ -308,7 +345,7 @@ def _launch_options(body: dict[str, Any]) -> dict[str, str] | web.Response:
         raw = body.get(key)
         if raw is None or raw == "" or raw == "auto":
             continue
-        if not isinstance(raw, str) or not _OPTION_RE.match(raw):
+        if not isinstance(raw, str) or not _OPTION_RE.fullmatch(raw):
             return _error(f"{key} must be a model or effort id", f"invalid_{key}", 400)
         out[key] = raw
     return out
@@ -359,7 +396,7 @@ def _recipe_name(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     name = raw.strip()
-    return name if _RECIPE_NAME_RE.match(name) else None
+    return name if _RECIPE_NAME_RE.fullmatch(name) else None
 
 
 def _workflows_dir(scope: Any, cwd: str) -> str | None:
@@ -377,7 +414,7 @@ def _workflows_dir(scope: Any, cwd: str) -> str | None:
 
 
 def _global_workflows_root() -> str:
-    """The real ``~/.kiro/workflows`` a global recipe must sit under."""
+    """The real ``~/.kiro/workflows`` a global recipe must sit under. Blocking: it resolves home."""
     return os.path.join(os.path.realpath(os.path.expanduser("~")), *_WORKFLOWS_DIR)
 
 
@@ -430,7 +467,7 @@ async def api_kas_recipe_detail(request: web.Request) -> web.Response:
     refusal = await _refusal(request, "workflow.kas.recipe_detail")
     if refusal is not None:
         return refusal
-    cwd = _project_dir(request.query.get("cwd"))
+    cwd = await asyncio.to_thread(_project_dir, request.query.get("cwd"))
     if cwd is None:
         return _error(_INVALID_CWD, "invalid_cwd", 400)
     source = request.query.get("source")
@@ -459,7 +496,7 @@ async def api_kas_recipe_create(request: web.Request) -> web.Response:
     body = await _body(request)
     if body is None:
         return _error("a JSON object body is required", "invalid_body", 400)
-    cwd = _project_dir(body.get("cwd"))
+    cwd = await asyncio.to_thread(_project_dir, body.get("cwd"))
     if cwd is None:
         return _error(_INVALID_CWD, "invalid_cwd", 400)
     name = _recipe_name(body.get("name"))
@@ -480,7 +517,7 @@ async def api_kas_recipe_create(request: web.Request) -> web.Response:
     # directory and refuse unless it still sits under the allowed root (``cwd``
     # is already realpath'd by ``_project_dir``).
     resolved_dir = await asyncio.to_thread(os.path.realpath, directory)
-    if not _recipe_dir_allowed(resolved_dir, cwd, scope):
+    if not await asyncio.to_thread(_recipe_dir_allowed, resolved_dir, cwd, scope):
         return _error(
             "the recipe directory resolves outside the allowed location",
             "recipe_path_escape",
@@ -520,7 +557,7 @@ async def api_kas_recipe_delete(request: web.Request) -> web.Response:
     refusal = await _refusal(request, "workflow.kas.recipe_delete")
     if refusal is not None:
         return refusal
-    cwd = _project_dir(request.query.get("cwd"))
+    cwd = await asyncio.to_thread(_project_dir, request.query.get("cwd"))
     if cwd is None:
         return _error(_INVALID_CWD, "invalid_cwd", 400)
     source = request.query.get("source")
@@ -547,7 +584,7 @@ async def api_kas_recipe_delete(request: web.Request) -> web.Response:
     # the file's REAL directory exactly as create confines its write. Removing
     # a symlinked recipe removes the link, never its target.
     source_dir = await asyncio.to_thread(os.path.realpath, os.path.dirname(source))
-    if not _recipe_dir_allowed(source_dir, cwd):
+    if not await asyncio.to_thread(_recipe_dir_allowed, source_dir, cwd):
         return _error(
             "the recipe file resolves outside the allowed location",
             "recipe_path_escape",
@@ -575,7 +612,7 @@ async def api_kas_recipes(request: web.Request) -> web.Response:
     refusal = await _refusal(request, "workflow.kas.recipes")
     if refusal is not None:
         return refusal
-    cwd = _project_dir(request.query.get("cwd"))
+    cwd = await asyncio.to_thread(_project_dir, request.query.get("cwd"))
     if cwd is None:
         return _error(_INVALID_CWD, "invalid_cwd", 400)
     from kiro_crew.kas_workflows.router import get_router
@@ -592,7 +629,7 @@ async def api_kas_runs(request: web.Request) -> web.Response:
     refusal = await _refusal(request, "workflow.kas.runs")
     if refusal is not None:
         return refusal
-    cwd = _project_dir(request.query.get("cwd"))
+    cwd = await asyncio.to_thread(_project_dir, request.query.get("cwd"))
     if cwd is None:
         return _error(_INVALID_CWD, "invalid_cwd", 400)
     from kiro_crew.kas_workflows.router import get_router
@@ -663,7 +700,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     if slot is None:
         return _error("slot must name an open chat", "invalid_slot", 400)
     slot_project = getattr(slot, "project", "") or ""
-    cwd = _project_dir(slot_project, server_held=slot_project)
+    cwd = await asyncio.to_thread(_project_dir, slot_project, server_held=slot_project)
     if cwd is None:
         return _error("the chat must have a project directory", "invalid_cwd", 400)
     source = body.get("source")
@@ -678,8 +715,15 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     if isinstance(options, web.Response):
         return options
     from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.state import load_window_off_loop
     from kiro_crew.kas_workflows.router import get_router
 
+    # Queuing the launch reads the chat's transcript window, which a chat
+    # restored at gateway start has not read yet: off the loop first, as
+    # _send_reconnect does. The chat must still be open after these awaits.
+    await load_window_off_loop(slot)
+    if state.get_slot(slot_key) is not slot:
+        return _error("slot must name an open chat", "invalid_slot", 400)
     try:
         launch = get_router().prepare_launch(
             slot.key,

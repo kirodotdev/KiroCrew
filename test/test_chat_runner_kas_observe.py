@@ -8,6 +8,7 @@ and an observe turn that read nothing is not retried as an empty response.
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -19,7 +20,7 @@ from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.providers.base import LLMEvent
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 async def _no_runtime():  # pragma: no cover - never called by these tests
@@ -137,6 +138,82 @@ def test_the_dashboard_starter_skips_a_closed_or_busy_chat(monkeypatch):
     busy.enqueue_or_run_prompt.assert_not_called()
     assert start("idle", "m") is True
     assert idle.enqueue_or_run_prompt.call_args.args[0] == "m"
+
+
+class _ColdChat(SimpleNamespace):
+    """A chat restored at gateway start: its transcript window is not read yet."""
+
+    def __init__(self) -> None:
+        super().__init__(running=False, window_pending=True, events=[])
+        loop_thread = threading.get_ident()
+        chat = self
+
+        class _Window:
+            def read(self, _slot):
+                where = "off the loop" if threading.get_ident() != loop_thread else "on the loop"
+                chat.events.append(f"read {where}")
+                return ()
+
+        self._lazy_window = _Window()
+
+    def load_window(self, *_prefetched) -> None:
+        self.window_pending = False
+        self.events.append("loaded")
+
+    def enqueue_or_run_prompt(self, message, *_args) -> bool:
+        self.events.append("queued with the window pending" if self.window_pending else "queued")
+        return True
+
+
+def _cold_gateway(chat: _ColdChat) -> SimpleNamespace:
+    return SimpleNamespace(
+        get_slot={"chat-1": chat}.get, push_slots_update=MagicMock(), _background_tasks=set()
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_starter_reads_a_cold_chats_window_off_the_loop_first(router):
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    # Given: a chat restored at gateway start, and an observe turn for it
+    chat = _ColdChat()
+    state = _cold_gateway(chat)
+    message = router.prepare_observe("chat-1", "investigate", "completed", "acp-parent")
+
+    # When: the router starts the observe turn
+    assert observe_turn_starter(state)("chat-1", message) is True
+    (task,) = state._background_tasks
+    await await_until(task, what="the observe turn's start")
+
+    # Then: the window was read on a worker thread and loaded before the turn was queued
+    assert chat.events == ["read off the loop", "loaded", "queued"]
+    assert router.take_observe("chat-1", router.observe_token(message)) == "acp-parent"
+
+
+@pytest.mark.asyncio
+async def test_a_cold_chat_that_starts_a_turn_while_its_window_is_read_gets_no_observe(router):
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    # Given: a cold chat whose person starts a turn while its window is read
+    chat = _ColdChat()
+    read = chat._lazy_window.read
+
+    def read_while_a_turn_starts(slot):
+        chat.running = True
+        return read(slot)
+
+    chat._lazy_window.read = read_while_a_turn_starts
+    state = _cold_gateway(chat)
+    message = router.prepare_observe("chat-1", "investigate", "completed", "acp-parent")
+
+    # When: the router starts the observe turn
+    observe_turn_starter(state)("chat-1", message)
+    (task,) = state._background_tasks
+    await await_until(task, what="the observe turn's start")
+
+    # Then: nothing is queued behind that turn, and the observe token is gone
+    assert chat.events == ["read off the loop", "loaded"]
+    assert router.take_observe("chat-1", router.observe_token(message)) is None
 
 
 # ── Typing while an observe turn runs (G4) ──

@@ -414,6 +414,7 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )
+from conftest_resets_chat_workflow_launch import _fresh_workflow_launch_picks  # noqa: E402,F401
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_warning,
@@ -439,6 +440,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
+    _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
@@ -468,6 +470,7 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
+from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
 )
