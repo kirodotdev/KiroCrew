@@ -98,6 +98,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       if (!locked) {
         // Start from the height on screen before handling keyboard resizes.
         locked = true
+        // A rotation before the first focus changes the resting viewport height.
+        if (Math.abs(viewportWidth - vv.width) >= 0.5) restingViewportHeight = vv.height
         width = outer.getBoundingClientRect().width
         viewportWidth = vv.width
         restingSlotHeight = outer.getBoundingClientRect().height
