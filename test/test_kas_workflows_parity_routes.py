@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_runner_coverage_helpers import _slot, _state
 from kas_workflow_helpers import (
     LOOP_PLAN,
     driven,
@@ -26,6 +27,7 @@ from kas_workflow_helpers import (
 
 import kiro_crew.dashboard.handlers.kas_workflows as kas_handlers
 from kiro_crew.dashboard import server
+from kiro_crew.dashboard.chat_utils import _dequeue_next_message
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
@@ -204,7 +206,7 @@ def test_a_launch_option_ending_in_a_newline_is_refused():
 async def test_run_start_passes_model_and_effort_to_the_launch(kas, tmp_path, monkeypatch):
     slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
     started: list[str] = []
-    slot.enqueue_or_run_prompt = lambda message, *_a: started.append(message) or True
+    slot.enqueue_or_run_prompt = lambda message, *_a, **_k: started.append(message) or True
     app = web.Application()
     app["state"] = SimpleNamespace(
         get_slot=lambda k: slot if k == "chat-1" else None, push_slots_update=lambda: None
@@ -231,7 +233,7 @@ async def test_run_start_fits_the_display_name_to_kas_run_label_rules(kas, tmp_p
     # control character, and the launch only reaches KAS after this route
     # answered 202, so the route rewrites the name to fit instead.
     slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
-    slot.enqueue_or_run_prompt = lambda *_a: True
+    slot.enqueue_or_run_prompt = lambda *_a, **_k: True
     app = web.Application()
     app["state"] = SimpleNamespace(
         get_slot=lambda k: slot if k == "chat-1" else None, push_slots_update=lambda: None
@@ -277,7 +279,7 @@ class _ColdChat(SimpleNamespace):
         self.window_pending = False
         self.events.append("loaded")
 
-    def enqueue_or_run_prompt(self, message, *_args) -> bool:
+    def enqueue_or_run_prompt(self, message, *_args, **_kwargs) -> bool:
         self.events.append("queued with the window pending" if self.window_pending else "queued")
         return True
 
@@ -326,6 +328,39 @@ async def test_a_launch_into_a_chat_closed_while_its_window_is_read_is_refused(k
     # Then: the launch is refused as naming no open chat, and nothing is queued or registered
     assert resp.status == 400 and body["code"] == "invalid_slot"
     assert "queued" not in chat.events and not kas.router._launches
+
+
+async def test_workflow_turns_queued_behind_a_busy_turn_never_merge(kas, tmp_path, monkeypatch):
+    # Given: a busy chat, with queued messages set to merge into one turn
+    state, slot = _state(tmp_path), _slot("chat-1")
+    slot.project = str(tmp_path)
+    slot._turn_admission_reserved = True
+    monkeypatch.setattr(state, "get_slot", lambda key: slot if key == "chat-1" else None)
+    monkeypatch.setattr(state, "push_slots_update", lambda: None)
+
+    async def no_turn(*_args, **_kwargs):
+        return None
+
+    # When: two runs are launched and a reconnect is sent before the turn ends,
+    # with a message of the person's between them
+    app = web.Application()
+    app["state"] = state
+    server._register_mcp_routes(app)
+    async with TestClient(TestServer(app)) as client:
+        for _ in range(2):
+            resp = await client.post(
+                "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+            )
+            assert resp.status == 202 and (await resp.json())["queued"] is True
+    assert slot.enqueue_or_run_prompt("also check the docs", no_turn, state) is False
+    assert await kas_handlers._send_reconnect(state, kas.router, "chat-1") is True
+    turns = []
+    while slot._queue:
+        text, consumed = _dequeue_next_message(slot, merge_enabled=True)
+        turns.append((len(consumed), router_mod.KasWorkflowRouter.is_turn_action(text)))
+
+    # Then: each launch and the reconnect is a turn of its own that the chat answers
+    assert turns == [(1, True), (1, True), (1, False), (1, True)]
 
 
 async def test_a_driverless_finished_run_offers_only_delete(kas):

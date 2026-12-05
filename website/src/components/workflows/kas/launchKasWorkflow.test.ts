@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { AcceptedBodyUnreadable } from '../../../api/apiError'
-import { cleanInputs, kasChatTitle, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
+import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
+import { api } from '../../../api/client'
+import { createTestStore } from '../../../test/helpers'
+import { cleanInputs, kasChatTitle, kasLaunchSteps, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
+
+vi.mock('../../../api/client')
 
 /** Steps that record every call, in order, into one shared log. */
 function recordingSteps(overrides: Partial<KasLaunchSteps> = {}) {
@@ -87,6 +91,28 @@ describe('launchKasWorkflow', () => {
     await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p' })).rejects.toThrow('project refused')
     expect(steps.launch).not.toHaveBeenCalled()
     expect(steps.discardChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('kasLaunchSteps', () => {
+  it('leaves the chat of a launch whose reply was lost to the server, which keeps a chat it launched in', async () => {
+    // Given: the real rollback, and a launch the server accepted whose reply never arrived
+    const lost = new TypeError('Failed to fetch')
+    vi.mocked(api).kasLaunchRun = vi.fn().mockRejectedValue(lost)
+    vi.mocked(api).discardChatSlot = vi.fn().mockRejectedValue(
+      new ApiError(409, 'the session is not empty', JSON.stringify({ error: 'the session is not empty', code: 'slot_not_empty' })),
+    )
+    vi.mocked(api).deleteChatSlot = vi.fn().mockResolvedValue({ ok: true })
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+    const store = createTestStore()
+    const steps = { ...kasLaunchSteps(store.dispatch), ensureFolder: async () => 'folder-wf', createChat: async () => 'chat-new' }
+
+    // When: the launch runs
+    await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p' })).rejects.toBe(lost)
+
+    // Then: only the empty-only discard was asked for, so the chat and its run were never closed
+    expect(vi.mocked(api).discardChatSlot).toHaveBeenCalledWith('chat-new')
+    expect(vi.mocked(api).deleteChatSlot).not.toHaveBeenCalled()
   })
 })
 
