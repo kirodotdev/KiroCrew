@@ -132,13 +132,36 @@ def test_an_allowed_tools_shell_grant_with_denies_runs_what_no_deny_names(beside
 @pytest.mark.parametrize(
     "denied",
     [["rm \\p{N}+"], [7], "rm .*", ["make clean|npm publish"], ["\\<git.*"]],
-    ids=["unreadable-entry", "not-a-string", "not-a-list", "alternation", "rust-word-boundary"],
+    ids=[
+        "unreadable-entry",
+        "not-a-string",
+        "not-a-list",
+        "top-level-alternation",
+        "rust-word-boundary",
+    ],
 )
 def test_a_deny_crew_cannot_read_keeps_the_grant_at_the_prompt(denied: Any) -> None:
     settings = {"shell": {"allowedCommands": ["make build"], "deniedCommands": denied}}
     out, grant = _project(toolsSettings=settings)
     assert grant is None
     assert _judge(_shell("make build"), out, grant).action == TOOL_ALLOW
+
+
+def test_a_grouped_alternation_deny_is_checked_and_the_grant_answers_the_rest() -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so such a deny is read
+    like any other: the grant beside it is answered and the deny refuses what it
+    names. Only a top-level ``|`` (above) keeps the grant at the prompt."""
+    settings = {
+        "shell": {"allowedCommands": ["make .*"], "deniedCommands": ["make (clean|dist)( .*)?"]}
+    }
+    out, grant = _project(toolsSettings=settings)
+    assert grant is not None and grant.denied_commands == ("make (clean|dist)( .*)?",)
+    for command in ("make build", "make test"):
+        verdict = _judge(_shell(command), out, grant)
+        assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant"), command
+    for command in ("make clean", "make dist now"):
+        verdict = _judge(_shell(command), out, grant)
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), command
 
 
 def test_a_deny_in_rust_syntax_is_checked_and_the_grant_answers_the_rest() -> None:
@@ -252,14 +275,19 @@ def test_a_deny_kas_carries_records_nothing() -> None:
     assert CREW_SPEC_DENIES_KEY not in out and grant is None
 
 
+#: A top-level alternation: outside what Crew reads as wide as kiro-cli, and with a
+#: class in a branch it has no glob either, so KAS gets no rule for it.
+_TOP_LEVEL = "curl .*|wget [a-z].*"
+
+
 def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
-    """A repeated alternation is outside what Crew reads as wide as kiro-cli and
-    has no glob: it refuses nothing, as before, and the notice names it as not
-    refused. The readable entry beside it still refuses, and is not named."""
+    """A top-level alternation is outside what Crew reads as wide as kiro-cli and
+    this one has no glob: it refuses nothing, as before, and the notice names it as
+    not refused. The readable entry beside it still refuses, and is not named."""
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
     spec = {
-        "toolsSettings": {"shell": {"deniedCommands": ["(curl|wget)+", r"docker\s+push.*"]}},
+        "toolsSettings": {"shell": {"deniedCommands": [_TOP_LEVEL, r"docker\s+push.*"]}},
     }
     out, grant = _project(**spec)
     assert grant is not None and grant.denied_commands == (r"docker\s+push.*",)
@@ -270,15 +298,41 @@ def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
     )
     decoded = [json.loads(item)["deniedCommand"] for item in lost]
     assert {(item["entry"], item["conditional"]) for item in decoded} == {
-        ("(curl|wget)+", False),
+        (_TOP_LEVEL, False),
         (r"docker\s+push.*", True),
     }
     notice = spec_keys_notice("a", lost)
-    assert "(curl|wget)+" in notice and "is not refused" in notice
+    assert _TOP_LEVEL in notice and "is not refused" in notice
     assert "It does not judge any other command" in notice
     assert "a newline, a trailing &, a tab, a ( ) group" in notice
     assert "so such a command runs without a refusal." in notice
     assert "docker" not in notice.split("have no effect")[0]
+
+
+def test_a_grouped_alternation_uncarried_deny_refuses_what_it_names() -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so the entry is read,
+    recorded and refuses what it names on every approval policy. The optional tail
+    keeps KAS from carrying the first entry, so the notice names it as refused by
+    the gate, never as having no effect; the second travels as its branch globs."""
+    from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
+
+    entry = "^.*tool (sub|subcommand) (merge|clone)( .*)?$"
+    spec = {"toolsSettings": {"shell": {"deniedCommands": [entry, "^(echo|printf) y$"]}}}
+    out, grant = _project(**spec)
+    assert grant is not None and grant.denied_commands == (entry, "^(echo|printf) y$")
+    for command in ("tool sub merge", "x tool subcommand clone --now", "echo y", "printf y"):
+        verdict = _judge(_shell(command), out, grant)
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), command
+    for command in ("tool sub status", "tool subcommands merge", "echo n"):
+        assert _judge(_shell(command), out, grant).tier != "spec-denies", command
+    lost = kas_agents.spec_keys_without_carrier(
+        {"name": "a", **spec}, translates_tools_settings=True
+    )
+    decoded = [json.loads(item)["deniedCommand"] for item in lost]
+    assert [(item["entry"], item["conditional"]) for item in decoded] == [(entry, True)]
+    notice = spec_keys_notice("a", lost)
+    assert "no effect" not in notice and "is not refused" not in notice
+    assert "refuses a plain command they name" in notice
 
 
 @pytest.mark.parametrize(
@@ -321,7 +375,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
     """``git push.*$`` reaches KAS as ``git push*``; only the entry neither KAS nor
     the gate enforces may be named."""
     spec = {
-        "toolsSettings": {"shell": {"deniedCommands": ["git push.*$", "(curl|wget)+"]}},
+        "toolsSettings": {"shell": {"deniedCommands": ["git push.*$", _TOP_LEVEL]}},
     }
     lost = kas_agents.spec_keys_without_carrier(
         {"name": "a", **spec}, translates_tools_settings=True
@@ -329,7 +383,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
     assert len(lost) == 1
     item = json.loads(lost[0])["deniedCommand"]
     assert item["key"] == "toolsSettings.shell.deniedCommands"
-    assert item["entry"] == "(curl|wget)+" and item["conditional"] is False
+    assert item["entry"] == _TOP_LEVEL and item["conditional"] is False
 
 
 def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:
@@ -372,8 +426,10 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
     assert "refuses a plain command they name, and each command of a plain chain" in notice
-    assert "a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [[ in a chain" in (
-        notice
+    # A plain command with a quote is judged; only a chain holding one is not.
+    assert (
+        "or a chain holding a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [["
+        in (notice)
     )
 
 
