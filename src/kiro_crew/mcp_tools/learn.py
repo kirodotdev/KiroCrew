@@ -784,7 +784,8 @@ _PIN_REFUSALS = {
         "same memory."
     ),
     "pinned_by_starter": (
-        "Refused: the chat that started this one pinned that memory, so only it can " "unpin it."
+        "Refused: the chat that started this one pinned that memory. Only that chat can "
+        "unpin it, or you on a turn the person sent asking you to."
     ),
     "not_saved": (
         "Nothing changed: the chat's saved transcript could not be updated (it may have "
