@@ -34,8 +34,14 @@ Bounded, by construction:
 - per session at most :data:`MAX_ENTRIES` entries and :data:`MAX_SESSION_CHARS`
   characters of text, the oldest entries dropped first and the transcript then
   marked ``truncated``;
-- each text field is kept up to twice its shown cap, then capped again when it
-  is shown;
+- each text field, and each one-line field of a tool call or an entry (name,
+  title, kind, status, timestamp), is kept up to twice its shown cap, then
+  capped again when it is shown;
+- an id is kept whole or not at all: a tool call whose id is over
+  :data:`~kiro_crew.kas_workflows.asks.MAX_ID_CHARS` is not kept, a message id
+  over it joins no chunks, and options reported for a session whose id is over
+  the mirror's :data:`~kiro_crew.kas_workflows.mirror.MAX_REASON_CHARS` are not
+  held (no step the mirror holds has such an id);
 - at most :data:`MAX_MODEL_OPTIONS` models and :data:`MAX_EFFORT_LEVELS` effort
   levels per reading, each value cut to a line.
 
@@ -54,6 +60,8 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.asks import MAX_ID_CHARS
+from kiro_crew.kas_workflows.mirror import MAX_REASON_CHARS
 
 #: Step sessions kept; past this the least recently changed one is dropped.
 MAX_SESSIONS = 64
@@ -67,7 +75,9 @@ MAX_TOOL_INPUT_CHARS = 2_000
 MAX_TOOL_OUTPUT_CHARS = 6_000
 #: A one-line field (name, kind, status, title, timestamp) and an id.
 _MAX_LINE = 200
-_MAX_ID = 256
+_MAX_ID = MAX_ID_CHARS
+#: How much of a one-line field is kept: twice its shown cap, as for text.
+_KEPT_LINE = 2 * _MAX_LINE
 #: Models and effort levels one reading keeps; Kiro Agent lists about 40 models.
 MAX_MODEL_OPTIONS = 100
 MAX_EFFORT_LEVELS = 16
@@ -141,6 +151,25 @@ class StepModels:
 def _line(value: Any, limit: int = _MAX_LINE) -> str | None:
     """*value* as a kept one-line string, cut to *limit*; None for a non-string or empty one."""
     return value[:limit] if isinstance(value, str) and value else None
+
+
+def _kept_line(value: Any) -> str | None:
+    """A frame's one-line field as kept: cut to :data:`_KEPT_LINE`; None for a non-string.
+
+    An empty string stays empty, as the frame sent it. :func:`render` reads no
+    more than this before it neutralizes, redacts and caps, so the cut changes
+    nothing the step pane shows.
+    """
+    return value[:_KEPT_LINE] if isinstance(value, str) else None
+
+
+def _whole_id(value: Any) -> str | None:
+    """A frame's id as kept: whole, or None for a non-string or one over :data:`_MAX_ID`.
+
+    An id is matched against later frames, so it is never cut: two ids sharing
+    a cut prefix would read as one.
+    """
+    return value if isinstance(value, str) and len(value) <= _MAX_ID else None
 
 
 def _model_option(raw: Any) -> ModelOption | None:
@@ -334,7 +363,11 @@ class StepTranscripts:
             return
         from kiro_crew.agent_sdk.kas_workflows_driver import UPDATE_CONFIG_OPTION
 
-        if update.get("sessionUpdate") != UPDATE_CONFIG_OPTION or session_id in self._transcripts:
+        if (
+            update.get("sessionUpdate") != UPDATE_CONFIG_OPTION
+            or session_id in self._transcripts
+            or len(session_id) > MAX_REASON_CHARS
+        ):
             return
         reading = parse_models(update.get("configOptions"))
         if reading is None:
@@ -499,7 +532,7 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
 
     kind = update.get("sessionUpdate")
     kiro = _kiro_meta(update)
-    ts = kiro.get("timestamp") if isinstance(kiro.get("timestamp"), str) else None
+    ts = _kept_line(kiro.get("timestamp"))
     if ts is not None:
         held.started_at = held.started_at or ts
         held.updated_at = ts
@@ -507,7 +540,7 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
         text = _block_text(update.get("content"))
         if not text:
             return False
-        message_id = kiro.get("messageId") if isinstance(kiro.get("messageId"), str) else None
+        message_id = _whole_id(kiro.get("messageId"))
         last = held.entries[-1] if held.entries else None
         if (
             last is not None
@@ -546,10 +579,10 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
 
 
 def _fold_tool(held: _Transcript, update: Mapping[str, Any], ts: str | None) -> bool:
-    call_id = update.get("toolCallId")
-    if not isinstance(call_id, str) or not call_id:
+    call_id = _whole_id(update.get("toolCallId"))
+    if not call_id:
         return False
-    title = update.get("title") if isinstance(update.get("title"), str) else None
+    title = _kept_line(update.get("title"))
     tool = held.tools.get(call_id)
     if tool is None:
         tool = _new_entry(
@@ -557,7 +590,7 @@ def _fold_tool(held: _Transcript, update: Mapping[str, Any], ts: str | None) -> 
             "tool",
             ts,
             toolCallId=call_id,
-            name=_tool_name(update, title),
+            name=_tool_name(update, title)[:_KEPT_LINE],
             title=title,
             toolKind=None,
             status="running",
@@ -568,13 +601,14 @@ def _fold_tool(held: _Transcript, update: Mapping[str, Any], ts: str | None) -> 
     elif title:
         if tool["title"] is None:
             # Named only now: the call's first frame carried no title.
-            tool["name"] = _tool_name(update, title)
+            tool["name"] = _tool_name(update, title)[:_KEPT_LINE]
         tool["title"] = title
-    status = update.get("status")
-    if isinstance(status, str) and status:
+    status = _kept_line(update.get("status"))
+    if status:
         tool["status"] = _STATUS_NAMES.get(status, status)
-    if isinstance(update.get("kind"), str):
-        tool["toolKind"] = update["kind"]
+    tool_kind = _kept_line(update.get("kind"))
+    if tool_kind is not None:
+        tool["toolKind"] = tool_kind
     shown_input = _input_text(update.get("rawInput"))
     if shown_input:
         _set_text(held, tool, "_input", shown_input, MAX_TOOL_INPUT_CHARS)

@@ -12,6 +12,7 @@ from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
 from kiro_crew.kas_workflows import step_transcripts, wire
 from kiro_crew.kas_workflows.router_base import DashboardHooks, KasWorkflowError, StepNotStarted
 from kiro_crew.kas_workflows.step_transcripts import StepTranscripts, render
+from kiro_crew.testing.wait import await_until
 
 SID = "sess_81c4db41-9212-49ba-a7d3-2f09908a77b5"
 WID = "wf_4d59ddebfbc27732"
@@ -240,6 +241,79 @@ def test_one_field_keeps_at_most_twice_its_shown_cap():
     assert again["_text"] is raw["_text"], "a full field builds no new string per chunk"
     [shown] = render(kept.snapshot(SID), WID, "n", SID)["entries"]
     assert len(shown["text"]) == step_transcripts.MAX_TEXT_CHARS + 1, "capped, with an ellipsis"
+
+
+def test_a_tool_calls_one_line_fields_keep_at_most_twice_their_shown_cap():
+    # Given: a tool call whose title, kind, status, server and timestamp are each 2,000,000 characters
+    long = "x" * 2_000_000
+    call = _call("c1", long, {"command": "ls"}, kind=long, serverName=long, timestamp=long)
+    call["status"] = long
+    kept = StepTranscripts()
+    kept.open(SID, STEP, complete=True)
+
+    # When: the step's transcript takes the frame
+    kept.observe(SID, call, STEP)
+
+    # Then: every field it keeps from the frame is cut to twice the shown line cap
+    cap = 2 * step_transcripts._MAX_LINE
+    held = kept.snapshot(SID)
+    [raw] = held["entries"]
+    assert [len(raw[k]) for k in ("name", "title", "toolKind", "status", "ts")] == [cap] * 5
+    assert len(held["startedAt"]) == cap and len(held["updatedAt"]) == cap
+
+
+def test_cutting_a_line_where_it_is_kept_changes_nothing_the_step_pane_shows():
+    # Given: a tool call whose title runs long, with a secret across the shown cap
+    title = "x" * 195 + "SECRET" + "y" * 5_000
+    [shown] = _fold([_call("c1", title, {"command": "ls"})])["entries"]
+
+    # When: the same entry is shown as if its title had been kept whole
+    whole = {
+        "entries": [
+            {
+                "kind": "tool",
+                "id": "e0",
+                "ts": None,
+                "toolCallId": "c1",
+                "name": title,
+                "title": title,
+                "toolKind": "execute",
+                "status": "pending",
+                "_input": "ls",
+                "_output": None,
+            }
+        ],
+    }
+    [expected] = render(whole, WID, "investigate", SID)["entries"]
+
+    # Then: the two read the same
+    assert shown == expected
+
+
+def test_a_tool_call_whose_id_is_over_the_id_cap_is_not_kept():
+    from kiro_crew.kas_workflows.asks import MAX_ID_CHARS
+
+    # Given: a call whose id is at the id cap and one whose id is one character over it
+    at_cap, over = "c" * MAX_ID_CHARS, "d" * (MAX_ID_CHARS + 1)
+
+    # When: both reach the step's transcript
+    out = _fold([_call(at_cap, "Run", {"command": "ls"}), _call(over, "Run", {"command": "pwd"})])
+
+    # Then: only the call at the cap is kept, with its id whole
+    assert [e["toolCallId"] for e in out["entries"]] == [at_cap]
+
+
+def test_a_message_id_over_the_id_cap_joins_no_chunks():
+    from kiro_crew.kas_workflows.asks import MAX_ID_CHARS
+
+    # Given: two chunks of one message whose id is one character over the id cap
+    over = "m" * (MAX_ID_CHARS + 1)
+
+    # When: both reach the step's transcript
+    out = _fold([_user("first", message_id=over), _user("second", message_id=over)])
+
+    # Then: an id that is not kept matches nothing, so each chunk is its own entry
+    assert [e["text"] for e in out["entries"]] == ["first", "second"]
 
 
 @pytest.mark.parametrize("cuts", [(), (1,), (4, 9), (1, 2, 3, 5, 8, 13)])
@@ -528,7 +602,7 @@ async def test_a_step_chat_read_during_a_replys_load_shares_that_load():
         step.runtime.calls.append((method, params))
         step.frame(_user("Ask which colour."))
         halfway.set()
-        await asyncio.wait_for(finish.wait(), 5)
+        await await_until(finish, what="the test to finish the load")
         step.frame(_say("Which colour?"))
         return {}
 
@@ -545,12 +619,12 @@ async def test_a_step_chat_read_during_a_replys_load_shares_that_load():
 
     # When: the person replies, and the step chat is read while the reply's load runs
     reply = asyncio.ensure_future(step.router.reply_to_step(WID, "investigate", None, "blue"))
-    await asyncio.wait_for(halfway.wait(), 5)
+    await await_until(halfway, what="the reply's load to replay its first part")
     read = asyncio.ensure_future(step.router.step_transcript(WID, "investigate"))
-    await asyncio.wait_for(reading.wait(), 5)
+    await await_until(reading, what="the step chat read to start")
     finish.set()
-    await asyncio.wait_for(reply, 5)
-    await asyncio.wait_for(read, 5)
+    await await_until(reply, what="the reply")
+    await await_until(read, what="the step chat read")
 
     # Then: the step was loaded once, and the step chat holds its history once
     out = await step.router.step_transcript(WID, "investigate")

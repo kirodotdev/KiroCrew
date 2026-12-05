@@ -45,14 +45,14 @@ def mirror_line(text: str) -> str | None:
     """The human line for a workflow marker row, or None when *text* is not one."""
     if not isinstance(text, str):
         return None
-    m = _OBSERVE_RE.match(text)
+    m = _OBSERVE_RE.fullmatch(text)
     if m:
         name = m.group(1) or "workflow"
         return _OBSERVE_LINES.get(m.group(2), "Workflow {name} ended").format(name=name)
-    m = _LAUNCH_RE.match(text)
+    m = _LAUNCH_RE.fullmatch(text)
     if m:
         return f"Starting workflow {m.group(1) or 'workflow'}"
-    if _RECONNECT_RE.match(text):
+    if _RECONNECT_RE.fullmatch(text):
         return "Reconnecting workflow runs"
     return None
 

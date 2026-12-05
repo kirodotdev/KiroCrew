@@ -672,7 +672,11 @@ def _kept_plan_waits(state: Mapping[str, Any]) -> list[str]:
 
 
 def _project(cwd: str) -> str:
-    """*cwd* resolved and confined to the allowed project roots, before any filesystem use."""
+    """*cwd* resolved and confined to the allowed project roots, before any filesystem use.
+
+    Blocking: it reads the recent-projects file and resolves every root, so a
+    coroutine runs it with ``asyncio.to_thread``.
+    """
     from kiro_crew.kas_workflows.project_root import allowed_project_roots, confine_project_dir
 
     path = confine_project_dir(cwd, allowed_project_roots())
