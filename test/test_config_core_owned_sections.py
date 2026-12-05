@@ -200,7 +200,9 @@ class TestEveryCoreOwnedKeyHasAReader:
     def test_members_are_exactly_the_documented_readers(self) -> None:
         # Extend this tuple together with validation._CORE_OWNED_TOP_KEYS and
         # add a reader test below; a member with no reader test is a silenced typo.
-        assert validation._CORE_OWNED_TOP_KEYS == frozenset({"voice_reply", "connections", "sel"})
+        assert validation._CORE_OWNED_TOP_KEYS == frozenset(
+            {"voice_reply", "connections", "sel", "security"}
+        )
 
     def test_sel_keep_is_read_by_the_segment_retention(self, tmp_path) -> None:
         from kiro_crew.sel_rotation import _read_operator_keep

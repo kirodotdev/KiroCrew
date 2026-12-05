@@ -89,7 +89,9 @@ _APP_OWNED_TOP_KEYS: frozenset = _builtin_config_top_keys()
 #     ``sel.keep``, written by hand as configuration.md says and read by
 #     sel_rotation._read_operator_keep in every process that trims the log. No
 #     SCHEMA_REGISTRY entry, so Crew never writes a default copy of it.
-_CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"})
+#   * security -- the owner's ``security.redaction_rules`` list, read by
+#     platform/defaults.py::_owner_redaction_rules. No SCHEMA_REGISTRY entry.
+_CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel", "security"})
 
 # Core-owned top-level sections whose kept shape is a JSON *array*, not an
 # object. Same rationale as _CORE_OWNED_TOP_KEYS, but the reader keeps a list,

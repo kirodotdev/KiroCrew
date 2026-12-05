@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
@@ -197,11 +198,37 @@ class DefaultSandboxPolicy:
         return SessionMasks()
 
 
+_RULES_LOCAL = threading.local()
+
+
+def _owner_redaction_rules() -> object:
+    """``security.redaction_rules`` from config.json (owner setting), or ``None``."""
+    if getattr(_RULES_LOCAL, "busy", False):  # reading config can log, which redacts
+        return None
+    _RULES_LOCAL.busy = True
+    try:
+        # deferred: config imports platform at boot
+        from kiro_crew.config.loader_pipeline import read_config_document
+
+        section = read_config_document().data.get("security")
+        return section.get("redaction_rules") if isinstance(section, dict) else None
+    except Exception:
+        return None
+    finally:
+        _RULES_LOCAL.busy = False
+
+
 class DefaultCredentialPolicy:
     """Today's AKIA/ASIA + exfil redaction passes from ``security.py``."""
 
     def redact(self, text: str) -> str:
-        return security.redact(text)
+        out = security.redact(text)
+        rules = _owner_redaction_rules()
+        if rules:
+            from kiro_crew.security import redaction_custom  # lazy: unset costs nothing
+
+            out, _ = redaction_custom.apply(out, rules)
+        return out
 
     def exempt_exact_hosts(self) -> "frozenset[str]":
         # The public edition exempts no hosts from the exfil heuristics — the
