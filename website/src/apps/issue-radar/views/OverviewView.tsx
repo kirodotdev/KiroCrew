@@ -1,9 +1,10 @@
-import { useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, MessageSquare, ThumbsUp } from 'lucide-react'
-import { relativeDate, readableText } from '../lib/format'
-import { providerTerms } from '../lib/links'
+import { asArray, relativeDate, readableText } from '../lib/format'
+import { providerTerms, repoScopeKey } from '../lib/links'
 import { useIssueRadar } from '../context'
-import type { Issue } from '../api'
+import { issueRadarApi, type Issue } from '../api'
 import ErrorNotice from '../../../components/ErrorNotice'
 
 import { i18nT } from '../../../i18n/t'
@@ -34,13 +35,61 @@ function ts(iso?: string): number {
 
 export default function OverviewView() {
   const {
-    issues, sortedRepoLabels, countByLabel,
+    issues: listIssues, repoLabels, stateFilter, setStateFilter, refreshPrefs,
     me, openIssues, setSelectedIssue, toggleLabel, toggleAssignedToMe,
-    assignedToMe, refresh, refreshing, issuesLoading, issuesError,
+    assignedToMe, refresh: refreshList, refreshing: listRefreshing,
+    issuesLoading: listLoading, issuesError: listError,
     needsTriage, isGoodFirstIssue, active,
   } = useIssueRadar()
   // The refresh tooltip names the source, which is not always GitHub.
   const terms = providerTerms(active)
+
+  // Every figure here is about OPEN issues, but the context's `issues` follows the
+  // issue list's persisted Open/Closed filter. Under Closed the view reads the open
+  // list itself, as repository settings do, without touching the person's filter:
+  // its own query, refresh and error, with the context's polling preferences. The
+  // key is the one the context uses on Open, so a list cached there is reused; on
+  // Open the context's list is used as it is, with no second query.
+  const readsOwnList = stateFilter !== 'open'
+  const qc = useQueryClient()
+  const scopeKey = repoScopeKey(active)
+  const openKey = ['issue-radar', 'issues', scopeKey, 'open'] as const
+  const openQuery = useQuery({
+    queryKey: openKey,
+    queryFn: () => issueRadarApi.issues(active, { state: 'open', poll: qc.getQueryData(openKey) !== undefined }),
+    enabled: readsOwnList,
+    refetchInterval: refreshPrefs.listPollMs,
+    refetchIntervalInBackground: refreshPrefs.pollInBackground,
+    staleTime: refreshPrefs.staleTimeMs,
+  })
+  // The repo rides in the variables: a refresh still running when the person
+  // switches repo writes to the repo it fetched, not to the one now shown.
+  const openRefresh = useMutation({
+    mutationFn: async ({ repo }: { repo: typeof active; scope: string }) => {
+      const [iss, lab] = await Promise.all([
+        issueRadarApi.issues(repo, { refresh: true, state: 'open' }),
+        issueRadarApi.labels(repo, { refresh: true }),
+      ])
+      return { iss, lab }
+    },
+    onSuccess: ({ iss, lab }, { scope }) => {
+      qc.setQueryData(['issue-radar', 'issues', scope, 'open'], iss)
+      qc.setQueryData(['issue-radar', 'labels', scope], lab)
+      // A fresh issues fetch rebuilds the member cache server-side; re-read it.
+      qc.invalidateQueries({ queryKey: ['issue-radar', 'members', scope] })
+    },
+  })
+  // A refresh's error describes the repo it refreshed, as in the context.
+  const resetOpenRefresh = openRefresh.reset
+  useEffect(() => { resetOpenRefresh() }, [scopeKey, resetOpenRefresh])
+  const ownIssues = useMemo(() => asArray<Issue>(openQuery.data?.issues), [openQuery.data])
+  const issues = readsOwnList ? ownIssues : listIssues
+  const issuesLoading = readsOwnList ? openQuery.isLoading : listLoading
+  // A failed refresh is reported until the list loads again, as on Open.
+  const refreshError = openQuery.dataUpdatedAt > openRefresh.submittedAt ? null : openRefresh.error
+  const issuesError = readsOwnList ? (openQuery.error ?? refreshError) : listError
+  const refresh = readsOwnList ? () => openRefresh.mutate({ repo: active, scope: scopeKey }) : refreshList
+  const refreshing = readsOwnList ? openRefresh.isPending : listRefreshing
 
   // ── headline signals + backlog-age histogram, one pass over the issues ──
   const stats = useMemo(() => {
@@ -85,13 +134,17 @@ export default function OverviewView() {
     [issues, needsTriage],
   )
 
-  const topLabels = useMemo(
-    () => sortedRepoLabels
+  // Counted here, not taken from the context's `countByLabel`, which counts the
+  // filtered list; on Open the two agree, so the chart is the same as before.
+  const topLabels = useMemo(() => {
+    const countByLabel = new Map<string, number>()
+    for (const i of issues) for (const name of i.labels) countByLabel.set(name, (countByLabel.get(name) ?? 0) + 1)
+    return repoLabels
       .map((l) => ({ ...l, count: countByLabel.get(l.name) ?? 0 }))
       .filter((l) => l.count > 0)
-      .slice(0, 8),
-    [sortedRepoLabels, countByLabel],
-  )
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8)
+  }, [repoLabels, issues])
   const maxLabel = topLabels[0]?.count ?? 1
 
   const recentlyUpdated = useMemo(
@@ -106,7 +159,12 @@ export default function OverviewView() {
     [issues],
   )
 
-  const openDetail = (n: number) => { setSelectedIssue(n); openIssues() }
+  // Each shortcut opens the list on what its figure counted. Under Closed that is
+  // the Open list, so the click (the person's own ask) puts the filter on Open;
+  // otherwise an open issue's card would open a list that does not hold it.
+  const showOpen = () => { if (readsOwnList) setStateFilter('open') }
+  const openList = () => { showOpen(); openIssues() }
+  const openDetail = (n: number) => { setSelectedIssue(n); openList() }
 
   if (issuesLoading && open === 0) {
     return <div className="h-full flex items-center justify-center text-muted text-[14px]">{i18nT('apps.issueRadar.views.overviewView.loading_overview')}</div>
@@ -132,7 +190,7 @@ export default function OverviewView() {
       <div className="flex items-start gap-3">
         {me ? (
           <button
-            onClick={toggleAssignedToMe}
+            onClick={() => { showOpen(); toggleAssignedToMe() }}
             className={`flex-1 text-left rounded-xl border bg-bg-elevated shadow-sm p-4 flex items-center gap-4 cursor-pointer transition-colors ${
               assignedToMe ? 'border-accent' : 'border-border hover:border-border-strong'
             }`}
@@ -167,7 +225,7 @@ export default function OverviewView() {
         {tiles.map((t) => (
           <button
             key={t.key}
-            onClick={openIssues}
+            onClick={openList}
             className="text-left rounded-xl border border-border bg-bg-elevated shadow-sm p-4 hover:border-border-strong cursor-pointer transition-colors"
           >
             <div className="text-[26px] font-bold text-text leading-none">{t.value}</div>
@@ -228,7 +286,7 @@ export default function OverviewView() {
             <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none" style={{ scrollbarWidth: 'none' }}>
               <div className="flex flex-col gap-2.5">
                 {topLabels.map((l) => (
-                  <button key={l.name} onClick={() => toggleLabel(l.name)} aria-label={i18nT('apps.issueRadar.views.overviewView.filter_by_label', { name: l.name })} className="text-left cursor-pointer">
+                  <button key={l.name} onClick={() => { showOpen(); toggleLabel(l.name) }} aria-label={i18nT('apps.issueRadar.views.overviewView.filter_by_label', { name: l.name })} className="text-left cursor-pointer">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span
                         className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium max-w-full truncate"
