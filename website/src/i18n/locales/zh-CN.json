@@ -16950,7 +16950,9 @@
       "waiting_to_start_hint": "此次运行尚未开始。定时任务会在计划时间之后的随机时刻开始，以免所有定时任务同时开始。",
       "cancel_waiting_run": "在开始前取消此次运行",
       "waiting_to_start": "等待中",
-      "starts_by": "最晚 {{time}} 开始"
+      "starts_by": "最晚 {{time}} 开始",
+      "one_shot_last_ran": "上次运行于 {{time}}。可以再次运行，或删除它",
+      "one_shot_missed_while_paused": "暂停期间错过了运行时间。可以立即运行，或删除它"
     },
     "servicesTab": {
       "channels": "聊天平台",

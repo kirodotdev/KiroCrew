@@ -17890,7 +17890,9 @@
       "waiting_to_start_hint": "Questa esecuzione non è ancora iniziata. Un job ricorrente parte in un momento casuale dopo l’orario pianificato, così i job non partono tutti insieme.",
       "cancel_waiting_run": "Annulla questa esecuzione prima che inizi",
       "waiting_to_start": "In attesa",
-      "starts_by": "Avvio entro le {{time}}"
+      "starts_by": "Avvio entro le {{time}}",
+      "one_shot_last_ran": "Ultima esecuzione alle {{time}}. Eseguilo di nuovo o eliminalo",
+      "one_shot_missed_while_paused": "Ha mancato il suo orario mentre era in pausa. Eseguilo ora o eliminalo"
     },
     "servicesTab": {
       "channels": "Piattaforme di chat",

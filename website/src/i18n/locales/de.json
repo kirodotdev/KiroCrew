@@ -17420,7 +17420,9 @@
       "waiting_to_start_hint": "Diese Ausführung hat noch nicht begonnen. Ein wiederkehrender Job startet zu einem zufälligen Zeitpunkt nach seiner geplanten Zeit, damit nicht alle Jobs gleichzeitig starten.",
       "cancel_waiting_run": "Diese Ausführung vor dem Start abbrechen",
       "waiting_to_start": "Wartet",
-      "starts_by": "Startet bis {{time}}"
+      "starts_by": "Startet bis {{time}}",
+      "one_shot_last_ran": "Zuletzt um {{time}} ausgeführt. Erneut ausführen oder löschen",
+      "one_shot_missed_while_paused": "Zeitpunkt während der Pause verpasst. Jetzt ausführen oder löschen"
     },
     "servicesTab": {
       "channels": "Chat-Plattformen",

@@ -16950,7 +16950,9 @@
       "waiting_to_start_hint": "이 실행은 아직 시작되지 않았습니다. 반복 작업은 모든 작업이 동시에 시작되지 않도록 예약된 시간 이후의 임의 시점에 시작됩니다.",
       "cancel_waiting_run": "시작 전에 이 실행 취소",
       "waiting_to_start": "대기 중",
-      "starts_by": "{{time}}까지 시작"
+      "starts_by": "{{time}}까지 시작",
+      "one_shot_last_ran": "마지막 실행: {{time}}. 다시 실행하거나 삭제하세요",
+      "one_shot_missed_while_paused": "일시 중지된 동안 실행 시각이 지남. 지금 실행하거나 삭제하세요"
     },
     "servicesTab": {
       "channels": "채팅 플랫폼",

@@ -9163,7 +9163,9 @@
       "waiting_to_start_hint": "This run has not started yet. A repeating job starts at a random time after its scheduled time, so that jobs do not all start at once.",
       "cancel_waiting_run": "Cancel this run before it starts",
       "waiting_to_start": "Waiting",
-      "starts_by": "Starts by {{time}}"
+      "starts_by": "Starts by {{time}}",
+      "one_shot_last_ran": "Last ran at {{time}}. Run it again, or delete it",
+      "one_shot_missed_while_paused": "Missed its time while paused. Run it now, or delete it"
     },
     "servicesTab": {
       "channels": "Messaging Channels",
