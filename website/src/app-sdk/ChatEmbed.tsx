@@ -1439,10 +1439,14 @@ function ChatEmbed({
     turnScoped: true, turnKey: serverTurn, serverStopDeclined: shown?.stop_declined === true,
   })
   // Staged files count as a draft, as in the main composer's
-  // `composerHasDraft`: Stop must not take the place of sending them.
+  // `composerHasDraft`: Stop must not take the place of sending them. A file
+  // still uploading counts too: it is staged only once it lands, and a press
+  // in that gap would stop the turn instead of sending it. The held Send
+  // stays disabled until the upload settles.
   // A hidden Stop leaves Send in place: an empty draft cannot send, and a
   // typed one steers or queues, exactly as it does beside a visible Stop.
-  const showStop = !hidden('stop') && running && !draft.trim() && attachments.files.length === 0
+  const showStop = !hidden('stop') && running && !draft.trim()
+    && attachments.files.length === 0 && !attachments.uploading
   // Says what Stop does now, not "again": the warning also shows to a reader
   // who opened or returned to the embed after someone else's press.
   const stopResetHint = (
