@@ -4211,6 +4211,7 @@
       "open_app_details": "Abrir detalhes do app",
       "reload_page": "Recarregar página",
       "retry": "Tentar novamente",
+      "startup_approval_changed": "Os arquivos deste app mudaram desde que o módulo de inicialização dele foi aprovado, ou essa aprovação não pode ser verificada. Execute {{approve}} para aprovar o código atual ou {{revoke}} para retirar a aprovação e depois recarregue a página.",
       "this_app_is_disabled": "Este app está desativado",
       "this_app_provides_agents_and_skills_but_no_visua": "Este app fornece agentes e habilidades, mas nenhuma interface visual.\n            Use os agentes dele pelo chat."
     },

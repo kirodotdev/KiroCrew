@@ -4104,6 +4104,7 @@
       "open_app_details": "App-Details öffnen",
       "reload_page": "Seite neu laden",
       "retry": "Wiederholen",
+      "startup_approval_changed": "Die Dateien dieser App haben sich geändert, seit ihr Startmodul freigegeben wurde, oder diese Freigabe lässt sich nicht prüfen. Führe {{approve}} aus, um den aktuellen Code freizugeben, oder {{revoke}}, um die Freigabe zurückzuziehen, und lade dann die Seite neu.",
       "this_app_is_disabled": "Diese App ist deaktiviert",
       "this_app_provides_agents_and_skills_but_no_visua": "Diese App stellt Agenten und Skills bereit, aber keine visuelle Oberfläche.\n            Verwende ihre Agenten aus dem Chat."
     },

@@ -3953,6 +3953,7 @@
       "open_app_details": "アプリの詳細を開く",
       "reload_page": "ページを再読み込み",
       "retry": "再試行",
+      "startup_approval_changed": "スタートアップモジュールの承認後にこのアプリのファイルが変更されたか、その承認を確認できません。{{approve}} を実行して現在のコードを承認するか、{{revoke}} を実行して承認を取り消してから、ページを再読み込みしてください。",
       "this_app_is_disabled": "このアプリは無効です",
       "this_app_provides_agents_and_skills_but_no_visua": "このアプリはエージェントとスキルを提供しますが、ビジュアルインターフェースはありません。チャットからそのエージェントを使用します。"
     },

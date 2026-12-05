@@ -4211,6 +4211,7 @@
       "open_app_details": "Ouvrir les détails de l’application",
       "reload_page": "Recharger la page",
       "retry": "Réessayer",
+      "startup_approval_changed": "Les fichiers de cette application ont changé depuis l’approbation de son module de démarrage, ou cette approbation ne peut pas être vérifiée. Exécute {{approve}} pour approuver le code actuel, ou {{revoke}} pour retirer l’approbation, puis recharge la page.",
       "this_app_is_disabled": "Cette application est désactivée",
       "this_app_provides_agents_and_skills_but_no_visua": "Cette application fournit des agents et des compétences, mais aucune interface visuelle.\n            Utilisez ses agents depuis le chat."
     },
