@@ -2803,6 +2803,23 @@ Level 3 of the bridge (App Kit seam level 8) adds, for every window of your app:
   its chord with your app. Resolves `{ ok, reason?, shortcuts }` (`reason`:
   `undeclared`, `refused`, `not-pressed`, `in-use` or `unavailable`).
 
+Your overlays and background window are kept out of the user's screenshots, recordings
+and screen shares by default; panels never are. Level 4 of the bridge adds, for every
+window of your app, the user's choice to let them show there, kept per app on this
+computer:
+
+- `shownInRecordings()`: resolves `{ shown }`, `true` when the user lets your app's
+  windows show in screen capture on this computer. Resolves `null` when refused.
+- `setShownInRecordings(shown)`: `true` lets your overlays and background window show in
+  screenshots, recordings and screen shares, anything else keeps them out. Answered only
+  within 2 s of a mouse or key press the shell saw in the window, one request per press,
+  never from a background window, so call it from the toggle on your Settings page.
+  It applies at once to your open windows and to the ones you open later, and never to
+  another app's. Resolves `{ ok, shown }`, or `{ ok: false }` when refused.
+
+A page that lets itself show must keep itself out of its own screenshots: hide what you
+draw while your app takes a picture of the screen.
+
 ## Open Command
 
 ### `openCommand` — Launch Apps Outside the Dashboard

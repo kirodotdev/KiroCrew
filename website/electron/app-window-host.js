@@ -79,7 +79,7 @@ const { loadDashboardWithToken } = require("./token-retry");
 /** Document-path prefix of a hosted window. Keep in sync with website/src/desktopWindow/. */
 const DESKTOP_WINDOW_PREFIX = "/popout/desktop";
 /** The bridge level the preload advertises; raised when the bridge gains a call. */
-const APP_WINDOW_BRIDGE_LEVEL = 3;
+const APP_WINDOW_BRIDGE_LEVEL = 4;
 const TICK_MS = 5_000;
 const HIT_POLL_MS = 16;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -130,6 +130,8 @@ const CHANNELS = Object.freeze({
   chooseGateway: "app-window:choose-gateway",
   shortcuts: "app-window:shortcuts",
   setShortcut: "app-window:set-shortcut",
+  shownInRecordings: "app-window:shown-in-recordings",
+  setShownInRecordings: "app-window:set-shown-in-recordings",
 });
 
 /** The page path a hosted window loads; the only document its navigation may hold. */
@@ -630,6 +632,24 @@ function createAppWindowHost(deps) {
     return createWindow(app, decl, { bounds, focus, placement });
   }
 
+  /**
+   * Keep *rec*'s window out of screenshots, recordings and screen shares, unless the
+   * user let its app show there. Panels are never protected, so they are left alone.
+   */
+  function protectFromCapture(rec) {
+    rec.captureProtected = true;
+    rec.win.setContentProtection(!machinePrefs.shownInRecordings(rec.app));
+  }
+
+  /** Apply the user's choice for *app* to every protected window of it now open. */
+  function setShownInRecordings(app, on) {
+    machinePrefs.setShownInRecordings(app, on);
+    for (const rec of records.values()) {
+      if (rec.app === app && rec.captureProtected && isLive(rec)) rec.win.setContentProtection(!on);
+    }
+    return { ok: true, shown: on };
+  }
+
   function createWindow(app, decl, { bounds, focus, displayId = null, placement = null }) {
     if (keepOnly.has(app)) return null;
     const key = displayId === null ? `${app}/${decl.id}` : `${app}/${decl.id}@${displayId}`;
@@ -687,8 +707,8 @@ function createAppWindowHost(deps) {
       // flips skipTaskbar. Elsewhere the overlay never takes focus by default.
       if (platform !== "win32") win.setFocusable(false);
       setIgnore(rec, true);
-      // Not in the user's screenshots, recordings or screen shares.
-      win.setContentProtection(true);
+      // Not in the user's screenshots, recordings or screen shares, unless they chose so.
+      protectFromCapture(rec);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       // Above a full-screen app and ordinary always-on-top windows on macOS, where
       // the default "floating" level sits beneath them.
@@ -699,7 +719,7 @@ function createAppWindowHost(deps) {
       // overlay) is on every workspace.
       if (placement) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     } else {
-      win.setContentProtection(true);
+      protectFromCapture(rec);
     }
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     const holdDocument = (event, url) => {
@@ -1496,6 +1516,17 @@ function createAppWindowHost(deps) {
       if (!rec || suspended || typeof id !== "string") return { ok: false };
       if (accelerator !== null && typeof accelerator !== "string") return { ok: false };
       return rebindShortcut(rec.app, id, accelerator, takePressedChords(rec));
+    },
+    [CHANNELS.shownInRecordings]: (event) => {
+      const rec = senderRecord(event);
+      return rec ? { shown: machinePrefs.shownInRecordings(rec.app) } : null;
+    },
+    // Puts the app's windows in what the user records or shares, so only from a
+    // window the user is acting in (a Settings toggle), never from a timer.
+    [CHANNELS.setShownInRecordings]: (event, on) => {
+      const rec = actingSender(event);
+      if (!rec || suspended || typeof on !== "boolean") return { ok: false };
+      return setShownInRecordings(rec.app, on);
     },
   };
 

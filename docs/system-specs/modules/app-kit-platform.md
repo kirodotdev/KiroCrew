@@ -10850,15 +10850,16 @@ A window has an `id` (`^[a-z][a-z0-9-]{0,31}$`), an `entry` (a `.js`/`.mjs` path
 the app's `ui/` directory, the base `contributes.panelTabs[].entry` uses, contained
 against the app root at install), a `kind` and optional `openOnEnable`. The kinds are a
 closed set. An `overlay` covers the display under the cursor: frameless, transparent,
-always on top, on every workspace, invisible to screen capture, non-focusable outside
-Windows, and click-through except over the hit regions its page reports. With
+always on top, on every workspace, invisible to screen capture unless the user lets
+its app show there (below), non-focusable outside Windows, and click-through except over the hit regions its page reports. With
 `displays: "all"` (default `"cursor"`) it spans every display instead, with one avatar
 the shell hands between them (below); an app has at most one such overlay. A `panel` is a
 frameless always-on-top window of a declared `width` (160 to 1600) and `height` (120 to
 1200) at `bottom-right`, `top-right` or `center` of that display's work area, optionally
 `transparent`, with an optional `gutter` (0 to 48): the transparent margin around the
 card it draws, which placement beside an anchor leaves out. A `background` window is a
-page that is never shown: 16 by 16, never on screen, invisible to screen capture, never
+page that is never shown: 16 by 16, never on screen, invisible to screen capture
+unless the user lets its app show there, never
 throttled, at most one per app. It owns work that must outlive any one display (a
 notification socket, a reminder poll). A shortcut has an `id`, an `accelerator` and the `window` it is
 delivered to, and optionally `platformAccelerators` (`macos`, `windows`, `linux`): a
@@ -10978,7 +10979,7 @@ the built-in companion's `crew-companion/panelPlacement.js` re-exports it). Such
 workspace, a panel already open is moved there and brought forward, and the panel hears
 `onPlaced({side})`. A transparent panel has no native shadow.
 
-**Per machine: shortcut bindings.** What the host keeps per app on this computer is
+**Per machine: shortcut bindings and screen capture.** What the host keeps per app on this computer is
 `website/electron/app-window-prefs.js`, in the shell's own 0600 `app-window-prefs.json`
 (a store that cannot open leaves the host on an in-memory one). It lives in the shell,
 not on a gateway, because a window's `localStorage` is its gateway origin's and the
@@ -10987,7 +10988,9 @@ same app's window may be served by another crew; that is ruling 5 of #26967 comm
 A page gets no generic per-machine store: the per-machine facts a built-in kept
 (Mochi's are the crew it shows and the rebinds) are the gateway choice and the
 bindings, and a built-in hands its own over from its own shell code (below), so the
-host carries no import of a store another program wrote:
+host carries no import of a store another program wrote. The bindings are under the
+store key `appWindowShortcutBindings`, the screen-capture choice under
+`appWindowShownInRecordings`:
 
 - A shortcut binds at the user's chord for it, else at its declared default for this
   platform; `""` leaves it unbound. A binding the chord rules refuse falls back to the
@@ -11010,6 +11013,17 @@ host carries no import of a store another program wrote:
   the chord it held: a refusal never frees the old chord for another app declaring it.
   The host reads each store key once and keeps it in memory (it is the only writer), so
   `shortcuts()` touches no disk.
+- Screen capture. An overlay and a background window are protected: kept out of
+  screenshots, recordings and screen shares (`setContentProtection(true)`). A panel is
+  never protected and the choice leaves it alone. The user may let one app's protected
+  windows show there: `appWindowShownInRecordings` is the list of app names that chose
+  so, absent (protected) by default. The app's own Settings page reads it
+  (`shownInRecordings()`, `{shown}`) and changes it (`setShownInRecordings(bool)`, a
+  literal boolean only) only while the user is acting in that window (the 2 s press
+  rule below), the gate `setShortcut` uses, and never from a background window. The
+  choice applies at once to every protected window of that app now open and to each
+  one opened later, and never to another app's windows. A page that shows itself is
+  responsible for keeping itself out of its own screenshots.
 - Kept by app name, the way core keeps the app's `data/`: the default uninstall keeps
   it and a reinstall under the name gets it back (`manager_uninstall.uninstall_app`,
   `keep_data=True`), so an app missing from one listing (a damaged record is skipped)
@@ -11051,13 +11065,15 @@ its app still declares it, at most once per tick interval; one that dies again s
 reopened by the next tick, `openOnEnable` or not, unless it was closed on purpose in
 between (by `close(id)` or `closeAll()`), so a crash loop runs at tick cadence.
 
-**The bridge.** The page gets `window.kirocrewDesktopWindow`: `level` (3), `app`,
+**The bridge.** The page gets `window.kirocrewDesktopWindow`: `level` (4), `app`,
 `window`, `kind`, `ready()`, `close(id?)`, `open(id, options?)`, `setHitRegions(rects)`,
 `setFocusable(bool)` and `onShortcut(cb)`; level 2 adds `closeAll()`, `send`,
 `broadcast`, `onMessage(cb(from, message))`, `onWindowChange`, `onPlaced`, `onActive`,
 `beginDrag`, `endDrag`, `onDrag`, `showSession`, `openExternal`, `capabilities` (the
 window's served capabilities) and the capability calls below;
-level 3 adds `shortcuts` and `setShortcut` (above). The identity is informational: the host
+level 3 adds `shortcuts` and `setShortcut` (above); level 4 adds `shownInRecordings`
+and `setShownInRecordings` (above), the setter answered only from a window the user is
+acting in. The identity is informational: the host
 resolves every message to the window that sent it, from its main frame, still showing
 its own document, and acts only within that window's own app declaration. A page can
 open only a window its own app declares, shape (hit regions, focus) only an overlay, and

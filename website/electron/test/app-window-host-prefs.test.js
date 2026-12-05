@@ -13,7 +13,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 
 const { APP_WINDOW_BRIDGE_LEVEL, CHANNELS, createAppWindowHost } = require("../app-window-host");
-const { BINDINGS_KEY } = require("../app-window-prefs");
+const { BINDINGS_KEY, RECORDINGS_KEY } = require("../app-window-prefs");
 const { createShortcutReservations } = require("../shell-shortcut-reservations");
 
 const BACKEND = "http://127.0.0.1:5476";
@@ -56,7 +56,7 @@ function fakeElectron() {
     loadURL(url) { this.loaded.push(url); this.webContents.url = url; }
     setIgnoreMouseEvents() {}
     setFocusable() {}
-    setContentProtection() {}
+    setContentProtection(on) { this.protection = on; }
     setVisibleOnAllWorkspaces() {}
     setAlwaysOnTop() {}
     showInactive() {}
@@ -200,8 +200,8 @@ function rebind(fake, win, id, accelerator) {
   return fake.ipc[CHANNELS.setShortcut](fromWindow(win), id, accelerator);
 }
 
-test("the bridge is level 3", () => {
-  assert.strictEqual(APP_WINDOW_BRIDGE_LEVEL, 3);
+test("the bridge is level 4", () => {
+  assert.strictEqual(APP_WINDOW_BRIDGE_LEVEL, 4);
 });
 
 test("a shortcut binds at its declared default for this platform", async (t) => {
@@ -479,4 +479,78 @@ test("an app's bindings outlive a listing without it, as its data dir outlives a
   await host.reconcileOnce();
   assert.deepStrictEqual(prefsStore.get(BINDINGS_KEY), { pets: { "hide-all": "" } });
   assert.ok(!fake.registered.has("CommandOrControl+Shift+H"));
+});
+
+// ── Screen capture ─────────────────────────────────────────────────────────────
+
+/** A toggle the way a Settings page flips it: on the user's own key press there. */
+function toggleRecordings(fake, win, on) {
+  press(win);
+  return fake.ipc[CHANNELS.setShownInRecordings](fromWindow(win), on);
+}
+
+test("an app's overlay is kept out of screen capture by default; a panel is left alone", async (t) => {
+  const { host, fake } = await started([appRow("pets", SHORTCUT_APP)]);
+  t.after(() => host.stop());
+  assert.strictEqual(windowOf(fake, "pets", "pet").protection, true);
+  assert.strictEqual(windowOf(fake, "pets", "settings").protection, undefined);
+  const settings = windowOf(fake, "pets", "settings");
+  assert.deepStrictEqual(await fake.ipc[CHANNELS.shownInRecordings](fromWindow(settings)), { shown: false });
+});
+
+test("the user's choice shows the app's open overlays at once, persists and survives a restart", async (t) => {
+  const prefsStore = mapStore();
+  const { host, fake } = await started([appRow("pets", SHORTCUT_APP), appRow("other", OTHER_APP)], { prefsStore });
+  const settings = windowOf(fake, "pets", "settings");
+  assert.deepStrictEqual(await toggleRecordings(fake, settings, true), { ok: true, shown: true });
+  assert.strictEqual(windowOf(fake, "pets", "pet").protection, false, "the open overlay shows now");
+  assert.strictEqual(windowOf(fake, "pets", "settings").protection, undefined, "a panel is never touched");
+  assert.deepStrictEqual(prefsStore.get(RECORDINGS_KEY), ["pets"]);
+  assert.deepStrictEqual(await fake.ipc[CHANNELS.shownInRecordings](fromWindow(settings)), { shown: true });
+  host.stop();
+
+  const again = await started([appRow("pets", SHORTCUT_APP)], { prefsStore });
+  t.after(() => again.host.stop());
+  assert.strictEqual(windowOf(again.fake, "pets", "pet").protection, false, "a new overlay opens shown");
+  const back = windowOf(again.fake, "pets", "settings");
+  assert.deepStrictEqual(await toggleRecordings(again.fake, back, false), { ok: true, shown: false });
+  assert.strictEqual(windowOf(again.fake, "pets", "pet").protection, true, "turning it off hides it again");
+  assert.deepStrictEqual(prefsStore.get(RECORDINGS_KEY), []);
+});
+
+test("NEGATIVE: showing in recordings needs the user acting in the window, and a literal boolean", async (t) => {
+  const prefsStore = mapStore();
+  const { host, fake, advance } = await started([appRow("pets", SHORTCUT_APP)], { prefsStore });
+  t.after(() => host.stop());
+  const settings = windowOf(fake, "pets", "settings");
+  assert.deepStrictEqual(await fake.ipc[CHANNELS.setShownInRecordings](fromWindow(settings), true), { ok: false });
+  press(settings);
+  advance(60_000);
+  assert.deepStrictEqual(
+    await fake.ipc[CHANNELS.setShownInRecordings](fromWindow(settings), true),
+    { ok: false },
+    "a press long ago is not the user acting now",
+  );
+  assert.deepStrictEqual(await toggleRecordings(fake, settings, "true"), { ok: false });
+  assert.strictEqual(windowOf(fake, "pets", "pet").protection, true);
+  assert.strictEqual(prefsStore.get(RECORDINGS_KEY), undefined);
+});
+
+test("NEGATIVE: one app's choice never shows another app's windows", async (t) => {
+  const OVERLAY_APP = { windows: [{ id: "glow", entry: "desktop/glow.mjs", kind: "overlay", openOnEnable: true }] };
+  const { host, fake } = await started([appRow("pets", SHORTCUT_APP), appRow("glow", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  await toggleRecordings(fake, windowOf(fake, "pets", "settings"), true);
+  assert.strictEqual(windowOf(fake, "glow", "glow").protection, true);
+  assert.deepStrictEqual(await fake.ipc[CHANNELS.shownInRecordings](fromWindow(windowOf(fake, "glow", "glow"))), { shown: false });
+});
+
+test("a hand-edited recordings list costs only its bad entries", async (t) => {
+  const prefsStore = mapStore({ [RECORDINGS_KEY]: ["pets", 7, null] });
+  const { host, fake } = await started([appRow("pets", SHORTCUT_APP)], { prefsStore });
+  t.after(() => host.stop());
+  assert.strictEqual(windowOf(fake, "pets", "pet").protection, false);
+  const broken = await started([appRow("pets", SHORTCUT_APP)], { prefsStore: mapStore({ [RECORDINGS_KEY]: "pets" }) });
+  t.after(() => broken.host.stop());
+  assert.strictEqual(windowOf(broken.fake, "pets", "pet").protection, true);
 });

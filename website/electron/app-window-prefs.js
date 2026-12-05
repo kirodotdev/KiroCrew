@@ -3,8 +3,8 @@
 const { canonicalAccelerator } = require("./app-window-host-rules");
 
 /**
- * app-window-prefs.js — the shortcut bindings the desktop window host keeps per app
- * on this computer.
+ * app-window-prefs.js — the shortcut bindings, and whether an app's windows show in
+ * screen capture, that the desktop window host keeps per app on this computer.
  *
  * Per declared shortcut id, the chord the user chose ("" when they unbound it). It
  * belongs to the computer (one keyboard), never to whichever gateway served a
@@ -13,6 +13,8 @@ const { canonicalAccelerator } = require("./app-window-host-rules");
  */
 
 const BINDINGS_KEY = "appWindowShortcutBindings";
+/** Apps whose windows the user lets show in screenshots, recordings and screen shares. */
+const RECORDINGS_KEY = "appWindowShownInRecordings";
 
 function isPlainObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -61,7 +63,30 @@ function createMachinePrefs(store) {
     held = all;
   }
 
-  return { bindingsOf, setBinding };
+  let shown;
+  let shownLoaded = false;
+  const readShown = () => {
+    if (!shownLoaded) {
+      shown = store.get(RECORDINGS_KEY);
+      shownLoaded = true;
+    }
+    return Array.isArray(shown) ? shown.filter((a) => typeof a === "string") : [];
+  };
+
+  /** True when the user chose to let *app*'s windows show in screenshots and recordings. */
+  function shownInRecordings(app) {
+    return readShown().includes(app);
+  }
+
+  /** Let *app*'s windows show in screen capture (true), or hide them again (false). */
+  function setShownInRecordings(app, on) {
+    const rest = readShown().filter((a) => a !== app);
+    const next = on ? [...rest, app] : rest;
+    store.set(RECORDINGS_KEY, next);
+    shown = next;
+  }
+
+  return { bindingsOf, setBinding, shownInRecordings, setShownInRecordings };
 }
 
 /**
@@ -95,6 +120,7 @@ function boundShortcuts(declared, bindings) {
 
 module.exports = {
   BINDINGS_KEY,
+  RECORDINGS_KEY,
   boundShortcuts,
   createMachinePrefs,
 };
