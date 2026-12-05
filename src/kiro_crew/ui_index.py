@@ -451,6 +451,22 @@ _APP_ACTION_RE = re.compile(
 _app_names_cache: tuple[str, ...] | None = None
 
 
+def _manifest_display_names(manifest: object) -> list[str]:
+    """The names an ``app.json`` gives its app: ``displayName`` and each locale's
+    ``l10n.<locale>.displayName``, which the dashboard shows in that locale."""
+    if not isinstance(manifest, dict):
+        return []
+    found = [manifest.get("displayName")]
+    l10n = manifest.get("l10n")
+    if isinstance(l10n, dict):
+        found += [entry.get("displayName") for entry in l10n.values() if isinstance(entry, dict)]
+    return [
+        name.strip()
+        for name in found
+        if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS
+    ]
+
+
 def _builtin_app_names() -> tuple[str, ...]:
     """Display names of the packaged built-in apps, longest first."""
     global _app_names_cache
@@ -458,17 +474,17 @@ def _builtin_app_names() -> tuple[str, ...]:
         names: set[str] = set()
         for manifest in sorted(_BUILTIN_APPS_DIR.glob("*/app.json")):
             try:
-                name = json.loads(manifest.read_text(encoding="utf-8")).get("displayName")
-            except (OSError, ValueError, AttributeError):
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 continue
-            if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS:
-                names.add(name.strip())
+            names.update(_manifest_display_names(data))
         _app_names_cache = tuple(sorted(names, key=lambda n: (-len(n), n)))
     return _app_names_cache
 
 
 def _installed_app_names() -> tuple[str, ...]:
-    """Display names of the apps installed on this host, from their manifests.
+    """Display names of the apps installed on this host, from their manifests,
+    in every locale the manifest names them in.
 
     The listing is the one the Apps page and the App Store read
     (:func:`kiro_crew.apps.manager.list_apps`), taken again on every call, so
@@ -486,10 +502,9 @@ def _installed_app_names() -> tuple[str, ...]:
         return ()
     names: set[str] = set()
     for row in rows:
-        manifest = row.get("manifest") if isinstance(row, dict) else None
-        name = manifest.get("displayName") if isinstance(manifest, dict) else None
-        if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS:
-            names.add(name.strip())
+        names.update(
+            _manifest_display_names(row.get("manifest") if isinstance(row, dict) else None)
+        )
     return tuple(sorted(names))
 
 

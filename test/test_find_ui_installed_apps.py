@@ -22,6 +22,9 @@ from kiro_crew import mcp_guide, ui_index
 INSTALLED_APP = "Marigold Ledger"
 #: The same, for the one packaged app a test plants.
 PACKAGED_APP = "Juniper Atlas"
+#: Their zh-CN names, which a manifest gives in ``l10n.zh-CN.displayName``.
+INSTALLED_APP_ZH = "金盏花账本"
+PACKAGED_APP_ZH = "杜松图册"
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -63,8 +66,11 @@ def _record(name: str, display: str) -> str:
     )
 
 
-def _manifest(name: str, display: str) -> str:
-    return json.dumps({"name": name, "displayName": display, "version": "1.0.0"})
+def _manifest(name: str, display: str, zh_name: str = "") -> str:
+    manifest: dict[str, Any] = {"name": name, "displayName": display, "version": "1.0.0"}
+    if zh_name:
+        manifest["l10n"] = {"zh-CN": {"displayName": zh_name}}
+    return json.dumps(manifest, ensure_ascii=False)
 
 
 def _install(home: Path, name: str, display: str) -> None:
@@ -115,6 +121,16 @@ def test_a_name_the_action_question_carries_again_is_taken_out_once(
     assert d.get("named_item") in (None, display)
 
 
+@pytest.mark.parametrize("template", ["卸载 {app}", "卸载{app}", "删除 {app} 应用"])
+def test_an_installed_app_is_the_pick_by_its_localized_name_too(home: Path, template: str) -> None:
+    # The dashboard shows a zh-CN reader the manifest's zh-CN name.
+    manifest = _manifest("marigold-ledger", INSTALLED_APP, INSTALLED_APP_ZH)
+    _plant(home, "marigold-ledger", _record("marigold-ledger", INSTALLED_APP), manifest)
+    d = ui_index.find_ui(template.format(app=INSTALLED_APP_ZH), "zh-CN")
+    _assert_uninstall_pick(d, INSTALLED_APP_ZH)
+    _assert_uninstall_pick(ui_index.find_ui(f"uninstall {INSTALLED_APP}", "en"), INSTALLED_APP)
+
+
 def test_an_installed_app_name_without_an_app_action_is_searched_as_words(home: Path) -> None:
     _install(home, "marigold-ledger", INSTALLED_APP)
     assert "named_item" not in ui_index.find_ui(f"open {INSTALLED_APP}", "en")
@@ -152,7 +168,8 @@ def test_a_listing_that_fails_leaves_the_packaged_names_working(
 ) -> None:
     packaged = tmp_path / "packaged" / "juniper_atlas"
     packaged.mkdir(parents=True)
-    (packaged / "app.json").write_text(_manifest("juniper-atlas", PACKAGED_APP), encoding="utf-8")
+    manifest = _manifest("juniper-atlas", PACKAGED_APP, PACKAGED_APP_ZH)
+    (packaged / "app.json").write_text(manifest, encoding="utf-8")
     monkeypatch.setattr(ui_index, "_BUILTIN_APPS_DIR", packaged.parent)
     monkeypatch.setattr(ui_index, "_app_names_cache", None)
     _install(home, "marigold-ledger", INSTALLED_APP)
@@ -164,3 +181,5 @@ def test_a_listing_that_fails_leaves_the_packaged_names_working(
     d = ui_index.find_ui(f"uninstall {INSTALLED_APP}", "en")
     assert "error" not in d and "named_item" not in d, d
     _assert_uninstall_pick(ui_index.find_ui(f"uninstall {PACKAGED_APP}", "en"), PACKAGED_APP)
+    d = ui_index.find_ui(f"卸载 {PACKAGED_APP_ZH}", "zh-CN")
+    _assert_uninstall_pick(d, PACKAGED_APP_ZH)

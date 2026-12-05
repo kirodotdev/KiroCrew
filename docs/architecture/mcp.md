@@ -4803,11 +4803,13 @@ the name leaves the search and comes back as `named_item`, which the guide's
 choose-the-app step outlines (`"pick"` in its `ui.show` params). Only beside an
 app action word (uninstall, remove, delete, disable, enable, install, update,
 reinstall, and their zh-CN words) is a name taken out, so `open <app>` is still
-searched as words. The names, longest first, are the `displayName`s of the
-packaged built-in manifests (`apps/builtins/*/app.json`) and of the apps
-installed on this host, read on each such question through the listing the Apps
-page and the App Store use (`apps.manager.list_apps`), so an app that ships from
-its own repository is found by name once it is installed. An installed app
+searched as words. The names, longest first, are the names an `app.json` gives
+its app, `displayName` and each locale's `l10n.<locale>.displayName` (the name
+the dashboard shows a reader in that locale), of the packaged built-in manifests
+(`apps/builtins/*/app.json`) and of the apps installed on this host, read on
+each such question through the listing the Apps page and the App Store use
+(`apps.manager.list_apps`), so an app that ships from its own repository is
+found by name once it is installed. An installed app
 whose manifest cannot be read has no name in that listing and is skipped; a
 listing that fails names no installed app and the search goes on. An installed
 app's name never takes words the index already answers to: when the name asked
