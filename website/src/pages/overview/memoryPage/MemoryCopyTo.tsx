@@ -339,6 +339,8 @@ function JobRow({ job, from, readFailed, targetName, onReply, view }: { job: Mem
   const failedKey = `${job.job_id}:failed`
   const uncheckedKey = `${job.job_id}:${job.run}:unchecked`
   const undoShown = undo || job.phase === 'undone'
+  const actions = new Set(readFailed ? [] : job.actions)
+  const undoOffered = actions.has('undo')
   // Why Undo is missing now, when the row still holds copies to undo: the
   // server's live check, a deleted bot, or another copy of the pair running.
   const offOnly = !readFailed && !job.actions.length && removable > 0 && (job.phase === 'done' || job.phase === 'undone' || job.phase === 'ended' || job.phase === 'undo_ended')
@@ -350,7 +352,6 @@ function JobRow({ job, from, readFailed, targetName, onReply, view }: { job: Mem
   const segments = (parts: string[]) => parts.map((part, index) => <span key={index} className="contents">
     {index > 0 && <span aria-hidden="true" className="px-1 text-muted">·</span>}<span>{part}</span></span>)
 
-  const actions = new Set(readFailed ? [] : job.actions)
   // A disabled button keeps its place while a press is in flight; a failed read hides them.
   const held = busy || undefined
   const btn = (label: string, onClick: () => void) => <Btn key={label} className="min-h-11" aria-disabled={held} onClick={() => { if (!busy) void onClick() }}>{label}</Btn>
@@ -380,8 +381,9 @@ function JobRow({ job, from, readFailed, targetName, onReply, view }: { job: Mem
       <p className="min-w-0 tabular-nums">{segments(undoLine)}</p>
       {bar !== null && job.state === 'undoing' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>}
-    {/* Copies the undo could not check (not the ones kept because they changed), once it has ended. */}
-    {job.undo.unchecked > 0 && (job.phase === 'undone' || job.phase === 'undo_ended') && !isClosed(uncheckedKey, job.undo.unchecked)
+    {/* Copies the undo could not check (not the ones kept because they changed), once it has
+        ended, while the row offers the Undo the notice asks for. */}
+    {job.undo.unchecked > 0 && (job.phase === 'undone' || job.phase === 'undo_ended') && undoOffered && !isClosed(uncheckedKey, job.undo.unchecked)
       && <ErrorNotice message={t('memoryPage.copy_unchecked_rows', { count: job.undo.unchecked, formatted: fmtNumber(job.undo.unchecked) })} askAgent onDismiss={() => close(uncheckedKey, job.undo.unchecked)} />}
     {/* Why Undo is off now (a deleted bot, a store that can't change): a state, not a failure. */}
     {blockedLine && <p>{blockedLine}</p>}

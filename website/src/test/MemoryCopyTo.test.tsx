@@ -383,6 +383,25 @@ describe('each row says what is happening and offers only what can work now', ()
     expect(within(await rowOf('d'.repeat(32))).queryByText(failed(2))).toBeNull()
   })
 
+  it('the unchecked-copies notice, which asks for Undo again, shows only while the row offers Undo', async () => {
+    const unchecked = tx('copy_unchecked_rows', { count: 1, formatted: '1' })
+    const undone = { phase: 'undone', state: 'undone', undo: { forgot: 2, kept: 0, absent: 0, unchecked: 1, left: 0 } } as const
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(
+      doneView({ job_id: 'a'.repeat(32), ...undone, actions: ['undo'] }),
+      doneView({ job_id: 'b'.repeat(32), ...undone, actions: [], blocked: 'provider_active' }),
+      doneView({ job_id: 'c'.repeat(32), ...undone, actions: [], pair_busy: true }),
+    ))
+    renderWithProviders(<Harness />)
+    const offered = await rowOf('a'.repeat(32))
+    expect(within(offered).getByText(unchecked)).toBeVisible()
+    expect(buttons(offered)).toContain(UNDO())
+    for (const id of ['b', 'c']) {
+      const row = await rowOf(id.repeat(32))
+      expect(buttons(row)).not.toContain(UNDO())
+      expect(within(row).queryByText(unchecked)).toBeNull()
+    }
+  })
+
   it('a finished row whose Undo is off says why, and says nothing when there is nothing to undo', async () => {
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(
       doneView({ job_id: 'a'.repeat(32), actions: [], blocked: 'provider_active' }),

@@ -3422,7 +3422,8 @@ or an undo got is the bar's, not a word on the line. Failures are
 rows that failed (`failed`, not the ones forgotten at the source) once the
 copy has stopped reading, and the copies an ended undo could not check
 (`undo.unchecked`, not the ones kept because they changed), each counting only
-those rows and absent at zero; so is a pressed Undo that did not start. Every
+those rows and absent at zero, the unchecked one only while the row offers the
+Undo it asks for; so is a pressed Undo that did not start. Every
 notice on the block has the shared `ErrorNotice` close control ("Dismiss").
 A closed job notice (a failure end, failed rows, unchecked copies) stays
 closed for the page view with the count it showed; it shows again when its
