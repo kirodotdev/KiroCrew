@@ -10,9 +10,7 @@ import asyncio
 import functools
 import hashlib
 import logging
-import os
 import re
-import shutil
 import time as _time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
@@ -83,7 +81,6 @@ from kiro_crew.providers.base import (
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, default_ladder
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sandbox import (
-    _resolve_spawn_target,
     create_subprocess_limited,
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
@@ -104,6 +101,7 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_status_file import fail_on_declared_failure
+from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
@@ -1911,30 +1909,6 @@ def _close_proc_pipes(proc: asyncio.subprocess.Process) -> None:
             logger.debug("run_tests: closing proc transport failed", exc_info=True)
 
 
-def _test_command_start_problem(test_cmd: list[str], work_dir: Path, env: dict[str, str]) -> str:
-    """Why *test_cmd* cannot start in *work_dir*, or "" when nothing says so.
-
-    On POSIX the program is exec'd in the child, by the spawn shim or by a
-    sandbox wrapper, where a missing one is only an exit status (the shim's 127).
-    So it is resolved here first, the way the child resolves it: a bare name on
-    the child's PATH with the spawn's own resolver, a path from the work
-    directory. On Windows CreateProcess resolves the program in the parent and
-    raises FileNotFoundError itself.
-    """
-    if not os.path.isdir(work_dir):
-        return f"working directory {work_dir} is not a directory"
-    if not platform_compat.IS_POSIX:
-        return ""
-    program = test_cmd[0]
-    try:
-        _resolve_spawn_target(test_cmd, env, work_dir)  # a bare name; a path comes back as is
-    except FileNotFoundError:
-        return f"{program!r} is not on PATH"
-    if os.sep in program and shutil.which(os.path.join(work_dir, program)) is None:
-        return f"{program!r} is not an executable file"
-    return ""
-
-
 async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, str]:
     """Run the configured test command. Returns (success, output).
 
@@ -1982,6 +1956,10 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)
         return False, f"Test timed out after {TEST_TIMEOUT}s"
     except FileNotFoundError:
+        # CreateProcess appends only .exe: on Windows npm, pnpm and yarn are .cmd files.
+        if batch_argv := await asyncio.to_thread(windows_batch_argv, test_cmd):
+            logger.info("TaskRunner: starting test command batch file %s", batch_argv[0])
+            return await run_tests(batch_argv, work_dir)
         logger.warning("TaskRunner: test command could not start; step not verified")
         return None, "test command could not start (not verified)"
     finally:
