@@ -20,10 +20,6 @@ import { render, cleanup, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useRefreshScheduler, type UseRefreshSchedulerOptions } from '../hooks/useRefreshScheduler'
 import { __resetRefreshOnceForTests } from '../api/refreshOnce'
-import { dropAllPictures, keepPicturesOf } from '../pages/overview/memoryGraph/pictureStore'
-
-// The memory graph's stored pictures, watched: no browser store in these tests.
-vi.mock('../pages/overview/memoryGraph/pictureStore', () => ({ dropAllPictures: vi.fn(async () => {}), keepPicturesOf: vi.fn(async () => {}) }))
 
 const ProbeComponent = ({ opts }: { opts?: UseRefreshSchedulerOptions }): null => {
   useRefreshScheduler(opts)
@@ -147,64 +143,10 @@ describe('useRefreshScheduler', () => {
     await advance(19 * ONE_HOUR_MS + 1000)
 
     expect(onChainRevoked).toHaveBeenCalledTimes(1)
-    // Signed out for good: the memory graph's stored pictures go, after being kept for alice only.
-    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
-    expect(dropAllPictures).toHaveBeenCalledTimes(1)
 
     const callsAfter = fetchMock.mock.calls.length
     await advance(120 * ONE_HOUR_MS)
     expect(fetchMock.mock.calls.length).toBe(callsAfter)
-  })
-
-  it('asks who is signed in again, with no end, after the gateway could not be reached', async () => {
-    vi.mocked(keepPicturesOf).mockClear()
-    const nowSec = Math.floor(Date.now() / 1000)
-    // The first ask fails at the network, and so do the next two back-offs.
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
-    renderProbe()
-    await advance(0)
-    await advance(60 * 1000 + 1000)
-    await advance(4 * 60 * 1000 + 1000)
-    expect(keepPicturesOf).not.toHaveBeenCalled()
-    // The gateway answers again: the next back-off refreshes, and who is signed in is read.
-    fetchMock.mockReset()
-    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
-      ? status(200, { refreshed_at: nowSec, session_exp: nowSec + TWENTY_H, refresh_exp: nowSec + 30 * 86400 })
-      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
-    await advance(16 * 60 * 1000 + 1000)
-    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
-  })
-
-  it('asks who is signed in again on a back-off even when there is no refresh cookie', async () => {
-    vi.mocked(keepPicturesOf).mockClear()
-    const nowSec = Math.floor(Date.now() / 1000)
-    // A session with no refresh cookie: the first ask fails at the network.
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
-      ? status(401, { error: 'no_refresh_cookie' })
-      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
-    renderProbe()
-    await advance(0)
-    expect(keepPicturesOf).not.toHaveBeenCalled()
-    // The back-off asks /api/auth/me itself; a refresh would only answer no_refresh_cookie.
-    await advance(60 * 1000 + 1000)
-    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
-  })
-
-  it('asks who is signed in again after an answer whose body was cut off', async () => {
-    vi.mocked(keepPicturesOf).mockClear()
-    const nowSec = Math.floor(Date.now() / 1000)
-    // The first answer is a 200 whose body is not JSON (a cut-off read).
-    fetchMock.mockResolvedValueOnce(new Response('{"user_id": "al', { status: 200 }))
-    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
-      ? status(401, { error: 'no_refresh_cookie' })
-      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
-    renderProbe()
-    await advance(0)
-    expect(keepPicturesOf).not.toHaveBeenCalled()
-    // The back-off asks again and names the person.
-    await advance(60 * 1000 + 1000)
-    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
   })
 
   it('TR-F-07: cleanup clears pending timer on unmount', async () => {

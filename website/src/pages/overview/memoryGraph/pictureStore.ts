@@ -1,13 +1,15 @@
 /**
  * The memory graph's stored pictures, in the browser's IndexedDB: one record per
- * signed-in person and store, so opening the Graph tab paints at once with no
- * network wait (`useGraphPicture`).
+ * memory store, so opening the Graph tab paints at once with no network wait
+ * (`useGraphPicture`). A record is not kept per person: everyone who may open a
+ * store's graph on this gateway reads the same graph, and another gateway is
+ * another origin with its own browser store.
  *
  * A record holds nothing a person wrote: opaque ids (the server's keyed digests),
  * places, kinds, topics and weights, and per topic its id, place, radius and count
  * (`graphPicture.ts`, `Picture`). What is read back is checked (`checkPicture`) and
- * a record that does not check is dropped, never drawn. A different signed-in
- * person, or records of an older version, drop every record. The records are
+ * a record that does not check is dropped, never drawn. Records of an older
+ * version drop every record. The records are
  * bounded: at most `MAX_PICTURES` stores and `MAX_BYTES` in all; past either, the
  * oldest record goes first, quietly. Every change runs in ONE read-write
  * transaction with the index, so two browser tabs saving at once cannot lose an
@@ -17,7 +19,7 @@ import { PICTURE_VERSION, checkPicture, pictureBytes, type Picture } from './gra
 
 const DB_NAME = 'kirocrew-memory-graph'
 const STORE = 'pictures'
-/** The record that names the person the records belong to and lists them, oldest first. */
+/** The record that lists the others, oldest first. */
 const INDEX = '__index__'
 /** Most stores kept: an owner with ten bots' stores and Global keeps them all. */
 export const MAX_PICTURES = 12
@@ -25,7 +27,7 @@ export const MAX_PICTURES = 12
 export const MAX_BYTES = 48 * 1024 * 1024
 
 type IndexEntry = { key: string; savedAt: number; bytes: number }
-type Index = { v: number; owner: string; entries: IndexEntry[] }
+type Index = { v: number; entries: IndexEntry[] }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
 
@@ -94,60 +96,49 @@ type Ops = {
   clear: (next?: () => void) => void
 }
 
-/** The record's key: the person and the store, joined by a character neither holds. */
-export const pictureKey = (user: string, store: string) => [user, store].join(String.fromCharCode(0))
+/** The record's key: the store, under a prefix the index's own key does not carry. */
+export const pictureKey = (store: string) => `store:${store}`
 
 function checkIndex(raw: unknown): Index | null {
   if (!raw || typeof raw !== 'object') return null
-  const { v, owner, entries } = raw as Partial<Index>
-  if (v !== PICTURE_VERSION || typeof owner !== 'string' || !Array.isArray(entries)) return null
+  const { v, entries } = raw as Partial<Index>
+  if (v !== PICTURE_VERSION || !Array.isArray(entries)) return null
   const ok = entries.filter((e): e is IndexEntry => !!e && typeof e.key === 'string' && Number.isFinite(e.savedAt) && Number.isFinite(e.bytes))
-  return { v, owner, entries: ok }
+  return { v, entries: ok }
 }
 
-/** In one transaction: the index for `user`, every record dropped first when the
- *  index belongs to another person or an older version (or is missing or broken). */
-function withIndex(ops: Ops, user: string, next: (index: Index) => void): void {
+/** In one transaction: the index, every record dropped first when it is of an
+ *  older version (or is missing or broken). */
+function withIndex(ops: Ops, next: (index: Index) => void): void {
   ops.get(INDEX, raw => {
     const index = checkIndex(raw)
-    if (index && index.owner === user) { next(index); return }
-    ops.clear(() => next({ v: PICTURE_VERSION, owner: user, entries: [] }))
+    if (index) { next(index); return }
+    ops.clear(() => next({ v: PICTURE_VERSION, entries: [] }))
   })
 }
 
-/** Every stored picture goes (sign-out, another person signed in, or the tests). */
-export async function dropAllPictures(): Promise<void> {
-  await transact<true>('readwrite', (ops, done) => ops.clear(() => done(true)))
-}
-
-/** `user` signed in: every record of another person goes (the dashboard calls
- *  this when it learns who is signed in, with the graph open or not). */
-export async function keepPicturesOf(user: string): Promise<void> {
-  await transact<true>('readwrite', (ops, done) => withIndex(ops, user, () => done(true)))
-}
-
-/** `user`'s stored picture of `store`, checked, or null. A record that does not
- *  check (another version, a broken shape, another person or store) is deleted. */
-export async function loadPicture(user: string, store: string): Promise<Picture | null> {
-  const key = pictureKey(user, store)
-  return transact<Picture | null>('readwrite', (ops, done) => withIndex(ops, user, index => {
+/** The stored picture of `store`, checked, or null. A record that does not
+ *  check (another version, a broken shape, another store) is deleted. */
+export async function loadPicture(store: string): Promise<Picture | null> {
+  const key = pictureKey(store)
+  return transact<Picture | null>('readwrite', (ops, done) => withIndex(ops, index => {
     if (!index.entries.some(e => e.key === key)) { ops.put(index, INDEX, () => done(null)); return }
     ops.get(key, raw => {
-      const picture = checkPicture(raw, user, store)
+      const picture = checkPicture(raw, store)
       if (picture) { done(picture); return }
       ops.del(key, () => ops.put({ ...index, entries: index.entries.filter(e => e.key !== key) }, INDEX, () => done(null)))
     })
   }))
 }
 
-/** Keep `picture` as its person's record of its store; past the bounds the
- *  oldest records go, this one last. One transaction for all of it. */
+/** Keep `picture` as its store's record; past the bounds the oldest records
+ *  go, this one last. One transaction for all of it. */
 export async function savePicture(picture: Picture): Promise<void> {
-  const key = pictureKey(picture.user, picture.store)
+  const key = pictureKey(picture.store)
   const bytes = pictureBytes(picture)
   // Never write what would not be read back: an older gateway's readable ids among them.
-  if (bytes > MAX_BYTES || !checkPicture(picture, picture.user, picture.store)) return
-  await transact<true>('readwrite', (ops, done) => withIndex(ops, picture.user, index => {
+  if (bytes > MAX_BYTES || !checkPicture(picture, picture.store)) return
+  await transact<true>('readwrite', (ops, done) => withIndex(ops, index => {
     const entries = [...index.entries.filter(e => e.key !== key), { key, savedAt: picture.savedAt, bytes }].sort((a, b) => a.savedAt - b.savedAt)
     let total = entries.reduce((n, e) => n + e.bytes, 0)
     const gone: string[] = []
@@ -160,24 +151,24 @@ export async function savePicture(picture: Picture): Promise<void> {
       const k = gone.shift()
       if (k !== undefined) { ops.del(k, step); return }
       // An older clock than every kept record: this one went first; keep the index true.
-      if (!entries.some(e => e.key === key)) { ops.put({ v: PICTURE_VERSION, owner: picture.user, entries }, INDEX, () => done(true)); return }
-      ops.put(picture, key, () => ops.put({ v: PICTURE_VERSION, owner: picture.user, entries }, INDEX, () => done(true)))
+      if (!entries.some(e => e.key === key)) { ops.put({ v: PICTURE_VERSION, entries }, INDEX, () => done(true)); return }
+      ops.put(picture, key, () => ops.put({ v: PICTURE_VERSION, entries }, INDEX, () => done(true)))
     }
     step()
   }))
 }
 
-/** `user`'s stored picture of `store` goes (a memory of it was forgotten on this
+/** The stored picture of `store` goes (a memory of it was forgotten on this
  *  page: what was kept may hold its place and its topic's count). */
-export async function dropPicture(user: string, store: string): Promise<void> {
-  const key = pictureKey(user, store)
-  await transact<true>('readwrite', (ops, done) => withIndex(ops, user, index => {
+export async function dropPicture(store: string): Promise<void> {
+  const key = pictureKey(store)
+  await transact<true>('readwrite', (ops, done) => withIndex(ops, index => {
     ops.del(key, () => ops.put({ ...index, entries: index.entries.filter(e => e.key !== key) }, INDEX, () => done(true)))
   }))
 }
 
 /** The stored picture's size in the browser's store for `store`, in bytes (an estimate). */
-export async function storedBytes(user: string, store: string): Promise<number | null> {
+export async function storedBytes(store: string): Promise<number | null> {
   const index = checkIndex(await transact<unknown>('readonly', (ops, done) => ops.get(INDEX, done)))
-  return index?.entries.find(e => e.key === pictureKey(user, store))?.bytes ?? null
+  return index?.entries.find(e => e.key === pictureKey(store))?.bytes ?? null
 }

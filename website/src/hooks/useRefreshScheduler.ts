@@ -41,13 +41,6 @@ import { useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
 import { withBase } from '@/lib/basePath'
-import { dropAllPictures, keepPicturesOf } from '../pages/overview/memoryGraph/pictureStore'
-
-// A body cut off mid-read answers as an unreachable gateway does: null, so the
-// backoff asks again instead of the query failing and never being asked again.
-async function readMe(resp: Response): Promise<AuthMeResponse | null> {
-  try { return (await resp.json()) as AuthMeResponse } catch { return null }
-}
 
 // Refresh `LEAD_MS` before the access cookie's session_exp.
 const LEAD_MS = 60 * 60 * 1000  // 1 hour
@@ -133,8 +126,6 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
         clearTimer()
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn('[refresh] chain revoked; re-auth required')
-        // Signed out for good: the memory graph's stored pictures go with the session.
-        void dropAllPictures()
         const cb = onChainRevokedRef.current
         if (cb) cb()
         else window.location.assign(withBase('/'))
@@ -152,11 +143,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   const meQuery = useQuery({
     queryKey: ['auth-me'],
     queryFn: async (): Promise<AuthMeResponse | null> => {
-      // The gateway not reachable for a moment answers as a null does: the backoff
-      // below asks again, for as long as it takes. Nothing that waits on who is
-      // signed in (the memory graph's stored picture) shows until a person is named.
-      let resp: Response
-      try { resp = await fetch('/api/auth/me', { credentials: 'include' }) } catch { return null }
+      const resp = await fetch('/api/auth/me', { credentials: 'include' })
       if (resp.status === 404) {
         // Older server; no refresh-token support. Mark stopped, surface
         // null so the scheduling effect bails.
@@ -185,15 +172,14 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
           return null
         }
         // Cookies rotated; retry /api/auth/me ONCE.
-        let retry: Response
-        try { retry = await fetch('/api/auth/me', { credentials: 'include' }) } catch { return null }
-        if (retry.ok) return readMe(retry)
+        const retry = await fetch('/api/auth/me', { credentials: 'include' })
+        if (retry.ok) return retry.json() as Promise<AuthMeResponse>
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn(`[refresh] re-auth retry still unauthenticated (${retry.status})`)
         return null
       }
       if (!resp.ok) return null
-      return readMe(resp)
+      return resp.json() as Promise<AuthMeResponse>
     },
     retry: false,
     // staleTime longer than typical access TTL (20h) so routine renders
@@ -247,29 +233,10 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       document.addEventListener('visibilitychange', onVisible)
       return
     }
-    // Who is signed in is not known (the last /api/auth/me failed or named
-    // nobody): ask it again, whatever a refresh would answer. Its own 401 path
-    // refreshes; an answer that still names nobody backs off again (unless that
-    // path already did), so this never gives up.
-    const known = (): boolean => !!queryClient.getQueryData<AuthMeResponse | null>(['auth-me'])?.user_id
-    if (!known()) {
-      void queryClient.invalidateQueries({ queryKey: ['auth-me'] }).then(() => {
-        if (!stoppedRef.current && timerRef.current === null && !known()) applyBackoff()
-      })
-      return
-    }
     // Mutation handles success (invalidate auth-me → reschedule) and
     // failure (chain_revoked / backoff) via its own onSuccess/onError.
     refreshMutation.mutate()
   }
-
-  // ── The memory graph's stored pictures belong to who is signed in ──────
-  // A person named (never "no answer"): another person's records go now,
-  // whether or not the graph is open.
-  const signedIn = meQuery.data?.user_id
-  useEffect(() => {
-    if (signedIn) void keepPicturesOf(signedIn)
-  }, [signedIn])
 
   // ── Schedule the next refresh whenever session_exp changes ────────────
   useEffect(() => {

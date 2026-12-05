@@ -2622,22 +2622,23 @@ no memory text), four tiles at a time on one 4 x 4 grid, following each cursor
 over pages of at most 2,000 (`PAGE_CAP`); a store of one page is read in one full
 page with its titles. The picture is kept in the browser's IndexedDB
 (`memoryGraph/pictureStore.ts`, database `kirocrew-memory-graph`), one record per
-signed-in person and store: per dot its opaque graph id, kind, place, topic and weight;
+memory store: per dot its opaque graph id, kind, place, topic and weight;
 per topic its id, place, radius and count; the build, the bounds and the kind
-totals (version 2; a version-1 record, which held fact keys, is dropped on first
-read). Topic names, memory titles, links and records are never stored: the
+totals (version 3; a version-2 record, which named a person, and a version-1
+record, which held fact keys, are dropped on first read). A record is not kept
+per person: every store's graph is read by the same people on a gateway (the
+owner and Shared Crew teammates pass the same owner gate,
+`resolve_requested_memory_store`, for every store, and every other dashboard
+session is refused for every store), the record holds no text, and another
+gateway is another origin with its own browser store. Topic names, memory titles, links and records are never stored: the
 names come with one overview read, and the titles, links and records of a view
 of at most 2,000 memories are read for it (`readDetails`) and joined to its dots
 in place, with no new points for the canvas. A record read back is checked
-(version, person, store, shape, opaque and distinct ids, bounds in order, finite
+(version, store, shape, opaque and distinct ids, bounds in order, finite
 places and weights, at most 1,000,000 rows) and one that does not check is
 deleted, never drawn; a picture that would not check is never written. The
 record, the evictions and the index of records change in one read-write
-transaction, so two browser tabs cannot lose an entry. Nothing is looked at,
-read, stored or dropped until `/api/auth/me` names who is signed in; an answer
-naming nobody (a 5xx, a refresh that failed) drops nothing. A sign-out for good
-(the refresh chain revoked) drops every record, and a person named there keeps
-only their own, with the graph open or not; at most 12 stores and
+transaction, so two browser tabs cannot lose an entry. At most 12 stores and
 48 MB are kept, the oldest record going first, with no message. Opening the tab,
 returning to it or reloading the page draws the stored picture before any network
 answer; only a first open whose browser store answered that it holds nothing

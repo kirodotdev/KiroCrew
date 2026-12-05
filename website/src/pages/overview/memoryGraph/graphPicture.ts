@@ -12,8 +12,9 @@ import { api } from '../../../api/client'
 import type { GraphBbox, GraphCluster, GraphDotRow, GraphKind, GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import { PAGE_ROWS, gridStep, layoutBuild, tilesFor } from './nodeCache'
 
-/** 2: ids are the server's opaque digests (a version-1 record held fact keys). */
-export const PICTURE_VERSION = 2
+/** 3: a record names no person (version 2 did); 2: ids are the server's opaque
+ *  digests (a version-1 record held fact keys). */
+export const PICTURE_VERSION = 3
 /** The server's graph id (`memory_graph_layout_api._graph_id`): a keyed digest, no text. */
 const OPAQUE_ID = /^m[0-9a-f]{16}$/
 /** Most rows a stored record may hold: far past any store the graph draws. */
@@ -29,7 +30,6 @@ const BUILD_POLL_MS = 1000
 export type PictureTopic = { id: number; x: number; y: number; r: number; count: number }
 export type Picture = {
   v: typeof PICTURE_VERSION
-  user: string
   store: string
   /** When the read that made it finished (ms since the epoch). */
   savedAt: number
@@ -49,12 +49,12 @@ export type Picture = {
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
-/** `raw` as `user`'s picture of `store`, or null when anything about it does not
+/** `raw` as the picture of `store`, or null when anything about it does not
  *  check: what the browser's store gives back is not trusted. */
-export function checkPicture(raw: unknown, user: string, store: string): Picture | null {
+export function checkPicture(raw: unknown, store: string): Picture | null {
   if (!raw || typeof raw !== 'object') return null
   const p = raw as Partial<Picture>
-  if (p.v !== PICTURE_VERSION || p.user !== user || p.store !== store) return null
+  if (p.v !== PICTURE_VERSION || p.store !== store) return null
   if (!finite(p.savedAt) || typeof p.layout !== 'string' || typeof p.revision !== 'string') return null
   if (!Array.isArray(p.bounds) || p.bounds.length !== 4 || !p.bounds.every(finite)) return null
   if (!p.totals || typeof p.totals !== 'object' || !Object.entries(p.totals).every(([k, v]) => KINDS.includes(k as GraphKind) && finite(v))) return null
@@ -165,17 +165,17 @@ export type PictureRead = { picture: Picture; overview: GraphOverview; details: 
  *  overview it was read under (for the names) and, for a store of one page, its
  *  rows with their titles. A rebuild adopted during the read starts it again,
  *  at most twice. */
-export async function readPicture(store: string, user: string, opts: ReadOpts = {}): Promise<PictureRead> {
+export async function readPicture(store: string, opts: ReadOpts = {}): Promise<PictureRead> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await readOnce(store, user, opts)
+      return await readOnce(store, opts)
     } catch (err) {
       if (!(err instanceof LayoutMoved) || attempt >= 2) throw err
     }
   }
 }
 
-async function readOnce(store: string, user: string, opts: ReadOpts): Promise<PictureRead> {
+async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
   const wait = opts.wait ?? sleep
   const progress: ReadProgress = { build: null, built: false, pages: 0, total: 0 }
   const tell = () => opts.onProgress?.({ ...progress })
@@ -209,7 +209,7 @@ async function readOnce(store: string, user: string, opts: ReadOpts): Promise<Pi
     for (let tile = queue.shift(); tile; tile = queue.shift()) {
       let cursor: string | null = null
       do {
-        // A read given up (another person signed in, the page reset it) asks for nothing more.
+        // A read given up (the page reset it) asks for nothing more.
         if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
         const page: { status: string; nodes: GraphDotRow[]; cursor: string | null; layout?: string } = whole
           ? await api.memoryGraphNodes(store, tile.box, { cursor })
@@ -226,7 +226,7 @@ async function readOnce(store: string, user: string, opts: ReadOpts): Promise<Pi
   await Promise.all(Array.from({ length: Math.min(LANES, tiles.length) }, lane))
   const list = [...rows.values()]
   const picture: Picture = {
-    v: PICTURE_VERSION, user, store, savedAt: (opts.now ?? Date.now)(),
+    v: PICTURE_VERSION, store, savedAt: (opts.now ?? Date.now)(),
     layout: o.layout ?? '', revision: o.revision ?? '', bounds, totals,
     topics: (o.clusters ?? []).map(({ id, x, y, r, count }) => ({ id, x, y, r, count })),
     ids: list.map(r => r.id),
