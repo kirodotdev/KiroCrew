@@ -138,6 +138,9 @@ async def start_api_server(
     )
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # API-only gateways share the orchestrator's context builder. Standalone
     # callers may omit it; try the task runner's loader before reporting a miss.

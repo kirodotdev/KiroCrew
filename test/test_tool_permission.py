@@ -1811,6 +1811,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
             "subagent_id": "a1",
             "parent_session_key": "dashboard:chat-1",
             "agent_role": None,
+            "session_key": "subagent:a1",
         }
     else:
         policy, _run, _log = _taskrunner_ladder(spec=spec)
@@ -1819,8 +1820,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
         monkeypatch.setattr(task_executor, "get_global_hook_store", lambda: store)
         identity = {"parent_session_key": "k", "agent_role": "kirocrew"}
     event = _event(mcp_server_name="srv", harness_tool_id="h1")
-    refusal = await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k"))
-    assert refusal is None
+    assert await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k")) is None
     assert seen == [
         (
             store,

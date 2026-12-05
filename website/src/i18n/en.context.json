@@ -502,6 +502,7 @@
     "pages.devFleetPage.force_remove_confirm_desc_other": "Body of the danger confirm when pruning Dev Fleet worktrees, shown when some selected worktrees still hold unmerged or uncommitted work; {{count}} is how many of them. Plural form.",
     "pages.hooksPage.ms": "The unit \"ms\" = milliseconds, rendered after a duration. Use the abbreviation your locale's technical writing uses.",
     "pages.hooksPage.ok": "Status value in a table or log line, meaning the operation succeeded. A state, not the confirmation button.",
+    "pages.hooksPage.scope_bot": "Accessible name of the Hooks form's picker that limits a hook to one bot (an AI agent with its own chat). Keep the product noun Bot.",
     "pages.hooksPage.s": "The unit \"s\" = seconds, rendered directly after a number (`30s`). Not a plural marker.",
     "pages.kiroCrewAgentsPage.crew_column": "Column header in the roster table naming which Bot (the product's always-on agent) a row is; keep the word \"Bot\" untranslated.",
     "pages.kiroCrewAgentsPage.discard_anyway_note": "Replaces the locked-note inside the discard-schedule confirm once the hung-save grace period elapses and the Discard button unlocks: it must say plainly that discarding cannot cancel the in-flight request, so the schedule may still be created.",

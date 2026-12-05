@@ -131,6 +131,13 @@ export interface HooksPhoneListProps<H extends PhoneHook> {
   onArmDelete: (id: string) => void
   onConfirmDelete: (id: string) => void
   rowMuted: (h: H) => boolean
+  /** Where the hook runs ("All chats", "{bot} and its tasks", ...), shown under its
+   *  name and wrapped, never cut: the folder at its end is the part a person checks. */
+  scopeFor?: (h: H) => ReactNode
+  /** The scope line's element id, which the switch names as its description. */
+  scopeId?: (h: H) => string
+  /** A hook with no scope reads its "All chats" line in the muted colour. */
+  scopeMuted?: (h: H) => boolean
 }
 
 export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListProps<H>) {
@@ -208,6 +215,13 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
               </DropdownMenu>
               </span>
             </div>
+              {p.scopeFor && (
+                <div
+                  id={p.scopeId?.(h)}
+                  className={`text-[12px] leading-4 [overflow-wrap:anywhere] ${p.scopeMuted?.(h) ? 'text-muted' : 'text-text/80'}`}
+                  data-testid="hook-scope-narrow"
+                >{p.scopeFor(h)}</div>
+              )}
               <div className="flex flex-wrap items-center gap-1" data-testid="hooks-phone-chips">{p.eventFor(h)}{p.statusFor(h)}</div>
               {h.command && <PhoneCommand command={h.command} />}
               {/* One line of facts joined by dots, as the Memory list writes it; an

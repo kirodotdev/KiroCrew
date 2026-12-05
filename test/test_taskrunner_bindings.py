@@ -81,6 +81,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_parse_tasks": ("function", False, "2194d0d5a170", "plan_mode"),
     "_persist_runs": ("function", False, "b60c5fea256e", "run_registry"),
     "_refresh_from_config": ("function", False, "b879be3a9b82", "run_inputs"),
+    "_register_run_origin": ("function", False, "719e2c93c1a3", "run_scope"),
     "_release_run_runtime": ("function", True, "859f30be3e40", "run_scope"),
     "_release_start": ("function", False, "2b842e351101", "run_lifecycle"),
     "_require_workflow_ready": ("function", False, "b60c5fea256e", "workflow_port"),

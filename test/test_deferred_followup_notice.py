@@ -260,7 +260,7 @@ def _stop_check(*, store_hooks=(), spec_hooks=(), store=True) -> bool:
     turn = SimpleNamespace(
         state=SimpleNamespace(_hook_store=hook_store), _spec_hooks=list(spec_hooks)
     )
-    return _stop_hook_configured(turn)
+    return asyncio.run(_stop_hook_configured(turn))
 
 
 def test_stop_hook_check_counts_stored_and_spec_stop_hooks() -> None:
@@ -281,7 +281,7 @@ def test_unreadable_hook_store_counts_as_a_stop_hook() -> None:
 
     store = MagicMock(list_all=MagicMock(side_effect=OSError("unreadable")))
     turn = SimpleNamespace(state=SimpleNamespace(_hook_store=store), _spec_hooks=[])
-    assert _stop_hook_configured(turn)
+    assert asyncio.run(_stop_hook_configured(turn))
 
 
 # --- the runner arm ----------------------------------------------------------
