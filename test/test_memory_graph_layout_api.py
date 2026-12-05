@@ -19,6 +19,7 @@ from member_memory_helpers import request
 
 from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
@@ -227,8 +228,8 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 async def test_a_box_over_a_capped_search_counts_only_the_lit_matches(env, monkeypatch):
     _seed(_tier(env, "default"), 6, every=3)
     await _ready(env, "default")
-    cap = api.SEARCH_CAP
-    monkeypatch.setattr(api, "SEARCH_CAP", 1)
+    cap = selection.SEARCH_CAP
+    monkeypatch.setattr(selection, "SEARCH_CAP", 1)
     searched = await _get(env, api.api_memory_graph_search, "default", q="zebra")
     assert searched["total"] == 2
     assert len(searched["matches"]) == 1
