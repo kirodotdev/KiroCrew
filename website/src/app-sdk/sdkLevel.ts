@@ -172,5 +172,9 @@
  *
  * Level 48 adds the backend SDK's `stricter_sandbox_mode`, the stricter of two sandbox
  * tiers; the dashboard gains nothing at that level.
+ *
+ * Level 49 adds the dashboard's Escape stack: `useEscapeLayer`,
+ * `useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, the host's own hooks, so
+ * an app's layer is asked in one order with the dashboard's layers.
  */
-export const APP_SDK_LEVEL = 48
+export const APP_SDK_LEVEL = 49

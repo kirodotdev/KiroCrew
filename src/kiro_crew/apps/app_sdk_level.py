@@ -276,6 +276,10 @@ Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter
 sandbox tiers under governance's own strictness order, the clamp every spawn path
 applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
 It only answers.
+
+Level 49 adds the dashboard SDK's Escape stack (``useEscapeLayer``,
+``useEscapeLayerAfterHandlers``, ``ESCAPE_PRIORITY``); the backend gains nothing at
+that level.
 """
 
-APP_SDK_LEVEL = 48
+APP_SDK_LEVEL = 49

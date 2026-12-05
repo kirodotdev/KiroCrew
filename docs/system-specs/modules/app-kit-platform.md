@@ -8822,7 +8822,11 @@ a prompt only inside their allowlist and work dir and never asked (§32a, §36);
 level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph);
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
 level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph);
-level 48 adds the backend SDK's `stricter_sandbox_mode` (§40).
+level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
+level 49 adds the dashboard SDK's Escape stack: `useEscapeLayer`,
+`useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, re-exported from
+`website/src/hooks/` so an app's layer joins the host's one module-level stack
+(`appEscapeStack.test.tsx`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one

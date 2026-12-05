@@ -1449,6 +1449,39 @@ You may call it from several components. The page stays while any of them passes
   `useAppInfo().active` to hold back anything else of yours that touches the page
   around it.
 
+## Escape Stack
+
+The dashboard answers a page-wide Escape from one stack of layers, so one press
+closes only the top surface. An app's menu, overlay or panel that closes on an
+Escape pressed anywhere joins that same stack, the host's own module, instead of
+adding its own `keydown` listener on `window` or `document`. It needs
+`APP_SDK_LEVEL >= 49` and no permission.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+// While `open`, answer Escape above the flyouts and below dialogs.
+sdk.useEscapeLayer?.(open, () => setOpen(false), sdk.ESCAPE_PRIORITY?.menu)
+```
+
+- `useEscapeLayer(active, onEscape, priority = 0)`: while `active`, `onEscape(e)`
+  is asked about each Escape. Return `'take'` (or nothing) when it acted: the press
+  is consumed and no other layer or listener sees it. Return `'pass'` to ask the
+  next layer, or `'yield'` to leave the press untouched for a surface outside the
+  stack (a picker, IME composition, a `[role="dialog"]`) and ask no other layer.
+- Layers are asked highest priority first, the most recently opened first within
+  one priority. `ESCAPE_PRIORITY` holds the dashboard's own:
+  `panel` (-10), `composer` (0), `flyout` (10), `menu` and `dialog` (20) and
+  `overlay` (30). Pick the one your surface paints like: a menu opened over the
+  page is `menu`; a full-screen viewer is `overlay`.
+- `useEscapeLayerAfterHandlers(active, onCapture, act, { priority?, actOnClaimed? })`
+  is for a surface that closes on an Escape pressed inside a field. `onCapture(e)`
+  answers `'act'`, `'pass'` or `'yield'`; on `'act'` the press first reaches the
+  field's own key handlers, and `act(e)` runs only when none of them stopped or
+  claimed it (`preventDefault`).
+- A layer stands down while the local Crew is hidden behind a remote one. The
+  callback is read through a ref, so a new function each render does not reorder it.
+
 ## Browser Media
 
 `useBrowserMedia(sessionKey, { pollMs })` gives your page play, pause, seek and volume
@@ -3874,7 +3907,7 @@ the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), 
 [unattended tasks](#unattended-tasks-level-44), and level 45 adds
 `ChatPanel`'s [`onStatus`](#native-chat-panel), and level 46 adds
 the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 adds the backend SDK's
-`stricter_sandbox_mode`;
+`stricter_sandbox_mode`, and level 49 adds the dashboard's [Escape stack](#escape-stack);
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

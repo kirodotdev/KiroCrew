@@ -342,7 +342,10 @@ Available in `@kirocrew/app-sdk/ui`:
 ## Shared interaction and locale helpers
 
 The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
-Enter protection. It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
+Enter protection, and the dashboard's one Escape stack (`useEscapeLayer`,
+`useEscapeLayerAfterHandlers`, `ESCAPE_PRIORITY`, level 49) so an app's
+surface closes on Escape in the same order as the dashboard's own
+([api-reference.md](api-reference.md#escape-stack)). It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and
 `useLanguageGeneration`. Subscribe with the hook when a memoized component
 needs to repaint on language changes. Apps own their translation catalogs;
