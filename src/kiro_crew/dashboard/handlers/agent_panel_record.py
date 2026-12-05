@@ -6,8 +6,9 @@ object -- and the gateway appends it to that crewmate's own DM session log as ON
 the latest record per type, so a Dashboard page bound to
 ``custom.latest.<type>.data`` redraws when the record lands, with no model turn.
 
-One registered entry type, appended gateway-side through
-:mod:`kiro_crew.crew_log.emit`, provenance stamped by the gateway. What the caller may say is the record's TYPE and DATA; who wrote it,
+Modelled on the session ledger's path (``session_ledger.py``): one registered entry
+type, appended gateway-side through :mod:`kiro_crew.crew_log.emit`, provenance stamped
+by the gateway. What the caller may say is the record's TYPE and DATA; who wrote it,
 for whom, and the envelope ``src`` are the gateway's to say and are never read from
 the body.
 

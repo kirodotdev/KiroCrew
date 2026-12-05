@@ -290,9 +290,9 @@ _SPELLING_CASES = {
         {"K"},
     ),
     "local-bound-from-helper": (
-        "from kiro_crew.apps.builtins.issue_radar.backend import crew_store as cs\n"
+        "from kiro_crew import session_ledger as sl\n"
         "def t(monkeypatch):\n"
-        "    projection = cs._projection()\n"
+        "    projection = sl._projection()\n"
         "    monkeypatch.setattr(projection, 'L', 1)\n",
         {"L"},
     ),
