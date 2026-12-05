@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
-import { KAS_STATE_KEY, kasStepTranscriptKey } from '../components/workflows/kas/useKasWorkflows'
+import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey } from '../components/workflows/kas/useKasWorkflows'
 
 vi.mock('../api/client', async () => ({
   ApiError: (await vi.importActual<typeof import('../api/apiError')>('../api/apiError')).ApiError,
@@ -107,5 +107,19 @@ describe('useWebSocket kas_workflow_revision frame', () => {
     qc.setQueryData(plan, { entries: [] })
     act(() => { ws.simulateOpen() })
     expect(qc.getQueryState(plan)?.isInvalidated).toBe(true)
+  })
+
+  it("marks every project's recipe list stale when the socket opens, whatever the recipes revision", () => {
+    // Given: two projects' recipe lists read before the socket opens, as after a
+    // gateway restart whose new process counts recipe changes from 0 again
+    const ws = mount()
+    const lists = [kasRecipesKey('/work/a'), kasRecipesKey('/work/b')]
+    for (const key of lists) qc.setQueryData(key, { recipes: [] })
+
+    // When: the socket opens
+    act(() => { ws.simulateOpen() })
+
+    // Then: both lists are re-read, without waiting for the revision to move
+    for (const key of lists) expect(qc.getQueryState(key)?.isInvalidated).toBe(true)
   })
 })
