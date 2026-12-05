@@ -185,6 +185,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
     onSettled: () => { createSubmitInFlight.current = false },
   })
   const updateTagMutation = useMutation({
+    mutationKey: ['chat-tag-update'],
     mutationFn: ({ id, body }: { id: string; body: { name?: string; color?: string; status?: boolean } }) => api.updateChatTag(id, body),
     // A rename, a recolor and a status flip on one tag are separate actions:
     // the field set is part of the key, so one cannot hide another's failure.
@@ -380,7 +381,16 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                 disabled={statusDisabled}
                 aria-label={t.status ? i18nT('components.tagManagerList.remove_status_flag_from', { name: t.name }) : i18nT('components.tagManagerList.make_a_status_tag', { name: t.name })}
                 onClick={() => {
-                  if (statusDisabled) return
+                  // `statusDisabled` is from the last render. A click before the
+                  // pending render, or after another save moved the hook's
+                  // `variables`, must still see this tag's save in flight.
+                  const inFlight = queryClient.getMutationCache()
+                    .findAll({ mutationKey: ['chat-tag-update'], status: 'pending' })
+                    .some(mutation => {
+                      const save = mutation.state.variables as { id: string; body: { status?: boolean } } | undefined
+                      return save?.id === t.id && save.body.status !== undefined
+                    })
+                  if (statusDisabled || inFlight) return
                   updateTagMutation.mutate({ id: t.id, body: { status: !t.status } })
                 }}>
                 <Zap size={11} fill={t.status ? 'currentColor' : 'none'} />
@@ -443,7 +453,12 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                       }))}
                       value={policyValue}
                       onChange={agent => {
-                        if (t.agent_store_degraded || policyPending) return
+                        // `policyPending` is from the last render, so a second
+                        // choice before the pending render reads the live cache.
+                        const inFlight = queryClient.getMutationCache()
+                          .findAll({ mutationKey: POLICY_MUTATION_KEY, status: 'pending' })
+                          .some(mutation => (mutation.state.variables as PolicySave | undefined)?.id === t.id)
+                        if (t.agent_store_degraded || policyPending || inFlight) return
                         policyTagMutation.mutate({ id: t.id, agent })
                       }}
                       layoutId={`tag-agent-policy-${t.id}`}

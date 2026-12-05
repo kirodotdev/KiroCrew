@@ -9417,7 +9417,9 @@ but not its `status` field, so a new session filed into a folder whose tags incl
 a lane enters that lane with neither tag route running. It fires once the create
 has passed its last refusal, with the tags the session held before the inheritance
 as `before`; an already-open session addressed by name inherits nothing, so it
-fires nothing.
+fires nothing. It takes the tags lock again to classify: the create awaits its save
+after the inheritance, and in that gap a tag PATCH may hold a status, or a DELETE a
+removal, that a refusal or failure later puts back; both hold the lock until then.
 
 Each dispatch runs AFTER its write has CONFIRMED persisted, and two failure shapes
 are kept silent rather than one. A refusal without writing (the session was deleted
