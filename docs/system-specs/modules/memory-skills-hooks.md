@@ -5224,6 +5224,16 @@ store's NULL count after it finishes, so final `done`/`total`, failures and the
 multi-store total are unchanged; the adapter only keeps the bar moving during a
 single store's sweep.
 
+Before its final store snapshot, `_apply_embedding_model` opens every active
+named store this process has no handle for yet (`_open_unopened_stores`, through
+`ContextBuilder.ensure_store`, bounded per store by `_STORE_OPEN_TIMEOUT_SECS`),
+so a model change or a vector rebuild reconciles and re-embeds those stores in
+the same run and counts them in its progress. Nothing else in the gateway rebuilds
+a store no turn has opened, so without that step such a store stayed `deferred`
+indefinitely. A store that cannot be opened is logged and stays deferred. When the
+dashboard has no context builder, the status reads the global store from the
+standalone handle the apply used.
+
 The prior legacy labels are captured by the config writer's locked mutation.
 Inheritance requires a non-empty list whose every item is a string. Status
 warnings and legacy alignment use the same validator; malformed scalar or
