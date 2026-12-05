@@ -13457,7 +13457,7 @@
         "kas_cmd_no_run": "Nessun workflow è in corso in questa chat.",
         "kas_cmd_ambiguous": "Diversi workflow sono in corso — aggiungi l'id dell'esecuzione, ad es. /workflow-resume wf_1234.",
         "kas_cmd_no_recipe": "Nessun workflow chiamato {{name}} nel progetto di questa chat.",
-        "kas_cmd_several_recipes": "Diversi workflow si chiamano {{name}}."
+        "kas_cmd_several_recipes": "Diversi workflow si chiamano {{name}}. Digita invece il suo percorso completo."
       },
       "initialPrompt": {
         "copied": "Copiato",

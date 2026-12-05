@@ -12845,7 +12845,7 @@
         "kas_cmd_no_run": "이 채팅에서 실행 중인 워크플로가 없습니다.",
         "kas_cmd_ambiguous": "여러 워크플로가 실행 중입니다 — 실행 ID를 추가하세요. 예: /workflow-resume wf_1234",
         "kas_cmd_no_recipe": "이 채팅의 프로젝트에 이름이 {{name}}인 워크플로가 없습니다.",
-        "kas_cmd_several_recipes": "이름이 {{name}}인 워크플로가 여러 개 있습니다."
+        "kas_cmd_several_recipes": "이름이 {{name}}인 워크플로가 여러 개 있습니다. 대신 전체 경로를 입력하세요."
       },
       "initialPrompt": {
         "copied": "복사됨",

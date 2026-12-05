@@ -9,14 +9,23 @@ import { QueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { KasRecipe } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import { launchKasWorkflow } from '../components/workflows/kas/launchKasWorkflow'
 import { KAS_ENGINE_KEY, kasWorkflowsOnNow } from '../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../i18n/t'
 import { interceptSlashCommand, isInterceptedSlashCommand } from '../pages/chat/ChatInput'
 import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/page/turnActions'
 import { createTestStore } from './helpers'
 
+// The launch itself (a chat folder, a new chat, the launch route) is the
+// launcher's own tests; here only which workflow the command hands it matters.
+vi.mock('../components/workflows/kas/launchKasWorkflow', async importOriginal => ({
+  ...(await importOriginal<typeof import('../components/workflows/kas/launchKasWorkflow')>()),
+  launchKasWorkflow: vi.fn(),
+}))
+
 afterEach(() => {
   queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY })
+  vi.mocked(launchKasWorkflow).mockReset()
   vi.restoreAllMocks()
 })
 
@@ -81,14 +90,14 @@ describe('a /workflow-run that cannot launch as typed', () => {
       '/workflow-run review pr=1',
       '/work',
       [recipe('review', '/work/.kiro/workflows/review.workflow.json'), recipe('review', '/global/.kiro/workflows/review.workflow.json')],
-      'Several workflows are named review.',
+      'Several workflows are named review. Type its full path instead.',
     ],
     ['/workflow-run review', '/work', [recipe('review', '/work/.kiro/workflows/review.workflow.json')], 'Fill every input to launch.'],
   ])('%s in project %j is refused with its reason under "Couldn\'t start the run", and opens nothing', async (text, project, recipes, reason) => {
     // Given: Kiro Workflows on, a chat in that project, and the project's workflows
     queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes } as never)
-    const launch = vi.spyOn(api, 'kasLaunchRun')
+    const launch = vi.mocked(launchKasWorkflow)
     const store = storeIn(project)
     // When: the person sends the command
     const result = await interceptSlashCommand(text, 'chat-1', store.dispatch)
@@ -99,5 +108,22 @@ describe('a /workflow-run that cannot launch as typed', () => {
     expect(notice.message).toBe(reason)
     expect(launch).not.toHaveBeenCalled()
     expect(store.getState().chat.activityTab).not.toBe('workflows')
+  })
+
+  it('launches the workflow whose full path is typed when several share its name', async () => {
+    // Given: Kiro Workflows on, a chat in /work, and two workflows named review, the project's and a global one
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    const global = recipe('review', '/global/.kiro/workflows/review.workflow.json')
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({
+      recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json'), global],
+    } as never)
+    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-new', queued: false })
+    const store = storeIn('/work')
+    // When: the person types the global one's full path in place of the name
+    const result = await interceptSlashCommand('/workflow-run /global/.kiro/workflows/review.workflow.json pr=1', 'chat-1', store.dispatch)
+    // Then: that workflow launches in the chat's project with the typed input, and the command is done
+    expect(result).toEqual({ intercepted: true })
+    expect(vi.mocked(launchKasWorkflow)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ recipe: global, project: '/work', inputs: { pr: '1' } })
   })
 })

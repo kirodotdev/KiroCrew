@@ -13151,7 +13151,7 @@
         "kas_cmd_no_run": "In diesem Chat läuft kein Workflow.",
         "kas_cmd_ambiguous": "Mehrere Workflows laufen — füge die Lauf-ID hinzu, z. B. /workflow-resume wf_1234.",
         "kas_cmd_no_recipe": "Im Projekt dieses Chats gibt es keinen Workflow namens {{name}}.",
-        "kas_cmd_several_recipes": "Mehrere Workflows heißen {{name}}."
+        "kas_cmd_several_recipes": "Mehrere Workflows heißen {{name}}. Gib stattdessen den vollständigen Pfad ein."
       },
       "initialPrompt": {
         "copied": "Kopiert",
