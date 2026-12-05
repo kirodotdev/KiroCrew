@@ -8621,7 +8621,9 @@ opens nothing; any other failure (an older gateway, a dropped connection) opens 
 place's plain route, which the tab's own check already allowed. `GET /go/{kind}/{target}`
 serves the SPA shell, whose `/go` page runs the same press once the socket is up,
 only when the browser marked the load `Sec-Fetch-User: ?1`; any other load is
-redirected to the plain route, or to `/` for a link the rules refuse. The settings
+redirected to the plain route, or to `/` for a link the rules refuse. The same mark
+gates the signed-out cold-start shell for `/go/` (`_is_spa_shell_request`), and the
+service worker leaves `/go/` to the browser, because its re-fetch would drop the mark. The settings
 generator writes `guidable` from `guide/guideLinkRule.ts`, and
 `test_guide_link_routes.py` pins it equal to `guidable_settings()` for every entry.
 

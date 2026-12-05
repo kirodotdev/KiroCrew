@@ -341,6 +341,22 @@ def test_without_the_owner_cookie_nothing_opens():
     assert _run(go, state) in (401, 403)
 
 
+def test_a_signed_out_load_gets_the_shell_only_for_the_persons_own_navigation():
+    """The cold-start shell boots the SPA, whose ``/go`` page would start the
+    guide after its sign-in refresh, so a load without the person's mark gets
+    no shell there either (B5)."""
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.token_auth_paths import _is_spa_shell_request
+
+    path = f"/go/setting/{_a_guidable_setting()}"
+    pressed = make_mocked_request("GET", path, headers={"Sec-Fetch-User": "?1"})
+    scripted = make_mocked_request("GET", path)
+    assert _is_spa_shell_request(pressed)
+    assert not _is_spa_shell_request(scripted)
+    assert _is_spa_shell_request(make_mocked_request("GET", "/settings/browser"))
+
+
 def test_the_open_route_keeps_the_csrf_origin_check():
     from kiro_crew.dashboard.token_auth_paths import is_csrf_exempt
 

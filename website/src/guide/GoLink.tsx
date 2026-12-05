@@ -12,12 +12,13 @@
  * the press. A modified press (Cmd/Ctrl, middle) keeps the real `/go/...`
  * href, so the browser opens it in a new tab, where the gateway's `/go` route
  * starts the guide for the person's own navigation. Outside the guide's
- * provider (a popout), the press opens the place's plain route instead.
+ * provider the press is handed to the provider in this window; a window with
+ * none (a popout) opens the place's plain route instead.
  */
 import type { MouseEvent, ReactNode } from 'react'
 import { useGuide } from './GuideContext'
 import { guideLinkPath, resolveGuideLink, type GuideLinkKind } from './guideLinks'
-import { announceGuideLinkNotice } from './guideLinkEvents'
+import { announceGuideLinkNotice, requestGuideLinkOpen } from './guideLinkEvents'
 
 type GoLinkProps = ({ href: string; kind?: never; id?: never } | { kind: GuideLinkKind; id: string; href?: never }) & {
   children: ReactNode
@@ -37,6 +38,9 @@ export default function GoLink(props: GoLinkProps) {
       guide.openLink(href)
       return
     }
+    // Rendered outside the provider (the notification region): the provider
+    // in this window takes the press.
+    if (requestGuideLinkOpen(href)) return
     const res = resolveGuideLink(href)
     if (!res.ok) announceGuideLinkNotice(res.reason)
     else window.location.assign(res.fallbackRoute)

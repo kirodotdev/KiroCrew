@@ -84,6 +84,12 @@ describe('service worker skip rules', () => {
     expect(intercepts('/app-windows/crew-companion/panel.html')).toBe(false)
   })
 
+  it('leaves a guide link to the browser, so the person\'s press keeps its mark', () => {
+    // The gateway starts a guide link's guide only for `Sec-Fetch-User: ?1`,
+    // which a worker's re-fetch never carries.
+    expect(intercepts('/go/setting/browser.which-browser')).toBe(false)
+  })
+
   it('DOES take hashed assets over, so a 5xx can be retried', () => {
     // Not for caching — the immutable HTTP cache still owns them. The worker sits
     // in the path only so that one 502 on a module script does not kill the page.
