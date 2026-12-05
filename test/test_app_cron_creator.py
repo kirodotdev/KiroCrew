@@ -138,3 +138,29 @@ def test_a_person_only_route_admits_the_app_job_on_its_own_chat():
     slot = SimpleNamespace(_created_by=_APP_IDENTITY)
     assert sic._cron_opened("cron:cccc3333", slot, state)
     assert not sic._cron_opened("cron:dddd4444", slot, state)
+
+
+def _stored_job(created_by: str):
+    from kiro_crew.cron_service.model import CronJob
+
+    return CronJob(id="cccc3333", name="coordinator", message="tick", created_by=created_by)
+
+
+def test_renaming_an_app_schedule_is_refused_and_leaves_it_unchanged():
+    from kiro_crew.cron_service.fields import apply_job_update
+
+    job = _stored_job("app:tracker")
+    with pytest.raises(ValueError, match="belongs to an app"):
+        apply_job_update(job, {"name": "renamed", "message": "new"}, None)
+    assert (job.name, job.message) == ("coordinator", "tick")
+    # Resending its own name is not a rename.
+    apply_job_update(job, {"name": "coordinator", "message": "new"}, None)
+    assert job.message == "new"
+
+
+def test_a_schedule_no_app_owns_still_renames():
+    from kiro_crew.cron_service.fields import apply_job_update
+
+    job = _stored_job("U123")
+    apply_job_update(job, {"name": "renamed"}, None)
+    assert job.name == "renamed"
