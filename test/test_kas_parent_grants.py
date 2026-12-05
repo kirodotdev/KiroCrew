@@ -470,10 +470,12 @@ async def test_an_own_allowlist_refusal_keeps_its_row_and_text(
 async def test_a_command_a_deny_cannot_decide_asks(
     agents, sessions, preview, parent, child, command
 ):
-    """A deny reads a command it can split. One it cannot (a substitution, a
-    redirect) is neither refused nor answered by the founder's grant: it asks, as
-    the founding chat's own call does. The founder's deny list and the run's own
-    are both read, under whichever spelling each file filed them."""
+    """A deny reads a command it can split, with its plain redirects taken off. A
+    substitution, or a redirect it cannot read, is neither refused nor answered by
+    the founder's grant: it asks, as the founding chat's own call does. A plain
+    redirect asks too, because the grant check still reads it as undecided. The
+    founder's deny list and the run's own are both read, under whichever spelling
+    each file filed them."""
     _write(
         agents,
         {**_BROAD, "name": "fenced", "toolsSettings": {"shell": {"deniedCommands": ["rm .*"]}}},
@@ -557,7 +559,8 @@ async def test_a_command_the_founders_refusal_cannot_decide_asks_on_and_off(
 ):
     """A chain, a redirect, a substitution: the founder's own call asks, and the run
     asks with the preview on as with it off, whatever its own file grants. A chain
-    the record can split is refused when one of its commands is, both ways."""
+    the record can split is refused when one of its commands is, both ways; a plain
+    redirect no deny names asks, since the grant check cannot read it."""
     _fenced(agents)
     stored(False)
     off = _answer(await _child(sessions, "fenced", child), child, command)

@@ -286,8 +286,9 @@ def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
     [r"^.*>.*\.kiro/.*$", ".*>.*", ".*<.*", "cat <.*", r".*\x3e.*", r"curl .*\x7c *sh"],
 )
 def test_a_redirect_deny_refuses_nothing_and_is_named(regex: str) -> None:
-    """The row judges a plain command and each command of a chain, never a redirect,
-    so a deny aimed at a redirect could never refuse: it is not recorded, and the notice names it as not refused.
+    """The row judges a command with its plain redirects taken off, never a
+    redirect, so a deny aimed at a redirect could never refuse: it is not recorded,
+    and the notice names it as not refused.
     So is one naming such a character by a ``\\x`` escape (``\\x3e``, ``\\x7c``).
     """
     from kiro_crew.acp.kas_spec_denies import uncarried_denied_commands
@@ -371,7 +372,10 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     assert all(item["conditional"] for item in decoded)
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
-    assert "refuses a plain command they name, and each command of a plain chain" in notice
+    assert (
+        "refuses a command they name, with plain redirects taken off, and each command "
+        "of a plain chain" in notice
+    )
     assert "a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [[ in a chain" in (
         notice
     )
@@ -388,7 +392,7 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
         ("ls --% && docker push x", False),
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
-        ("docker push x > out", False),
+        ("docker push x > out", True),
         ("cd app\ndocker push x", False),
         ("docker push x &", False),
         ("docker\tpush x", False),
@@ -399,7 +403,8 @@ def test_an_uncarried_deny_refuses_each_command_of_a_chain_not_a_substitution(
     command: str, refused: bool
 ) -> None:
     """What the notice says, measured at the gate: with the uncarried record and no
-    grant, a chain is refused piece by piece; a substitution or a redirect is not."""
+    grant, a chain is refused piece by piece and a plain redirect comes off; a
+    substitution or a redirect it cannot read is not refused."""
     out, grant = _project(toolsSettings=_UNCARRIED)
     tier = _judge(_shell(command), out, grant).tier
     assert (tier == "spec-denies") is refused

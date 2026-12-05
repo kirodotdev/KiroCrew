@@ -1,10 +1,9 @@
-"""A spec's ``deniedCommands`` beside ``allowedCommands`` on KAS still refuses or
-withholds a command that carries a plain redirect.
+"""A spec's ``deniedCommands`` beside ``allowedCommands`` on KAS refuses a command
+that carries a plain redirect.
 
-``allowedCommands`` matches a command with its plain redirects taken off
-(``allowed_commands.split_redirects``). A deny that names the program part must
-not be skipped because the redirect keeps the ``spec-denies`` row from splitting
-the command: such a call is never granted.
+Both sides take the redirects off first (``allowed_commands.split_redirects``), so
+a deny that names the program part refuses the command the redirect runs, and such
+a call is never granted.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from kiro_crew.acp import kas_agents
 from kiro_crew.acp.kas_permissions import CREW_ANSWERED_COMMANDS_KEY
 from kiro_crew.acp.kas_spec_denies import projected_spec_denies
 from kiro_crew.acp.types import AcpEvent
-from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig, hook_gate_kwargs
+from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig, hook_gate_kwargs
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 
@@ -57,5 +56,6 @@ def _judge(command: str, cwd: Path):
 
 
 @pytest.mark.parametrize("command", ["make clean > out.log", "make clean > out.log 2>&1"])
-def test_a_denied_command_with_a_redirect_is_never_granted(tmp_path: Path, command: str) -> None:
-    assert _judge(command, tmp_path).action != TOOL_AUTO_APPROVE
+def test_a_denied_command_with_a_redirect_is_refused(tmp_path: Path, command: str) -> None:
+    verdict = _judge(command, tmp_path)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")

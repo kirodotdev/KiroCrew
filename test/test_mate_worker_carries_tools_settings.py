@@ -510,21 +510,31 @@ def test_which_deny_entries_are_judged_only_for_ascii_commands(
 
 
 @pytest.mark.parametrize(
-    ("pattern", "command"),
+    ("pattern", "command", "worker_tier", "ordinary_verdict"),
     [
-        (".*touch [a-z]+.*", "touch file > log"),
-        (r".*touch\s+file.*", "touch file # comment && true"),
+        (
+            ".*touch [a-z]+.*",
+            "touch file > log",
+            "spec-denies",
+            (TOOL_DENY, "spec-denies"),
+        ),
+        (
+            r".*touch\s+file.*",
+            "touch file # comment && true",
+            "spec-unjudged-denies",
+            (TOOL_AUTO_APPROVE, "operator-grants"),
+        ),
     ],
 )
 def test_worker_holds_commands_the_shared_deny_judge_declines(
-    bot, work, tmp_path, pattern, command
+    bot, work, tmp_path, pattern, command, worker_tier, ordinary_verdict
 ) -> None:
     settings = {"shell": {"deniedCommands": [pattern]}}
     bot(settings)
     batch = _worker_batch(tmp_path)
     trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
     for text, expected in (
-        (command, (TOOL_DENY, "spec-unjudged-denies")),
+        (command, (TOOL_DENY, worker_tier)),
         ("touch file", (TOOL_DENY, "spec-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
@@ -533,7 +543,8 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
         assert (verdict.action, verdict.tier) == expected
     assert mate_spec_policy.unjudged_denies({"toolsSettings": settings}) == []
 
-    # Ordinary sessions still decline these shapes instead of adding a refusal.
+    # An ordinary session reads the same record: a command whose plain redirect the
+    # gate takes off is refused by spec-denies, and a shape it cannot read asks.
     spec = {"name": "probe", "prompt": "p", "toolsSettings": settings}
     ordinary = [kas_agents.to_client_custom_agent("probe", spec, "p")]
     handle = _handle(ACP_BACKEND_KAS)
@@ -547,7 +558,7 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
     assert event.spec_denied_grant is not None
     assert event.spec_unjudged_denies == ()
     verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
-    assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "operator-grants")
+    assert (verdict.action, verdict.tier) == ordinary_verdict
 
 
 def test_an_ordinary_session_with_the_same_spec_is_unchanged(work) -> None:
@@ -633,7 +644,7 @@ def test_notice_renders_structured_denies_without_reclassifying_authored_text():
     assert record["entry"] == raw and record["conditional"] is False
     notice = spec_keys_notice("probe", lost)
     assert raw in notice and "is not refused" in notice
-    assert "refuses a plain command" not in notice
+    assert "refuses a command they name" not in notice
 
 
 @pytest.mark.parametrize("value", [[{}], [{"entry": "touch", "conditional": True}], "bad"])

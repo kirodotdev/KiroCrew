@@ -943,8 +943,11 @@ class Redirect:
 
 
 def split_redirects(command: object) -> tuple[str, tuple[Redirect, ...]] | None:
-    """*command* without the redirects kiro-cli's v3 engine grants beside an
-    ``allowedCommands`` match, and the files they open. Fails closed.
+    """*command* without its plain redirects, and the files they open. Fails closed.
+
+    The grant side reads an ``allowedCommands`` match this way, and the deny side
+    (``platform.spec_denied_gate.shell_denies_match``) reads a ``deniedCommands``
+    match the same, so the command matched is the command that runs.
 
     ``(command, ())`` for a command holding no ``<`` or ``>``. Otherwise the
     command is read as words split at each space, and only these come off: a word
