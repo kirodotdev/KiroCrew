@@ -701,11 +701,15 @@ async def _cron_single_failure(
         exc_detail = f"{_rerun_detail.rstrip('.')}. The first attempt failed with {exc_detail}"
         exc_detail = exc_detail[:_CRON_FAILURE_DETAIL_CAP]
         _exc_text = f"{_rerun_text.rstrip('.')}. The first attempt failed with {_exc_text}"
-    # The run's tab gets how it ended, whatever the alert below holds back
-    # (``silent``, a repeat). A run ``cancel()`` took posts nothing; a run the
-    # reaper took says so, since the turn only sees its runtime being killed.
+    # A run ``cancel()`` took is the user's stop, not a failure: it gets no tab
+    # row, no alert and no charge (``cancel()`` leaves the failure count alone).
+    # Any other run's tab gets how it ended, whatever the alert below holds back
+    # (``silent``, a repeat); a run the reaper took says so, since the turn only
+    # sees its runtime being killed.
     teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
-    if self.dashboard_state is not None and teardown != "cancelled":
+    if teardown == "cancelled":
+        return
+    if self.dashboard_state is not None:
         ending = exc_detail
         if teardown == "reaped":
             ending = f"it ran past its time limit and was stopped ({exc_detail})"
