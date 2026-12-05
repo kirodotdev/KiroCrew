@@ -6297,7 +6297,8 @@ where it is off is not told to pin anything.
   key, such as a reset without replay) also tells the chat again, so a custom
   agent whose prompt has no `pinned_memory` line gets it on its next turn. A stage
   armed on a turn that cannot carry it (pinning off, a minimal or read-blocked turn) is
-  not spent. `full`: the pinned block reaches 80% of `HARD_CHARS`,
+  not spent: a context stage is armed again by the next reading, and a size stage stays
+  armed for the next turn that can carry it. `full`: the pinned block reaches 80% of `HARD_CHARS`,
   measured at each pin, unpin and send (`pinned_memory.measure`); once until it drops
   under that share. `over`: the size guard leaves pins out; the line names them, and is
   given again when that set changes. One line a turn, the most urgent; the others are
