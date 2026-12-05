@@ -946,6 +946,31 @@ class TestSkillPackaging:
         assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
         assert "automatic_activation_excluded" in _reasons(scan)
 
+    def test_a_bom_prefixed_always_on_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\nalways: true\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_triggers_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\ntriggers: build\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_skill_without_activation_imports_verbatim(self, tmp_path: Path) -> None:
+        raw = "\ufeff---\nname: demo\ndescription: safe\n---\nBody\n".encode("utf-8")
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo")
+        manifest.write_bytes(raw)
+
+        files = onboarding_scan._skill_package(scan, scan.root, manifest)
+        assert files is not None
+        assert files["SKILL.md"].encode("utf-8") == raw
+        assert "automatic_activation_excluded" not in _reasons(scan)
+
     def test_a_triggers_key_also_excludes_the_skill(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")
         manifest = self._skill(scan.root, "demo", "---\ntriggers: build\n---\nBody\n")
