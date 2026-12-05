@@ -64,8 +64,10 @@ export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number, margin =
   const off = Math.hypot(p.x + (q.x - p.x) * t - mid.x, p.y + (q.y - p.y) * t - mid.y)
   if (t < 0 || t > 1 || off > 1) return centre
   const along = t * len
-  const want = along + gap <= len || along < len / 2 ? along + gap : along - gap
-  const to = len < margin * 2 ? len / 2 : Math.min(len - margin, Math.max(margin, want))
+  if (len < margin * 2) return centre
+  const fits = (v: number) => v >= margin && v <= len - margin
+  const clamp = (v: number) => Math.min(len - margin, Math.max(margin, v))
+  const to = fits(along + gap) ? along + gap : fits(along - gap) ? along - gap : clamp(along < len / 2 ? along + gap : along - gap)
   return { x: p.x + ((q.x - p.x) * to) / len, y: p.y + ((q.y - p.y) * to) / len }
 }
 
