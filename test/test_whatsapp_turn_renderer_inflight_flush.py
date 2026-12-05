@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.whatsapp import turn_renderer
 from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 CAPS = TransportCapabilities(max_message_chars=4096, max_buttons=0)
@@ -120,7 +121,9 @@ async def test_a_reply_that_ends_between_sends_is_shown_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_flush_parked_on_its_throttle_is_still_cancelled() -> None:
+async def test_a_flush_parked_on_its_throttle_is_still_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     renderer, transport = _renderer()
     transport.release.set()
     await renderer.on_turn_start()
@@ -128,11 +131,16 @@ async def test_a_flush_parked_on_its_throttle_is_still_cancelled() -> None:
     first = renderer._flush_task
     assert first is not None
     await finished(first, "the first flush")
+    # A throttle no runner outlasts, so the second flush stays parked however slow
+    # the run. Set after the first flush, whose wait is measured from loop time 0.
+    monkeypatch.setattr(
+        turn_renderer, "_EDIT_INTERVAL_S", 3600.0  # flake-ok: an hour, so the flush stays parked
+    )
     await renderer.on_text_chunk("y" * 60)
     parked = renderer._flush_task
     assert parked is not None and parked is not first
     await asyncio.sleep(0)  # one loop turn: the new flush reaches its throttle sleep
     assert not parked.done()
-    await renderer.on_done()
+    await finished(renderer.on_done(), "on_done to cancel the parked flush")
     assert parked.cancelled()
     assert list(transport.screen.values()) == ["k" * 60 + "y" * 60]
