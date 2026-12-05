@@ -20198,6 +20198,8 @@
         "awaiting_sign_in_progress": "等你登录 · 第 {{current}}/{{total}} 步",
         "aws_cli_refused": "未检查你的 AWS 凭证。{{diagnosis}}",
         "aws_check_no_sandbox": "此计算机没有供 aws 命令使用的沙盒，因此无法运行 AWS 检查。你的凭证尚未检查。请在终端中运行 kirocrew doctor 查看解决方法，然后重新检查。",
+        "aws_check_no_sandbox_apparmor": "此计算机上的 AppArmor 设置阻止了 aws 命令的沙盒，因此无法运行 AWS 检查。你的凭证尚未检查。要修复此问题，请在此计算机的终端中运行此命令，然后重新检查。",
+        "aws_check_unsandboxed_last_resort": "最后手段，仅在无法使用上面的修复时：允许 {{productName}} 不经沙盒运行命令。这会关闭此计算机上代理的沙盒。然后重启 {{productName}} 并重新检查。",
         "aws_check_outer_sandbox": "另一个沙盒已经限制了 {{productName}}，它无法为 aws 命令启动自己的沙盒，因此无法运行 AWS 检查。你的凭证尚未检查。请在该沙盒之外启动 {{productName}}，然后重新检查。",
         "aws_check_sandbox_busy": "aws 命令的沙盒达到了临时限制，因此无法运行 AWS 检查。你的凭证尚未检查。请稍后重新检查。",
         "aws_check_userns_cap_zero": "此主机已禁用用户命名空间（user.max_user_namespaces 为 0），因此 aws 命令没有可用的沙盒，无法运行 AWS 检查。你的凭证尚未检查。请在终端中运行 kirocrew doctor 查看解决方法。",

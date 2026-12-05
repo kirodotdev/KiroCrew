@@ -94,12 +94,19 @@ def _container_boundary_hint() -> bool:
     ``sandbox.min_level`` floor both win over it, as in ``sandbox_facts``. Blocking
     (the config and governance reads); call off the loop.
     """
-    from kiro_crew import sandbox, workload_identity
+    from kiro_crew import workload_identity
+
+    return workload_identity.active() and unsandboxed_optout_effective()
+
+
+def unsandboxed_optout_effective() -> bool:
+    """Whether setting ``agent.sandbox_allow_unsandboxed_exec`` would grant
+    unsandboxed exec on this host: neither the edition's floor nor a governance
+    ``sandbox.min_level`` floor overrides it. Blocking; call off the loop."""
+    from kiro_crew import sandbox
     from kiro_crew.config.loader import unsandboxed_exec_platform_default
     from kiro_crew.edition_locks import unsandboxed_exec_floor
 
-    if not workload_identity.active():
-        return False
     if not unsandboxed_exec_floor(True, unsandboxed_exec_platform_default()):
         return False
     return not sandbox._floor_mandates_sandbox(sandbox._governance_sandbox_floor())

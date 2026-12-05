@@ -1823,8 +1823,16 @@ On a host with no sandbox backend and `allow_unsandboxed_exec` unset that raises
 the preflight, the task read and stop/start/delete answer it as a `503` carrying
 `code: sandbox_unavailable`, the exception's `kind`, `detail` and `remedy`, and
 an `error` that says the credentials were not checked and points at `kirocrew
-doctor`. The setup form keys on the code to show that sentence in the
-reader's language. When the preflight fails for any reason, its no-result line
+doctor`, or, for the `apparmor_userns` remedy, at `kirocrew service install`
+(it needs sudo). The setup form keys on the code to show that sentence in the
+reader's language. On a host with no sandbox at all (not a temporary limit, an
+outer sandbox or a cap of 0) the alert also carries the fix to copy:
+`kirocrew service install` with its sudo note for the AppArmor remedy, then, as
+a last resort for any such host,
+`kirocrew config set agent.sandbox_allow_unsandboxed_exec true`, which turns
+the agent's sandbox off. That opt-out is shown only when the preflight's 503
+says `unsandboxed_optout: available`: an edition floor or a governance
+`sandbox.min_level` floor overrides it, and the 503 then says `overridden`. When the preflight fails for any reason, its no-result line
 says the check did not run instead of "check your credentials".
 
 **A service row is not checked when the credentials are not.**

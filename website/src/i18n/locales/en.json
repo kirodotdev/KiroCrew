@@ -10255,6 +10255,8 @@
         "awaiting_sign_in_progress": "Waiting for you to sign in · {{current}} of {{total}}",
         "aws_cli_refused": "Your AWS credentials were not checked. {{diagnosis}}",
         "aws_check_no_sandbox": "The AWS check could not run because this computer has no sandbox for the aws command. Your credentials were not checked. Run kirocrew doctor in a terminal for the fix, then re-check.",
+        "aws_check_no_sandbox_apparmor": "The AWS check could not run because an AppArmor setting on this computer stops the sandbox for the aws command. Your credentials were not checked. To fix it, run this command in a terminal on this computer, then re-check.",
+        "aws_check_unsandboxed_last_resort": "Last resort, only if the fix above is not possible: let {{productName}} run commands with no sandbox. This turns off the agent's sandbox on this computer. Then restart {{productName}} and re-check.",
         "aws_check_outer_sandbox": "The AWS check could not run because another sandbox already confines {{productName}}, so it cannot start its own sandbox for the aws command. Your credentials were not checked. Start {{productName}} outside that sandbox, then re-check.",
         "aws_check_sandbox_busy": "The AWS check could not run because the sandbox for the aws command hit a temporary limit. Your credentials were not checked. Re-check in a moment.",
         "aws_check_userns_cap_zero": "The AWS check could not run because user namespaces are disabled on this host (user.max_user_namespaces is 0), so the aws command has no sandbox. Your credentials were not checked. Run kirocrew doctor in a terminal for the fix.",

@@ -234,9 +234,9 @@ describe('RemoteCrewPanel refused plugin row', () => {
 
 describe('RemoteCrewPanel sandbox refusal copy', () => {
   /** Open the setup tab with the AWS check refused by the sandbox, as the gateway's 503 says. */
-  async function openRefused(kind: string, remedy: string) {
+  async function openRefused(kind: string, remedy: string, optout = 'available') {
     vi.mocked(api.cloudPreflight).mockRejectedValue(new ApiError(503, 'x', JSON.stringify({
-      code: 'sandbox_unavailable', kind, detail: 'probe', remedy,
+      code: 'sandbox_unavailable', kind, detail: 'probe', remedy, unsandboxed_optout: optout,
     })))
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />)
@@ -261,6 +261,48 @@ describe('RemoteCrewPanel sandbox refusal copy', () => {
 
     expect(await screen.findByText(/temporary limit/)).toBeInTheDocument()
     expect(screen.queryByText(/user namespaces are disabled on this host/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('aws-check-sandbox-fix')).not.toBeInTheDocument()
+  })
+
+  it('gives the AppArmor fix and the last-resort opt-out as commands to copy', async () => {
+    await openRefused('no_backend', 'apparmor_userns')
+
+    expect(await screen.findByText(/an AppArmor setting on this computer stops the sandbox/)).toBeInTheDocument()
+    expect(screen.queryByText(/Run kirocrew doctor/)).not.toBeInTheDocument()
+    const fix = screen.getByTestId('aws-check-sandbox-fix')
+    const commands = within(fix).getAllByText((_, el) => el?.tagName === 'CODE').map(el => el.textContent)
+    expect(commands).toEqual([
+      'kirocrew service install',
+      'kirocrew config set agent.sandbox_allow_unsandboxed_exec true',
+    ])
+    expect(fix).toHaveTextContent(/This command needs sudo/)
+    expect(fix).toHaveTextContent(/Last resort/)
+  })
+
+  it('offers only the opt-out when the probe names no AppArmor denial', async () => {
+    await openRefused('no_backend', '')
+
+    expect(await screen.findByText(/has no sandbox for the aws command/)).toBeInTheDocument()
+    const fix = screen.getByTestId('aws-check-sandbox-fix')
+    expect(within(fix).queryByText('kirocrew service install')).not.toBeInTheDocument()
+    expect(within(fix).getByText('kirocrew config set agent.sandbox_allow_unsandboxed_exec true')).toBeInTheDocument()
+  })
+
+  it('leaves the opt-out out where a floor overrides it', async () => {
+    await openRefused('no_backend', 'apparmor_userns', 'overridden')
+
+    expect(await screen.findByText(/an AppArmor setting on this computer stops the sandbox/)).toBeInTheDocument()
+    const fix = screen.getByTestId('aws-check-sandbox-fix')
+    expect(within(fix).getByText('kirocrew service install')).toBeInTheDocument()
+    expect(fix).not.toHaveTextContent(/Last resort/)
+    expect(within(fix).queryByText('kirocrew config set agent.sandbox_allow_unsandboxed_exec true')).not.toBeInTheDocument()
+  })
+
+  it('shows no fix block for a generic refusal where a floor overrides the opt-out', async () => {
+    await openRefused('no_backend', '', 'overridden')
+
+    expect(await screen.findByText(/has no sandbox for the aws command/)).toBeInTheDocument()
+    expect(screen.queryByTestId('aws-check-sandbox-fix')).not.toBeInTheDocument()
   })
 })
 

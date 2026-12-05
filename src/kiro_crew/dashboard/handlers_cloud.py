@@ -61,6 +61,7 @@ from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform.provisioner_listing import offered_provisioners
 from kiro_crew.sandbox import (
+    REMEDY_APPARMOR_USERNS,
     REMEDY_USERNS_CAP_ZERO,
     SandboxCeilingUnsealable,
     SandboxUnavailableError,
@@ -432,7 +433,12 @@ async def _in_executor(func, *args):
 
 
 def _sandbox_unavailable_response(
-    op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
+    op: str,
+    exc: SandboxUnavailableError,
+    what: str,
+    *,
+    request_id: str = "",
+    optout: bool | None = None,
 ) -> web.Response:
     """The typed 503 for an ``aws`` call the sandbox refused to start.
 
@@ -451,6 +457,11 @@ def _sandbox_unavailable_response(
     outer sandbox confines the gateway while the host's own sandbox is fine. A
     ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
     ``user.max_user_namespaces`` as 0, so no retry clears it.
+
+    *optout*, when given, says whether ``agent.sandbox_allow_unsandboxed_exec``
+    would take effect here (no edition or governance floor overrides it), sent
+    as ``unsandboxed_optout`` so the setup alert offers that command only then
+    (``None`` when the caller did not check).
     """
     logger.warning(
         "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
@@ -477,6 +488,12 @@ def _sandbox_unavailable_response(
             f"own sandbox for the aws command and {not_sent} Start the gateway "
             "outside that sandbox."
         )
+    elif exc.remedy == REMEDY_APPARMOR_USERNS:
+        reason = (
+            "an AppArmor setting on this computer stops the sandbox for the aws "
+            f"command, so {not_sent} Run `kirocrew service install` (it needs sudo) "
+            "in a terminal for the fix."
+        )
     else:
         reason = (
             f"this computer has no sandbox for the aws command, so {not_sent} "
@@ -489,6 +506,9 @@ def _sandbox_unavailable_response(
             "kind": exc.kind,
             "detail": exc.detail,
             "remedy": exc.remedy,
+            "unsandboxed_optout": (
+                None if optout is None else ("available" if optout else "overridden")
+            ),
         },
         status=503,
     )
@@ -507,7 +527,11 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
     try:
         reach = await _in_executor(iam.reachability_check, profile, region)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("preflight", exc, "The AWS check")
+        from kiro_crew.dashboard.handlers.kiro_prerequisite import unsandboxed_optout_effective
+
+        # The setup alert offers the opt-out only where a floor does not override it.
+        optout = await _in_executor(unsandboxed_optout_effective)
+        return _sandbox_unavailable_response("preflight", exc, "The AWS check", optout=optout)
     plugin = await _in_executor(ssm.session_manager_plugin_installed)
     # Installed but refused by the provenance check is not "not installed": the
     # install command would reinstall the same refused file. The row then shows the
