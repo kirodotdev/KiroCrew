@@ -7369,7 +7369,7 @@
       "unpinned": "Désépinglé : {{text}}",
       "deleted": "Un souvenir épinglé a été supprimé. Il n’est plus envoyé.",
       "replaced": "Une leçon épinglée a été remplacée. La nouvelle est épinglée à sa place.",
-      "expired": "Expiré, toujours épinglé: {{text}}"
+      "expired": "Expiré, toujours épinglé : {{text}}"
     },
     "selfChange": {
       "changed_display_name": "{{name}} a changé de nom",
