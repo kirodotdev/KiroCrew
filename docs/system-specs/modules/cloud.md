@@ -76,6 +76,7 @@ claim that a hostile in-process agent is fully contained.
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
 | `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
+| `release_dashboard.py` | `signed_wheel`: for `ec2.deploy`'s release launch, one bounded GET of the release's per-version manifest on the default CDN, validated by `wheel_engine.parse_and_validate_manifest` and signature-checked by `feed_trust.verify_manifest_signature`, answers the pure wheel's URL and signed SHA-256 for the instance's prebuilt dashboard. Any failure is a WARNING and `("", "")`, never an error. |
 | `iam.py` | Least-privilege launcher policy generator (applied by the user, never by KiroCrew) + read-only reachability check + the **content-fixed instance permissions-boundary document** (`boundary_policy_document`/`boundary_arn`) and its constants (`BOUNDARY_NAME`). |
 | `host_policy.py` | Reads and validates the edition's `cloud_instance_policy` seam (managed policies for the EC2 instance role, plus the boundary statements they need). The one reader for the boundary document, the second launcher policy (`iam.host_policy_document`) and the template's `ExtraManagedPolicyArns`; also checks before the deploy that the launch account holds each of those policies (`require_managed_policies`); see Security model. |
 | `ssm.py` | SSM `send-command` run-and-poll (base64-wrapped remote scripts) + `start-session` port-forward; `open_port_forward()` directly spawns the streaming `aws ssm start-session` child because `run_aws` captures output, calls `aws.assert_human_action()` before doing so, and passes the same `env=` that `run_aws` does (`aws_spawn_env` without the gateway's Python interpreter settings); `port_is_free` / `wait_for_local_port`. The local plugin installer (`install_session_manager_plugin()`) and the copy-paste command the dashboard shows (`session_manager_plugin_install_command()`, except its Homebrew line, which Homebrew checks against its own cask) fetch the plugin release pinned in `_SSM_PLUGIN_VERSION` and check the package's sha256 before any `sudo` step (the dashboard's command runs in a subshell and exits with the status of the step that ended it, so a failed `sudo` reads as a failure); the pins are a copy of `packaging/pins/aws-tools.env`, which the wheel does not ship, kept equal by `test/test_installer_tool_pins.py`. |
@@ -174,6 +175,35 @@ the system certificate store or `HTTPS_PROXY`, or install `git`). An
 explicit ref always wins, and a dry run never probes the network. An explicit
 `ship_source=True` remains fail-closed rather than packaging an unrelated
 `site-packages` ancestor.
+
+When that confirmed tag is cloned from the default public repository, the instance
+installs the release's prebuilt dashboard instead of building it with npm and vite.
+`release_dashboard.signed_wheel` reads the release's signed per-version manifest
+(`<CDN>/cli/<channel>/<version>/cli-manifest.json`) with one bounded GET, validates it
+with `wheel_engine.parse_and_validate_manifest`, requires its version to be this
+build's and `feed_trust.verify_manifest_signature` to pass, and only then passes the
+pure wheel's URL and signed SHA-256 as `DashboardWheelUrl` / `DashboardWheelSha256`
+(each `AllowedPattern`-bounded: the canonical default-CDN wheel URL, a hex digest).
+The bootstrap downloads the wheel (bounded curl), checks that SHA-256 before using a
+byte, stages only its `kiro_crew/static/dist` and sets `KIROCREW_PREBUILT_FRONTEND=1`
+for that run; `install.sh` skips its build only when the bundle's `build-id.json`
+`websiteTree` equals the clone's own `HEAD:website`. Every failure (no manifest, a
+manifest or signature that fails, a version mismatch, an unreachable CDN, a checksum,
+extract or tree mismatch) logs or prints one line and builds on the instance as
+before; nothing about it refuses a launch, and the CDN host is not a preflight
+download host. A Windows launcher (no trusted `openssl`, so the signature check is
+False), a stamped or desktop-spelled insider build (no manifest under that version,
+or a version outside the release grammar), a nightly, a `KIROCREW_CDN_BASE` override,
+an explicit ref, a checkout, a fork and a dry run all build as today. An LTS build
+looks under the channel `release_channel.channel` gives its version, and whatever it
+finds is used only under the same `websiteTree` guard. Re-deploying an existing stack
+whose lookup now answers a pair changes UserData, as a hub version change does; one
+whose lookup now fails keeps the stack's earlier pair (`cloudformation deploy` reuses
+an omitted parameter), which the instance still checks against its own SHA-256 and
+`websiteTree`. Pinned by
+`test_launch_engine_ref.py::TestDeployPinsTheRef`,
+`test_cloud_release_dashboard.py`, `test_cloud_ec2.py::TestPrebuiltDashboard`
+and `test_installer_prebuilt_frontend.py`.
 
 `discover_network` is **egress-kind-aware**, not just "has a default route":
 `_subnet_egress_kinds` classifies each subnet's effective route table (explicit
