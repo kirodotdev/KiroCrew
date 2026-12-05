@@ -2388,7 +2388,11 @@ placed through their cluster's stored linear map, gone rows are removed, and
 when more rows were placed this way than 20% of the rows the last build laid
 out (`REBUILD_DRIFT`; a build of an empty store counts as one row), or the layout
 version or vector width changed, a full build runs in the background while the
-old file keeps serving. Drift waits while the store is still embedding (its count
+old file keeps serving. The finished build of an open store is reconciled with the store in its own
+work file before it replaces the served one, so a graph read, which runs outside
+the store's lock, is never answered from rows that miss the writes made while the
+child ran; a reconcile that fails there leaves the build for the next read or memory pass to
+finish, not to a new build. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
 the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` (on Windows
@@ -2738,7 +2742,7 @@ adopted with no reconcile (the weights need the open store's decay settings) onl
 while no graph read has reconciled that store in this process; the store then keeps
 no file stamp, so its first graph read reconciles it, as the first read after a
 restart does. Once a read has reconciled it, the pass leaves a build that exited 0
-to the next read, which adopts and reconciles it with its open store, so an answer
+to the next read, which reconciles it with its open store and adopts it, so an answer
 in flight is not built from a file nobody reconciled. That hold-or-adopt choice is
 made under the store's lock from the one exit status the hold reads. Until that read comes or the
 gateway stops, the build keeps its work file (43 MB for the 92,060-memory store) and
@@ -2765,7 +2769,7 @@ passes (`require_memory_ready`, so a store whose recovery failed is refused) and
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
 build of those stores whose child has exited, under the store's lock as a graph read
-does: adopts and reconciles it with the open store (or, for a store not open, adopts
+does: reconciles it with the open store and adopts it (or, for a store not open, adopts
 it alone), logs it, or logs the failure and leaves the retry to the next graph read
 (`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
 first store in that order that has memories and no usable
@@ -2821,8 +2825,8 @@ gateway stops or dies during a build, the child finishes that one build and exit
 nobody adopts its output, and the next build's start removes its work file. Its
 work file is named by the gateway's pid alone, a first graph open spawns it whatever
 the stop signal says, `_stop_memory_startup` leaves it running, and the plain child
-files no `build_seconds`, so the gateway adopts its file unopened and logs no INFO
-line. A failed build and
+files no `build_seconds`, so the gateway reads no build time from its file and logs
+no INFO line. A failed build and
 `StoreGraph.stop` remove only the work file: its `-journal` is left
 for the next build's start, and a stop whose wait times out raises before the
 removal. The failure warning names the store, never its path, on every platform.
@@ -2966,7 +2970,8 @@ the filter changed, or after Refresh, is dropped. Every graph reply names the la
 was read from (`layout`, always `built_at.positions`): the build time plus a
 placement counter in the sidecar's meta table. Each nonempty `place()` increments
 that counter in the same transaction as its new or moved rows; removals do not
-increment it. An adopted full build starts at zero with its new build time.
+increment it. A full build starts at zero with its new build time; the reconcile
+before its adoption counts what it places.
 A reply from another revision makes the tab drop its cached nodes and box count
 and read the overview again. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`

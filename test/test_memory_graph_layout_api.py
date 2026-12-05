@@ -1680,7 +1680,7 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
+async def test_on_windows_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
     env, monkeypatch, caplog
 ):
     _tied(monkeypatch, False)
@@ -1703,7 +1703,9 @@ async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_READY
 
-    assert opened == []
+    # The one sidecar made on the work file is the reconcile's, before its adoption.
+    work_file = memory_graph_files.building_name(os.getpid())
+    assert opened == [_layout_file(env, name).with_name(work_file)]
     assert _graph_lines(caplog) == []
 
 
