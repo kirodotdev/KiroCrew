@@ -144,6 +144,7 @@ import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
+import { SELECT_GIVE_UP_MS } from '../pages/overview/memoryGraph/graphTabConfig'
 
 /** A store larger than the 50,000 rows the canvas once drew as discs. */
 const BIG = 100_000
@@ -1174,6 +1175,31 @@ describe('the memory graph over every memory', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
+  it('stops saying the box is being counted when no answer comes in time, and takes a late one', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      pointer('pointermove', window, { clientX: 200, clientY: 150 })
+      pointer('pointerup', window, { clientX: 200, clientY: 150 })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+      await act(async () => { await vi.advanceTimersByTimeAsync(SELECT_GIVE_UP_MS) })
+      // A new box has no count to show: the chip goes, with no old number.
+      expect(screen.queryByTestId('memory-graph-counting')).toBeNull()
+      expect(screen.queryByText(/selected/)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    // The answer that still lands is taken.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 4 }) })
+    expect(await screen.findByText(i18next.t('memoryPage.graph_selected', { count: 4, formatted: '4' }))).toBeTruthy()
+  })
+
   it('says the box is being counted while the count waits, and Escape still drops it', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
@@ -1183,8 +1209,8 @@ describe('the memory graph over every memory', () => {
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 200, clientY: 150 })
     pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    // No blank and no old number in the count's place: the in-progress state.
-    expect((await screen.findByTestId('memory-graph-counting')).textContent).toBe(i18next.t('pages.overview.memoryGraphTab.loading_graph_data'))
+    // No blank, no old number and no copy of the header's stage: the box's own state.
+    expect((await screen.findByTestId('memory-graph-counting')).textContent).toBe(i18next.t('pages.overview.memoryGraphTab.counting_selection'))
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByTestId('memory-graph-counting')).toBeNull()
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()

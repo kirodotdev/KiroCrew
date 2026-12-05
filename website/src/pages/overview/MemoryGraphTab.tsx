@@ -34,7 +34,7 @@ import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/use
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
-import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
+import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -199,6 +199,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
+  // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
+  useEffect(() => {
+    if (!selectPending) return
+    const timer = window.setTimeout(() => setSelectPending(false), SELECT_GIVE_UP_MS)
+    return () => window.clearTimeout(timer)
+  }, [selectPending])
   // Escape closes an opened memory first; the graph behind it keeps its view.
   useEscapeLayer(opened !== null, () => setOpened(null))
   /** The names on the canvas live in their own layer (GraphLabels): placing them
@@ -1486,8 +1492,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setReloads(n => n + 1)
   }
   const failed = !overview && !!pic.error
-  const stage = pic.steps?.stages.find(st => st.state === 'current')
-  const counting = stage ? (stage.count ? `${stage.label} · ${stage.count}` : stage.label) : i18nT('pages.overview.memoryGraphTab.loading_graph_data')
+  const counting = i18nT('pages.overview.memoryGraphTab.counting_selection')
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
     title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
@@ -1578,7 +1583,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         </div>}
         {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
         {/* While a box is counted (the server first finishes a catch-up that is due):
-            the catch-up's own stage and counts, else "Loading graph data…", never an old number. */}
+            "Counting selection…", never an old number, for at most SELECT_GIVE_UP_MS. */}
         {selectPending && !picked && <div role="status" data-testid="memory-graph-counting" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-muted tabular-nums shadow-sm">{counting}</div>}
         {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
           <span className="tabular-nums" data-testid={selectPending ? 'memory-graph-counting' : undefined}>{selectPending ? counting : i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>

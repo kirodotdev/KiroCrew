@@ -46,3 +46,8 @@ export const LINK_FAR_PX = 220
 export const LINK_TRACE = 0.6
 /** cosmos.gl's default `spaceSize`; its transform is centred on half of it. */
 export const COSMOS_SPACE = 4096
+/** Longest the tab shows a box as being counted. The server waits at most
+ *  `SELECT_WAIT_SECS` (10 s) for the due catch-up pass and then counts; past this
+ *  the tab stops waiting and shows the count it has (none for a new box). An answer
+ *  that still lands afterwards is taken. */
+export const SELECT_GIVE_UP_MS = 20_000
