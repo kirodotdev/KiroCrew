@@ -1158,7 +1158,16 @@ page's button is released where the drag ended. "Open in Chrome"
 (`Target.activateTarget`, plus `Page.bringToFront` while a stream session is
 attached) focuses the real tab for what the frame cannot carry (a password
 manager's autofill popup, a file picker), and still works from the finished
-card: the tab outlives the screencast. The eight routes refuse the
+card: the tab outlives the screencast. That window comes to the front on the
+gateway host, so the card offers "Open in Chrome" only when the dashboard is
+served from a loopback origin (`gatewayScreenIsHere` in
+`BrowserLiveCardViews.tsx`, over `isLoopbackHost(window.location.hostname)`):
+a phone or another computer reading the dashboard by its tailnet or LAN name
+gets no such control in any face, nor the big view's Open real window. The
+origin stands in for the machine, in both directions: a tunnel (the desktop
+shell's remote gateways, `ssh -L`) reads as loopback and keeps it, and a person
+at the gateway host who reads the dashboard by a non-loopback name (a reverse
+proxy, the tailnet name) loses it. The eight routes refuse the
 internal secret (403 `internal_secret_required`), require the dashboard owner
 (403 `owner_only`) and accept only a `session_key` naming a slot this dashboard
 owns (404 `unknown_session`). For a slot an app owns while that app is turned off,
@@ -1191,7 +1200,13 @@ event's `handback_options`, cleared by the hand-back and a new turn), else the
 card's own Done, Didn't work, Wrong site, Stop (`pages.chat.browserLiveHandback.*`).
 A choice is a single-choice toggle; Enter in the note (or its send button) hands
 back with the choice and the note; Esc in the note, Esc on the picture and the
-header's Hand back hand back with nothing said. The bar is outside the canvas,
+header's Hand back hand back with nothing said. The bar keeps its current choice
+and note in the store per slot and turn (`rememberHandBack`), so Expand (card to
+big view) and Bring back (big view to card), which each mount a fresh bar, show
+them again, as does a hand-back that failed to send; leaving control by any
+route (a hand-back from here or another device, the gateway reading the person
+as gone, the turn ending) clears them, so the next takeover starts empty, and a
+kept choice the agent no longer offers is dropped. The bar is outside the canvas,
 which forwards only keys that reach its own element, and the note field stops
 propagation, so nothing typed there reaches the page. `POST
 /api/browser/input/release` takes `{session_key, note?, choice?}`: the note is the
@@ -1287,8 +1302,8 @@ folded" control that opens the run, and a run never folds the step the replay is
 on. The card renders these fields only: no loop-specific copy or op name lives in
 the card.
 
-**The big view.** Expand (the live card's menu, first item) and the done card's
-Replay open `useBrowserLive.stage`: on a desktop chat page the side panel's
+**The big view.** Expand (first item of the live card's menu, and of the
+in-control header's) and the done card's Replay open `useBrowserLive.stage`: on a desktop chat page the side panel's
 Preview tab switches to **Agent browser** (`components/PreviewTabBody.tsx`), the
 chat card folds to one line ("Live/Replaying · host · Showing in side panel" and
 Bring back to chat), and the stage (`pages/chat/BrowserLiveStage.tsx`) shows the
@@ -1327,7 +1342,7 @@ the intentional 404 (no recording) stays quiet.
 | Waiting for Allow | which browser, the one step, no timeout |
 | Live | address, live dot, which browser, Take over, frame, current action, step strip |
 | Hover | "Click to take over" |
-| In control | grown card, accent border, "You are in control", Open in Chrome, Hand back (Esc) |
+| In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
 | Reopened | the Live and In control faces under the finished turn's id, plus Close live view in the menu |
 | Login needed | "Take over to sign in" |

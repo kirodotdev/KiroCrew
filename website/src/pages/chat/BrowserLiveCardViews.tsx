@@ -10,8 +10,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
+import { isLoopbackHost } from '../../lib/loopbackHost'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { browserLiveStore, type BrowserKind, type BrowserLiveStep, type BrowserLiveTurn } from '../../hooks/useBrowserLive'
+import type { BrowserKind, BrowserLiveStep, BrowserLiveTurn } from '../../hooks/useBrowserLive'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { useRecordedThumb } from '../../hooks/useBrowserLive.replay'
@@ -53,8 +54,23 @@ export function browserLabel(kind: BrowserKind | null, headless: boolean): strin
   }
 }
 
-/** The window "Open in …" focuses; a headless browser has none. */
-function openTarget(turn: BrowserLiveTurn): string | null {
+/** Whether the screen this dashboard is read on is the one "Open in …" raises
+ *  the window on: the gateway host's. A dashboard served from a loopback origin
+ *  is taken to be on that host; one read by its tailnet or LAN name is not.
+ *  shortcut: the origin stands in for the machine, in both directions: a tunnel
+ *  (the desktop shell's remote gateways, `ssh -L`) reads as loopback and keeps
+ *  the button, and a person at the gateway host who reads the
+ *  dashboard by a non-loopback name (a reverse proxy, the tailnet name) loses
+ *  it; upgrade when the gateway tells the dashboard whether the request came
+ *  from its own machine. */
+function gatewayScreenIsHere(): boolean {
+  return isLoopbackHost(window.location.hostname)
+}
+
+/** The window "Open in …" focuses; a headless browser has none, and a dashboard
+ *  that cannot see the gateway's screen is offered none. */
+export function openTarget(turn: BrowserLiveTurn): string | null {
+  if (!gatewayScreenIsHere()) return null
   if (turn.browser === 'user_chrome') return i18nT('pages.chat.browserLiveCard.chrome')
   if (turn.browser === 'edge') return i18nT('pages.chat.browserLiveCard.edge')
   if (turn.browser === 'kiro_chromium' && !turn.headless) return i18nT('pages.chat.browserLiveCard.kiro_browser_short')
@@ -132,6 +148,38 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const [openRuns, toggleRun] = useOpenRuns()
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
 
+  // Two controls per row in either header: the primary (Take over or Hand back),
+  // then everything else behind this one menu. Expand lives here in control too,
+  // so a person driving from a phone can make the picture big: below `sm` a
+  // lone icon-only "Open in" button in this spot reads as the expand control.
+  const moreMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Btn className="!px-1.5" aria-label={i18nT('pages.chat.browserLiveCard.more_actions')} title={i18nT('pages.chat.browserLiveCard.more_actions')}>
+          <MoreHorizontal size={14} aria-hidden="true" />
+        </Btn>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[190px]">
+        <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
+          <Maximize2 size={14} aria-hidden="true" />
+          {i18nT('pages.chat.browserLiveCard.expand')}
+        </DropdownMenuItem>
+        {target && (
+          <DropdownMenuItem onSelect={onOpenInBrowser}>
+            <ExternalLink size={14} aria-hidden="true" />
+            {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}
+          </DropdownMenuItem>
+        )}
+        {turn.turnOver && onCloseLive && (
+          <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
+            <X size={14} aria-hidden="true" />
+            {i18nT('pages.chat.browserLiveCard.close_live')}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   // Narrow-first: one column at every width. The header's address pill is the
   // only flexible item (min-w-0 + truncate), the browser chip leaves below `sm`,
   // the Take over label collapses to its icon below `sm`, and the step strip
@@ -147,17 +195,11 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             <span className="text-[13px] font-semibold text-text-strong whitespace-nowrap">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             <span className="hidden sm:inline text-[12px] text-muted truncate min-w-0">{i18nT('pages.chat.browserLiveCard.kiro_paused')}</span>
             <span className="flex-1" />
-            {target && (
-              <Btn onClick={onOpenInBrowser} className="whitespace-nowrap shrink-0">
-                <ExternalLink size={14} aria-hidden="true" />
-                <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}</span>
-                <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}</span>
-              </Btn>
-            )}
             <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
               {i18nT('pages.chat.browserLiveCard.hand_back')}
               <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
             </Btn>
+            {moreMenu}
           </>
         ) : (
           <>
@@ -187,32 +229,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
               <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
               <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
             </Btn>
-            {/* Two controls per row: Take over, then everything else behind one menu. */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Btn className="!px-1.5" aria-label={i18nT('pages.chat.browserLiveCard.more_actions')} title={i18nT('pages.chat.browserLiveCard.more_actions')}>
-                  <MoreHorizontal size={14} aria-hidden="true" />
-                </Btn>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[190px]">
-                <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
-                  <Maximize2 size={14} aria-hidden="true" />
-                  {i18nT('pages.chat.browserLiveCard.expand')}
-                </DropdownMenuItem>
-                {target && (
-                  <DropdownMenuItem onSelect={onOpenInBrowser}>
-                    <ExternalLink size={14} aria-hidden="true" />
-                    {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}
-                  </DropdownMenuItem>
-                )}
-                {turn.turnOver && onCloseLive && (
-                  <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
-                    <X size={14} aria-hidden="true" />
-                    {i18nT('pages.chat.browserLiveCard.close_live')}
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {moreMenu}
           </>
         )}
       </div>
@@ -280,7 +297,9 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
 
       {(!inControl || quick.scoped) && quick.askSlot}
 
-      {inControl && !quick.scoped && <BrowserLiveHandbackBar offered={turn.handbackOptions} onHandBack={onRelease} draft={browserLiveStore.handBackDraft(turn.sessionKey, turn.turnId)} />}
+      {inControl && !quick.scoped && (
+        <BrowserLiveHandbackBar sessionKey={turn.sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={onRelease} />
+      )}
 
       {!inControl && turn.loop && <BrowserLiveLoopLine loop={turn.loop} className="px-3 py-2 border-t border-border" />}
 

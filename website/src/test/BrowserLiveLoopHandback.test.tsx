@@ -270,7 +270,7 @@ describe('the hand-back bar', () => {
 
   it('an Esc or Enter the IME uses for its candidate is not a hand-back', () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     fireEvent.compositionStart(note)
     fireEvent.change(note, { target: { value: 'さいん' } })
@@ -285,7 +285,7 @@ describe('the hand-back bar', () => {
 
   it('Enter in the note sends once the composition is over', () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     fireEvent.change(note, { target: { value: 'Signed in' } })
     fireEvent.keyDown(note, { key: 'Enter' })
@@ -294,7 +294,7 @@ describe('the hand-back bar', () => {
 
   it('the note is capped at the gateway\'s limit', async () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     expect(note).toHaveAttribute('maxLength', String(HANDBACK_NOTE_MAX))
     live({ state: 'in_control' })
