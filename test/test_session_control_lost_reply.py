@@ -321,6 +321,13 @@ def test_a_create_resent_after_its_reply_was_lost_opens_one_session(tmp_path) ->
             {"title": "worker"},
             id="create",
         ),
+        pytest.param(
+            handlers_sc.api_session_control_retry,
+            "retry_target",
+            "/api/session-control/retry",
+            {"target": "chat-2"},
+            id="retry",
+        ),
     ],
 )
 def test_a_replay_passes_the_callers_gate_again(

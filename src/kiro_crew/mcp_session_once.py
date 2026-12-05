@@ -1,6 +1,6 @@
-"""Post a ``session_send`` or ``session_create`` once per tool call, across lost replies.
+"""Post a ``session_send``, ``session_create`` or ``session_retry`` once per tool call, across lost replies.
 
-The gateway can finish a send or create after the client stopped waiting for its
+The gateway can finish a send, create or retry after the client stopped waiting for its
 reply. Each call therefore carries one request id, the post is repeated under that
 id while the reply is lost, and the gateway answers a repeat with the first post's
 reply (``dashboard.session_control_replay``). :mod:`kiro_crew.mcp_dashboard_session_runs`
@@ -16,16 +16,16 @@ from typing import Any, NamedTuple
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 
-#: The body field ``session_send`` and ``session_create`` carry their per-call id in,
+#: The body field ``session_send``, ``session_create`` and ``session_retry`` carry their per-call id in,
 #: the gateway's ``session_control_replay.REQUEST_ID_FIELD`` (a test pins the two).
 #: Spelled out here because importing the gateway module would load aiohttp into
 #: every chat's tool server.
 _REQUEST_ID_FIELD = "request_id"
 
-#: Posts ``session_send`` and ``session_create`` make while their reply is lost
-#: (``transport_error``: the gateway may have done the work). Each repeat carries the
-#: same id, so the gateway answers it with the first post's reply instead of sending
-#: or creating again. ``ask_question`` resends its open on the same terms.
+#: Posts ``session_send``, ``session_create`` and ``session_retry`` make while their
+#: reply is lost (``transport_error``: the gateway may have done the work). Each repeat
+#: carries the same id, so the gateway answers it with the first post's reply instead of
+#: sending, creating or retrying again. ``ask_question`` resends its open on the same terms.
 LOST_REPLY_ATTEMPTS = 3
 
 #: Seconds between those posts.
