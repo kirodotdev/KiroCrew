@@ -1541,7 +1541,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => zoomBy(ZOOM_STEP)}><Minus size={16} aria-hidden="true" /></IconButton>
         </IconButtonGroup>
       </div>}
-      {opened && <MemoryGraphDetail store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
+      {/* One mount per open (keyed by the memory), so every open reads that memory again. */}
+      {opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
         onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => rereadDot(opened.id)} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}

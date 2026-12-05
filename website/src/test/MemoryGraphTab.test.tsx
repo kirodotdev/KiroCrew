@@ -520,6 +520,25 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryRecords).toHaveBeenCalledTimes(2)
   })
 
+  it('opens a memory again while another is open on a wide screen, and reads it again', async () => {
+    motion.reduced = true
+    const aa = { ...RECORD, kind: NODES[0].record.kind, id: NODES[0].record.id, text: 'aa the whole fact' }
+    vi.mocked(api.memoryRecords).mockImplementation((async (_s: string, q: { filters: { ref: string[] } }) =>
+      ({ entries: [q.filters.ref[0] === NODES[0].ref ? aa : RECORD], total: 1, has_more: false })) as never)
+    const client = graphClient({ staleTime: Infinity })
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
+    const g = await drawn()
+    await zoomIn(g, 2)
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await screen.findByTestId('memory-record-detail')
+    // Another memory while the panel is open, then the first again.
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(2))
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(3))
+    expect(await within(await screen.findByTestId('memory-record-detail')).findByText('bb the whole lesson')).toBeTruthy()
+  })
+
   it('opens the pressed memory when the shown set changes between the press and the click (#46192)', async () => {
     motion.reduced = true
     // cc is a fact here, so the Facts filter leaves aa and cc and moves cc to bb's index.
@@ -724,7 +743,8 @@ describe('the memory graph over every memory', () => {
     try {
       await waitFor(() => expect(cosmos.instances).toHaveLength(2), LAZY_INIT)
       await drawn()
-      await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+      // The look the return made ends in promise jobs: flushing them is when a read would start.
+      for (let i = 0; i < 10; i++) await act(async () => {})
       expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(overviews)
       expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads)
     } finally {
