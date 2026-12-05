@@ -414,6 +414,18 @@ async def api_cron_tools(request: web.Request) -> web.Response:
 
     from kiro_crew.dashboard.cron_tools_pool import run_cron_tool_call
 
+    # An unreadable store loads as an EMPTY list, which the tools would answer as
+    # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
+    # reads the latch that this same refresh set or cleared. cron_add already
+    # refuses an unreadable store itself, after its channel-agent containment and
+    # capability gate, so it keeps that order.
+    crons = getattr(state, "crons", None)
+    if crons is not None and name != "cron_add":
+        await crons.list_jobs_async(True)
+        try:
+            crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return web.json_response({"result": f"Error: {exc}"})
     try:
         result = await run_cron_tool_call(dispatch)
     except Exception:
