@@ -174,6 +174,8 @@ class AcpRuntime:
     session_activity_at = _rt_registry.session_activity_at
     unregister_session = _rt_registry.unregister_session
     mark_turn_active = _rt_registry.mark_turn_active
+    session_prompt_unanswered = _rt_registry.session_prompt_unanswered
+    forget_routed_request = _rt_registry.forget_routed_request
     terminate_session = _rt_registry.terminate_session
     evict_session = _rt_registry.evict_session
     can_release = _rt_registry.can_release
@@ -622,6 +624,8 @@ class AcpRuntime:
         # Maps req_id → sessionId for responses that should be routed to a session queue
         # (e.g. session/prompt response signals turn completion and must reach the session)
         self._routed_requests: dict[int, str] = {}
+        # The routed ids that are ``session/prompt`` requests (runtime_wire.send_request).
+        self._prompt_request_ids: set[int] = set()
         self._session_queues: dict[str, asyncio.Queue[JsonRpcMessage | None]] = {}
         # Whether the host's MCP connect queue is moving, across every session
         # on this process. Fed by the reader loop; read by the managed-readiness
