@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '../api/apiError'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -1399,7 +1400,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it('says search by meaning is not available, as the list does, and offers words instead', async () => {
-    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(Object.assign(new Error('model not ready'), { status: 409 }))
+    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
     renderTab()
     await drawn()
     fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
@@ -1413,7 +1414,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it('closes the meaning notice from its own close button, leaving the mode as it was', async () => {
-    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(Object.assign(new Error('model not ready'), { status: 409 }))
+    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
     renderTab()
     await drawn()
     fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
@@ -1425,7 +1426,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it('a box drawn while meaning is not ready shows the meaning notice, not a failed read', async () => {
-    const notReady = () => Object.assign(new Error('model not ready'), { status: 409 })
+    const notReady = () => new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' }))
     vi.mocked(api.memoryGraphSearch).mockRejectedValue(notReady())
     vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(notReady())
     renderTab()
