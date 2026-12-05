@@ -59,6 +59,14 @@ def _slot(state: DashboardState, session_key: str) -> Any:
     return memory_changes.slot_for_session(state, session_key)
 
 
+def _person_asked(slot: Any) -> bool:
+    """Whether a person opened *slot*'s running turn or steered a message into it."""
+    from kiro_crew.dashboard.handlers.cron_lesson_autopin import _person_in_turn
+    from kiro_crew.memory_origin_gate import TURN_HUMAN, classify_turn
+
+    return slot is not None and _person_in_turn(slot, classify_turn, TURN_HUMAN)
+
+
 def _conversation_log(state: DashboardState) -> Any:
     log = getattr(state, "conversation_log", None)
     if log is not None:
@@ -446,8 +454,9 @@ async def _answer(
         pin = current.find(kind, record_id)
         if pin is None or (starter and pin.by != starter):
             return _refusal("not_pinned")
-        if pin.by and not starter:
-            # The worker's routine cleanup must not drop the rules its starter gave it.
+        if pin.by and not starter and not _person_asked(slot):
+            # The worker's routine cleanup must not drop the rules its starter gave it;
+            # a person removes one by asking the worker on a turn they opened.
             return _refusal("pinned_by_starter")
         after = current.without(kind, record_id)
         if not after.pins:

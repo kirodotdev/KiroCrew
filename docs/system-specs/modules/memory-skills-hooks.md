@@ -6525,7 +6525,9 @@ where it is off is not told to pin anything.
   `chat`. A starter's pin carries `by`, the starter's slot key, which only the route
   writes; a chat's own pin has none, so its stored line is unchanged. The starter
   lists and unpins only its own pins there; the worker's own `unpin` of one answers
-  `pinned_by_starter`; a starter pin of a record the worker pinned first takes it
+  `pinned_by_starter` unless a person opened the worker's running turn or steered a
+  message into it (`_person_in_turn` of `cron_lesson_autopin.py`, the check auto-pin
+  uses), so a person removes a starter's pin by asking the worker; a starter pin of a record the worker pinned first takes it
   over. The worker's block tags each with `, from your starter` and opens with
   "Memories pinned for this chat"; `_fit` sends a starter's pins first; the left-out
   line and the upkeep reminder's left-out names (`measure`, `_measured`) name only the
