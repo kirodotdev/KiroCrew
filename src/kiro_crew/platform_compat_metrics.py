@@ -1256,6 +1256,70 @@ def macos_vm_statistics() -> "tuple[_VMStatistics64, int] | None":
     return stats, int(count.value)
 
 
+_CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+_CF_NUMBER_SINT64 = 4
+
+
+def macos_volume_available_bytes(path: str) -> int | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        cf = ctypes.CDLL(_CORE_FOUNDATION_PATH)
+        key = ctypes.c_void_p.in_dll(cf, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+        if not key.value:
+            return None
+        cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+        cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_long,
+            ctypes.c_bool,
+        ]
+        cf.CFURLCopyResourcePropertyForKey.restype = ctypes.c_bool
+        cf.CFURLCopyResourcePropertyForKey.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFNumberGetTypeID.restype = ctypes.c_ulong
+        cf.CFNumberGetTypeID.argtypes = []
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
+        cf.CFRelease.restype = None
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        raw = os.fsencode(path)
+        url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+        if not url:
+            return None
+        value = ctypes.c_void_p()
+        error = ctypes.c_void_p()
+        try:
+            found = cf.CFURLCopyResourcePropertyForKey(
+                url, key, ctypes.byref(value), ctypes.byref(error)
+            )
+        finally:
+            cf.CFRelease(url)
+        if error.value:
+            cf.CFRelease(error)
+        if not value.value:
+            return None
+        out = ctypes.c_int64()
+        try:
+            read = (
+                found
+                and cf.CFGetTypeID(value) == cf.CFNumberGetTypeID()
+                and cf.CFNumberGetValue(value, _CF_NUMBER_SINT64, ctypes.byref(out))
+            )
+        finally:
+            cf.CFRelease(value)
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return None
+    return int(out.value) if read and out.value >= 0 else None
+
+
 def _macos_available_mib() -> int:
     """RAM in MiB a new process can take on macOS without swapping, or 0.
 

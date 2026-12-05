@@ -883,7 +883,11 @@ def temp_headroom(root: str) -> TempHeadroom | None:
         st = statvfs(root)
     except OSError:
         return None
-    free_space_pct = 100.0 * st.f_bavail / st.f_blocks if st.f_blocks else 100.0
+    free_blocks = st.f_bavail
+    volume_free = platform_compat.macos_volume_available_bytes(root)
+    if volume_free and st.f_frsize:
+        free_blocks = min(st.f_blocks, max(free_blocks, volume_free // st.f_frsize))
+    free_space_pct = 100.0 * free_blocks / st.f_blocks if st.f_blocks else 100.0
     if st.f_files:
         return TempHeadroom(
             root, free_space_pct, 100.0 * st.f_favail / st.f_files, int(st.f_favail)
