@@ -56,6 +56,12 @@ FAILED_STATES = frozenset({STATE_LOGGED_OUT, STATE_BANNED, STATE_ERROR})
 
 _INTER_CHUNK_DELAY_S = 0.4
 
+#: How long ``disconnect()`` waits for its cancelled turns to send their last reply.
+#: Kept under the 2 s the channel registry gives a whole ``close()``
+#: (``registry.shutdown_tasks``), so a turn that ignores its cancel cannot hold the
+#: SDK client open past that bound.
+_DISCONNECT_DRAIN_GRACE_S = 1.0
+
 #: How long WhatsApp accepts an edit to a sent message. whatsmeow pins
 #: ``EditWindow = 20 * time.Minute``; neither it nor neonize ENFORCES it, so a
 #: later edit is refused by the server rather than rejected locally. A streaming
@@ -395,15 +401,36 @@ class WhatsAppClient:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             self._idle_task = None
-        if self._client is not None:
-            try:
-                await self._client.stop()
-            except Exception:  # noqa: BLE001 — best-effort teardown
-                logger.debug("whatsapp: stop() during disconnect failed", exc_info=True)
-            self._client = None
+        try:
+            # Before the SDK client stops: a turn cut here must still be able to
+            # send what it has and its error line, or the person gets silence.
+            # Snapshot first: a retiring turn removes itself from the set.
+            handlers = [t for t in self._handler_tasks if t is not asyncio.current_task()]
+            for task in handlers:
+                task.cancel()
+            if handlers:
+                await asyncio.wait(handlers, timeout=_DISCONNECT_DRAIN_GRACE_S)
+        finally:
+            # Cleared before the await, so the registry's timeout cancelling a
+            # slow stop() cannot leave the stopped client behind as the live one.
+            client, self._client = self._client, None
+            if client is not None:
+                try:
+                    await client.stop()
+                except Exception:  # noqa: BLE001 — best-effort teardown
+                    logger.debug("whatsapp: stop() during disconnect failed", exc_info=True)
         if self.state == STATE_CONNECTED:
             has_session = await asyncio.to_thread(self.session_exists)
             self._set_state(STATE_UNPAIRED if not has_session else STATE_ERROR, "disconnected")
+
+    async def close(self) -> None:
+        """The channel handle's teardown: gateway stop and channel reload.
+
+        ``registry.shutdown_tasks`` closes a channel through ``close()`` and skips
+        a handle without one, so this is what stops the SDK client of a reloaded
+        or stopped channel and lets its running turns send their last reply.
+        """
+        await self.disconnect()
 
     async def logout(self) -> None:
         """Unlink this device (invalidates the session DB server-side).
