@@ -3,7 +3,7 @@
  * with the shape type, the fill and colour, the outline and its weight, and delete.
  */
 
-import { AlignCenter, AlignLeft, AlignRight, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Layers, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -106,13 +106,14 @@ interface Props {
   /** A free colour for the fill or the border; *final* is false while it is still being dragged or typed. */
   onHex: (hex: string, final: boolean, fresh: boolean) => void
   onBorderHex: (hex: string, final: boolean, fresh: boolean) => void
+  onShadow: (on: boolean) => void
   onAlign: (a: TextAlign) => void
   onSize: (px: number) => void
   onEmphasis: (style: EmphasisStyle, on: boolean) => void
   onDelete: () => void
 }
 
-export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onAlign, onSize, onEmphasis, onDelete }: Props) {
+export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onShadow, onAlign, onSize, onEmphasis, onDelete }: Props) {
   const { t } = useTranslation()
   const kinds: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
     { kind: 'rect', label: t('components.canvas.tool_rect'), icon: <Square size={16} /> },
@@ -159,6 +160,9 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
   const anyHex = shapes.some(s => s.hex)
   const borderHex = same(s => s.borderHex)
   const anyBorderHex = shapes.some(s => s.borderHex)
+  // Only a solid shape casts a shadow; unset (an older canvas) reads as on.
+  const shadable = painted.filter(s => s.kind === 'sticky' || (s.kind !== 'section' && (s.fill ?? 'solid') === 'solid' && s.border !== 'dashed'))
+  const shadowOn: boolean | 'mixed' = shadable.every(s => s.shadow !== false) ? true : shadable.every(s => s.shadow === false) ? false : 'mixed'
   const ownBorder = shapes.some(s => s.borderColor || s.borderHex)
   return (
     <div className="flex flex-wrap items-center justify-center gap-0.5 rounded-2xl bg-bg-elevated px-1.5 py-1 text-text md:flex-nowrap md:justify-start" data-testid="canvas-toolbar" style={{ boxShadow: FLOAT_SHADOW }}>
@@ -201,6 +205,14 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
           )} />
       )}
       {painted.some(s => s.kind !== 'sticky') && rule}
+      {shadable.length > 0 && (
+        <>
+          <Toggle on={shadowOn} label={t('components.canvas.shadow')} onClick={() => onShadow(shadowOn !== true)}>
+            <span className="flex items-center gap-1.5 px-0.5 text-[13px]"><Layers size={16} />{t('components.canvas.shadow')}</span>
+          </Toggle>
+          {rule}
+        </>
+      )}
       {texted.length > 0 && (
         <>
           <Menu label={t('components.canvas.align')} icon={aligns.find(a => a.align === align)?.icon ?? <AlignCenter size={16} />}>

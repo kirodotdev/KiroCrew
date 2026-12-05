@@ -621,7 +621,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const recolor = (color: Swatch) => restyle({ color, hex: undefined })
 
   /** A change to every selected shape's look, as one undo step. */
-  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'italic' | 'underline' | 'strike' | 'align'>>) => {
+  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'italic' | 'underline' | 'strike' | 'align' | 'shadow'>>) => {
     const b = canvasRef.current
     commit({ ...b, shapes: b.shapes.map(s => (selected.has(s.id) ? { ...s, ...patch } : s)) })
   }
@@ -1413,7 +1413,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               onKind={changeKind} onWeight={weight => restyle({ weight: weight === 'medium' ? undefined : weight })}
               onBorder={border => restyle({ border: border === 'solid' ? undefined : border })} onBorderColor={borderColor => restyle({ borderColor, borderHex: undefined })}
               onHex={(hex, final, fresh) => restyleLive({ hex }, final, fresh)} onBorderHex={(borderHex, final, fresh) => restyleLive({ borderHex }, final, fresh)}
-              onAlign={setAlign} onSize={resizeText} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
+              onAlign={setAlign} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
           </ToolbarPlace>
         )
       })()}
@@ -1683,12 +1683,12 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
   const box: CSSProperties = { position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, display: 'flex', isolation: 'isolate' }
   // A sticker carries its white edge and lift as box-shadow; an outlined shape its border.
   const paint = (radius: number | string): CSSProperties => (look.sticker
-    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerShadow(look.edge, look.edgeWidth) }
+    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerShadow(look.edge, look.edgeWidth, look.shadow) }
     : { background: look.fill, border: outline, borderRadius: radius })
   // A sticky's paper is drawn by its own layers below; its box only carries the
   // lift, which follows the folded outline, and the tilt, dropped while typing.
   const shell: CSSProperties =
-    s.kind === 'sticky' ? { filter: NOTE_DROP, transform: editing ? undefined : `rotate(${noteTilt(s.id)}deg)` }
+    s.kind === 'sticky' ? { filter: s.shadow === false ? undefined : NOTE_DROP, transform: editing ? undefined : `rotate(${noteTilt(s.id)}deg)` }
       : s.kind === 'rect' ? paint(RECT_RADIUS)
         : s.kind === 'ellipse' ? paint('50%')
           : {}
@@ -1715,7 +1715,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
         // A sticker diamond's white edge is a stroke twice the edge wide, painted
         // under the fill, so only its outer half shows.
         // Sized to the shape's own box, so its units are canvas units with no viewBox.
-        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', filter: look.sticker ? STICKER_DROP : undefined }} aria-hidden>
+        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', filter: look.shadow ? STICKER_DROP : undefined }} aria-hidden>
           <polygon
             points={`${s.w / 2},${look.width} ${s.w - look.width},${s.h / 2} ${s.w / 2},${s.h - look.width} ${look.width},${s.h / 2}`}
             fill={look.fill} strokeLinejoin="round"
