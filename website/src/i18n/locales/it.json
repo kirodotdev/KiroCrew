@@ -13448,6 +13448,7 @@
       "sign_in_then_resume": "Accedi, poi Riprendi",
       "needsMeCard": {
         "card_label": "{{title}}: ha bisogno di te",
+        "close": "Chiudi",
         "recap": "Riepilogo",
         "recap_none": "Ancora nessun riepilogo.",
         "needs_you": "Ha bisogno di te",

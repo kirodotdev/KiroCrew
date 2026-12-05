@@ -13141,6 +13141,7 @@
       "sign_in_then_resume": "Anmelden, dann „Wieder aufnehmen“",
       "needsMeCard": {
         "card_label": "{{title}}: braucht dich",
+        "close": "Schließen",
         "recap": "Zusammenfassung",
         "recap_none": "Noch keine Zusammenfassung.",
         "needs_you": "Braucht dich",

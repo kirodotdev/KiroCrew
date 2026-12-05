@@ -1455,7 +1455,7 @@ The dashboard answers a page-wide Escape from one stack of layers, so one press
 closes only the top surface. An app's menu, overlay or panel that closes on an
 Escape pressed anywhere joins that same stack, the host's own module, instead of
 adding its own `keydown` listener on `window` or `document`. It needs
-`APP_SDK_LEVEL >= 49` and no permission.
+`APP_SDK_LEVEL >= 50` and no permission.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -3907,7 +3907,9 @@ the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), 
 [unattended tasks](#unattended-tasks-level-44), and level 45 adds
 `ChatPanel`'s [`onStatus`](#native-chat-panel), and level 46 adds
 the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 adds the backend SDK's
-`stricter_sandbox_mode`, and level 49 adds the dashboard's [Escape stack](#escape-stack);
+`stricter_sandbox_mode`, and level 49 adds the checkout pin (`pin`, `checkout`) and build
+state (`build`) to `pod status --json` and the service unit and home to each `pod ls --json`
+row, and level 50 adds the dashboard's [Escape stack](#escape-stack);
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

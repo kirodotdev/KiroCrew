@@ -16,7 +16,7 @@ describe('app SDK Escape stack', () => {
     expect(sdk.useEscapeLayer).toBe(useEscapeLayer)
     expect(sdk.useEscapeLayerAfterHandlers).toBe(useEscapeLayerAfterHandlers)
     expect(sdk.ESCAPE_PRIORITY).toBe(ESCAPE_PRIORITY)
-    expect(sdk.APP_SDK_LEVEL).toBeGreaterThanOrEqual(49)
+    expect(sdk.APP_SDK_LEVEL).toBeGreaterThanOrEqual(50)
   })
 
   it('asks an app menu before a core flyout, and the flyout once the menu closes', () => {

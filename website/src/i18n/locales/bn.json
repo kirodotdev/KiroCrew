@@ -13141,6 +13141,7 @@
       "sign_in_then_resume": "সাইন ইন করো, তারপর ‘পুনরায় শুরু করো’",
       "needsMeCard": {
         "card_label": "{{title}}: তোমাকে দরকার",
+        "close": "বন্ধ করো",
         "recap": "সারাংশ",
         "recap_none": "এখনও কোনো সারাংশ নেই।",
         "needs_you": "তোমাকে দরকার",

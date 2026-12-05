@@ -8823,7 +8823,9 @@ level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` st
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
 level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph);
 level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
-level 49 adds the dashboard SDK's Escape stack: `useEscapeLayer`,
+level 49 adds the checkout pin and build state to `pod status --json` and the service unit
+and home to each `pod ls --json` row (§40);
+level 50 adds the dashboard SDK's Escape stack: `useEscapeLayer`,
 `useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, re-exported from
 `website/src/hooks/` so an app's layer joins the host's one module-level stack
 (`appEscapeStack.test.tsx`).
@@ -12623,6 +12625,50 @@ gated by a permission, since it only refuses, and it has no backend SDK name: a 
 backend holds the reverse proxy's request, not the one the middleware judged. Pinned by
 `test/test_app_local_internal_caller.py`.
 
+**Pod CLI read JSON** (levels 31 and 49, ruling D9 A on #26967: drive the public
+`kirocrew pod` CLI with a JSON mode on its read verbs, and no pod SDK). An app that runs pods
+spawns the CLI (`python -m kiro_crew pod ...`) and parses one JSON document per read, built
+in `pod/read_json.py`, instead of importing `pod.runtime`, `pod.provision` or `pod.config`.
+Level 31 added `pod url --json`, `pod logs --json` and the service unit and isolated home on
+`pod status --json`. Level 49 adds the rest of what such an app read privately: each
+`pod ls --json` row names its `unit` and `home` too, so one listing locates every running
+pod's resources; and `pod status --json` names the pod's checkout pin as `pin` with
+`checkout` (`read_json.pin`) and the build state of the checkout `pod up` would boot as
+`build` (`read_json.build`): `{checkout, venv, venv_present, dist}`, where `venv` and
+`dist` are `provision.has_venv` and `provision.has_dist` as `pod up` requires them and
+`venv_present` is the venv binary alone (`has_venv(..., require_stamp=False)`), for a
+checkout provisioning does not stamp. `pin` is `absent` only when the open finds no env
+file (`FileNotFoundError`); `unset` for an env file with no `CHECKOUT`;
+`pinned` with the path as boot expands it; and `unreadable` for every other case
+(`read_json._read_pin_bytes`): a link or other reparse point at the name, wherever it
+points, inside the pods directory too, refused by the open itself
+(`platform_compat.open_file_no_reparse` at the name, `O_NOFOLLOW` on POSIX, nonblocking
+so a FIFO cannot hang it), a descriptor that is not a regular file or has more than one
+link, a file over 64 KiB, any other open or read error, a file that does not decode and
+a `CHECKOUT` that cannot be expanded (a `~user` naming no account). The value is taken as
+the env-file parser leaves it, as boot reads it, so a quoted path keeps a space it ends in.
+A pod name has no separator, so the name is the only component below the pods
+directory. An `unreadable` pin names no
+checkout, gives `build: null` (no checkout is guessed past it) and writes one SEL row,
+operation `pod.status`, outcome `denied`, resources `name=<pod>`, error
+`checkout pin unreadable`. The `build` lookup takes the strictly read pin while it names a
+directory and otherwise resolves the name with `resolve_checkout(..., use_pin=False)`, so
+the fail-open `read_env_file` never stands in for it; no checkout, or any probe that raises
+(a pinned path the CLI cannot search or stat included), is `null`, so the document is
+always printed. The text form of `pod status` is unchanged and reads no pin. Orphaned pod homes
+stay `pod prune --dry-run --json`'s, and every lifecycle verb (`up`, `down`, `restart`,
+`token`, `api`, `provision`) keeps its own checks.
+
+*Security.* Nothing here starts, stops, mints or writes, and no verb gains reach: each
+field is a fact the CLI already read for its own verbs, now printed. The pin read is the
+one fail-closed part, and it is there because the pods directory is agent-writable: an app
+that refuses to act on a pod pinned to another checkout reads `pinned` with the checkout it
+means as the only yes, so a planted link (to a file anywhere, another pod's env file
+included), a hardlink to another file, a directory, a file the CLI cannot read and an
+open that fails for any reason but a missing file all answer `unreadable`, never
+`absent` and never a checkout, and each leaves a denial row. Pinned by
+`test/test_pod_read_json.py`.
+
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong
 to the app-owned chat slot seam of ruling item 4),
@@ -12755,7 +12801,8 @@ backend), `provider_check_settings.py` (`provider_check_env`, `qualify_path`,
 `is_fully_qualified`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
-`_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`).
+`_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`), `pod/read_json.py` and `pod/cli.py`
+(the pod CLI read JSON).
 Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.py`,
 `test/test_app_backend_sdk_urls.py`, `test/test_app_backend_sdk_media.py`,
 `test/test_app_backend_sdk_pinned.py`, `test/test_app_backend_sdk_content.py`,
@@ -12773,7 +12820,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
-`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
+`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`, `test/test_pod_read_json.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)
