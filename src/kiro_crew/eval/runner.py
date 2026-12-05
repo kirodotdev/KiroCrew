@@ -827,21 +827,28 @@ class EvalRunner:
                     await provider.reject_tool(event.request_id)
                     continue
 
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
-                # eval run has nobody to ask, so it is refused.
-                from kiro_crew.web_ask_rule import unattended_refusal
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``), or a
+                # Kiro Agent plan handoff (``person_ask.plan_handoff``): an eval run
+                # has nobody to ask, so it is refused.
+                from kiro_crew import person_ask
+                from kiro_crew.web_ask_rule import held_phrases
 
-                _web_refusal = unattended_refusal(event)
-                if _web_refusal:
+                _person_held = held_phrases(event)
+                _person_hold = "web_ask_rule" if _person_held else person_ask.plan_handoff(event)
+                if _person_hold:
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
                         outcome="denied",
                         source="eval_runner",
-                        error="web_ask_rule",
+                        error=_person_hold,
                     )
                     await _steer_host_deny(
-                        provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+                        provider,
+                        event,
+                        "; ".join(_person_held or [person_ask.PLAN_HELD_PHRASE])
+                        + ", so a person must approve it, and this surface has no approver",
+                        cause=DENY_CAUSE_SURFACE_POLICY,
                     )
                     await provider.reject_tool(event.request_id)
                     continue

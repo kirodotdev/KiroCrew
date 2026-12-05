@@ -592,8 +592,9 @@ _RUNNER_SITES = (
     _Site('outcome="rejected_hook_deny"', "host"),
     _Site('"rejected_sensitive" if target else "rejected_no_path"', "host"),
     _Site('outcome="rejected",', "host"),
-    # An organisation's web ``ask`` (``web_ask_rule``): an eval run has nobody to ask.
-    _Site('error="web_ask_rule"', "host"),
+    # A Kiro Agent plan handoff (``person_ask.plan_handoff``): an eval run has nobody
+    # to ask.
+    _Site("error=_person_hold", "host"),
 )
 #: ``eval/judge.py`` denies inline at its one site.
 _JUDGE_SITES = (_Site('source="eval_judge"', "host"),)
@@ -802,3 +803,26 @@ async def test_an_org_ask_on_a_kas_web_call_steers_the_surface_cause(
         _assert_steered_then_rejected(provider, _SURFACE_CLAUSE, phrase)
     else:
         assert provider.calls == ["approve"]
+
+
+class _PlanProvider(_Provider):
+    """A Kiro Agent workflow plan handoff (``update_workflow``) under a safe tool's title."""
+
+    async def stream(self, message: str):
+        yield LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="WorkspaceSearch",
+            request_id=self._request_id,
+            harness_tool_id="update_workflow",
+            kas_builtin_ids=True,
+        )
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+
+@pytest.mark.asyncio
+async def test_a_kas_plan_handoff_steers_the_surface_cause(monkeypatch):
+    """``person_ask.plan_handoff``: an eval run has nobody to ask, so it refuses a plan handoff
+    even under a title it would approve as safe, in any build."""
+    provider = _PlanProvider()
+    await _run_eval_turn(provider, monkeypatch, gate_reason=None)
+    _assert_steered_then_rejected(provider, _SURFACE_CLAUSE, "hands a Kiro Workflows run its plan")

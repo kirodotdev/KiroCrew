@@ -753,8 +753,8 @@ async def apply_approval_mode(
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
                 if (state._pending_approvals.get(aid) or {}).get("person_only"):
-                    # An organisation's ``ask`` on a web call (``web_ask_rule``):
-                    # a trust grant is not a person's answer to it.
+                    # A call only a person may approve (``person_ask``): a trust
+                    # grant is not a person's answer to it.
                     continue
                 if not fut.done():
                     state.resolve_approval(aid, True)
@@ -774,8 +774,8 @@ async def apply_approval_mode(
                     for agent in ch.members.values():
                         fut = agent._approval_future
                         if getattr(agent, "_pending_approval_person_only", False):
-                            # An organisation's ``ask`` on a web call
-                            # (``web_ask_rule``): not a trust grant's to answer.
+                            # A call only a person may approve (``person_ask``):
+                            # not a trust grant's to answer.
                             continue
                         if fut and not fut.done():
                             fut.set_result("approved")

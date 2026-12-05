@@ -669,7 +669,13 @@ in an oss build). One fetch is the Kiro control plane's
   policy is treated the same way. KAS's consent block names no capability, so it
   holds any KAS request: one for another tool (a skill load's `disclose_context`, a
   power or context tool) that carries it reaches the card the same way; the
-  `unattended_web_tools` record covers the two web terms only. A rule on a meta-capability
+  `unattended_web_tools` record covers the two web terms only. The approval paths
+  read it through `kiro_crew.person_ask`, which also holds a Kiro Agent workflow plan
+  handoff for a person, in every build, with three exceptions: the dashboard chat
+  turn holds a plan on its own path, a workflow step's gate holds it in the router,
+  and the webhook turn, the eval runner and task decomposition read
+  `kiro_crew.web_ask_rule` directly and ask `person_ask.plan_handoff` for the plan
+  alone. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An

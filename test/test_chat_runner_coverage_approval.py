@@ -28,7 +28,7 @@ from chat_runner_coverage_helpers import (
     _write_recorder,
 )
 
-from kiro_crew import name_grant
+from kiro_crew import name_grant, person_ask
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
@@ -96,6 +96,36 @@ class TestRunChatAutoApproveRungs:
 
         assert prompted == ["card"], "the plan reached the person's card"
         client.approve_tool.assert_awaited_once_with("req-cov-1")
+
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_approval_shows_no_person_ask_notice(self, tmp_path):
+        """The chat turn holds KAS's plan approval on its own path, so ``person_ask``'s
+        plan term adds no "Auto-approve not applied" line to the chat."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._trust = True
+        plan = _permission(
+            title="Add 2 workflow steps to wf_1",
+            tool_input="{}",
+            tool_kind="other",
+            is_shell=False,
+        )
+        plan.harness_tool_id = "update_workflow"
+        _set_stream(client, [plan, _complete()])
+        prompted: list[str] = []
+
+        def _allow_once_when_registered():
+            future = slot._approval_futures.get("req-cov-1")
+            if future is not None and not future.done():
+                prompted.append("card")
+                future.set_result("approved")
+
+        state.push_slots_update.side_effect = _allow_once_when_registered
+        await _drive(state, slot)
+
+        assert prompted == ["card"], "the plan reached the person's card"
+        shown = [str(m.get("content", "")) for m in slot.messages]
+        assert not [text for text in shown if person_ask.PLAN_HELD_PHRASE in text], shown
 
     @staticmethod
     def _kas_question(*, answers_only: bool = True) -> LLMEvent:

@@ -153,7 +153,7 @@ class ApprovalCoordinator:
         A caller that records who decided passes *on_host_decision*: it is told
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
         cancellation is raised to it, because nobody refused. *person_only* marks
-        a request a trust grant's sweep must leave open (``web_ask_rule``).
+        a request a trust grant's sweep must leave open (``person_ask``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``).
         """
         loop = asyncio.get_running_loop()

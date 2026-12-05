@@ -1765,11 +1765,17 @@ class TurnDriver:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
-        *held* names the moved Bot's limits the call falls under: a person decides.
+        *held* names why only a person may approve the call (a moved Bot's limits,
+        ``person_ask``): a person decides.
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
         if held:
+            # Only a decider reaches a person, and under ``auto`` or ``trust`` most
+            # channels build none (messaging.md, "A held request skips the ladder"),
+            # so a held call is refused there, never approved. A plan handoff gets
+            # here only from a dashboard chat resumed in a channel, and that chat
+            # asks for its plans on a turn sent from the dashboard.
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
