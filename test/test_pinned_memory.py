@@ -537,6 +537,18 @@ class TestRoute:
         assert wrong_kind["reason"] == "not_live"
         assert pm.load(_KEY).pins == ()
 
+    def test_a_fact_saved_again_after_its_delete_is_pinned_as_it_is_now(self, world, monkeypatch):
+        store = world.store("")
+        _fact(store)
+        body = {"op": "pin", "kind": "fact", "id": "user.target"}
+        assert _route_call(world, monkeypatch, body)["outcome"] == "pinned"
+        store.delete_semantic("user.target", "user_explicit")
+        _fact(store, value="staging-3")
+        assert _route_call(world, monkeypatch, body)["outcome"] == "pinned"
+        assert "staging-3" in pm.compaction_block(_KEY)
+        (pin,) = pm.load(_KEY).pins
+        assert pin.incarnation == pm.read_record(store, "fact", "user.target").incarnation
+
     def test_a_bots_chat_learns_nothing_about_global(self, world, monkeypatch):
         _fact(world.store(""))
         world.store("member-alice")

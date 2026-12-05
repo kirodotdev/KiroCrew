@@ -316,7 +316,8 @@ async def _pin(
 ) -> web.Response:
     """Pin one live record of the chat's own store."""
     session_key, store = binding.session_key, binding.store
-    if current.find(kind, record_id) is not None:
+    existing = current.find(kind, record_id)
+    if existing is not None and _same_life(existing, records) is not None:
         return _refusal("already_pinned", **_sizes(current))
     try:
         record = await asyncio.to_thread(pm.read_record, vectors, kind, record_id)
@@ -338,7 +339,12 @@ async def _pin(
             return _refusal("no_identity")
     pin = pm.Pin(kind, record_id, life, time.time())
     # A list held for another store was refused before this, unless it is empty.
-    after = pm.Pins(store, (*current.pins, pin))
+    if existing is None:
+        after = pm.Pins(store, (*current.pins, pin))
+    else:
+        # The pin names an earlier life (the record was deleted and saved again): the
+        # live one takes its place, or the next send would drop it as deleted.
+        after = pm.Pins(store, tuple(pin if p.ref == pin.ref else p for p in current.pins))
     try:
         saved = await asyncio.to_thread(
             lambda: pm.save(
