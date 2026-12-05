@@ -659,6 +659,12 @@ AUTOMATION_STEER_META = "automation_steer"
 #: card as the person's own words.
 AUTOMATION_STEER_WIRE_KEY = "automationSteer"
 
+#: Queue-entry meta key: the entry is a turn the chat answers from its whole text
+#: (a Kiro Agent workflow launch, reconnect or observe marker,
+#: ``dashboard/handlers/kas_workflows.py``), so it drains alone. Merged with another
+#: message it would be part of the prompt, and the turn would go to the model as text.
+DRAINS_ALONE_META = "drains_alone"
+
 
 def releases_past_subagent_hold(item: dict) -> bool:
     """Whether the sub-agent hold lets *item* drain while children still run.
@@ -737,7 +743,8 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
     A merge run stops at a system injection, at an attachment-bearing entry
     (see :func:`carries_attachments`), at a possibly-delivered steer
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
-    (:data:`AUTOMATION_STEER_META`), at an entry a decision steered
+    (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
+    (:data:`DRAINS_ALONE_META`), at an entry a decision steered
     (``meta.decisions_strip``) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
@@ -765,6 +772,8 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
                 or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
                 # Automation text, never folded into a person's row.
                 or (item.get("meta") or {}).get(AUTOMATION_STEER_META)
+                # A marker the chat's turn matches whole; merged, no run starts.
+                or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
             ):
