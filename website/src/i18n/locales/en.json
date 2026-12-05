@@ -6052,6 +6052,7 @@
         "member_rebind_kept_agent": "{{bot}} is now set to {{agent}}, but this chat keeps running {{recorded}}, the agent it started with. Start a new chat with {{bot}} to use {{agent}}.",
         "member_harness_elsewhere": "{{bot}} runs on {{bot_harness}} in its own chat, and this chat stays on {{chat_harness}}. Open {{bot}}'s own chat to use {{bot_harness}}.",
         "agent_no_tools": "{{agent}} lists no tools, so it cannot run commands, work with files or use MCP servers in this chat.",
+        "workflow_no_reply": "Kiro Agent did not reply to the workflow in this chat.",
         "agent_no_tools_open": "Choose its tools",
         "harness_mode_changed": "This session switched to {{mode}} mode.",
         "harness_task_completed": "Background task completed: {{task}}{{detail}}",

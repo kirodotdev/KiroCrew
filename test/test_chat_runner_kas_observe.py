@@ -99,6 +99,26 @@ async def test_an_empty_observe_turn_says_so_and_is_not_retried(tmp_path, router
 
 
 @pytest.mark.asyncio
+async def test_an_empty_observe_turns_notice_names_its_localized_copy(tmp_path, router):
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    # Given: an observe turn that reads nothing from Kiro Agent
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    _scripted(client, [_complete(synthetic_completion=True)])
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the turn runs
+    await _drive(state, slot, message)
+
+    # Then: its notice row names the token the dashboard reads its translated copy by
+    (row,) = [m for m in slot.messages if "did not reply to the workflow" in (m["content"] or "")]
+    assert (row.get("meta") or {}).get("notice") == gn.GATEWAY_NOTICE_WORKFLOW_NO_REPLY
+
+
+@pytest.mark.asyncio
 async def test_an_observe_turn_on_another_session_reads_nothing(tmp_path, router):
     state, client = _runner_state(tmp_path)
     state.sessions.get_or_create.return_value = (client, False, False)
@@ -127,8 +147,12 @@ async def test_a_forged_observe_message_reads_nothing(tmp_path, router):
 def test_the_dashboard_starter_skips_a_closed_or_busy_chat(monkeypatch):
     from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
 
-    idle = SimpleNamespace(running=False, enqueue_or_run_prompt=MagicMock(return_value=True))
-    busy = SimpleNamespace(running=True, enqueue_or_run_prompt=MagicMock(return_value=False))
+    idle = SimpleNamespace(
+        key="idle", running=False, enqueue_or_run_prompt=MagicMock(return_value=True)
+    )
+    busy = SimpleNamespace(
+        key="busy", running=True, enqueue_or_run_prompt=MagicMock(return_value=False)
+    )
     slots = {"idle": idle, "busy": busy}
     state = SimpleNamespace(get_slot=slots.get, push_slots_update=MagicMock())
     start = observe_turn_starter(state)
@@ -144,7 +168,7 @@ class _ColdChat(SimpleNamespace):
     """A chat restored at gateway start: its transcript window is not read yet."""
 
     def __init__(self) -> None:
-        super().__init__(running=False, window_pending=True, events=[])
+        super().__init__(key="chat-1", running=False, window_pending=True, events=[])
         loop_thread = threading.get_ident()
         chat = self
 
@@ -214,6 +238,33 @@ async def test_a_cold_chat_that_starts_a_turn_while_its_window_is_read_gets_no_o
     # Then: nothing is queued behind that turn, and the observe token is gone
     assert chat.events == ["read off the loop", "loaded"]
     assert router.take_observe("chat-1", router.observe_token(message)) is None
+
+
+def test_the_dashboard_starter_queues_nothing_on_a_paused_chat(monkeypatch):
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    # Given: an idle chat and a cold chat, both held by Pause all
+    warm = SimpleNamespace(
+        key="warm", running=False, enqueue_or_run_prompt=MagicMock(return_value=False)
+    )
+    cold = _ColdChat()
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in (warm, cold))
+    state = SimpleNamespace(
+        get_slot={"warm": warm, "chat-1": cold}.get,
+        push_slots_update=MagicMock(),
+        _background_tasks=set(),
+    )
+    start = observe_turn_starter(state)
+
+    # When: the router starts an observe turn on each
+    started = [start("warm", "m"), start("chat-1", "m")]
+
+    # Then: neither starts or queues one (so the router drops both tokens), and
+    # the cold chat's window is not even read
+    assert started == [False, False]
+    warm.enqueue_or_run_prompt.assert_not_called()
+    assert cold.events == [] and not state._background_tasks
 
 
 # ── Typing while an observe turn runs (G4) ──

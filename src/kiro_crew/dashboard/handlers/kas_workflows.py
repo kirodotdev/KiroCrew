@@ -36,10 +36,6 @@ from kiro_crew.dashboard.handlers.workflows import (
 
 logger = logging.getLogger(__name__)
 
-#: Most inputs one launch may carry, and the longest value.
-_MAX_INPUTS = 64
-_MAX_INPUT_CHARS = 16 * 1024
-
 
 #: Operations that only READ a run the router already holds. When the switch is
 #: off these stay available (together with Stop) so a run still in flight can be
@@ -70,6 +66,8 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
     from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows, kas_workflows_enabled
 
     if request.get("app"):
+        error = "app tokens cannot use Kiro Workflows routes"
+        _audit_authorization(request, operation, "denied", error=error)
         return _error("dashboard user required", "dashboard_user_required", 403)
     denied = await require_owner_dashboard_request(request, operation)
     if denied is not None:
@@ -293,8 +291,10 @@ def observe_turn_starter(state: Any) -> Any:
     KAS wakes a run's parent with a model turn only when that session is idle;
     a chat mid-turn has KAS's nudge folded into the turn it is running, so there
     is no separate engine turn to read and the chat is skipped (an observe
-    queued behind that turn would only read nothing and say so). A closed chat
-    is skipped too.
+    queued behind that turn would only read nothing and say so). A chat that
+    Pause all holds is skipped for the same reason: its observe would wait in
+    the queue until the pause lifts, long after the engine's turn ended. A
+    closed chat is skipped too.
 
     A chat restored at gateway start has not read its transcript window, and
     queuing a turn reads it. For such a chat the window is read off the loop
@@ -302,6 +302,11 @@ def observe_turn_starter(state: Any) -> Any:
     queued; when it is not started then, the router's observe token is dropped
     (``take_observe``), as the router drops it for a start refused at once.
     """
+
+    def cannot_run_now(slot: Any) -> bool:
+        from kiro_crew import crew_pause
+
+        return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
 
     def enqueue(slot: Any, message: str) -> bool:
         from kiro_crew.dashboard.chat import _run_chat
@@ -322,7 +327,7 @@ def observe_turn_starter(state: Any) -> Any:
             if slot is not None:
                 await load_window_off_loop(slot)
                 slot = state.get_slot(slot_key)
-            if slot is not None and not getattr(slot, "running", False):
+            if slot is not None and not cannot_run_now(slot):
                 started = enqueue(slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
@@ -333,7 +338,7 @@ def observe_turn_starter(state: Any) -> Any:
 
     def start(slot_key: str, message: str) -> bool:
         slot = state.get_slot(slot_key)
-        if slot is None or getattr(slot, "running", False):
+        if slot is None or cannot_run_now(slot):
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)
@@ -385,12 +390,17 @@ def _run_label(raw: Any) -> str | None:
 
 
 def _inputs(raw: Any) -> dict[str, str] | None:
+    """A launch's inputs when they are an object of strings, else None.
+
+    How many there may be and how long each may be is the router's bound
+    (``prepare_launch``), so a launch past it gets the router's refusal.
+    """
     raw = raw or {}
-    if not isinstance(raw, dict) or len(raw) > _MAX_INPUTS:
+    if not isinstance(raw, dict):
         return None
     out: dict[str, str] = {}
     for key, value in raw.items():
-        if not isinstance(key, str) or not isinstance(value, str) or len(value) > _MAX_INPUT_CHARS:
+        if not isinstance(key, str) or not isinstance(value, str):
             return None
         out[key] = value
     return out
