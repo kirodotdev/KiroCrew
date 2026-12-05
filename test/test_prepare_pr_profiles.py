@@ -471,6 +471,13 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # gate; its inputs (a run's token and the published bundle) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
