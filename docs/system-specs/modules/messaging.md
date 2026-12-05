@@ -6999,8 +6999,11 @@ above the reply permanently. Markdown is flattened (`plaintext.py`) before
 sending, with **fenced code-block contents passed through verbatim**: code is
 what a user copies out of a message, and unwrapping or re-indenting it corrupts
 it silently. A single `*` with a space on its inner side is text, not
-emphasis, so arithmetic and a cron schedule arrive as written. Splitting
-runs last, on already-flat text, preferring a paragraph
+emphasis, so arithmetic and a cron schedule arrive as written. A pipe table
+outside a fence becomes one labelled line per row (`flatten_pipe_tables`, the
+reduction WhatsApp applies), because its pipes and separator row are all a
+plain-text chat would show. Splitting runs last, on already-flat text,
+preferring a paragraph
 break, then a line break, then a space, then a hard cut that still respects
 grapheme clusters (a cut inside a flag, a skin-toned emoji, or a combining
 accent renders as mojibake on both sides). CJK text, having no spaces, always
