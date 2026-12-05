@@ -466,3 +466,109 @@ class TestRestoreHeldCronSlot:
             assert lift_held_cron_fence(slot, "cron:nightly", "cron:nightly") is False
             assert await restore_held_cron_slot(slot, key, "cron:nightly") is False
             assert slot._created_by == sc.UNVERIFIED_CREATOR
+
+
+class _StubLog:
+    """A minimal ConversationLog stand-in for the held-tab scan's branch paths."""
+
+    def __init__(self, sessions, meta_status=None, raise_sessions=False):
+        self._sessions = sessions
+        self._meta_status = meta_status or {}
+        self._raise_sessions = raise_sessions
+
+    def list_sessions_indexed(self):
+        if self._raise_sessions:
+            raise OSError("sessions index unreadable")
+        return self._sessions
+
+    def get_metadata_status(self, history_key):
+        value = self._meta_status.get(history_key)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class TestHeldCronTabsBranches:
+    """The skip/error branches of ``held_cron_tabs`` and ``adopt_cron_tabs``."""
+
+    _RSN = "kiro_crew.dashboard.slot_persistence.restore_inputs._recent_session_slot_name"
+
+    def test_no_log_yields_no_held_tabs(self):
+        assert cron_tab_adoption.held_cron_tabs(None) == []
+
+    def test_an_unreadable_sessions_index_yields_no_held_tabs(self):
+        assert cron_tab_adoption.held_cron_tabs(_StubLog([], raise_sessions=True)) == []
+
+    def test_a_session_with_no_resolvable_slot_key_is_skipped(self, monkeypatch):
+        monkeypatch.setattr(self._RSN, lambda key: None)
+        log = _StubLog([{"key": "dashboard:whatever"}])
+        assert cron_tab_adoption.held_cron_tabs(log) == []
+
+    def test_a_session_whose_metadata_cannot_be_read_is_skipped(self, monkeypatch):
+        monkeypatch.setattr(self._RSN, lambda key: "held-tab")
+        log = _StubLog(
+            [{"key": "dashboard:held-tab"}],
+            meta_status={"dashboard:held-tab": OSError("metadata unreadable")},
+        )
+        assert cron_tab_adoption.held_cron_tabs(log) == []
+
+    def test_a_session_marked_not_readable_is_skipped(self, monkeypatch):
+        monkeypatch.setattr(self._RSN, lambda key: "held-tab")
+        log = _StubLog(
+            [{"key": "dashboard:held-tab"}],
+            meta_status={"dashboard:held-tab": ({"created_by": "cron:x"}, False)},
+        )
+        assert cron_tab_adoption.held_cron_tabs(log) == []
+
+    def test_adopt_skips_a_held_tab_not_named_in_the_request(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        _write_transcript(tmp_path, "held-tab", "cron:nightly")
+        log = ConversationLog(base_dir=tmp_path)
+        # A want-set that does not include the held tab: nothing adopted, no witness.
+        assert cron_tab_adoption.adopt_cron_tabs(log, ["some-other-tab"]) == []
+        assert cron_slot_witness.witnessed_cron_creator("held-tab") == ""
+
+
+class TestAnnounceHeldCronTabs:
+    """The owner notice for held cron tabs (informational, never raises)."""
+
+    @staticmethod
+    def _tab(slot_key, title):
+        return cron_tab_adoption.HeldCronTab(
+            slot_key=slot_key, cron_key="cron:x", title=title, created_at=""
+        )
+
+    def test_no_held_tabs_sends_no_notice(self):
+        from unittest.mock import MagicMock
+
+        state = MagicMock()
+        cron_tab_adoption.announce_held_cron_tabs(state, [])
+        state.notify.assert_not_called()
+
+    def test_a_notice_names_the_held_tabs_and_their_count(self):
+        from unittest.mock import MagicMock
+
+        state = MagicMock()
+        held = [self._tab(f"t{i}", f"Tab {i}") for i in range(2)]
+        cron_tab_adoption.announce_held_cron_tabs(state, held)
+        state.notify.assert_called_once()
+        args, kwargs = state.notify.call_args
+        assert kwargs.get("meta", {}).get("count") == 2
+        assert "Tab 0" in args[2] and "Tab 1" in args[2]
+
+    def test_a_long_list_is_summarised_with_a_more_suffix(self):
+        from unittest.mock import MagicMock
+
+        state = MagicMock()
+        held = [self._tab(f"t{i}", f"Tab {i}") for i in range(8)]
+        cron_tab_adoption.announce_held_cron_tabs(state, held)
+        body = state.notify.call_args[0][2]
+        assert "+3 more" in body  # 8 tabs, first 5 named
+
+    def test_a_failing_notify_is_swallowed(self):
+        from unittest.mock import MagicMock
+
+        state = MagicMock()
+        state.notify.side_effect = RuntimeError("bell down")
+        # Must not raise.
+        cron_tab_adoption.announce_held_cron_tabs(state, [self._tab("t0", "Tab 0")])
