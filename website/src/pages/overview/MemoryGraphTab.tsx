@@ -248,7 +248,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const followLabels = useCallback(() => { for (const [l, el] of labelEls.current) followLabel(l, el) }, [followLabel])
   const setLabels = useCallback((next: PlacedLabel[]) => {
     if (next.length === 0 && labelsRef.current.length === 0) return
-    for (const l of next) labelViews.current.set(l, { ...viewRef.current })
+    // A name kept from the last placement keeps the camera it was placed under.
+    for (const l of next) if (!labelViews.current.has(l)) labelViews.current.set(l, { ...viewRef.current })
     labelsRef.current = next; labelSink.current(next)
     for (const [l, el] of labelEls.current) if (!next.includes(l)) followLabel(l, el)
   }, [followLabel])
@@ -308,16 +309,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // ---- drawing -------------------------------------------------------------
 
   /** The position motion the current graph runs (an opening or a relayout morph):
-   *  whether one runs, the draw and the change of the shown set that wait for its
-   *  end, the places it moves to and how long it takes, and its two timers. Set
-   *  from cosmos.gl's onTransitionStart/End; reset with the graph (resetMotion). */
-  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
-    { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null })
+   *  whether one runs, the draw, the change of the shown set and the names a re-read's
+   *  morph took down (they wait for its end), the places it moves to and how long it
+   *  takes, and its two timers. Set from cosmos.gl's onTransitionStart/End; reset with
+   *  the graph (resetMotion). */
+  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; names: Set<string> | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
+    { running: false, waiting: false, refresh: null, names: null, final: null, ms: 0, deadline: null, release: null })
   const resetMotion = useCallback(() => {
     const m = motionRef.current
     if (m.deadline !== null) clearTimeout(m.deadline)
     if (m.release !== null) clearTimeout(m.release)
-    motionRef.current = { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null }
+    motionRef.current = { running: false, waiting: false, refresh: null, names: null, final: null, ms: 0, deadline: null, release: null }
   }, [])
   /**
    * Draw what the setters staged. cosmos.gl's render() starts the staged
@@ -362,6 +364,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The memory each topic name stood on in the last placement (scanOnScreen), by topic. */
   const topicAnchorRef = useRef(new Map<number, string>())
   const placeOverlay = useCallback((keepPrevious = false) => {
+    const m = motionRef.current
+    // While a re-read's morph runs, the names wait for its end (endMotion).
+    if (m.running && m.names) return
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
     const tint = topicColors(clusters, boundsRef.current, colorsRef.current?.dark ?? false).text
@@ -372,8 +377,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // holding hits keep their names, each with its hit count.
     const zoom = zoomFromFit(view, size, boundsRef.current)
     const lit = fadeRef.current.to
-    // The names on screen now: a settle keeps them first and adds others only where there is room.
-    const shownIds = new Set(labelsRef.current.map(l => l.id))
+    // The names on screen now, and those a morph took down: a settle keeps them first and
+    // adds others only where there is room.
+    const shownIds = new Set([...labelsRef.current.map(l => l.id), ...(m.names ?? [])])
+    m.names = null
     // `anchors` stands each name on a drawn memory of its topic instead of the topic's
     // centre, and leaves out a topic with none on screen.
     const topics = (anchors?: Map<number, TopicAnchor>) => {
@@ -665,6 +672,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // The places it moves to are the array cosmos.gl holds: kept for the deadline, not copied.
       motionRef.current.final = pos; motionRef.current.ms = MORPH_MS
       g.render(0, MORPH_MS)
+      // A name stays on its memory through the move: the names of the memories that move
+      // (by morphStart's own test) go now and are placed again where the move ends them;
+      // the others stay as they are.
+      const still = new Set((next.items as GraphNodeRow[]).filter((_, i) => Math.abs(start[i * 2] - pos[i * 2]) <= 1e-3 && Math.abs(start[i * 2 + 1] - pos[i * 2 + 1]) <= 1e-3).map(n => n.id))
+      const stays = (l: PlacedLabel) => still.has(l.anchor ?? l.id)
+      motionRef.current.names = new Set([...(motionRef.current.names ?? []), ...labelsRef.current.filter(l => !stays(l)).map(l => l.id)])
+      setLabels(labelsRef.current.filter(stays))
     } else if (opening && !reducedRef.current) {
       const at = new Map(clusters.map(c => [c.id, c]))
       const start = new Float32Array(pos.length)
@@ -688,7 +702,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // The names are picked again at the settle; until then they ride the camera.
     if (!moving) placeOverlay()
     return true
-  }, [clusters, draw, paint, pickLinks, placeOverlay])
+  }, [clusters, draw, paint, pickLinks, placeOverlay, setLabels])
 
   // ---- fetching nodes for the view -------------------------------------------
 
@@ -1098,13 +1112,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (!m.running) return
       m.running = false
       if (final) { g.setPointPositions(final, true); m.waiting = false; g.render(0, 0) }
-      if ((m.waiting || m.refresh) && m.release === null) m.release = window.setTimeout(() => {
+      if ((m.waiting || m.refresh || m.names) && m.release === null) m.release = window.setTimeout(() => {
         m.release = null
         if (m.running || cosmosRef.current !== g) return
         const refresh = m.refresh
         m.refresh = null
         if (refresh) liveFns.current.refreshShown(refresh)
         if (m.waiting) draw()
+        // The names a morph took down come back where it ended them, unless the refresh
+        // placed them or moves again; while a hand still moves the view, its settle places them.
+        if (m.names && !m.running && !(handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS)) liveFns.current.placeOverlay()
       }, 0)
     }
     // The tab's gestures are the camera's only owner; cosmos.gl's own d3-zoom

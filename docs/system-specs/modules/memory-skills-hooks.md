@@ -2646,7 +2646,10 @@ name now shares its grid cell, and adds others only where there is room. Placed 
 the move until their replacements are ready, and each one rides the camera the
 marks were drawn with (`followOffset`, the offset from the camera it was placed
 under, taken at the name's own point, so a title keeps its screen gap from its
-mark), so it stays on its marks while a finger pans or pinches. The names stand on
+mark), so it stays on its marks while a finger pans or pinches. A re-read's morph
+(`MORPH_MS`) is the one move a name does not ride: when it starts, the names of the
+marks that move go and the others stay where they are, and the names are placed again
+where it ends them (at the settle, while a hand still moves the view). The names stand on
 the camera of the canvas's last draw: the tab records the camera it hands the
 canvas, and after each draw (`kcAfterDraw`) copies it as the drawn camera
 (`drawnViewRef`). A name is placed under the newest view (`viewRef`); every name
