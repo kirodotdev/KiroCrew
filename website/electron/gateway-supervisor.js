@@ -572,13 +572,14 @@ function createGatewaySupervisor({
   // `holders`, when given, receives what a "foreign" verdict found (see
   // classifyPortOwner).
   function probeGatewayPortOwner(probePort, { holders = null } = {}) {
+    const isOwnChild = (pid) => Boolean(gatewayProcess) && gatewayProcess.exitCode === null
+      && gatewayProcess.pid === pid;
     if (IS_WIN) {
       return classifyPortOwner(probePort, {
         getListenPids: winListenPids,
         getCommand: (p) => windowsProcessCommand(p, { execFileFn: execFile }),
         isKirocrew: isTrustedWindowsGatewayCommand,
-        isOwnChild: (pid) => Boolean(gatewayProcess) && gatewayProcess.exitCode === null
-          && gatewayProcess.pid === pid,
+        isOwnChild,
         log: glog,
         holders,
       });
@@ -589,6 +590,7 @@ function createGatewaySupervisor({
       getPpid: psPpid,
       // A PID-1 holder launchd runs no job for is an orphan, not a service.
       isLaunchdJob: IS_MAC ? isLaunchdJob : null,
+      isOwnChild,
       log: glog,
       holders,
     });

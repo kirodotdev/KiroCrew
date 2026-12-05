@@ -211,7 +211,26 @@ function createPortHolders({
     return "lsof";
   }
 
-  function lsofListenPids(probePort) {
+  // A run that fails is tried once more: callers such as the IPC gate refuse
+  // on a failed probe, and a run can end on a signal while many probes start
+  // at once. How each failed run ended is logged on one line.
+  async function lsofListenPids(probePort) {
+    try {
+      return await lsofListenPidsOnce(probePort);
+    } catch (error) {
+      glog(`port-owner: lsof on :${probePort} failed (code=${error && error.code}, `
+        + `signal=${error && error.signal}, killed=${Boolean(error && error.killed)}) — retrying once`);
+    }
+    try {
+      return await lsofListenPidsOnce(probePort);
+    } catch (error) {
+      glog(`port-owner: lsof on :${probePort} failed again (code=${error && error.code}, `
+        + `signal=${error && error.signal}, killed=${Boolean(error && error.killed)})`);
+      throw error;
+    }
+  }
+
+  function lsofListenPidsOnce(probePort) {
     return new Promise((resolve, reject) => {
       execFile(
         resolveLsof(),
