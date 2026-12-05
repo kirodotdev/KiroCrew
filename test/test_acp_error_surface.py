@@ -415,6 +415,69 @@ class TestImageFormatUnsupportedReachesTheHandlePath:
         assert exc.image_format_unsupported is False
 
 
+# A text-only model's refusal of an image a tool put in the history, in the
+# words the gateway log shows for Amazon Ergo.
+_MODEL_IMAGE_INPUT_UNSUPPORTED = {
+    "code": -32603,
+    "message": "Internal error",
+    "data": (
+        "The model 'us.amazon.ergo-1.0' does not support image input. "
+        "(request_id: 92f95438-fcfd-4676-b191-c3f631849b1b)"
+    ),
+}
+
+
+class TestModelWithoutImageInputReachesTheImageRecovery:
+    """A text-only model's image refusal takes the image-history recovery."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("driver", [_raise_via_wait, _raise_via_dispatch])
+    async def test_refusal_carries_the_image_recovery_tag(self, driver):
+        exc = await driver(_MODEL_IMAGE_INPUT_UNSUPPORTED)
+
+        assert exc.transient is False
+        assert exc.structural_terminal is True
+        assert exc.image_format_unsupported is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("driver", [_raise_via_wait, _raise_via_dispatch])
+    async def test_refusal_names_the_model_and_the_remedy(self, driver):
+        exc = await driver(_MODEL_IMAGE_INPUT_UNSUPPORTED)
+        msg = str(exc)
+
+        assert "'us.amazon.ergo-1.0' cannot read images" in msg
+        assert "model that accepts images" in msg
+        assert "new conversation" in msg.lower()
+        assert "PNG or JPEG" not in msg
+        assert "92f95438-fcfd-4676-b191-c3f631849b1b" in msg
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("driver", [_raise_via_wait, _raise_via_dispatch])
+    async def test_refusal_outranks_cooccurring_transient_wrapper(self, driver):
+        error = dict(
+            _MODEL_IMAGE_INPUT_UNSUPPORTED,
+            data=_MODEL_IMAGE_INPUT_UNSUPPORTED["data"] + " InternalServerError; please try again",
+        )
+        exc = await driver(error)
+
+        assert exc.transient is False
+        assert exc.image_format_unsupported is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("driver", [_raise_via_wait, _raise_via_dispatch])
+    async def test_message_only_echo_does_not_tag(self, driver):
+        exc = await driver(
+            {
+                "code": -32603,
+                "message": "The model 'x' does not support image input.",
+                "data": "InternalServerError: temporary backend fault",
+            }
+        )
+
+        assert exc.image_format_unsupported is False
+        assert exc.structural_terminal is False
+
+
 class TestRunnerPromptBusyIsStructural:
     """The runner's retry gate must not depend on error-message wording."""
 

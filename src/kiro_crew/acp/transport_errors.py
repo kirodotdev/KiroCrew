@@ -1092,6 +1092,22 @@ _RE_IMAGE_FORMAT_UNSUPPORTED = re.compile(
     re.IGNORECASE,
 )
 
+# A text-only model (Amazon Ergo, ``us.amazon.ergo-1.0``) refuses ANY image in the
+# request: "The model '<id>' does not support image input." The image is usually
+# one a tool added mid-turn (a screenshot, a read of an image file), so it now
+# sits in the native history and every replay of that history is refused the same
+# way. Same remedy as the validator's rejection above -- drop the binary image
+# history -- so it raises the same tag, but it gets its own words: re-encoding the
+# picture cannot help a model that reads no pictures at all.
+_RE_MODEL_IMAGE_INPUT_UNSUPPORTED = re.compile(
+    r"does not support image input",
+    re.IGNORECASE,
+)
+_RE_MODEL_IMAGE_INPUT_MODEL = re.compile(
+    r"model ['‘’]([^'‘’]+)['‘’] does not support image input",
+    re.IGNORECASE,
+)
+
 # A concurrent in-flight prompt on the session, in kiro-cli's words and in goose's
 # (-32602 "session already has active run `<id>`" for a prompt sent while its run is
 # live). Read by the user-facing formatter below and by `_raise_acp_error`'s
@@ -1203,6 +1219,10 @@ def _is_transient_raw_error(error: object, available_models: Sequence[str] | Non
         # Terminal and structural: the validator rejected image data in this
         # exact conversation payload. A co-occurring generic 5xx wrapper must
         # not spend retries replaying the same unsupported bytes.
+        return False
+    if _RE_MODEL_IMAGE_INPUT_UNSUPPORTED.search(data):
+        # Terminal and structural: this model reads no images, so the same
+        # history (which holds one) is refused identically on every retry.
         return False
     if _RE_OVERSIZED_REQUEST.search(data):
         # Terminal and structural: kiro-cli found no compaction round that could
@@ -1525,6 +1545,19 @@ def _format_acp_error_worded(
             # history). Surface-blind like its image siblings; the harness-specific
             # remedy is built in image_dimension_wedge.
             formatted = format_many_image_dimension_message(backend, req_id_suffix)
+        elif _RE_MODEL_IMAGE_INPUT_UNSUPPORTED.search(data):
+            # A text-only model refused an image in the request. Surface-blind
+            # like its image siblings: it names no dashboard control.
+            _named = _RE_MODEL_IMAGE_INPUT_MODEL.search(data)
+            _which = f"The model '{_named.group(1)}'" if _named else "This model"
+            formatted = (
+                f"{_which} cannot read images, and this conversation holds one "
+                "(often added by a tool, such as a screenshot or an image file "
+                "read). Retrying the unchanged conversation will fail again. "
+                "Switch to a model that accepts images, or start a new "
+                "conversation so the image is not replayed."
+                f"{req_id_suffix}"
+            )
         elif _RE_IMAGE_FORMAT_UNSUPPORTED.search(data):
             # Deterministic image rejection. A new attachment can be repaired by
             # the sender; an image retained in native history needs a fresh
@@ -1889,7 +1922,10 @@ def _raise_acp_error(
         or _RE_ADAPTER_INPUT_TOO_LONG.search(raw_message_field)
         or _is_request_size_exceeded(raw_data_field, raw_message_field)
     )
-    _image_format_unsupported = bool(_RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field))
+    _image_format_unsupported = bool(
+        _RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field)
+        or _RE_MODEL_IMAGE_INPUT_UNSUPPORTED.search(raw_data_field)
+    )
     _image_dimension_wedge = is_many_image_dimension(raw_data_field)
     if (
         _context_overflow
