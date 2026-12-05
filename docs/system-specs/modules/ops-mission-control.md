@@ -2799,6 +2799,11 @@ There is no module-level gateway-state accessor in Kiro Crew (state is per
 slack_client=...)`. `None` is always a quiet no-op, which is what lets every send
 be tested without a gateway.
 
+The wheel copy's manifest also declares `permissions.slack` (App Kit level 50,
+[app-kit-platform § 57](app-kit-platform.md)). This copy does not use `ctx.slack`; the
+declaration is there so the app's own repository, which posts through that seam, adopts
+with no widening (E9), and so the frozen copy a later deletion records carries it.
+
 ### Invariants
 
 - **Never fatal.** Every send is wrapped; a Slack outage must not fail the dispatch

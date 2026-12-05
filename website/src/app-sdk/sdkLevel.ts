@@ -175,5 +175,10 @@
  *
  * Level 49 adds the checkout pin and build state to `pod status --json` and the service
  * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
+ *
+ * Level 50 adds the backend's `ctx.slack`, granted by `permissions.slack`, which the trust
+ * prompt shows and the app's page holds when an update adds it: the app's own messages in
+ * a Slack channel the owner configured, and replies under a thread it started; a page
+ * gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 49
+export const APP_SDK_LEVEL = 50

@@ -11826,6 +11826,7 @@ that wants one helper does not pay for the security stack.
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
+| Context errors (level 50) | `AppSlackRefused`, `AppSlackUnavailable`, `AppSlackUnrecorded` | `apps.slack_sdk.AppSlackRefused`, `AppSlackUnavailable` and `AppSlackUnrecorded`, bound when `backend_sdk.errors` is imported, the classes `ctx.slack` raises (§57) |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
@@ -12590,7 +12591,9 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `SandboxedChild` and `SandboxedChildRefused`, plus the context method
 `ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). Level 31 adds the context method
 `ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. Level 46 adds `read_prefix_nofollow` and
-`vetted_executable`. Level 48 adds `stricter_sandbox_mode`. A host from level 7
+`vetted_executable`. Level 48 adds `stricter_sandbox_mode`. Level 50 adds `AppSlackRefused`,
+`AppSlackUnavailable` and `AppSlackUnrecorded`, the classes the context member `ctx.slack`
+raises (`_CONTEXT_SEAMS`, §57). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -12681,7 +12684,10 @@ and the domain modules
 (`knowledge`, `deploy` beyond its AWS CLI chokepoint (§51, `ctx.aws_cli`) and its profile
 registry (§55, `ctx.aws_profiles`), `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
-`notifications.bus`), and `github_runner`'s `resolve_gh`, `gh_env` and `run_gh`: an app's
+`notifications.bus`), the dashboard state's `slack_client` (an app's own messages in a
+configured channel are `ctx.slack`, §57, level 50) and `link_slack` (a thread link is
+kirodotdev/KiroCrew#47506),
+and `github_runner`'s `resolve_gh`, `gh_env` and `run_gh`: an app's
 `gh` runs through `ctx.github_cli` (§50, level 32), so the app never holds the credential.
 An app's own entries in its chat slots' crew log are §41's
 level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
@@ -15190,6 +15196,142 @@ Writers: `apps/own_artifacts_routes.py`, `apps/routes.py`, `apps/manifest.py`,
 `dashboard/handlers/artifacts_parts/item_lifecycle.py`, `dashboard/handlers/artifacts.py`,
 `dashboard/route_access.py`, `artifact_store/model.py`, `artifact_store/records.py`,
 `artifacts_writes.py`, `website/src/apps/coreAppRoutes.ts`.
+
+## 57. An app posts and edits its own messages in a configured Slack channel (seam level 50)
+
+An app that mirrors its work into the team's Slack (one message per item, edited in place
+as the item changes, detail in its thread) needs the gateway's Slack connection. Before
+this seam it read `DashboardState.slack_client` off the dashboard state by private name,
+which hands it every channel the bot can reach and every message the bot ever posted for
+any session. The owner's ruling on that reach (D7, option A, "declare, then grant by
+scope") is: post and edit only in a configured channel, and show it at install.
+`ctx.slack` (`apps/slack_sdk.py`) is that shape and nothing more. The ruling's other half,
+linking a thread the app started to a chat slot of its own, is not in this seam
+(kirodotdev/KiroCrew#47506): a link's provenance must live in a sandbox-hidden store
+rather than the session map, and the link must stay invisible to both routing directions
+until it is persisted, so it is designed once, as its own change.
+
+**Declared, approved, and checked on every call.** The capability is `permissions.slack`
+as the literal `true` (`Permissions.slack`); `ctx.slack` is `None` without it. It is a
+staged flag grant (`apps/slack_grant.py`, the `flag_grant.FlagGrant` reading `members`
+and `unattended` share, registered explicit-only in `point_grants`): an install approves
+it with what the trust prompt showed, and an update or a re-registration that adds it
+waits for the owner on the app's page (`slackGrant` on the app row). Every call reads it
+again (`slack_sdk.grant_refusal`): the live manifest must declare it (`not_declared`), the
+approved set must hold it (`not_approved`), and the owner's enable must stand, read from
+the sandbox-sealed marker `host_exec_grants.host_exec_granted`, never from
+`installed.json` (`not_enabled`). A grant that cannot be read is `not_enabled`. The hook
+contexts keep the flag as declared (`approved_manifest_permissions`), so an approval the
+owner gives after an update works with no restart.
+
+**Shown at install.** The trust prompt names it in its own box (`TrustAppModal`,
+`trust-slack`, read through `trustGrants`), a store entry discloses it before install
+(`official_catalog._DISCLOSED_PERMISSIONS`), and the CLI's install summary prints a
+`Slack:` line (`permissions.format_permissions_summary`). An adopted former built-in may
+declare it only where the wheel copy it replaces does (E9,
+`builtin_adoption_checks.widening_refusal`), so the wheel copy that needs it declares it
+(Ops Mission Control's), and the frozen `deletedCopy` carries it with the copy's
+`permissions`.
+
+**A configured channel only.** Every post and edit names a channel that is a
+key of the gateway's `slack.channels` (`KiroCrewConfig.slack_channels`), the per-channel
+settings the owner makes for Kiro Crew in Settings → Messaging Channels → Slack; a channel id that is not one
+is `channel_not_configured`. `config.json` is read-only to every sandbox, so neither the
+app's agent nor its sandboxed code can add a channel, and an entry with only defaults
+answers as an unconfigured channel does (activation `mention`). A config that cannot be
+loaded configures none. `tracking_channels` and `open_channels` do not count.
+
+**Governed as every egress leg is.** A post (a reply under a thread and a post with
+blocks included) and an edit ask governance before anything is sent, in the order every
+other egress leg asks it: the app's own
+`capabilities.messaging` grant
+(`channel_delivery._vet_app_messaging(app, HOST_SESSION_KEY, tool_name=<operation>)`),
+then the `channels` scope for Slack (`slack_sdk._vet_slack_channel`: the scope, member,
+session key and tool name of `_vet_channel_send`, with `app=` added), both through
+`slack_sdk._governance_refusal`. Both carry the app's identity, so `resolve_active_scope`
+applies the app's own profile on top of the ceiling, and both are fail-closed and audited
+by `vet_and_audit`; a denial from either, from the ceiling or from the app's profile, is
+`channel_not_permitted` with one denial row of the seam's own, and nothing is sent.
+
+**The app's own messages only, recorded before they are used.** The one bot posts for
+every session, and Slack lets it edit each of those messages, so a timestamp an app names
+proves only its shape. The gateway keeps the messages it posted for the app
+(`apps/app_slack_posts.py`, under `member-records/app-slack-posts/<app>.json`, the
+directory every sandbox masks and the agent file tools refuse; no new mask): a post
+records its channel and timestamp before `post` returns, and an edit (`update`) and a
+reply under a thread (`post(..., thread_ts=)`) accept only a recorded one
+(`not_own_message`). A post that went out but could not be recorded raises
+`AppSlackUnrecorded`, which carries the posted `ts`, after a `failed` row, so a timestamp
+is returned only for a message the app owns on record. A record holds the newest
+`MAX_POSTS` (4,096) messages, each for `MAX_AGE_SECS` (90 days) and only under the install
+it was written for (the install record's `installedAt`); an uninstall drops the file. A
+record that cannot be read or parsed refuses. A message posted before the app moved onto
+the seam is not recorded, so the app posts a new one for it.
+
+**Redacted and defanged on the way out.** The text and every string in the blocks, keys
+included, go through the gateway's outbound pass (`ScrubSDK.outbound`, the `ctx.scrub`
+pass) on top of the app's own, and then through the display sink every other proactive
+Slack leg uses (`messaging.renderer.display_safe_for` with `slack.transport.SLACK_CAPABILITIES`
+and `redact_via_context`, as `channel_delivery` sends), which defangs a broadcast or a
+mention (`<!channel>`, `<!here>`, `@channel`, `<@U…>`) so an app's text notifies no one.
+Both run inside the `channels` output seam, opened in the sink (`redaction_seams.SEAM_SITES`
+lists `apps/slack_sdk.py`): a post reaches channel members, so the owner's redaction
+setting never stands down for it, inside another seam too;
+a host whose redaction cannot compose posts nothing. No mention element (`broadcast`,
+`usergroup`, `user`) is in the block subset either, for the same reason. A post is `post_blocks` when it
+carries blocks, else `post_message`, both on the gateway's `SlackClientOps`, which never
+unfurls. Bounds: text non-empty and at most 40,000 characters, at most 50 blocks of at
+most 64 KiB serialized, and Slack's own channel and
+timestamp shapes (`invalid_argument`).
+
+**A fixed block subset, rebuilt by the seam.** The seam does not re-check free-form Block
+Kit for every guard the gateway's Slack egress needs (no interactive element or id a click
+is routed by, no remote media, no mention element, every string redacted and defanged);
+free-form blocks are kirodotdev/KiroCrew#47525, for one shared Slack block egress. The
+blocks are first turned into the plain JSON tree Slack receives (`_as_json_tree`, a strict
+JSON round trip), so a tuple or another container that serializes as a list hides
+nothing, and then rebuilt (`_rebuilt_blocks`) from a fixed subset,
+`slack_sdk.DISPLAY_TYPES`: a `header` with a `plain_text` text, a `section` with a text
+and up to `MAX_FIELDS` (10) fields, a `context` with up to `MAX_ELEMENTS` (10) text
+elements, and a `divider`, each text a `mrkdwn` (with an optional boolean `verbatim`) or
+`plain_text` (with an optional boolean `emoji`) object. Each block is rebuilt from those
+keys alone, and a block or text object with any other key or type, a `rich_text` block,
+an accessory, an image, an `action_id` or a `block_id` included, is `invalid_argument`
+with a denial row before the client is reached. Only the rebuilt tree is size-checked,
+redacted and sent. The gateway's Slack interaction handlers route a click by its
+`action_id` alone (`slack/interactions.dispatch`) and check only that the clicker is the
+owner, which is why nothing a click could be routed by may ride on an app's message.
+
+**Every write is recorded.** One Security Event Log row per post and edit, caller
+`app:<name>`, source `app_context`, operation `slack_post` or `slack_update`: `allowed` with the channel and timestamp, `denied` with the refusal
+code, and `failed` for no Slack connection (`slack_unavailable`, raised as
+`AppSlackUnavailable`), a redaction that could not compose, an API call that raised
+(re-raised as the client raised it), a post that could not be recorded (raised as
+`AppSlackUnrecorded`) or an answer with no timestamp (`post` returns `""`). Each row is
+best effort: the decision
+stands whether or not it was written. `available()` (the grant holds and Slack is
+connected) and `allows_channel(channel)` only answer and write no row.
+
+The backend SDK names the three classes the seam raises, `AppSlackRefused` (a
+`PermissionError` with `code`), `AppSlackUnavailable` and `AppSlackUnrecorded` (each a
+`RuntimeError`), at level 50 (§40); the seam
+itself has no backend SDK spelling, since a spawned backend has no dashboard state. The pin
+tool counts `permissions.slack` and `ctx.slack` at level 50 (`_seam_level_uses`,
+`_CONTEXT_SEAMS`).
+
+Writers: `apps/slack_sdk.py`, `apps/slack_grant.py`, `apps/app_slack_posts.py`,
+`apps/context.py`, `apps/manifest_sections.py` (`Permissions.slack`), `apps/point_grants.py`,
+`apps/manager_records.py` (`approved_manifest_permissions`), `apps/manager_lookup.py`
+(`slackGrant`), `apps/manager_uninstall.py`, `apps/permissions.py`
+(`format_permissions_summary`), `apps/official_catalog.py` (`_DISCLOSED_PERMISSIONS`),
+`apps/builtin_adoption_checks.py` (`widening_refusal`), `apps/backend_sdk/errors.py`,
+`member_records.py` (`RECORD_KINDS`), `scripts/adoption_pin.py`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`,
+`website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_slack_sdk.py`,
+`website/src/test/TrustAppModalSlack.test.tsx`. App authors: `docs/app-kit/api-reference.md`
+§ Slack, `docs/app-kit/manifest-reference.md` (`permissions.slack`).
 
 ## Windows stale-backend cleanup capacity
 
