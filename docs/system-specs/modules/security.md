@@ -287,6 +287,23 @@ that child write access to only the random staging directory; it cannot cover
 `record.json` or another resolution. After validating the tree, the gateway
 process renames it into `mcp/resolved/` and writes `record.json`.
 
+The user's hooks directory is the person's too, under the same decision. kiro-cli
+loads `~/.kiro/hooks/*.json`, and Kiro Crew fires those files on its permission path
+(`spec_hooks.user_hook_files`) and folds the folder's `*.sh` scripts into the specs
+it writes, so an agent that deleted or rewrote one would turn the person's own
+`PreToolUse` gate off from its next turn. `.kiro/hooks` is on the file-tool write tier
+(`paths_lists._KIRO_HOOKS_DIR`, re-anchored under `KIRO_HOME` with the other kiro-cli
+leaves). `sandbox_seals._resolved_kiro_hooks_targets` names Crew's default
+`~/.kiro/hooks` and kiro-cli's `KIRO_HOME/hooks`, each with its resolved path, and they
+ride the kiro agents tree's host field, so each is read-only on both launchers with its
+parents guarded against rename. The Linux launcher seals a name that exists, so
+`sandbox_seals._materialize_kiro_hooks_dirs` creates an absent default directory
+(0o700, under a parent that exists) before the spawn; like the MCP registry's, that
+step never refuses a spawn. Reads are
+unchanged, and Kiro Crew writes no file there. These targets are not part of the
+agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
+new workspace.
+
 The MCP registries are the person's, not the agent's
 ([decision](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md)).
 Kiro Crew's own store, `<data home>/mcp.json` (the MCP page's servers), is on the

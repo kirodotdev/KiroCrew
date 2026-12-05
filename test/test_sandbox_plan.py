@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox, sandbox_plan, sandbox_seatbelt
+from kiro_crew import agent, sandbox, sandbox_plan, sandbox_seatbelt
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -821,6 +821,7 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
+    monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
     run = crew / "run"
     voice = run / "voice-runtime"
     monkeypatch.setattr(
@@ -853,6 +854,7 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
     assert host.kiro_agents_targets == (
         str(live_host / ".kiro" / "agents"),
         str(live_host / ".kiro" / "settings" / "mcp.json"),
+        str(live_host / ".kiro" / "hooks"),
     )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False

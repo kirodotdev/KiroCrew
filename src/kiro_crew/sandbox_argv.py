@@ -55,10 +55,12 @@ from kiro_crew.sandbox_leaves import (
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
     _materialize_sealable_ceilings,
     _refuse_linked_models_leaf,
+    _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
 )
 from kiro_crew.sandbox_staging import (
@@ -502,10 +504,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         )
     )
     # kiro-cli's own trusted files ride one host field: its agents tree, its user MCP
-    # registry and every installed app's ``app.json`` (it names the MCP servers that app
-    # brings, and only the gateway's own app install and update writes it), each sealed
-    # read-only with its parents guarded against rename. The spawn folder's project MCP
-    # files get their own field (``PlanHost.project_mcp_targets``).
+    # registry, the user's hooks directory and every installed app's ``app.json`` (it
+    # names the MCP servers that app brings, and only the gateway's own app install and
+    # update writes it), each sealed read-only with its parents guarded against rename.
+    # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
@@ -513,6 +515,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
+        *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
@@ -1008,8 +1011,9 @@ def namespace_argv(
     # with a keystone the seal could not cover.
     _required_targets: list[str] = []
     _materialize_sealable_ceilings(_required_targets)
-    # kiro-cli's MCP registry the same way, but best-effort: never a refusal.
+    # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
+    _materialize_kiro_hooks_dirs()
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
