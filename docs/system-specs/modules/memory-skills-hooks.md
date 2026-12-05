@@ -6555,7 +6555,10 @@ where it is off is not told to pin anything.
   (`session_status._creation_parent`). Both chats must be bound to one store. The
   whole check runs again once the worker's lock is held, and the starter's binding is
   checked again before anything is read out or written. Every refusal of that kind answers
-  `not_your_worker` and names no record or chat; `remember_and_pin` does not take
+  `not_your_worker` and names no record or chat. Each call with `chat` that passes the
+  input checks leaves one SEL event (`caller_access._audit`, operation
+  `pinned_memory_<op>`, the target slot): `denied` on `not_your_worker`, else `allowed`
+  (`_audit_reach`). `remember_and_pin` does not take
   `chat`. A starter's pin carries `by`, the starter's slot key, which only the route
   writes; a chat's own pin has none, so its stored line is unchanged. The starter
   lists and unpins only its own pins there; the worker's own `unpin` of one answers
