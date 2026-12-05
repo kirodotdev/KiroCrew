@@ -25,7 +25,11 @@ which every call reaches:
 * a call with no answered card opens one on the caller's own dashboard slot, a
   blocking agent ask (``/api/agent-ask/*``) with two choices, Allow and Deny, and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
-  that ask and posts the call again with ``approval: <ask_id>`` once it is answered;
+  that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
+  An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
+  Trust menu's site grant for the page's host (:func:`trust_label`): it runs the call
+  like Allow and stores the same "act" grant, so a chat that never shows a per-step
+  approval card (where the Trust menu lives) can still trust a site;
 * a call that carries ``approval`` runs only when that ask belongs to the same
   session, was opened for this exact call (op and arguments, by digest), and was
   answered Allow; the ask is then spent, so one answer runs one call;
@@ -69,6 +73,8 @@ DENY = "Deny"
 _CALL_FIELD = "browser_call"
 #: The ask record's field holding the files an upload card listed.
 _UPLOAD_FIELD = "browser_upload_groups"
+#: The ask record's field holding the site an ``upload`` or ``js`` card offers to trust.
+_TRUST_FIELD = "browser_trust_host"
 #: The longest call the card shows. The card shows the whole call, so a longer one
 #: is refused rather than cut: the person must see everything an Allow runs.
 SHOWN_MAX = 500
@@ -151,41 +157,142 @@ def _entry_kind(entry: Any) -> str:
 
 
 def card_notice(op: str) -> str:
-    """What the step can do, under the card's Allow."""
+    """What the step can do, under the card's Allow. It names no control the card lacks."""
     if op == "upload":
         return (
             f"This step {OPS[op]}. It asks each time, even if you trust all tools, unless "
-            "you trusted this site for reading, clicking, typing and uploading in the "
-            "Trust menu."
+            "you trusted this site for reading, clicking, typing and uploading."
         )
     if op == "js":
         return (
             f"This step {OPS[op]}. It asks each time unless you trust all tools, YOLO is "
-            "on, or you trusted this site for reading, clicking, typing and uploading in "
-            "the Trust menu."
+            "on, or you trusted this site for reading, clicking, typing and uploading."
         )
     return f"This step {OPS[op]}. It asks every time, even if you trust all tools."
 
 
-def card_questions(op: str, args: dict[str, Any], shown: str | None = None) -> list[dict[str, Any]]:
-    """The card for one call: the whole call, what it can do, Allow or Deny."""
+def trust_label(host: str) -> str:
+    """The card's site-grant choice: the Trust menu's own words for an acting step."""
+    return f"Trust reading, clicking, typing and uploading on {host} for this session"
+
+
+#: The SEL operation a site grant picked on the card is recorded under.
+TRUST_SITE_OPERATION = "browser_card:trust_site"
+
+#: Under :func:`trust_label`: what the choice runs and what it trusts.
+TRUST_NOTICE = (
+    "Runs this step, then trusts this site for this session: uploads, and js in the "
+    "current tab, run with no card while the tab stays on it. Another site still asks, "
+    "and so does a file in a folder the strict sandbox hides."
+)
+
+
+def card_questions(
+    op: str, args: dict[str, Any], shown: str | None = None, trust_host: str = ""
+) -> list[dict[str, Any]]:
+    """The card for one call: the whole call, what it can do, Allow or Deny.
+
+    With *trust_host* (:func:`_trust_host`) it also offers the Trust menu's site grant
+    for that host, so a chat that never shows a per-step approval card can still
+    trust a site for uploads.
+    """
+    options: list[dict[str, Any]] = [{"label": ALLOW, "description": card_notice(op)}]
+    if trust_host:
+        options.append({"label": trust_label(trust_host), "description": TRUST_NOTICE})
+    options.append({"label": DENY})
     return [
         {
             "question": _shown(op, args) if shown is None else shown,
             "header": f"Browser {op}",
-            "options": [{"label": ALLOW, "description": card_notice(op)}, {"label": DENY}],
+            "options": options,
             "multiSelect": False,
         }
     ]
 
 
-def _allowed(ask: dict[str, Any]) -> bool:
+def _trust_host(state: Any, session_key: str, op: str, args: dict[str, Any]) -> str:
+    """The host this card may offer to trust, or ``""``.
+
+    Only where an "act" site grant would lift this very call
+    (:func:`site_grant_host`): an ``upload``, or a ``js`` in the current tab, on a
+    person's own dashboard slot, with the page the live hub last saw the chat on.
+    """
+    from kiro_crew import browser_host_trust as trust
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+    from kiro_crew.browser_harness.op_classes import CLASS_ACT, host_trust_class
+
+    if op not in ("upload", "js") or host_trust_class(op, args) != CLASS_ACT:
+        return ""
+    if _person_slot(state, session_key) is None:
+        return ""
+    sess = get_live_hub().get(trust.browser_session_key(session_key))
+    return trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+
+
+def _answer(ask: dict[str, Any]) -> str:
+    """The choice the person picked on this card, or ``""``."""
     future = ask.get("future")
     if future is None or not future.done() or ask.get("reason") != "answered":
-        return False
+        return ""
     answers = future.result() or {}
     questions = ask.get("questions") or []
-    return bool(questions) and answers.get(questions[0].get("question")) == ALLOW
+    picked = answers.get(questions[0].get("question")) if questions else None
+    return picked if isinstance(picked, str) else ""
+
+
+def _grant_site(state: Any, session_key: str, host: str) -> bool:
+    """Store the Trust menu's "act" site grant for *host* on the caller's slot.
+
+    The same pattern and store the Trust menu writes
+    (``slot_approval``'s ``trust_command``): ``browser_host_trust.grant_pattern`` of
+    the host's act key, for the chat's session, with no lifetime.
+    """
+    from kiro_crew import browser_host_trust as trust
+    from kiro_crew.browser_harness.op_classes import CLASS_ACT
+    from kiro_crew.trust_patterns import record_trust_grant
+
+    slot = _person_slot(state, session_key)
+    patterns = getattr(slot, "_trusted_patterns", None)
+    timed = getattr(slot, "_trusted_pattern_deadlines", None)
+    if not host or not isinstance(patterns, set) or not isinstance(timed, dict):
+        return False
+    granted = (trust.grant_pattern(trust.trust_key(host, CLASS_ACT)),)
+    record_trust_grant(patterns, timed, granted, None)
+    # A session-wide permission, audited on its own as the Trust menu's is, and
+    # shown to the slot's clients now rather than at some unrelated update.
+    try:
+        from kiro_crew.dashboard import handlers
+
+        handlers.sel().log_api_access(
+            caller=session_key,
+            operation=TRUST_SITE_OPERATION,
+            outcome="granted",
+            source="browser",
+            resources=host,
+        )
+    except Exception:  # noqa: BLE001 - auditing never fails the request
+        logger.warning("browser card: the site grant for %s was not audited", host)
+    push = getattr(state, "push_slots_update", None)
+    if callable(push):
+        push()
+    return True
+
+
+def approved_trust_host(state: Any, approval: str) -> str:
+    """The host the card for *approval* was answered with a site grant for, else ``""``.
+
+    Read before :func:`take_approval` spends the answer. The op route re-reads the
+    bound tab against this host before the step runs, so a tab that moved to
+    another site while the card waited gets nothing (``browser_host_trust.recheck``).
+    """
+    asks = getattr(state, "_agent_asks", None)
+    ask = asks.get(approval) if isinstance(asks, dict) else None
+    if not isinstance(ask, dict):
+        return ""
+    host = ask.get(_TRUST_FIELD)
+    if not isinstance(host, str) or not host:
+        return ""
+    return host if _answer(ask) == trust_label(host) else ""
 
 
 def take_approval(
@@ -206,9 +313,13 @@ def take_approval(
         return harness_ops.refusal("approval_mismatch", "that card was not for this step")
     ask[_CALL_FIELD] = None
     ask.pop(_UPLOAD_FIELD, None)
-    if not _allowed(ask):
-        return harness_ops.refusal("not_allowed", DENIED_TEXT)
-    return None
+    host = ask.pop(_TRUST_FIELD, "")
+    picked = _answer(ask)
+    if picked == ALLOW:
+        return None
+    if host and picked == trust_label(host) and _grant_site(state, session_key, host):
+        return None
+    return harness_ops.refusal("not_allowed", DENIED_TEXT)
 
 
 async def open_card(
@@ -259,9 +370,10 @@ async def open_card(
             "conductor instead",
         )
     ask_id = uuid.uuid4().hex
+    trust_host = _trust_host(state, session_key, op, args)
     try:
         clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown)
+            ask_id, slot_key, session_key, card_questions(op, args, shown, trust_host)
         )
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
@@ -271,6 +383,7 @@ async def open_card(
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     ask[_CALL_FIELD] = _digest(op, args)
     ask[_UPLOAD_FIELD] = groups
+    ask[_TRUST_FIELD] = trust_host
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
 
 
@@ -397,6 +510,7 @@ __all__ = [
     "ALLOW",
     "DENY",
     "OPS",
+    "approved_trust_host",
     "approved_upload",
     "card_notice",
     "card_questions",
@@ -404,5 +518,6 @@ __all__ = [
     "open_card",
     "site_grant_host",
     "take_approval",
+    "trust_label",
     "trusts_all_tools",
 ]

@@ -281,6 +281,11 @@ class OpContext:
     #: the card). Such an upload sends nothing under the strict sandbox's hidden
     #: folders and re-reads the tab's host right before the files go.
     upload_grant_host: str = ""
+    #: The host an ``upload`` the person allowed by trusting that site on its card
+    #: is held to (``""``: none). Unlike :attr:`upload_grant_host` it changes no path
+    #: screening (the card listed the files); the tab is only re-read against it
+    #: right before the files go.
+    upload_trusted_host: str = ""
     #: The files an ``upload`` card expanded its entries to and the person allowed
     #: (``upload.preview``'s groups and skip count), or ``None``. When set, the op
     #: sends exactly these and never expands the entries again, so a file added to a
