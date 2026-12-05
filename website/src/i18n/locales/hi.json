@@ -9931,6 +9931,10 @@
       "sign_in_save_failed": "सेटअप पूरा नहीं हो सका। फिर से कोशिश करने के लिए \"{{button}}\" दबाओ।",
       "continue_with_kiro": "Kiro के साथ जारी रखो",
       "continue_with_kiro_cli": "Kiro CLI के साथ जारी रखो"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} फ़ील्ड",
+      "heading_other": "Frontmatter · {{count}} फ़ील्ड"
     }
   },
   "hooks": {

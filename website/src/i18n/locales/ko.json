@@ -9724,6 +9724,9 @@
       "sign_in_save_failed": "설정을 마치지 못했습니다. ‘{{button}}’을(를) 눌러 다시 시도하세요.",
       "continue_with_kiro": "Kiro로 계속",
       "continue_with_kiro_cli": "Kiro CLI로 계속"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · 필드 {{count}}개"
     }
   },
   "hooks": {

@@ -1627,6 +1627,8 @@
     "components.crewIcons.name_music": "One option in the remote crew icon picker (Settings > Remote Crew): the picture of a music note. Read aloud and shown as a tooltip; a noun naming the picture.",
     "pages.membersPage.goals_checkin_off": "Bot Schedules tab (Proactive section), the check-in tile under a switch that is turned off (Daily Goal Reminder / Weekly report / Monthly review): the state word \"Off\", shown where an on tile shows its run time.",
     "pages.membersPage.goals_reports_none_turn_on": "Bot Goals tab, Reports card with no report yet. <schedules/> is replaced by the Schedules tab's name as a link to that tab, where the Weekly report and Monthly review check-ins are switched on; keep the tag as is. Use the same names those switches use.",
-    "pages.membersPage.checkins_reports_on_goals": "Bot Schedules tab, one link line under the Check-ins card: the weekly and monthly reports those check-ins write are listed on the Goals tab; tapping it opens that tab. Followed by a chevron icon."
+    "pages.membersPage.checkins_reports_on_goals": "Bot Schedules tab, one link line under the Check-ins card: the weekly and monthly reports those check-ins write are listed on the Goals tab; tapping it opens that tab. Followed by a chevron icon.",
+    "components.frontmatterCard.heading_one": "Toggle label on the collapsible metadata strip shown above a markdown file preview when the file opens with a YAML frontmatter block; {{count}} is how many frontmatter fields the strip lists. · is a middot separator. Singular form, used when exactly one field is present.",
+    "components.frontmatterCard.heading_other": "Toggle label on the collapsible metadata strip shown above a markdown file preview when the file opens with a YAML frontmatter block; {{count}} is how many frontmatter fields the strip lists. · is a middot separator. Plural form, used for zero or two or more fields."
   }
 }

@@ -10138,6 +10138,11 @@
       "sign_in_save_failed": "Não foi possível concluir a configuração. Toque em “{{button}}” para tentar de novo.",
       "continue_with_kiro": "Continuar com o Kiro",
       "continue_with_kiro_cli": "Continuar com o Kiro CLI"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {

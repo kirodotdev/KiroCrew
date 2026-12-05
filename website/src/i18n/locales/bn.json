@@ -9931,6 +9931,10 @@
       "sign_in_save_failed": "সেটআপ শেষ করা যায়নি। আবার চেষ্টা করতে \"{{button}}\" চাপো।",
       "continue_with_kiro": "Kiro দিয়ে চালিয়ে যাও",
       "continue_with_kiro_cli": "Kiro CLI দিয়ে চালিয়ে যাও"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}}টি ফিল্ড",
+      "heading_other": "Frontmatter · {{count}}টি ফিল্ড"
     }
   },
   "hooks": {
