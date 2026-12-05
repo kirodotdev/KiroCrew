@@ -234,15 +234,46 @@ describe('KasInlineRunCard', () => {
     expect(screen.queryByText('generic')).toBeNull()
   })
 
-  it('points at the panel for a run neither the live state nor the chat\'s listed runs hold', async () => {
+  it("says Starting workflow and points at the panel while the chat's run history is still being read", async () => {
+    // Given: Kiro Workflows on, a live state without the run, and the chat's run history read not answered yet
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
-    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
-    renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    // Gap 24: the placeholder reads "Starting workflow", not the raw wf_ id.
+    const listed = vi.spyOn(api, 'kasChatRuns').mockReturnValue(new Promise(() => {}))
+    // When: the run_workflow call draws its card
+    renderWithProviders(
+      <SlotProvider slotId="chat-6">
+        <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
+      </SlotProvider>,
+    )
+    // Then: the placeholder reads "Starting workflow", not the raw wf_ id, and opens the panel
     const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
+    await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
+    expect(placeholder).toHaveTextContent(i18nT('apps.workflows.kas.starting_workflow'))
     expect(placeholder).not.toHaveTextContent(STARTED.workflowId)
     expect(screen.getByRole('button', { name: /open workflows panel/i })).toBeInTheDocument()
+    expect(screen.queryByText('generic')).toBeNull()
+  })
+
+  it("draws a run the chat's run history no longer lists as the plain tool line", async () => {
+    // Given: Kiro Workflows on, and a deleted run: neither the live state nor the chat's run history lists it
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({
+      runs: [kasRow({ workflowId: 'wf_other', slotKey: 'chat-6' })],
+      approvals: [],
+      revision: 1,
+    })
+    // When: its run_workflow call draws its card
+    renderWithProviders(
+      <SlotProvider slotId="chat-6">
+        <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
+      </SlotProvider>,
+    )
+    // Then: once the history has answered, the call reads as the generic tool line, with no button to the panel
+    await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
+    await waitFor(() => expect(screen.getByText('generic')).toBeInTheDocument())
+    expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
+    expect(screen.queryByRole('button', { name: /open workflows panel/i })).toBeNull()
   })
 
   it('draws a run from before a gateway restart once the chat reads it back', async () => {

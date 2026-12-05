@@ -376,8 +376,11 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
       </div>
     )
   }
-  // Enabled but not in the live list yet: still loading, or a run from before a
-  // restart that no surface has listed. The panel lists the chat's runs.
+  // The chat's run history answered without the run (it was deleted): there is
+  // no run to show or open, so the call reads as it does with Workflows off.
+  if (listed.isSuccess) return <>{fallback}</>
+  // Enabled but not found yet: the live state or the chat's run history is
+  // still being read. The panel lists the chat's runs.
   return (
     <div
       className="w-full border border-border rounded-lg bg-bg-elevated text-text px-3 py-2 flex items-center gap-2 text-[13px]"
