@@ -984,8 +984,8 @@ async def _deliver_cross_surface_reply(
     text, images, notes = await _cross_surface_images(
         state, session_key, link.channel_type, assistant_text, limits
     )
-    # Strip, display-redact, number the ``[OPTIONS:]`` choices (``send_message``
-    # takes none, so the mirror builds no button), chunk and send: the shared
+    # Strip, display-redact, number the ``[OPTIONS:]`` choices (neither send takes
+    # any, so the mirror builds no button), chunk and send: the shared
     # unattended-egress leg, ``messaging.egress``. Chunking keeps a long reply
     # whole rather than hard-truncated by the transport (Telegram caps at 4096).
     # An answer that was nothing but images sends only the images.
@@ -995,7 +995,10 @@ async def _deliver_cross_surface_reply(
         else []
     )
     try:
-        await send_channel_parts(transport, link.channel_id, parts, thread_id=link.thread_id)
+        # The reply is the agent's markdown; the image notes below are host text.
+        await send_channel_parts(
+            transport, link.channel_id, parts, thread_id=link.thread_id, markdown=True
+        )
         await _send_mirror_images(transport, link, images, notes)
         if notes:
             # A follow-up rather than appended text: prose after an
