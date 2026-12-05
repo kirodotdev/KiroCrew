@@ -167,7 +167,10 @@ it starts the job, after its last await, so two callers at once start one job.
 The op that started it, and any op while an install job runs (a repair another
 caller started, or an Install press), answers `browser_repairing` ("being
 installed; try again in a minute"), which the tool passes to the agent as
-written.
+written. The repair and the prompt's browse gate read the break from one
+predicate, `install.broke_after_install`, so a session started on such an
+install keeps the Browser section. A session told that the tool refuses every op
+would never make the op that starts the repair.
 
 **No start while the venv is rebuilt.** A job that installs the Harness clears
 the venv in place, so a daemon or worker spawned then would find no interpreter.
