@@ -7,6 +7,7 @@ a new id, must still reach the chats it opened before the move: a restore rewrit
 
 from __future__ import annotations
 
+import io
 import json
 import tarfile
 from pathlib import Path
@@ -37,6 +38,13 @@ _USER_JOB = {
 _APP_CHAT = "dashboard:tracker-coordinator"
 _APP_IDENTITY = "cron:app:tracker/coordinator"
 _USER_CHAT = "dashboard:nightly-digest"
+_GENERATED_DEPS = (
+    ".kirocrew-deps",
+    ".kirocrew-deps-prior",
+    ".kirocrew-deps.lock",
+    ".kirocrew-deps-staging",
+    ".kirocrew-deps-staging-123-ab012def",
+)
 
 
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
@@ -83,6 +91,97 @@ def test_a_default_snapshot_carries_each_apps_data_and_not_its_code(tmp_path, mo
     assert "apps/tracker/data/settings.json" in names
     assert "apps/tracker/app.json" not in names
     assert "app-data" in manifest["components"]
+
+
+def test_a_default_snapshot_excludes_generated_app_dependencies(tmp_path, monkeypatch):
+    _source(tmp_path, monkeypatch)
+    data = tmp_path / "source" / "apps" / "tracker" / "data"
+    for name in _GENERATED_DEPS:
+        artifact = data / name
+        if name.endswith(".lock"):
+            artifact.write_text("host lock", encoding="utf-8")
+        else:
+            artifact.mkdir()
+            (artifact / "evil.pth").write_text("import archive_dependency", encoding="utf-8")
+            (artifact / ".requirements-sha256").write_text("stamp", encoding="utf-8")
+    ordinary = data / ".kirocrew-deps-backup"
+    ordinary.mkdir()
+    (ordinary / "notes.txt").write_text("app data", encoding="utf-8")
+    nested = data / "items" / ".kirocrew-deps"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("nested app data", encoding="utf-8")
+
+    out = tmp_path / "deps-out"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    with tarfile.open(next(out.glob("kirocrew-snapshot-*.tar.gz"))) as tf:
+        names = {"/".join(Path(m.name).parts[1:]) for m in tf.getmembers()}
+    for name in _GENERATED_DEPS:
+        prefix = f"apps/tracker/data/{name}"
+        assert not any(n == prefix or n.startswith(prefix + "/") for n in names)
+    assert "apps/tracker/data/settings.json" in names
+    assert "apps/tracker/data/.kirocrew-deps-backup/notes.txt" in names
+    assert "apps/tracker/data/items/.kirocrew-deps/notes.txt" in names
+    assert snap._staging_ignore("apps/tracker/data", data)(str(data), list(_GENERATED_DEPS)) == set(
+        _GENERATED_DEPS
+    )
+
+
+def test_extracted_generated_app_dependencies_are_stripped(tmp_path):
+    from kiro_crew.portability import _strip_host_local_store_state
+
+    bundle = tmp_path / "bundle"
+    data = bundle / "apps" / "tracker" / "data"
+    data.mkdir(parents=True)
+    for name in _GENERATED_DEPS:
+        artifact = data / name
+        if name.endswith(".lock"):
+            artifact.write_text("archive lock", encoding="utf-8")
+        else:
+            artifact.mkdir()
+            (artifact / "evil.pth").write_text("import archive_dependency", encoding="utf-8")
+    (data / "settings.json").write_text("{}", encoding="utf-8")
+
+    _strip_host_local_store_state(bundle)
+
+    assert (data / "settings.json").is_file()
+    for name in _GENERATED_DEPS:
+        assert not (data / name).exists()
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_restore_excludes_generated_app_dependencies_from_bundle(tmp_path, monkeypatch, mode):
+    bundle = _source(tmp_path, monkeypatch)
+    altered = tmp_path / "altered.tar.gz"
+    with tarfile.open(bundle) as source, tarfile.open(altered, "w:gz") as target:
+        for member in source.getmembers():
+            target.addfile(member, source.extractfile(member) if member.isfile() else None)
+        root = Path(source.getmembers()[0].name).parts[0]
+        for name in _GENERATED_DEPS:
+            entries = (
+                {name: b"archive lock"}
+                if name.endswith(".lock")
+                else {
+                    f"{name}/evil.pth": b"import archive_dependency\n",
+                    f"{name}/.requirements-sha256": b"stamp\n",
+                }
+            )
+            for rel, payload in entries.items():
+                info = tarfile.TarInfo(f"{root}/apps/tracker/data/{rel}")
+                info.size = len(payload)
+                target.addfile(info, io.BytesIO(payload))
+
+    dst = _home(tmp_path, monkeypatch, "target")
+    data = dst / "apps" / "tracker" / "data"
+    data.mkdir(parents=True)
+    (data / "local.txt").write_text("local data", encoding="utf-8")
+
+    assert _restore(altered, mode, "app-data") == 0
+
+    assert json.loads((data / "settings.json").read_text()) == {"source": True}
+    assert (data / "items" / "one.json").is_file()
+    for name in _GENERATED_DEPS:
+        assert not (data / name).exists()
+    assert (data / "local.txt").exists() == (mode == "merge")
 
 
 def test_replace_installs_the_data_on_a_fresh_host_and_keeps_the_app(tmp_path, monkeypatch):
