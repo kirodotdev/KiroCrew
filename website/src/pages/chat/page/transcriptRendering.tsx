@@ -48,7 +48,6 @@ import TurnBlock from '../TurnBlock'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
 import { quoteMarkRef } from '../quotedReply'
-import type { useActiveSlotState } from './activeSlotState'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
@@ -99,7 +98,6 @@ interface TranscriptRenderingOptions {
   slotRunning: boolean
   toolDisclosure: Record<string, boolean>
   setToolDisclosureFor: (key: string, expanded: boolean) => void
-  slotState: ReturnType<typeof useActiveSlotState>['slotState']
   activityOpen: boolean
   slotHasMore: boolean
   slotOldestIndex: number
@@ -200,7 +198,7 @@ interface TranscriptRenderingOptions {
 const restartGatewayFromError = (): Promise<unknown> => api.restartGateway()
 
 export function useTranscriptRendering({
-  embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor, slotState,
+  embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
   activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
   handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
   decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
@@ -333,7 +331,6 @@ export function useTranscriptRendering({
       && !isHiddenReplyAt(m, messages, idx))
   }, [messages, replacingMids])
   const newReplyStarted = firstNewReplyIdx >= 0
-  const slotStateRef2 = useRef(slotState); slotStateRef2.current = slotState
   // One object per chat, agent and project, so memo(UserMessage) keeps
   // short-circuiting on unrelated renders.
   const editSkillPicker = useMemo(
@@ -533,8 +530,6 @@ export function useTranscriptRendering({
       onOpenSubagentPanel: handleSubagentPanelOpen,
       toolDisclosure,
       onToolDisclosureChange: setToolDisclosureFor,
-      // Animate tools in the trailing group (after last assistant/streaming text).
-      toolRunning: (_m, ctx) => slotStateRef2.current === 'tool_running' && ctx.index > lastTextIdxRef.current,
       transcriptHot,
       appInPanel: mcpAppPanel,
       onOpenApp: revealAppInPanel,
