@@ -121,11 +121,12 @@ async def test_a_copy_of_a_box_over_a_meaning_search_takes_the_ids_the_graph_lig
 
     def copied(**query):
         selection = {"query": {"q": "worktree", "kind": "all", "filters": box, **query}}
-        _plan, entries = memory_copy_source.plan(tier, selection, "2026-12-05T00:00:00Z")
-        return {
-            identity[1] if isinstance(identity, (list, tuple)) else identity
-            for _n, identity in entries
-        }
+        (plan, _cursor, _span), entries = memory_copy_source.plan(
+            tier, selection, "2026-12-05T00:00:00Z"
+        )
+        # The job's own step reads the stored plan back, id by id.
+        stepped = memory_copy_source.named(tier, plan, entries)
+        return {identity for _kind, identity in stepped["rows"]}
 
     by_meaning = copied(meaning=True)
     by_words = copied()
