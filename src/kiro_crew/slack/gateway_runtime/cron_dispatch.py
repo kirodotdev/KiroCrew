@@ -109,11 +109,22 @@ def _cron_turn_reloads(exc: BaseException, *, prompt_dispatched: bool) -> bool:
     exited or is not running, at any point of the turn. Or the live backend lost
     the session before a tool ran: the re-run sends the prompt again, so not after
     one. The caller allows one such re-run per turn.
+
+    The text match leaves out what ``acp_error_is_pipe_death`` leaves out: a
+    JSON-RPC error frame, which a live process sent (the claude adapter's ``-32603``
+    "Claude Code process exited with code 1"), and an error its raise site ruled
+    not transient. A fresh runtime repeats both, so the run fails once in the
+    harness's own words.
     """
     message = str(exc).lower()
     return (
         (isinstance(exc, AcpProcessDied) and not prompt_dispatched)
-        or (isinstance(exc, AcpError) and ("not running" in message or "process exited" in message))
+        or (
+            isinstance(exc, AcpError)
+            and getattr(exc, "code", None) is None
+            and getattr(exc, "transient", None) is not False
+            and ("not running" in message or "process exited" in message)
+        )
         or (acp_error_is_session_not_found(exc) and not acp_error_after_tool_activity(exc))
     )
 

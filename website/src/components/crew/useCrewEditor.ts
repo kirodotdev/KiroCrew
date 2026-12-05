@@ -82,10 +82,24 @@ interface AgentUpdatePayload {
   memory_store: string
   triggers: string
   display_name: string
-  model: string
-  reasoning_effort: string
+  model?: string
+  reasoning_effort?: string
   session_color: string
   avatar: CrewAvatarOverride | Record<string, unknown> | null
+}
+
+/** The model and effort an editor save sends: only the ones the person changed.
+ *  The server clears the Bot chat's own pick (`/model`) for each field the save
+ *  changes, so a rename that also sent the stored values would undo it. */
+export function changedModelFields(
+  editModel: string,
+  editEffort: string,
+  agent: Pick<KiroCrewAgent, 'model' | 'reasoning_effort'> | undefined,
+): Pick<AgentUpdatePayload, 'model' | 'reasoning_effort'> {
+  return {
+    ...(editModel !== (agent?.model || INHERIT_MODEL) ? { model: editModel } : {}),
+    ...(editEffort !== (agent?.reasoning_effort || '') ? { reasoning_effort: editEffort } : {}),
+  }
 }
 
 function errorText(e: unknown): string {
@@ -721,8 +735,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
         memory_store: memoryStore,
         triggers,
         display_name: displayName,
-        model: editModel,
-        reasoning_effort: editEffort,
+        ...changedModelFields(editModel, editEffort, editingAgent),
         session_color: sessionColor,
       }
       let avatarPayload: CrewAvatarOverride | Record<string, unknown> | null = avatarReset

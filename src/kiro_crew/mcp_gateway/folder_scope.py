@@ -234,9 +234,14 @@ def file_uri(folder: str) -> str:
 
 
 def _absolute(value: str, folder: str) -> str:
+    """*value* made absolute against *folder*; a path, ``~`` or URL value is left as it is.
+
+    A value that carries ``://`` (``https://``, ``file://``, ``s3://``) names a
+    remote or URI resource, so joining it onto a folder would only break it.
+    """
     if not value or "\x00" in value or len(value) > _MAX_PATH_LEN:
         return value
-    if os.path.isabs(value) or value.startswith("~"):
+    if os.path.isabs(value) or value.startswith("~") or "://" in value:
         return value
     return os.path.normpath(os.path.join(folder, value))
 

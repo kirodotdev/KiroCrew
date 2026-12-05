@@ -1109,6 +1109,23 @@ async def test_a_bounced_form_post_is_not_reopened_as_a_get() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_form_the_page_posts_to_the_sign_in_host_goes_on_unsigned() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, PAGE)
+    post = _request(SIGN_IN_URL, "Document")
+    post["params"]["request"]["method"] = "POST"
+    await guard.on_event(TAB, SID, post)
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+    assert relay.methods("Fetch.failRequest") == [] and provider.asked == []
+    # The same page moving there with a GET is still the signer's.
+    await guard.on_event(TAB, SID, _request(SIGN_IN_URL, "Document"))
+    assert relay.methods("Fetch.failRequest") == [
+        {"requestId": "R2", "errorReason": "BlockedByClient"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_malformed_cookie_for_the_right_host_is_a_bad_shape_not_cross_host() -> None:
     relay = Relay()
     guard = _guard(relay, Provider({"ok": True, "cookies": [_cookie(value="a;\x01b")]}))

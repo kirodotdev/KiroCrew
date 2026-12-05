@@ -543,6 +543,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "command with no context, or hands one of its own commands to the model as "
         "text, which is a defect"
     ),
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "whether a message that is only a prompt the session advertised, such as an "
+        "agent SOP's /<name>, reaches the harness raw so the harness runs it. It "
+        "selects a dispatch path for the harness's own prompts, not a feature a reader "
+        "picks a harness by. A wrong membership either sends a prompt name to the model "
+        "as text, or hands the harness a command it has no prompt for, which is a defect"
+    ),
     "ACP_BACKENDS_NATIVE_WORKFLOWS": (
         "whether workflows run on the harness's own engine instead of Crew's. "
         "Workflows run on every harness either way, and while the native route is "

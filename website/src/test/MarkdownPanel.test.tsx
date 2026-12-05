@@ -115,6 +115,38 @@ describe('MarkdownPanel OverflowMenu', () => {
     expect(screen.queryByText('Copy content')).not.toBeInTheDocument()
   })
 
+  // #46780: the menu is portalled out of the panel so the panel's bounds
+  // cannot clip it, and a press on one of its rows is not an outside press.
+  it('renders the menu outside the panel and keeps it open on a press inside it', () => {
+    const { container } = render(<OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" />, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    const menu = screen.getByRole('menu')
+    expect(container.contains(menu)).toBe(false)
+    expect(menu).toHaveClass('fixed')
+    fireEvent.mouseDown(screen.getByText('Copy path'))
+    fireEvent.mouseUp(screen.getByText('Copy path'))
+    fireEvent.click(screen.getByText('Copy path'))
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('/tmp/hello.txt')
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    fireEvent.mouseDown(document.body)
+    fireEvent.mouseUp(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('keeps the full-screen copy of the menu inside its own tree', () => {
+    const { container } = render(<OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" portal={false} />, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    expect(container.contains(screen.getByRole('menu'))).toBe(true)
+  })
+
+  it('closes the portalled menu once its trigger is hidden with the panel', async () => {
+    const { container } = render(<div data-testid="panel"><OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" /></div>, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    ;(within(container).getByTestId('panel') as HTMLElement).style.display = 'none'
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+  })
+
   it('Copy content copies an empty string for an empty file without throwing', () => {
     render(<OverflowMenu onError={overflowError} filePath="/tmp/empty.txt" content="" />, { wrapper })
     fireEvent.click(screen.getAllByRole('button')[0])

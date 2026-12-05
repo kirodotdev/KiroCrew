@@ -1014,6 +1014,7 @@ components:
           type: string
           enum:
           - conversation.created
+          - conversation.deleted
           - conversation.updated
           - turn.started
           - message.created
@@ -1055,6 +1056,13 @@ components:
                 - 'null'
               model:
                 type: string
+        conversation.deleted:
+          stream: instance stream
+          description: Sent when a conversation is deleted, with the conversation's id as `conversation`; proposed
+            in the instance stream amendments, 2026-12-04.
+          data:
+            type: object
+            properties: {}
         conversation.updated:
           stream: instance stream
           data:
@@ -1188,7 +1196,8 @@ components:
                 - cancelled
                 - incomplete
         grant.revoked:
-          stream: instance stream, only to the revoked grant
+          stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
+            amendments, 2026-12-04)
           data:
             type: object
             properties:

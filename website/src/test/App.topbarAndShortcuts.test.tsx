@@ -4,14 +4,15 @@
 // the single import-outcome notice mount, the single agent-switch notice mount). App.test.tsx covers routing; the
 // module mocks and the matchMedia / ResizeObserver stubs below are copied from it
 // word for word.
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, onTestFinished, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import App from '../App'
-import { ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { focusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { i18nT } from '../i18n/t'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
@@ -137,6 +138,11 @@ async function mountShell() {
   await waitFor(() => expect(rendered.queryClient.isFetching()).toBe(0), namedCeiling('SHELL_QUERIES_SETTLED', 5000))
   return rendered
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('mobile nav drawer insets', () => {
   /** The drawer's className, read from source: it only renders below 768px and
@@ -664,10 +670,10 @@ describe('onCycleReasoningEffort follows the session\'s harness', () => {
     expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/takes no reasoning effort/)
 
     // An app-owned slot with no pin runs what the composer resolved its crew to, under the
-    // composer's own key (app included): a crew resolved to a no-effort model does not cycle.
+    // composer's own key (app and stamped kind included): a crew resolved to a no-effort model does not cycle.
     ;(api.chatSlotReasoningEffort as ReturnType<typeof vi.fn>).mockClear()
     store.dispatch({ type: 'chat/setAgentSwitchNotice', payload: null })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app'], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app', ''], 'claude-haiku-4.5')
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', app: 'my-app', model: '', reasoning_effort: 'low' }] })
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'D', code: 'KeyD', altKey: true, shiftKey: true, bubbles: true }))
@@ -897,8 +903,8 @@ describe('Alt+Shift+S/X model cycling via React Query cache', () => {
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', model: '' }] })
     store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', ''], 'claude-haiku-4.5')
-    queryClient.setQueryData(['resolved-model', agent, 'acp', ''], 'claude-opus-4.6')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', '', ''], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', agent, 'acp', '', ''], 'claude-opus-4.6')
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-1'], { known: false, effort_supported: false, effort_levels: [] })
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-2'], { known: false, effort_supported: false, effort_levels: [] })
     try {

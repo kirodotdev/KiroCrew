@@ -37,7 +37,7 @@ def _reaper_would_terminate(mgr: SubagentManager, info: SubagentInfo, now: float
     """Reproduce the reaper's per-agent terminal decision without running the
     async loop: a live run is force-reaped only when the startup watchdog
     fires or when elapsed exceeds the wall-clock ``_default_timeout``. Mirrors
-    ``_MonitoringMixin._reaper_loop`` in ``subagent_manager/monitoring.py``.
+    ``OrphanStallMonitor._reaper_loop_impl`` in ``subagent_manager/monitoring.py``.
     """
     if info.done:
         return False

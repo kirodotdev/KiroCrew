@@ -906,6 +906,8 @@ async def _run_turn(
             # below, and this arm runs OUTSIDE the _turn_done restoration
             # guard — an escape would wedge the handle permanently.
             if _is_between_turn_state(stale):
+                # KAS re-advertises its commands after each prompt's answer, read here.
+                self._note_kas_advertised_commands(stale)
                 _stale_state += 1
                 continue
             _stale_dropped += 1

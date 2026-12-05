@@ -45,6 +45,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
 
@@ -301,9 +302,19 @@ describe('ChatPanel — default agent model pin notice', () => {
   })
 
   it('reports a failed resolver read and retries it in place', async () => {
-    agentResolvedModelMock.mockImplementationOnce(() => Promise.reject(new Error('502')) as never)
     seedAgent('claude-opus-5')
     seedResolved('claude-opus-5', true)
+    // The default agent's first read fails; the Optimize prompt rows' own read of
+    // the optimizer's agent is not the one under test.
+    const answer = agentResolvedModelMock.getMockImplementation()!
+    let failed = false
+    agentResolvedModelMock.mockImplementation(((agent: string) => {
+      if (agent === 'default' && !failed) {
+        failed = true
+        return Promise.reject(new Error('502'))
+      }
+      return answer()
+    }) as never)
     wrap()
     await settled()
     expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
@@ -321,8 +332,8 @@ describe('ChatPanel — default agent model pin notice', () => {
     await waitFor(() => expect(kirocrewAgentsMock).toHaveBeenCalled())
     expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
     // The resolver waits for the roster to name the agent, so it has not been
-    // asked yet — and there is no agent name it could have been asked for.
-    expect(agentResolvedModelMock).not.toHaveBeenCalled()
+    // asked about the default agent yet — there is no name it could have used.
+    expect(agentResolvedModelMock.mock.calls.filter(([agent]) => agent !== OPTIMIZER_AGENT)).toEqual([])
     const calls = kirocrewAgentsMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(kirocrewAgentsMock.mock.calls.length).toBeGreaterThan(calls))

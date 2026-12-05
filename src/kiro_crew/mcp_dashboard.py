@@ -749,6 +749,8 @@ from kiro_crew.mcp_dashboard_folder_tree import (  # noqa: E402, F401
 from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _CHAT_FOLDER_ID_RE,
     _MAX_FOLDER_NAME,
+    _MAX_FOLDER_REF,
+    _MAX_FOLDER_SEGMENTS,
     _ambiguous_segment_error,
     _ensure_chat_folder_path,
     _get_rows,

@@ -94,8 +94,11 @@ export interface AutoNudgeListResponse {
 }
 
 /** React Query key for the whole loop registry (`GET /api/autonudge`). The
- *  websocket hook invalidates it on every `autonudge_state` frame and on every
- *  (re)connect, so any reader of this key is live without its own listener. */
+ *  websocket hook invalidates it on every (re)connect and on every
+ *  `autonudge_state` frame except one carrying a running loop, which already
+ *  put that slot's record into the live store; that frame re-reads only when
+ *  the last registry read failed. A reader of this key must therefore prefer
+ *  the live store for a slot, as the Bots roster does. */
 export const AUTONUDGE_LOOPS_QUERY_KEY = ['autonudge-loops'] as const
 
 /** The service's two FINISHED stop codes (`FINISHED_LOOP_REASONS` on the

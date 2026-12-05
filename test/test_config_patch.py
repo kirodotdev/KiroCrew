@@ -122,6 +122,7 @@ def _live_state(**overrides) -> SimpleNamespace:
         push_slots_update=lambda: None,
         push_refresh=MagicMock(),
         notify=MagicMock(),
+        _agent_folder_signatures={},
     )
     base.update(overrides)
     return SimpleNamespace(**base)

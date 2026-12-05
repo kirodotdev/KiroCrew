@@ -247,7 +247,11 @@ Durable tiers only:
    `_MIN_INSTRUCTION_CHARS` (10) and any paragraph whose every line is a
    Markdown heading (a heading carries no directive alone). Each surviving
    paragraph becomes one `Lesson(category="preference", rule=<text>)`;
-   `negative` stays `None`. `LessonStore.save` is itself exact-rule
+   `negative` stays `None`. A directive keeps the `_memory_chunks` bound (2,000
+   characters), not the 500-character cap on a lesson the model or the API writes
+   ([memory-skills-hooks](memory-skills-hooks.md), "Lesson length cap"): the
+   writers pass `new_lesson=False`, so a longer paragraph the user wrote is still
+   imported, into Crew's stores or a provider. `LessonStore.save` is itself exact-rule
    deduplicating, so a re-import reports `existing` → `deduplicated` rather than
    a false `accepted`. Because the store prunes **oldest-first at 200** — and the
    user's own corrections are the oldest rows — import is bounded **twice**: a

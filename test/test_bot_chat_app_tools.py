@@ -35,7 +35,7 @@ Each guarantee below has one test, and the one-line change that reddens it:
   ``take_owner_notes`` call in ``prompt_assembly``;
 * a change that runs while a Bot's first projection is still building, before any
   record exists to compare, is detected at the three delivery call-sites by
-  ``check_and_filter_projection`` comparing the sidecar snapshot against ``_GENERATION``;
+  ``check_and_filter_projection`` comparing the sidecar snapshot against ``_APP_GENERATIONS``;
 * a server codex registers under a whitespace-folded name is still recorded mounted,
   so unticking revokes it -- pass ``str`` for codex in ``_record_bot_chat_mounts`` or
   in ``_mirrored_session_mcp``;

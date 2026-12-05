@@ -136,10 +136,10 @@ interface StubComposer {
 // it is handed as `externalSelection`.
 const toolbarContainers: React.RefObject<HTMLElement>[] = []
 vi.mock('../components/SelectionToolbar', () => ({
-  default: ({ actions, composer, externalSelection, containerRef }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement> }) => {
+  default: ({ actions, composer, externalSelection, containerRef, escapePriority }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement>; escapePriority?: number }) => {
     toolbarContainers.push(containerRef)
     return (
-    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)}>
+    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)} data-escape-priority={escapePriority ?? ''}>
       {composer && (
         <button type="button" aria-label="composer submit" onClick={() => composer.onSubmit('a note', SELECTED_TEXT)}>submit</button>
       )}
@@ -541,6 +541,20 @@ describe('ArtifactPanel', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('a held Escape that closed the comment box does not close the panel on its auto-repeats', async () => {
+      stubComposerOpen = true
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      // The toolbar closed the box on that first keydown; the key is still held.
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
     it('leaves Escape to an open discard prompt: only the prompt closes', async () => {
       // The panel's document listener runs before Modal's window listener, so
       // without the guard one Escape re-runs requestClose under the prompt.
@@ -774,6 +788,18 @@ describe('ArtifactPanel', () => {
       expect(onClose).not.toHaveBeenCalled()
     })
 
+    it('a held Escape that closed the comment box does not exit full screen on its auto-repeats', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      await act(async () => {})
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+    })
+
     it('exits fullscreen on Escape before closing the panel', async () => {
       const { onClose } = renderPanel()
       await screen.findByText(NAME)
@@ -784,6 +810,30 @@ describe('ArtifactPanel', () => {
 
       fireEvent.keyDown(document.body, { key: 'Escape' })
       expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands an Escape from outside an open annotation box to the full-screen toolbar, ahead of a card left under the overlay', async () => {
+      // The toolbar's layer rides the Escape stack (#25202) under the panel's
+      // full-screen dialog rank: the panel must pass it the press, not end
+      // dispatch with a yield, or the box can no longer be closed by Escape.
+      const log: string[] = []
+      function Probe({ name, priority }: { name: string; priority: number }) {
+        useEscapeLayer(true, () => { log.push(name) }, priority)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = await enterFullscreen()
+      const fsToolbar = within(dialog).queryByTestId('selection-toolbar') ?? screen.getAllByTestId('selection-toolbar').at(-1)!
+      const toolbarPriority = Number(fsToolbar.getAttribute('data-escape-priority'))
+      expect(toolbarPriority).toBe(ESCAPE_PRIORITY.dialog - 1)
+      render(<Probe name="card" priority={ESCAPE_PRIORITY.flyout} />)
+      render(<Probe name="toolbar" priority={toolbarPriority} />)
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['toolbar'])
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
     })
 
     it('seeds focus on the first control when the overlay mounts', async () => {

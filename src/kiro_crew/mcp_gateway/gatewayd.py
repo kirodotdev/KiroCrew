@@ -132,6 +132,7 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _refuse_lazy_spawn,
     _Rejection,
     _reply_rejected,
+    _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_abort_applied,
@@ -731,6 +732,20 @@ async def run_gatewayd(
     global _OWN_START_TIME
     _own_start = await asyncio.to_thread(_process_start_time, os.getpid())
     _OWN_START_TIME = _own_start or ""
+    # The owner's start-time identity, read before the bind for the owner-liveness
+    # watch to compare against. Read after the bind, it could land after a caller
+    # had already been served, seen the owner die and asked this daemon to stand
+    # down as an orphan; the watch would then find no owner to read and stop the
+    # daemon under that caller instead of answering it. An unreadable start time
+    # is classified here too, for the same reason: ``pid_exists`` reports False
+    # only on ProcessLookupError, so False is a conclusion that the owner is gone,
+    # not a read failure.
+    owner_start: Optional[str] = None
+    owner_gone = False
+    if owner_pid > 0:
+        owner_start = await asyncio.to_thread(_process_start_time, owner_pid)
+        if owner_start is None:
+            owner_gone = not await asyncio.to_thread(_pid_exists, owner_pid)
     socket_path = Path(socket_path)
     # Off the event loop for the same reason as the manager's call: the
     # owner-only step is blocking filesystem work (the Windows DACL is applied
@@ -1029,7 +1044,9 @@ async def run_gatewayd(
         # (an operator running the module by hand).
         if owner_pid > 0:
             owner_liveness = asyncio.create_task(
-                _owner_liveness_sweeper(owner_pid, _OWNER_LIVENESS_INTERVAL_SECS, stop_event),
+                _owner_liveness_sweeper(
+                    owner_pid, owner_start, owner_gone, _OWNER_LIVENESS_INTERVAL_SECS, stop_event
+                ),
                 name="mcp-gateway-owner-liveness",
             )
 
