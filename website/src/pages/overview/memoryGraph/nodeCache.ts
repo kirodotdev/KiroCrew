@@ -49,6 +49,9 @@ export class NodeCache {
   /** Rows a re-read tile no longer holds, kept drawn at their last place while
    *  another tile is still to be read again: a row that moved tiles never blinks out. */
   private moving = new Set<string>()
+  /** The epoch of the read each cached row came from: an older read never overwrites
+   *  a newer one's row (a memory that moved tiles, read in its new tile first). */
+  private readAt = new Map<string, number>()
   /** Bumped on every change, so a render can tell a new node set from the last. */
   version = 0
   /** Bumped when the store changes (`markStale`): a read started before keeps its tile stale. */
@@ -74,7 +77,7 @@ export class NodeCache {
     if (epoch === this.epoch) this.stale.delete(key)
     else this.stale.add(key)
     for (const r of rows) {
-      this.nodes.set(r.id, r)
+      if (!this.nodes.has(r.id) || (this.readAt.get(r.id) ?? -Infinity) <= epoch) { this.nodes.set(r.id, r); this.readAt.set(r.id, epoch) }
       this.refs.set(r.id, (this.refs.get(r.id) || 0) + 1)
       this.moving.delete(r.id)
     }
@@ -129,5 +132,5 @@ export class NodeCache {
   all(): GraphNodeRow[] { return [...this.nodes.values()] }
   get(id: string) { return this.nodes.get(id) }
   get size() { return this.nodes.size }
-  clear() { this.tiles.clear(); this.nodes.clear(); this.refs.clear(); this.stale.clear(); this.forgotten.clear(); this.moving.clear(); this.version++ }
+  clear() { this.tiles.clear(); this.nodes.clear(); this.refs.clear(); this.stale.clear(); this.forgotten.clear(); this.moving.clear(); this.readAt.clear(); this.version++ }
 }
