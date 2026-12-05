@@ -199,12 +199,18 @@ _SHIPPED_PINS = [
     {
         "name": "file-explorer",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-        "commit": "9ccc81e91d2b86b5d5cde214c0bfdf3a71a570aa",
-        "version": "1.0.2",
-        "treeSha256": "93e6e4b74fecccc7a6eb57f769b186ca866f86dee5af85b55c75a7b8b4535396",
-        "archiveSha256": "f1cee8aacf8b35ca806182fb5b7d31b2824feb942d4eb397cb9b93dc4c454111",
-        "minAppSdkLevel": 1,
+        "commit": "864051f69c16992562f30ebd087644672a9b29fd",
+        "version": "1.0.3",
+        "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
+        "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+        "minAppSdkLevel": 46,
         "legacyNav": {"route": "/file-explorer", "icon": "FolderTree"},
+        # ``adoption_pin.py freeze file-explorer``: the copy at the parent of the commit
+        # that deleted it.
+        "deletedCopy": {
+            "permissions": {"api": ["/apps/file-explorer/api"]},
+            "grants": {"api": ["/apps/file-explorer/api"]},
+        },
     },
     {
         "name": "design-critique",
@@ -515,11 +521,11 @@ _SHIPPED_PINS = [
     {
         "name": "meetings",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-        "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
-        "version": "0.1.4",
-        "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
-        "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
-        "minAppSdkLevel": 21,
+        "commit": "f813756bd6b3a41fdc1b5775af72f558a4fda9aa",
+        "version": "0.1.6",
+        "treeSha256": "36c5aa50c8bbf59fa6a704716bc8ae2a5c6f6942acc09887637296c6ef6e1da1",
+        "archiveSha256": "d36f9f0be25a88a831f1b734e6dc0e394d223eca944df766d8d7aa2755d32450",
+        "minAppSdkLevel": 22,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
         # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
         # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
@@ -586,12 +592,72 @@ _SHIPPED_PINS = [
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "a86efecafdb25e4af99eda28e5d3ba2c560f9a07",
-        "version": "0.9.6",
-        "treeSha256": "38903b6621bd127e6b7879a7234480950da740e016452b12d71f9aadfaec3081",
-        "archiveSha256": "e3c6b1ce46fcf018d5c8dbd400827a88922d7ca8030106d07d5a35d188c0f0c9",
-        "minAppSdkLevel": 10,
+        "commit": "4031b962789d123a28b3d7abbb6995ad70f8c4b8",
+        "version": "0.9.7",
+        "treeSha256": "f96629f079102948cd177046e9978de2bd0ee0f9d8d82762d0d9a47c6aacae7a",
+        "archiveSha256": "89cfd7672eb3a57bc6a599ec105a1330b2ddd88599f865903fdeb4d1ef34ee37",
+        "minAppSdkLevel": 44,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
+        # ``adoption_pin.py freeze code-review-sage``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/code-review-sage",
+                    "/api/apps/code-review-sage/*",
+                    "/api/source/pull-request",
+                    "=/api/artifacts",
+                ],
+                "network": True,
+                "storage": True,
+                "agentTurns": True,
+                "unattended": True,
+                "githubCli": [
+                    "GET user",
+                    "GET user/repos",
+                    "GET users/{login}/events",
+                    "GET repos/{owner}/{repo}/pulls",
+                    "GET repos/{owner}/{repo}/pulls/{number}",
+                    "GET repos/{owner}/{repo}/pulls/{number}/files",
+                    "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+                    "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+                    "search prs --review-requested=@me",
+                    "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+                    "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
+                ],
+                "chatLaunch": {
+                    "keyPrefix": "sage-followup-",
+                    "agents": [
+                        "code-review-sage-reviewer",
+                        "kirocrew",
+                    ],
+                    "folder": "Sage Review",
+                    "memoryModes": ["persistent"],
+                },
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/code-review-sage",
+                    "/api/apps/code-review-sage/*",
+                    "/api/source/pull-request",
+                    "=/api/artifacts",
+                ],
+                "unattended": ["ownAgentTurns"],
+                "githubCli": [
+                    "GET user",
+                    "GET user/repos",
+                    "GET users/{login}/events",
+                    "GET repos/{owner}/{repo}/pulls",
+                    "GET repos/{owner}/{repo}/pulls/{number}",
+                    "GET repos/{owner}/{repo}/pulls/{number}/files",
+                    "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+                    "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+                    "search prs --review-requested=@me",
+                    "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+                    "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
+                ],
+            },
+        },
     },
     {
         "name": "agent-worlds",
@@ -1318,6 +1384,9 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"members": "true"}}, {}, {}),
         ({"permissions": {"unattended": True}}, {}, {"app.json permissions.unattended": 44}),
         ({"permissions": {"unattended": 1}}, {}, {}),
+        ({"permissions": {"slack": True}}, {}, {"app.json permissions.slack": 50}),
+        ({"permissions": {"slack": "true"}}, {}, {}),
+        ({}, {"backend/_host.py": "def f(ctx):\n    return ctx.slack\n"}, {"ctx.slack": 50}),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},

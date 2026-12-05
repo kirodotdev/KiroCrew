@@ -1075,6 +1075,9 @@ records `checking`, `provisioning` (only when compute is created or started),
 memory, bounded, and cleared in the `finally` of
 `AcpProvider._start_kiro_runtime`. `GET /api/chat/slots/{slot}/environment`
 returns it as `starting`; the chip polls once a second only while a turn runs.
+A turn start reads the record once: it joins a read already in flight (enabling
+the query starts one for a stale record) rather than cancelling it and sending
+the same request again.
 The setup card shows every stage before the current one as done, and appears
 only for a first connection or a restart that enters `provisioning`. Coder
 lifecycle calls run under the Coder client's output and timeout bounds, not the

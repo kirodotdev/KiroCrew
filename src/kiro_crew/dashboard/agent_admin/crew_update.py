@@ -566,6 +566,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
         # Captured BEFORE any mutation: what the effort chain reads today.
         effort_inputs_before = _effort_inputs(agent)
+        effort_before = agent.reasoning_effort
         conducts_before = agent.worker_conducts
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
@@ -1181,11 +1182,21 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         effort_inputs_after != effort_inputs_before or harness_changed or model_changed
     ) and not harness_refreshed:
         await _refresh_session_defaults(request, name)
-    if {"model", "reasoning_effort"} & set(changed):
-        # On every save that carries the field, an unchanged value included. After
-        # the refresh, so a turn that consumes the chat's reset restarts through a
-        # factory that already holds the saved effort.
-        await follow_bot_save(request.app.get("state"), name, cfg, changed, since=follow_since)
+    # Only a field whose value changed: a save that repeats the stored model or
+    # effort (a rename in the editor, a card naming the current model) keeps the
+    # chat's own pick. After the refresh, so a turn that consumes the chat's reset
+    # restarts through a factory that already holds the saved effort.
+    followed = [
+        field
+        for field, before in (
+            # A hand-edited "auto" is stored back as "", the same inherit.
+            ("model", normalize_agent_model(_ev_before["model"])),
+            ("reasoning_effort", effort_before),
+        )
+        if field in changed and getattr(agent, field) != before
+    ]
+    if followed:
+        await follow_bot_save(request.app.get("state"), name, cfg, followed, since=follow_since)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.update",

@@ -967,9 +967,18 @@ Examples:
 def register_memory_parser(sub: _Commands) -> None:
     mem_parser = cli_help.add_command(sub, "memory")
     mem_sub = mem_parser.add_subparsers(dest="mem_action")
-    mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list = mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_search = mem_sub.add_parser("search", help="Search memory (vector + markdown layers)")
     mem_search.add_argument("query", help="Search query text")
+    # The markdown layer is the default store's only, so a named store searches its rows.
+    mem_search.add_argument(
+        "--store",
+        default=None,
+        help="Store to search (default: the default store); a named store has no history layer",
+    )
     mem_search.add_argument(
         "--layer",
         choices=["vector", "history", "all"],
@@ -999,7 +1008,10 @@ def register_memory_parser(sub: _Commands) -> None:
         "--since",
         help="History only: include days on or after DATE (YYYY-MM-DD)",
     )
-    mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats = mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_sub.add_parser("audit", help="Scan memory for suspicious content")
     mem_export = mem_sub.add_parser("export", help="Export one memory store's rows to JSON")
     mem_export.add_argument("--output", "-o", help="Output file (default: stdout)")

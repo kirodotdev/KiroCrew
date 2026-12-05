@@ -97,7 +97,7 @@ Say this, filling in nothing you have to guess:
 >     "base_image_arn": "<the AWS-managed MicroVM base image ARN>",
 >     "build_role_arn": "<ImageBuildRoleArn>",
 >     "recipe_bucket": "<RecipeBucketName>",
->     "bundle_dir": "<the directory packaging.build produced>",
+>     "bundle_dir": "<the directory kirocrew crew-bundle build produced>",
 >     "kms_key_id": "<LaneKmsKeyArn>",
 >     "activation_role_arn": "<HybridActivationRoleArn>",
 >     "identity_secret_ref": "<the Secrets Manager path from step 2>"
@@ -110,7 +110,7 @@ Say this, filling in nothing you have to guess:
 > CloudWatch log group for the guest's output; without it a launch that fails
 > before the guest registers leaves no trace).
 >
-> `bundle_dir` is the crew bundle `packaging.build` produced -- the SAME artifact the
+> `bundle_dir` is the crew bundle `kirocrew crew-bundle build` produced -- the SAME artifact the
 > Fargate lane builds its crew layer from. It is required on the build path and
 > ignored when `image_identifier` pins a prebuilt image.
 >
@@ -133,7 +133,7 @@ in the zip: one generated `Dockerfile` that concatenates the base recipe,
 `Dockerfile.crew`'s build context expects; and what the platform needs to start
 the guest (the serving code, the Kiro Crew wheel, the guest's SSM agent config).
 Same crew layer, same required members (`manifest.json`, `agent.json`,
-`mcp.json`, `skills/`), same bundle digest from `packaging.build`'s own function.
+`mcp.json`, `skills/`), same bundle digest from the bundle builder's own function.
 Do not suggest writing a MicroVM-specific Dockerfile or bundle layout: two
 answers to "what is in a crew image" drift, and the looser one ships the wrong
 content.

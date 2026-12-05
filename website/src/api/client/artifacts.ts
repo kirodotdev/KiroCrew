@@ -133,6 +133,13 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
         Promise<{ outcome: 'kept' | 'saved' | 'deleted' }>,
     updateArtifact: (slug: string, body: { content?: string; name?: string; kind?: string; description?: string; tags?: string[]; actor?: 'user' | 'agent'; event_type?: 'edited' | 'iterated' | 'reverted'; from_version?: number; snapshot?: boolean; expected_token?: string }) =>
       patch(`/api/artifacts/${encodeURIComponent(slug)}`, body).then(j),
+    /** Store one picture for a canvas; the answer's `file` is the path its document names it by. */
+    uploadCanvasImage: (slug: string, file: Blob) =>
+      fetch(`/api/artifacts/${encodeURIComponent(slug)}/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      }).then(j) as Promise<{ name: string; file: string; mime: string; width: number | null; height: number | null }>,
     deleteArtifact: (slug: string) => del(`/api/artifacts/${encodeURIComponent(slug)}`).then(j),
     // Artifact library folders
     artifactFolders: () => get('/api/artifact-folders').then(j),
@@ -236,8 +243,10 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     overwriteRemote: (slug: string) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/overwrite-remote`, {}).then(j),
     // Artifact comments (durable, local per-slug store)
+    // include_app_comments: this client labels a comment an app wrote (from_app)
+    // and never submits it to a chat; without the flag the gateway leaves them out.
     artifactComments: (slug: string) =>
-      get(`/api/artifacts/${encodeURIComponent(slug)}/comments`).then(j),
+      get(`/api/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`).then(j),
     postArtifactComment: (slug: string, body: { text: string; scope?: string; anchor?: object; is_agent?: boolean; author?: string }) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/comments`, body).then(j),
     replyArtifactComment: (slug: string, commentId: string, body: { text: string; is_agent?: boolean; author?: string }) =>

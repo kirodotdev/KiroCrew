@@ -210,6 +210,7 @@ async def continue_conversation_async(
     *,
     approval_mode: str | None = None,
     silent: bool = False,
+    _settings_from: str = "",
 ) -> SubagentInfo | None:
     original, refusal = self._claim_continuation(conv_id, task, parent_session_key)
     if refusal is not None:
@@ -230,6 +231,7 @@ async def continue_conversation_async(
             _crew_log_asked,
             approval_mode=approval_mode,
             silent=silent,
+            _settings_from=_settings_from,
         )
         raised = False
     finally:
@@ -253,6 +255,7 @@ def _continue_prelude(
     *,
     _execution_context=None,
     _captured_state=...,
+    _settings_from: str = "",
 ) -> "SubagentInfo | dict[str, Any] | None":
     return self._continuation._continue_prelude_impl(
         conv_id,
@@ -267,6 +270,7 @@ def _continue_prelude(
         _crew_log_asked,
         _execution_context=_execution_context,
         _captured_state=_captured_state,
+        _settings_from=_settings_from,
     )
 
 

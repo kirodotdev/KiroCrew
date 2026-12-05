@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -782,7 +783,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
     marker = tmp_path / "hook-ran"
     hook = origin / "hooks" / "reference-transaction"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
     hook.chmod(0o755)
     assert tasks.run_check(case, origin)["pass"] is False  # committed, not yet synced
     assert tasks.sync_task_branch(repo, origin) is True

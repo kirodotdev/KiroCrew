@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 
 import pytest
@@ -237,7 +238,7 @@ def test_operator_checks_run_whoami_and_say_ok(monkeypatch, tmp_path):
 
     seen = tmp_path / "kiro_home"
     good = tmp_path / "good-kiro-cli"
-    good.write_text(f'#!/bin/sh\nprintf %s "$KIRO_HOME" > {seen}\nexit 0\n')
+    good.write_text(f'#!/bin/sh\nprintf %s "$KIRO_HOME" > {shlex.quote(str(seen))}\nexit 0\n')
     good.chmod(0o755)
     bad = _script(tmp_path / "bad-kiro-cli", 1, "Not logged in")
     crew = ARMS["crew-chat"]
@@ -283,7 +284,7 @@ def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tm
 
     pid_file = tmp_path / "child.pid"
     wrapper = tmp_path / "claude"
-    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pid_file}\nwait\n")
+    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {shlex.quote(str(pid_file))}\nwait\n")
     wrapper.chmod(0o755)
     monkeypatch.setattr(arms, "_PROBE_TIMEOUT_S", 1.0)  # flake-ok: the cap under test
     assert arms._probe([str(wrapper)], ["-p", "say ok"], {"PATH": "/bin:/usr/bin"}) == (

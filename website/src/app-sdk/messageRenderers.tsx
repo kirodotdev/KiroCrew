@@ -507,7 +507,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
               unsaved input, and the agent has a real recovery to offer (re-emit
               the output the copy failed to take), so it is on by default.
               No hand-off when the host passes `askAgent={false}`: the navigation
-              would drop the host's own unsaved composer draft (ChatEmbed).
+              would drop the host's own staged files (ChatEmbed).
               ErrorNotice is safe in this module: it reaches no store and no
               router, only lucide, `AskAgentButton` and `i18nT`. */}
           {copyOutcome === 'failed' && (

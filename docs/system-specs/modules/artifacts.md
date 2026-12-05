@@ -466,19 +466,20 @@ name. A
 patch through `kiro_crew.artifacts` (`monkeypatch`, or `mock.patch` without
 `create`) and a patch of the owner module therefore both reach every reader that
 looks the name up on the owner or the facade when it runs (a module that imports a
-forwarded name by name keeps its own copy, as `code_review_sage`'s report module
-does with `_SLUG_RE`), and the store reads these names through the owner module too (`create_image`
+forwarded name by name keeps its own copy), and the store reads these names through the owner module too (`create_image`
 truncates to `MAX_NAME_LEN` / `MAX_DESCRIPTION_LEN`, and `update` pre-checks
 `ALLOWED_EVENT_TYPES`). That covers the field limits and grammar
 (`MAX_NAME_LEN`, `MAX_DESCRIPTION_LEN`, `MAX_TAGS`, `MAX_TAG_LEN`,
-`MAX_SOURCE_PATH_LEN`, `_SLUG_RE`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
+`MAX_SOURCE_PATH_LEN`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
 (`ALLOWED_KINDS`, `ALLOWED_SOURCES`, `DOC_EXTENSIONS`, `_EXT_KIND_MAP`,
 `_HTML_SNIFF_MARKERS`, `_MD_HEADING_RE`, `_SVG_ROOT_RE`), the theme-colour lint
 patterns (`_HARDCODED_COLOR_RE`, `_HREF_ATTR_RE`) and `_strip_session_scope` in
 `rules`, the event-type vocabulary (`ALLOWED_EVENT_TYPES`) in `records`, the
 folder limits (`FOLDER_PATH_SEP`, `MAX_FOLDER_DEPTH`, `_NO_GENERATIONS`) in
 `folders`, and the per-format sniffers (`_sniff_jpeg_dimensions`,
-`_sniff_webp_dimensions`) in `images`. The moved classes stay ordinary bindings
+`_sniff_webp_dimensions`) in `images`. The slug grammar `_SLUG_RE` is not forwarded:
+it stays in `rules`, which every reader reads it from, and nothing imports it through
+the facade. The moved classes stay ordinary bindings
 of the facade, since a class is never rebound and the store's string annotations
 resolve through them. The module-level `__getattr__` is hidden from type checkers,
 which see each forwarded name through a `TYPE_CHECKING` import from its owner.
@@ -605,7 +606,7 @@ with a message before any request, and a given N always reads that version.
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
 | `POST` | `/api/artifacts/{slug}/events` | Record a `referenced` impression event without touching content or version |
-| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` |
+| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` (every path comes from one `breadcrumbs()` call: one lock hold and one folder-id map, not one per folder) |
 | `POST` | `/api/artifact-folders` | Create folder `{name, parent?\|parent_id?, color?}`; spawns background emoji-icon task (at most one in flight per folder: a rename during it queues only the latest name, deleting the folder drops that queued request, and the in-flight task is never cancelled; an entry bound to an event loop other than the running one is pruned before each spawn, since its cleanup can never run) |
 | `PATCH` | `/api/artifact-folders/{id}` | Rename / reparent / reorder / icon / color |
 | `DELETE` | `/api/artifact-folders/{id}` | `?delete_contents=` picks keep (re-parent, default) vs cascade (delete subtree incl. artifacts) |
@@ -821,6 +822,12 @@ the Home view (`ArtifactsPageHome.tsx`); the quick-create tiles
 (`ArtifactsPageQuickCreate.tsx`); and the React-free list logic, the kind
 options, column sort and import-refusal wording (`artifactsPageModel.ts`).
 Every other module imports the page, never an owner.
+
+The library query and the tag options both read `GET /api/artifacts`. With no
+tag, kind or chat-scope filter they share one cache entry
+(`['artifacts', 'all-tags']`), so an open, an `artifact_update` frame or a
+socket recovery reads the library once; a filtered list adds the unfiltered
+read the tag options need.
 
 The `/artifacts/<slug>` page is `website/src/pages/ArtifactDetailPage.tsx`
 (the pop-out window renders the same page). It calls the owner hooks beside it in
@@ -1952,6 +1959,76 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Editing that edge writes its endpoints, sides, arrows and route together in
   model orientation. Undo restores the original source values. A canvas created
   in Kiro with no source uses the ordinary JSON Canvas writer above.
+- An image is a JSON Canvas `file` node: `file` is the path relative to the
+  canvas, with added fields `shape: "image"` and `alt`, and no colour or text. A
+  `file` node whose path ends in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` reads as
+  an image even without `shape`; any other `file` node stays a foreign slot. The
+  editor resizes an image with its aspect ratio kept (`canvasImages.ts`). A new image
+  fits within 480 × 360 without enlargement, except that a smaller side below 24
+  raises both sides with one scale; a long screenshot can exceed the fit box. Reading
+  a stored image with a positive side below 24 likewise raises both sides uniformly.
+  An image with no resolvable address draws a dashed placeholder at the same size
+  with the file name. An attempted load that fails draws a compact `ErrorNotice`
+  clipped inside that box, with the failed address and an agent hand-off. The
+  hand-off controls do not start board gestures; the notice's text passes through
+  to shape selection and dragging. Its stored `file` is never rewritten, and a
+  changed address retries the picture. `CanvasEditor` takes an `imageSrc(file)`
+  resolver for the address; with none, every image draws as the placeholder.
+- **Pictures of a store-owned canvas** live in `<slug>/assets/<sha256>.<ext>`
+  (`artifacts_canvas_assets.py`), and the document names one as
+  `assets/<sha256>.<ext>`. The name is the hash of the bytes, so the same picture
+  added twice is one file, and a name is never rewritten, so an old version keeps its
+  picture. Only PNG, JPEG, WebP and GIF are taken, found from the bytes and not from
+  what the caller declared, up to 10 MiB each; SVG and BMP are refused.
+  - `POST /api/artifacts/{slug}/assets` takes the raw bytes and answers
+    `{name, file, mime, width, height}`. It needs the owner dashboard or the internal
+    transport, refuses a restricted session, reads at most the limit (a declared length
+    over it is refused before any read, an undeclared one is cut at the limit), and is
+    audited as `canvas_asset_upload`. It answers 400 for a file that is not an allowed
+    picture or an artifact that is not a store-owned canvas (a canvas linked to a file
+    holds none yet), 404 for an unknown slug and 413 for an oversized body.
+    An assets directory that is a symlink or junction is refused. Uploads publish
+    through the unresolved, pinned parent; they never touch an existing file by name.
+  - `GET /api/artifacts/{slug}/assets/{name}` serves one, with the type from its name's
+    extension, `nosniff` and a long private cache. A name that is not exactly a stored
+    asset's form is a 404 before the filesystem is touched; the read is the same
+    no-follow, store-contained read an image artifact's sidecar uses. The artifact
+    must exist and be store-owned, but its current kind need not be canvas: retained
+    canvas versions keep their pictures after a kind change. Uploads still require
+    a current canvas.
+  - No picture is deleted while its canvas exists, so every kept version keeps its
+    pictures, even after the versions that named one are pruned. Deleting the
+    artifact removes the folder with it. Reclaiming unused pictures is a later
+    change.
+  - On the page, a picture arrives by the dock's **Add image** button, a drop or a
+    paste. It is uploaded first and added as one undo step only once stored, so a
+    failed upload leaves the board unchanged and shows the server's reason in a
+    dismissable `ErrorNotice` with the agent hand-off; a file refused before upload (its
+    type or size) gets a plain note instead. A canvas that can store pictures takes a
+    paste through the paste event, not the key press, since a handled key press stops
+    the browser sending one. A picture has no text, so Enter and a double-click leave
+    it selected rather than editing it. Keyboard copy and cut write a board marker
+    through the browser's clipboard event, replacing an older system picture only
+    when a selection was copied. The marker takes precedence over image files on
+    paste; an outside picture copied afterwards has no marker and uploads normally.
+    Menu Copy replaces the system payload through the shared text-copy helper,
+    including its copy-event fallback on HTTP. While that write is pending or
+    if both methods fail, this editor pastes its board copy instead of an older
+    system picture. A successful write, a native copy/cut event, or leaving the
+    window clears that fallback intent. Text inputs and read-only canvases keep
+    native clipboard events.
+  - The board's own copy remembers the canvas it came from (`CanvasEditor`'s
+    `documentId`, the slug). Pasting into another canvas that can store pictures
+    (`uploadImage`) first fetches each source-owned picture through `storedImageSrc`
+    and uploads its bytes to the destination. Only after all transfers succeed does
+    one undo step paste the selection, replacing each picture's `file` with its new
+    stored path and keeping its connectors. A failed fetch or upload shows the
+    existing upload-failed `ErrorNotice` and leaves the destination unchanged; the
+    board clipboard stays intact, so pasting back into the source restores a cut.
+    Pictures that are not stored source assets, or whose destination cannot store
+    pictures, are still left out with their connectors (`clipForCanvas`). Pasting
+    into the source stays synchronous. An editor with no `documentId` treats every
+    paste as its own.
 - A document that is not a JSON Canvas object at all is reported as unreadable.
 
 - **Created with its kind named.** The Artifacts page's **New canvas** stores an
@@ -2337,7 +2414,8 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact like any other and does not name the app. An app's change of such an
   artifact keeps its kind and is recorded with the actor `app`, never `user`; an
   app deletes one through `delete(refuse_if_published=True)`, so a published one
-  stays.
+  stays. An app reads and adds comments on such an artifact (see "Comments an app
+  wrote").
 - **An artifact an installed app created names the app, and only that app's own
   delete reaches it by that name.** A create through `POST /api/artifacts` with
   an app's own token records `created_by_app`, the app claim token auth verified
@@ -2456,6 +2534,27 @@ Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
 
+**Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
+(`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
+`created_by_grant` set to its grant and the fixed author `app`, taken from the
+credential token auth verified; no request field sets the author, `is_agent` or the
+grant. Such a comment is the app's text, never the user's: `GET
+/api/artifacts/{slug}/comments` reports it with `from_app: true`, the comments
+sidebar names it "From an app" with an app icon, Submit never forwards it
+(`pendingSubmitComments` and `formatArtifactCommentsMessage` both drop it), and
+`artifact_get_comments` prefixes it with a marker saying it is data an app wrote.
+It stays `local_only` and is never pushed to a provider. It never pushes out a
+comment without its grant: past `MAX_COMMENTS_PER_ARTIFACT`, `add_comment` drops the
+oldest of that grant's own (a root only with replies that are all its own too,
+`artifact_store.comments.oldest_own_unit`), and when none can go it raises
+`CommentsFullError` and writes nothing; the route answers 403
+`comment_limit_reached`. `GET /api/artifacts/{slug}/comments` lists such a comment
+only to a caller that asks with `?include_app_comments=1` (the dashboard's own client
+and `artifact_get_comments`, which both handle `from_app`). Without it they are left
+out, so a tab still running a script from before the stamp existed never shows one
+as a person's nor submits one. A reply in a thread whose root is an app's is left
+out with it, so it never reads as an open thread of its own.
+
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits
 its root's status (`filter_comments_for_forward` in `artifact_store/comments.py`).
@@ -2464,8 +2563,8 @@ forwards only unresolved threads, through the client mirror
 `lib/commentFilter.ts`, which also drives the agent-facing open-comment count.
 The comments sidebar still lists every thread, with resolved ones behind its
 show-resolved toggle, by design. The Submit batch itself is
-`pendingSubmitComments` in the same module (unresolved, human-authored, and not
-in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
+`pendingSubmitComments` in the same module (unresolved, written by the user — not
+by an agent and not by an app — and not in the host's `mc-cmt-sent:<slug>` set); where a host shows the Submit bar, the
 sidebar marks each row of that batch "To send", from the same function, so the
 bar's count can be matched to the rows. Both surfaces that share the sidebar (the
 chat side panel and the standalone artifact page) mark rows, and a host with no
@@ -2832,12 +2931,17 @@ surface kept rendering pre-edit content. The frontend closes that gap with
 (hence also `/popout/artifact/:slug`) and on the side-panel `ArtifactPanel`:
 
 - It subscribes to the existing `GET /api/file-watch` SSE for `source_path` as
-  a **change signal only** — the frame's `content` is discarded and the
+  a **change signal only** — the frame's `content` is never rendered and the
   artifact is refetched through `GET /api/artifacts/{slug}` instead, so
   redaction, the live/snapshot fallback and the `live_dirty` recompute all keep
   running on the one serving path. This also sidesteps the 512KB cap on what
   the watch stream can *deliver* — the separate cap on what it can *detect*
   still applies, see the known limits below.
+- A stream's first frame is the connect-time read of the file as it is
+  (`FileWatchFrame.initial`). It refetches only when its content differs from
+  the cached artifact's `content` or a read of the artifact is still in flight,
+  so opening an unchanged file reads it once; a first frame that differs (a
+  write after the artifact read, a file past the cap) refetches like any change.
 - 400ms debounce, then `invalidateQueries(['artifact', slug])` — an active
   refetch, not a staleness mark, because the shared QueryClient runs
   `staleTime: Infinity` and freshness is push-driven.

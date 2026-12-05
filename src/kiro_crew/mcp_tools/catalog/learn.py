@@ -56,18 +56,24 @@ def schemas() -> list[dict[str, Any]]:
                 "half-open range, a fact by when its current value was set, so October "
                 "is since 2026-10-01, until 2026-11-01); as_of (keeps what was valid at "
                 "that moment, including facts whose validity window has since closed). "
-                "Time filters apply to facts and episodes, not lessons."
+                "Time filters apply to facts and episodes, not lessons. "
+                "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse", "open"],
+                    },
+                    "id": {"type": "string", "minLength": 1, "maxLength": 512},
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},
                     "as_of": {"type": "string", "maxLength": 64},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
         },

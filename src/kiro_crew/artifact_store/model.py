@@ -79,6 +79,18 @@ class ArtifactReplacedError(ArtifactError):
     """
 
 
+class CommentParentNotFoundError(ArtifactNotFoundError):
+    """Raised when a reply's parent comment is not in the artifact's comments."""
+
+
+class CommentsFullError(ArtifactError):
+    """Raised when an app's comment would push out a comment that is not its own.
+
+    The artifact holds the store's most comments, and none of the app's own can go
+    in its place; nothing was written.
+    """
+
+
 class _ExpectAbsent:
     """Sentinel for ``expect_created_at``: the caller read this slug as holding NOTHING.
 
@@ -228,6 +240,12 @@ class ArtifactComment:
     #: ``sync_state`` value because that field tracks provider push status, and a
     #: ``pending_push`` comment can be orphaned too.
     anchor_orphaned: bool = False
+    #: The grant of the app credential that wrote the comment through the Crew API;
+    #: empty for one a person, an agent or a provider wrote. Only that route sets it,
+    #: from the credential token auth verified. A comment carrying it is the app's
+    #: text, never the user's: it is labelled as from an app and never sent to a
+    #: chat as the user's feedback.
+    created_by_grant: str = ""
     created_at: str = ""
     updated_at: str = ""
     # Transient: set on inbound provider mirrors that came back as tombstones so

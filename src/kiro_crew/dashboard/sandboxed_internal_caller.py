@@ -12,6 +12,9 @@ taken for the person, so on the routes below it is held to what an agent may do:
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
   close) admit it only on its OWN slot: the attested key must equal
   ``effective_session_key(slot)``.
+* The routes in :data:`PERSON_ONLY_ROUTES` (regenerate, edit-resend, rewind,
+  continue, repair-images, side turn, thread reply, and the main and side queue
+  edit and cancel) refuse it on every slot but one a ``cron:`` script opened itself.
 
 A caller on the host (the gateway's own calls, the CLI in the person's terminal), an
 attested ``cron:`` script (its own ``cron_creator`` fences apply), an app caller and
@@ -41,6 +44,27 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/agent"),
         ("POST", "/api/chat/slots/{slot}/fork"),
         ("DELETE", "/api/chat/slots/{slot}"),
+    }
+)
+
+#: Routes that put words into a chat as the person, with no agent-origin form: a
+#: regenerated, edited or rewound user row, a continued or re-issued turn, a side
+#: question, a thread reply, and an edit or cancel of the person's queued message.
+#: A sandboxed internal caller is refused on them whatever slot it names, except an
+#: attested ``cron:`` script on a slot it opened itself (``_created_by``).
+PERSON_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/chat/slots/{slot}/regenerate"),
+        ("POST", "/api/chat/slots/{slot}/edit-resend"),
+        ("POST", "/api/chat/slots/{slot}/side/turn"),
+        ("POST", "/api/chat/threads/{mid}/reply"),
+        ("POST", "/api/chat/slots/{slot}/rewind"),
+        ("POST", "/api/chat/slots/{slot}/continue"),
+        ("POST", "/api/chat/slots/{slot}/repair-images"),
+        ("PATCH", "/api/chat/slots/{slot}/queue/{queue_id}"),
+        ("DELETE", "/api/chat/slots/{slot}/queue/{queue_id}"),
+        ("PATCH", "/api/chat/slots/{slot}/side/queue/{queue_id}"),
+        ("DELETE", "/api/chat/slots/{slot}/side/queue/{queue_id}"),
     }
 )
 
@@ -114,8 +138,11 @@ async def own_slot_route_refusal(
     request: web.Request, method: str, canonical: str, slot_param: str | None
 ) -> web.Response | None:
     """Refuse a sandboxed internal caller on an :data:`OWN_SLOT_ROUTES` route for a
-    slot that is not its own; ``None`` for every other request."""
-    if slot_param is None or (method, canonical) not in OWN_SLOT_ROUTES:
+    slot that is not its own, and on every :data:`PERSON_ONLY_ROUTES` route;
+    ``None`` for every other request."""
+    route = (method, canonical)
+    person_only = route in PERSON_ONLY_ROUTES
+    if not person_only and (slot_param is None or route not in OWN_SLOT_ROUTES):
         return None
     if not await is_sandboxed_internal_caller(request):
         return None
@@ -123,8 +150,13 @@ async def own_slot_route_refusal(
     if not session:
         _audit(request, "", "names no attested session; not a host process")
         return session_required()
-    name = request.match_info.get(slot_param, "")
+    name = request.match_info.get(slot_param, "") if slot_param else ""
     slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
+    if person_only or slot_param is None:
+        if _cron_opened(session, slot):
+            return None
+        _audit(request, session, "a person-only route")
+        return not_own_session()
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
         return None
@@ -135,6 +167,15 @@ async def own_slot_route_refusal(
         return None
     _audit(request, session, "not the caller's own session")
     return not_own_session()
+
+
+def _cron_opened(session: str, slot: Any) -> bool:
+    """Whether *slot* is one the attested ``cron:`` caller *session* opened itself."""
+    return (
+        session.startswith("cron:")
+        and slot is not None
+        and getattr(slot, "_created_by", "") == session
+    )
 
 
 def rebound_refusal(request: Any, target_key: str, slot: Any = None) -> web.Response | None:
