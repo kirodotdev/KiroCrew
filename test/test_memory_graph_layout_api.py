@@ -1302,6 +1302,20 @@ def _stores(env, *names):
     return [(n, _tier(env, n)) for n in names or ("default", "member-alice", "member-bob")]
 
 
+def _closed(env, *names):
+    """``(name, database path)`` pairs: stores the gateway has not opened."""
+    return [(n, _db(env, n)) for n in names]
+
+
+def _written_at(env, name, seconds: int) -> None:
+    """Set store *name*'s database and WAL modification times to *seconds* past
+    a fixed instant, so the pass's order does not hang on the clock's grain."""
+    ns = (10**9 + seconds) * 10**9
+    for path in (_db(env, name), Path(f"{_db(env, name)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
+
+
 def _spawned(monkeypatch, proc_for=lambda _db, _out: _HeldBuild()):
     """Record each build child the service starts; *proc_for* makes its stand-in."""
     started: list[Path] = []
@@ -1359,6 +1373,8 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
 async def test_start_up_builds_stores_with_memories_and_no_layout_one_at_a_time(env, monkeypatch):
     _seed(_tier(env, "member-alice"), 30)
     _seed(_tier(env, "member-bob"), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
     started = _spawned(monkeypatch)
     stores = _stores(env)
 
@@ -1718,12 +1734,15 @@ async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(env, monkeypatch, caplog):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(
+    env, monkeypatch, caplog, opened
+):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
     caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    stores = _stores(env, name)
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores) is True
     assert memory_graph_service.start_due_build(stores) is False
@@ -1747,6 +1766,8 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
         return True
 
     stores = _stores(env, "default", name)
+    _written_at(env, "default", 2)
+    _written_at(env, name, 1)
     assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
     assert checks == ["default", name]
     checks.clear()
@@ -1760,15 +1781,20 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch, opened):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(0))
     graph = memory_graph_service.graph_for(_db(env, name))
-    stores = _stores(env, name)
+    probed: list[str] = []
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph, "_has_rows", lambda self: probed.append(self.name)
+    )
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
-    assert started == [] and graph.due_to_ask()
+    assert started == [] and probed == [] and graph.due_to_ask()
     # A build a graph read started is not adopted while the check refuses the store.
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_BUILDING

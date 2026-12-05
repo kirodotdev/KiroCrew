@@ -2684,18 +2684,70 @@ A graph request never waits on a layout build: the build runs in its own child,
 one per store, and a request during it answers `building` at once. The gateway's
 paced memory loop also builds layouts before the tab is opened, except on Windows
 (below; `memory_graph_service.start_due_build`, from `_repair_member_memory` once the boot's
-migration and re-embedding are over). Each pass takes the open stores, the Global
-one first, then the bot stores by name: the Global store is open from boot, a bot's
-store only once something has opened it since boot, such as that bot's first turn,
-and the loop never opens one itself, so a bot store not yet opened is built on its
-first graph open, as before. A store must pass the startup gate a cached handle
+migration and re-embedding are over). Each pass takes the open stores (Global, and a
+bot store once something has opened it since boot) and every other store
+`active_store_names` lists, by its database path: the loop never opens a store
+itself, and the build child reads only the database, read-only. It asks the stores
+it has not asked yet newest last write first (the later modification time of
+`memory.db` and its WAL; ties keep Global, then the open stores, then the rest, each
+by name), because nothing records which store a person opened last. The times and
+sizes are the ones read when the pass looks. Global's database is written at every
+start, so Global usually takes the first slot among the stores still to ask; a bot
+store goes first when its own database or WAL was written later (by a turn or a
+recall after the start), and an older bot store goes first when Global already has a
+usable layout (Global is then asked and out of the comparison). An
+open in the first minute after a start then gains nothing for a large bot store (at
+60 s its build has just begun). It starts at most `BACKGROUND_BUILD_CAP` (8) builds per
+process and none for a store whose `memory.db` and WAL together are over
+`BACKGROUND_BUILD_MAX_BYTES` (1 GiB); such a store, and every store past the cap, is
+built on its first graph open, as before. Measured on one synthetic store of 92,060
+memories of 600 characters (a 457 MB generated database, 534 MB once seeded into a
+bot store): one core for 67-83 s, a child peak of about 660 MB, a 43 MB layout file.
+Extrapolated from that one store, not measured: a store near the limit needs about
+1.3 GB and 130-170 s of one core, and eight such stores one after another keep one
+core busy for about 20 minutes after a start that finds no usable layout, which
+happens after an update that changes `LAYOUT_VERSION`, not at every start. Up to 8
+layout files appear after such a start. For a store not open in this process the
+probe skips the vector-width check (a scan of the store), so a layout of another
+width is rebuilt at the first open. The pass admits a store before it makes its
+`StoreGraph`, so a store it refuses gets no entry; for the database file itself it
+keeps the rule a store's own open makes (the resolver refuses a redirected store
+directory and opens `memory.db` as it is). A finished build of a store not open is
+adopted with no reconcile (the weights need the open store's decay settings) only
+while no graph read has reconciled that store in this process; the store then keeps
+no file stamp, so its first graph read reconciles it, as the first read after a
+restart does. Once a read has reconciled it, the pass leaves a build that exited 0
+to the next read, which adopts and reconciles it with its open store, so an answer
+in flight is not built from a file nobody reconciled. That hold-or-adopt choice is
+made under the store's lock from the one exit status the hold reads. Until that read comes or the
+gateway stops, the build keeps its work file (43 MB for the 92,060-memory store) and
+the child's pipe, and the pass spends no admission check on it. A failed exit is
+recorded on the next pass that admits its store, not at the instant the child
+exits: the failure is logged, its output removed, and the retry delay runs from
+then. Each store is asked at most once per process; a store whose database holds no
+rows when the pass asks it is not asked again in this process, so its first graph
+open builds it. On a start
+with every layout present, each store costs two stats (the database and its WAL),
+its admission (the config, and for a bot store one read of its database's identity)
+and two reads of its layout file's metadata. After that, a store already asked costs
+no stamp of its database or WAL (an idle pass takes none); the loop still resolves
+every store's name and path on each pass, and a store the admission refuses, or one whose database does not exist yet,
+is looked at again on each pass (two stats, and for a refused store its admission
+check), so a database made later is built by a later pass. A store removed or
+renamed while its child runs keeps that child to its exit. If the pass still lists
+the store when the child exits, the failure is logged; if not, nothing finishes the
+child's entry until a graph read of that path or the gateway's stop, so no failure
+line is guaranteed. The first
+chat prompt after a start was not timed during these builds; a plain dashboard
+request was not slower (median 17-27 ms with or without a build). A store must pass the startup gate a cached handle
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
 build of those stores whose child has exited, under the store's lock as a graph read
-does: adopts and reconciles it with the open store, logs it, or logs the failure and
-leaves the retry to the next graph read (`BUILD_RETRY_SECS`). Then, unless any build
-child runs, it starts the build of the first store that has memories and no usable
+does: adopts and reconciles it with the open store (or, for a store not open, adopts
+it alone), logs it, or logs the failure and leaves the retry to the next graph read
+(`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
+first store in that order that has memories and no usable
 layout (a missing file, another `LAYOUT_VERSION`, anything `needs_rebuild` reports),
 never for a store whose upkeep a memory provider turned off or whose build failed
 (that retry stays on the graph read's clock), and at most once per store per process. A build that exits after the last pass and before a stop is
