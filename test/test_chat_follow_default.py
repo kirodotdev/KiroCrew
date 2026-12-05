@@ -1335,7 +1335,7 @@ class TestTheNextTurn:
         """The crewmate's pin outranks the default, and its next turn would write it back."""
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"
@@ -1353,7 +1353,7 @@ class TestTheNextTurn:
     ):
         cfg = _config(tmp_path)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await _grant_researcher(cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"

@@ -301,7 +301,7 @@ def _runner_state(monkeypatch, tmp_path) -> DashboardState:
     return state
 
 
-def _turn_harness(state: DashboardState, slot_key: str, events: list):
+async def _turn_harness(state: DashboardState, slot_key: str, events: list):
     """A real ``_run_chat`` turn in *slot_key* whose model streams *events*."""
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.member_memory_auth import bind_private_session_store
@@ -318,7 +318,9 @@ def _turn_harness(state: DashboardState, slot_key: str, events: list):
     state._background_tasks = set()
     slot = _slot(state, slot_key)
     if slot_key.startswith("member-"):
-        bind_private_session_store(f"dashboard:{slot_key}", state._ada_memory_store)
+        await asyncio.to_thread(
+            bind_private_session_store, f"dashboard:{slot_key}", state._ada_memory_store
+        )
     slot._titled = True
     slot.append("user", "Summarize the repo.", "msg msg-u")
     client = state.sessions.get_or_create.return_value[0]
@@ -353,7 +355,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TOOL_CALL_UPDATE, tool_call_id="tc-1", status="completed"),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="It has 3 packages."),
         ]
-        slot, run_chat = _turn_harness(state, slot_key, events)
+        slot, run_chat = await _turn_harness(state, slot_key, events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,
@@ -382,7 +384,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="Half an answer."),
             LLMEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason),
         ]
-        slot, run_chat = _turn_harness(state, _bind(), events)
+        slot, run_chat = await _turn_harness(state, _bind(), events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,
@@ -399,7 +401,7 @@ class TestThroughTheRunner:
 
         state = _runner_state(monkeypatch, tmp_path)
         _bind()
-        slot, run_chat = _turn_harness(
+        slot, run_chat = await _turn_harness(
             state, "chat-7-1700000000", [LLMEvent(kind=EVENT_TEXT_CHUNK, text="Hi.")]
         )
         with patch(

@@ -8,6 +8,7 @@ then names the agent the slot holds at commit.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -41,7 +42,7 @@ def _recorded() -> str:
     return (record.selection_name or record.template_id) if record else ""
 
 
-def _env(tmp_path, monkeypatch, *, raced_store: str):
+async def _env(tmp_path, monkeypatch, *, raced_store: str):
     from chat_test_helpers import _make_state
 
     from kiro_crew.history import ConversationLog
@@ -80,7 +81,7 @@ def _env(tmp_path, monkeypatch, *, raced_store: str):
         return True
 
     state.sessions.reset = AsyncMock(side_effect=other_agent_wins)
-    _record_default()
+    await asyncio.to_thread(_record_default)
     return state, slot
 
 
@@ -91,7 +92,7 @@ async def _switch(state, slot):
 
 @pytest.mark.asyncio
 async def test_a_raced_member_never_moves_a_chat_that_has_history(tmp_path, monkeypatch):
-    state, slot = _env(tmp_path, monkeypatch, raced_store="member-store")
+    state, slot = await _env(tmp_path, monkeypatch, raced_store="member-store")
     slot.append("user", "an earlier turn", "msg msg-u")
     resp = await _switch(state, slot)
     assert resp.status == 200, resp.text
@@ -103,7 +104,7 @@ async def test_a_raced_member_never_moves_a_chat_that_has_history(tmp_path, monk
 async def test_a_raced_agent_past_the_guards_is_recorded_as_the_slot_holds_it(
     tmp_path, monkeypatch
 ):
-    state, slot = _env(tmp_path, monkeypatch, raced_store="default")
+    state, slot = await _env(tmp_path, monkeypatch, raced_store="default")
     resp = await _switch(state, slot)
     assert resp.status == 200, resp.text
     assert slot.agent == RACED

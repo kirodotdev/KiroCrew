@@ -1423,7 +1423,7 @@ class TestPinEnforcement:
                 assert (await resp.json())["code"] == "member_pin_mismatch"
         assert slot.agent == CREW
 
-    def _runner_harness(self, tmp_path, monkeypatch, *, mode, private=True, switch_to=OTHER):
+    async def _runner_harness(self, tmp_path, monkeypatch, *, mode, private=True, switch_to=OTHER):
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.dashboard.chat_runner import _run_chat
         from kiro_crew.memory_stores import provision_member_memory
@@ -1469,7 +1469,11 @@ class TestPinEnforcement:
             # harness stands in for that route.
             from kiro_crew.member_memory_auth import bind_private_session_store
 
-            bind_private_session_store(f"dashboard:{slot_key}", cfg.agents[CREW].memory_store)
+            await asyncio.to_thread(
+                bind_private_session_store,
+                f"dashboard:{slot_key}",
+                cfg.agents[CREW].memory_store,
+            )
         slot.append("user", "hello", "msg msg-u")
 
         client = state.sessions.get_or_create.return_value[0]
@@ -1499,7 +1503,7 @@ class TestPinEnforcement:
     async def test_mid_turn_agent_switch_is_vetoed_on_member_threads(
         self, tmp_path, monkeypatch, mode, switch_to
     ):
-        state, slot, _run_chat = self._runner_harness(
+        state, slot, _run_chat = await self._runner_harness(
             tmp_path, monkeypatch, mode=mode, switch_to=switch_to
         )
 
@@ -1559,7 +1563,9 @@ class TestPinEnforcement:
             LLMEvent,
         )
 
-        state, slot, _run_chat = self._runner_harness(tmp_path, monkeypatch, mode=DM_SLOT_MODE)
+        state, slot, _run_chat = await self._runner_harness(
+            tmp_path, monkeypatch, mode=DM_SLOT_MODE
+        )
         merged_from = sanitize_merged_from(
             {
                 "session": "dashboard:fork",
@@ -1574,7 +1580,7 @@ class TestPinEnforcement:
         )
         assert merged_from is not None
         # The slot's transcript must exist for the card's durable hold to land.
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         delivery = await deliver_note(
             state,
             slot,
@@ -1634,7 +1640,9 @@ class TestPinEnforcement:
         Proves the event path executes in this harness, so the member test
         above passes because of the veto, not because the event never ran.
         """
-        state, slot, _run_chat = self._runner_harness(tmp_path, monkeypatch, mode="", private=False)
+        state, slot, _run_chat = await self._runner_harness(
+            tmp_path, monkeypatch, mode="", private=False
+        )
         assert slot.agent == "default"
 
         await _run_chat(state, slot, "test message")
