@@ -22,6 +22,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import { SettingsCombobox, SettingsField, SettingsInput, SettingsSelect, SettingsToggle, useSettingsDeepLinkTarget } from '../../components/settings'
 import { Btn, Input, PanelSectionHeader } from '../../components/ui'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 
 interface EnvironmentProfile {
   id: string
@@ -580,6 +582,7 @@ function WorkspaceList({ provider, handoff, profiles }: {
 /** Mounted only behind the Session Environments preview (SettingsPage gates it). */
 export function SessionEnvironmentsCard() {
   const { t } = useTranslation()
+  const { confirm, confirmDialog } = useConfirm()
   const qc = useQueryClient()
   const controlId = useId()
   const query = useQuery<ConfigResponse>({
@@ -727,6 +730,27 @@ export function SessionEnvironmentsCard() {
   // Typed tokens the next Save stores. They count as unsaved edits like the draft.
   const typedTokens = Object.entries(tokens).filter(([, pending]) => pending.token)
   const dirty = !!draft || typedTokens.length > 0
+  const discardDraft = () => {
+    setDraft(null)
+    setTokens({})
+    setTokenErrors({})
+    setRepoText({})
+    setSaved(false)
+    setRemoved(false)
+    setOpenRows(emptyRows())
+    mutation.reset()
+  }
+  // The draft lives only in this card until Save settings. The themed dialog
+  // cannot answer at once, so the guard refuses the leave while it asks, and
+  // Discard clears the draft, which lets the next click through.
+  useSidePanelLeaveGuard(() => {
+    if (!dirty) return true
+    void confirm({
+      title: t('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: t('pages.artifactDetailPage.discard_changes_button'),
+    }).then((discard) => { if (discard) discardDraft() })
+    return false
+  }, dirty)
   // The gateway's normalizer names the field it refused; mark the URL box too.
   const urlRefused = mutation.isError && mutation.error.message.startsWith('coder_url')
   const saveDetail = mutation.isError
@@ -985,6 +1009,7 @@ export function SessionEnvironmentsCard() {
       event.preventDefault()
       if (dirty && !mutation.isPending) mutation.mutate({ value: draft, typed: typedTokens })
     }}>
+      {confirmDialog}
       {/* The two words the page uses, defined once where the reader starts. */}
       {/* p1's intro names a Coder workspace; the VM tabs name their own machine. */}
       <p className="text-[13px] text-muted">
@@ -1329,16 +1354,7 @@ export function SessionEnvironmentsCard() {
       <div data-testid="session-environments-save-bar"
         className={`flex flex-wrap items-center gap-2 ${dirty ? 'sticky bottom-0 z-10 -mx-1 border-t border-border bg-bg px-1 py-2' : ''}`}>
         <Btn type="submit" primary={dirty} disabled={!dirty || mutation.isPending}>{t('sessionEnvironments.save')}</Btn>
-        <Btn type="button" disabled={!dirty || mutation.isPending} onClick={() => {
-          setDraft(null)
-          setTokens({})
-          setTokenErrors({})
-          setRepoText({})
-          setSaved(false)
-          setRemoved(false)
-          setOpenRows(emptyRows())
-          mutation.reset()
-        }}>{t('sessionEnvironments.discard')}</Btn>
+        <Btn type="button" disabled={!dirty || mutation.isPending} onClick={discardDraft}>{t('sessionEnvironments.discard')}</Btn>
         {(saved || (removed && draft)) && <span role="status" className="text-[13px] text-muted">
           {saved ? t('sessionEnvironments.saved') : t('sessionEnvironments.removed')}</span>}
       </div>
