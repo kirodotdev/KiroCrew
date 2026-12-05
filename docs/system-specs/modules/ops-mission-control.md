@@ -3228,8 +3228,8 @@ review time, not to simulate the platform.
   out of the package (removing the special case rather than papering over it) and then dropped
   altogether: they carried provenance narrative that does not belong in a public
   repository. **This system spec is the single source of truth for the app's design.**
-  In-package `tests/` is deliberately NOT pruned or moved: `issue_radar` and the
-  other builtin apps ship theirs, so that is the convention for a builtin app.
+  In-package `tests/` is deliberately NOT pruned or moved: the other builtin apps ship
+  theirs, so that is the convention for a builtin app.
 
 ## Known debt
 

@@ -541,8 +541,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), an app's `ctx.github_cli` (`github_cli_sdk`),
-        # and any future gh caller.
+        # the app registry's private fetch (`gh_credential`), an app's
+        # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
         # host allowlist by parse_github_repo_url before they ever reach the

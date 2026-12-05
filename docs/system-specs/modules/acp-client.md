@@ -667,10 +667,10 @@ finally block after authoring), or one of the four issue-radar model-call keys
 `issue-radar-ai:<owner>/<repo>#<n>:<uuid4 hex>`,
 `issue-radar-pr-ai:<owner>/<repo>#<n>:<uuid4 hex>`,
 `issue-radar-reco:<owner>/<repo>:<uuid4 hex>` and
-`issue-radar-tagging:<owner>/<repo>:<uuid4 hex>` from
-`apps/builtins/issue_radar/backend/http_routes/{ai,recommendations,tagging}.py`
+`issue-radar-tagging:<owner>/<repo>:<uuid4 hex>` the Issue Radar built-in minted
 (one tool-less call each, released and destroyed on return by
-`_run_oneshot_model`) -- never a caller-supplied `cwd`. An issue-radar `<owner>`
+`_run_oneshot_model`), whose directories a host that ran it still holds -- never a
+caller-supplied `cwd`. An issue-radar `<owner>`
 may be a nested GitLab `group/sub` path, and each repository segment is limited
 to `[A-Za-z0-9._-]`, the set the GitHub and GitLab segment validators admit, so
 the key never holds `\`, `:` or a space; a key outside that set (an Azure
