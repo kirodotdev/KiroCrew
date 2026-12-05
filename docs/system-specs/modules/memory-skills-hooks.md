@@ -6401,7 +6401,10 @@ pin anything.
   gives the notices only when that write landed. A send runs on a prompt-build thread,
   so the dashboard registers a notice writer (`dashboard/pinned_memory_notices.py`,
   holding its state weakly) that hands the row to the chat's live window on the
-  dashboard loop; with no live window the row is appended to the transcript.
+  dashboard loop; with no live window the row is appended to the transcript. The
+  dashboard draws and speaks the row from `components.pinnedMemoryChanged.<status>`
+  in the reader's language (`LessonSavedRow.pinnedMemoryText`, used by the row and
+  by `useTranscriptAnnouncement`); the row's English text is only the fallback.
 - **Size.** A chat may pin any number of memories, and no pin is refused for its size.
   Each memory is sent whole: every kind's writer already bounds one far below the block
   (a fact's value JSON and a lesson at 4,096 bytes, an episode at 2,000 characters). The

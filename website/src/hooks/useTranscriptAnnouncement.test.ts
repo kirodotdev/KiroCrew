@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 
+import { i18next } from '../i18n/all'
 import { ANNOUNCEMENT_HOLD_MS, announcementTail, pendingApprovalsOf, sentSpokenSource, useTranscriptAnnouncement } from './useTranscriptAnnouncement'
 
 const streaming = { role: 'streaming', content: 'partial' }
@@ -630,6 +631,17 @@ describe('useTranscriptAnnouncement sent messages', () => {
     expect(announcementTail([{ role: 'assistant', content: 'plain', cls: '' }])?.content).toBe('plain')
   })
 
+  it('reads a pinned-memory change in the reader\'s language, not its English content', async () => {
+    const card = { surface: 'pinned', id: 'p1', slot: 's', text: 'reply in Chinese', status: 'unpinned' }
+    const row = { role: 'card', content: 'Unpinned: reply in Chinese', meta: { card } }
+    await i18next.changeLanguage('de')
+    try {
+      expect(announcementTail([row])?.content).toBe('Entpinnt: reply in Chinese')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
   describe('rows a poll adds above the tail', () => {
     type Tail = Parameters<typeof useTranscriptAnnouncement>[0]
     type Priors = NonNullable<Parameters<typeof useTranscriptAnnouncement>[8]>
@@ -758,6 +770,20 @@ describe('useTranscriptAnnouncement sent messages', () => {
       const pinned = { row: { role: 'card', content: 'Pinned: run the related tests', meta: { mid: 'p1', card: { surface: 'pinned' } } }, speaker: YOU }
       rerender({ tail: { ...settled('Done.'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), pinned], running: false, count: 4 })
       expect(result.current.announcement).toContain('Pinned: run the related tests')
+    })
+
+    it('speaks a pinned-memory change above the tail in the reader\'s language', async () => {
+      await i18next.changeLanguage('de')
+      try {
+        const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+        const card = { surface: 'pinned', id: 'p1', slot: 's', text: 'run the related tests', status: 'pinned' }
+        const pinned = { row: { role: 'card', content: 'Pinned: run the related tests', meta: { mid: 'p1', card } }, speaker: YOU }
+        rerender({ tail: { ...settled('Done.'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), pinned], running: false, count: 4 })
+        expect(result.current.announcement).toContain('Angepinnt: run the related tests')
+        expect(result.current.announcement).not.toContain('Pinned: run the related tests')
+      } finally {
+        await i18next.changeLanguage('en')
+      }
     })
 
     it('speaks a turn\'s last reply when a workflow result another writer appends follows it', () => {
