@@ -866,7 +866,7 @@ def _caller_runs_remotely() -> bool:
 
     Read from the durable placement choice, which this tool server can see, so
     the spawn floor is not reported as holding children the gate prices without
-    it (``admission/gate.py``, ``remote_child``).
+    it (``admission/gate_capacity.py``, ``remote_child``).
     """
     try:
         from kiro_crew.session_environment import session_attached_remotely

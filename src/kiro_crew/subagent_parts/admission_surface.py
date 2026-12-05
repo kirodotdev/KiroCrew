@@ -31,7 +31,6 @@ if TYPE_CHECKING:
         Any,
         Callable,
         ClaimPoint,
-        KiroCrewConfig,
         Mapping,
         MemoryReadPoint,
         ParentSpawnPolicy,
@@ -55,6 +54,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        spawn_cwd_roots,
         validate_cwd,
     )
 
@@ -449,6 +449,7 @@ async def _check_agent_off_loop(
     execution_context: "Mapping[str, Any] | None" = None,
     prevalidated: bool = False,
     conversation_key: str = "",
+    parent_session_key: str = "",
 ) -> "AgentCheck | None":
     """The gate's two agent-directory checks for *agent*, on a worker thread.
 
@@ -456,7 +457,7 @@ async def _check_agent_off_loop(
     run will use, keyed by their inputs so the gate uses the answer only for
     the same ``(agent, cwd, app)`` (``AgentCheck``). An explicit *cwd* is
     canonicalized here exactly as the gate resolves it (``validate_cwd``
-    against the configured roots, then, for a continuation, its
+    against ``spawn_cwd_roots``, then, for a continuation, its
     *conversation_key*'s own run directory), and the app is the one the gate
     settles on (the captured *execution_context*'s app wins over the caller's,
     as ``resolve_spawn_execution`` does), so the keys match. None when there is
@@ -471,15 +472,12 @@ async def _check_agent_off_loop(
         return None
     app = str(context.get("app") or "") or app
     pool_cwd = str(getattr(self._sessions, "_pool_cwd", "") or "")
+    sessions = self._sessions
 
     def _check() -> "AgentCheck | None":
         effective = pool_cwd
         if cwd:
-            try:
-                roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
-            except Exception:
-                roots = []  # the gate fails closed the same way
-            resolved, err = validate_cwd(cwd, roots)
+            resolved, err = validate_cwd(cwd, spawn_cwd_roots(sessions, parent_session_key))
             if err and conversation_key:
                 from kiro_crew.session_work_dir import conversation_run_dir
 
@@ -662,6 +660,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             execution_context=kwargs.get("_execution_context"),
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
             conversation_key=str(kwargs.get("conversation_key") or ""),
+            parent_session_key=str(kwargs.get("parent_session_key") or ""),
         )
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
