@@ -6288,10 +6288,11 @@ where it is off is not told to pin anything.
   auth with a session key the transport attests (`session_key_is_attested`), a turn a
   person is in (its frozen opener, `slot._turn_row`, is a person's by
   `memory_origin_gate.classify_turn`, or a person's message was steered into it), a
-  key (the row the save wrote, or on an exact repeat or a lesson a stored one covers,
-  the row that already holds it: `LessonWriteResult.match_key`), and a stored row that
-  is a standing rule (its own `applies` unstated or `always`; an `on_topic` finding is
-  not pinned). A covered lesson's answer says the covering lesson was pinned.
+  key (the row the save wrote, or on an exact repeat the row that already holds it:
+  `LessonWriteResult.match_key`), and a stored row that is a standing rule (its own
+  `applies` unstated or `always`; an `on_topic` finding is not pinned). A lesson a
+  stored one contains or resembles (`DEDUPED`) carries no `match_key` and pins
+  nothing: that row can say the opposite ("Never use tabs" contains "use tabs").
   `remember_and_pin` (`pin_follows`) pins on its own and is not asked. A new pin draws
   the one "Pinned: ..." row and the lessons route draws no "Lesson saved" row; the
   route answers `pin` with the outcome and `learn_add` says it. A pin whose lesson was

@@ -152,9 +152,10 @@ class LessonWriteResult:
     #: ``ENRICHED``. The chat row for a saved lesson carries it so the dashboard
     #: can open that row. ``None`` on every outcome that wrote nothing.
     key: str | None = None
-    #: On ``UNCHANGED`` and ``DEDUPED``, the semantic key of the stored row that
-    #: already holds this lesson, so a caller can act on the lesson as stored (pinned
-    #: memory pins it). ``None`` on every other outcome; ``key`` keeps meaning "the
+    #: On ``UNCHANGED``, the semantic key of the stored row that already holds this
+    #: exact rule, so a caller can act on the lesson as stored (pinned memory pins
+    #: it). ``None`` on every other outcome, ``DEDUPED`` included: a row that contains
+    #: the rule or is close to it can say the opposite. ``key`` keeps meaning "the
     #: row this call wrote".
     match_key: str | None = None
 

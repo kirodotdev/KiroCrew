@@ -1706,6 +1706,14 @@ class TestAutoPin:
         assert again.outcome.value == "unchanged" and again.key is None
         assert again.match_key == first.key
 
+    def test_a_lesson_a_stored_one_contains_names_no_row(self, world):
+        store = world.store("")
+        assert store.algorithm_version != "v2"
+        store.write_lesson("Never use tabs for indentation", "knowledge", None, "user_explicit")
+        taught = store.write_lesson("Use tabs for indentation", "knowledge", None, "agent")
+        assert (taught.outcome.value, taught.reason) == ("deduped", "substring_covered")
+        assert taught.match_key is None
+
     def test_a_replacement_already_pinned_drops_the_old_pin_quietly(self, world):
         store = world.store("")
         old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
@@ -1822,12 +1830,6 @@ class TestAutoPinDecision:
         withdrawn = {"role": "user", "content": "", "meta": meta}
         slot = SimpleNamespace(_turn_row=nudge, messages=[nudge, withdrawn])
         assert not auto._person_in_turn(slot, classify_turn, TURN_HUMAN)
-
-    def test_a_covered_lesson_says_the_covering_one_was_pinned(self):
-        from kiro_crew.mcp_tools import learn
-
-        reply = learn._with_pin_note({"outcome": "deduped", "pin": "pinned"}, "Not saved.")
-        assert reply != learn._with_pin_note({"pin": "pinned"}, "Not saved.")
 
     def test_the_answer_says_what_the_pin_did(self):
         from kiro_crew.mcp_tools import learn
