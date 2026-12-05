@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isValidElement, type ReactElement } from 'react'
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
@@ -14,12 +14,14 @@ import { renderWithProviders } from '../../../test/helpers'
 const seen = vi.hoisted(() => ({ props: null as Record<string, unknown> | null, slot: undefined as string | null | undefined }))
 vi.mock('../../ChatInput', async () => {
   const { useSlotId } = await import('../../../providers/SlotContext')
+  // The model dropdown's effort slider reads the effort words through ChatInput's re-export.
+  const effort = await import('../../../lib/effort')
   function ChatInputStub(props: Record<string, unknown>) {
     seen.props = props
     seen.slot = useSlotId()
     return <div data-testid="chat-input-stub" />
   }
-  return { default: ChatInputStub }
+  return { ...effort, default: ChatInputStub }
 })
 
 import { KasStepComposer, kasStepComposerSlot } from './KasStepComposer'
@@ -159,6 +161,19 @@ describe('KasStepComposer', () => {
     expect(within(notice).getByText('Could not send the reply.')).toBeInTheDocument()
     expect(notice).toHaveTextContent('This step is not waiting for a reply.')
     expect(seen.props!.value).toBe('hello')
+  })
+
+  it('titles a refused model pick under the box as a failed workflow request', async () => {
+    // Given: a parked step whose session reported its models, and a gateway that refuses a pick
+    vi.spyOn(api, 'kasSetStepModel').mockRejectedValue(new Error('Kiro Agent does not offer that model for this step.'))
+    renderComposer({ modelFields: OPUS })
+    // When: the person opens the model chip and picks Auto
+    act(() => (seen.props!.onModelClick as (r: DOMRect) => void)(new DOMRect(0, 0, 10, 10)))
+    fireEvent.click(await screen.findByText('Auto'))
+    // Then: the notice under the box leads with "Workflow request failed", then the reason
+    const notice = await screen.findByTestId('kas-step-reply-error')
+    expect(within(notice).getByText('Workflow request failed')).toBeInTheDocument()
+    expect(notice).toHaveTextContent('Kiro Agent does not offer that model for this step.')
   })
 
   it("shows a finished step's model as a label, the session's reading before the run tree's", () => {

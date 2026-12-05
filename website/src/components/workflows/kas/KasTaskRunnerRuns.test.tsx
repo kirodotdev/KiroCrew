@@ -97,4 +97,20 @@ describe('KasTaskRunnerRunCard', () => {
     expect(notice).toHaveTextContent('The run is not running.')
     expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
   })
+
+  it("titles a failed control's notice as the run views title the same failure", async () => {
+    // Given: a running run's card on the Task Runner, whose Pause comes back refused
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new ApiError(409, 'The run is not running.', JSON.stringify({ code: 'kas_workflow_error' })))
+    renderWithProviders(
+      <ul>
+        <KasTaskRunnerRunCard row={kasRow()} selected={false} onSelect={() => {}} reveal={false} onRevealed={() => {}} openRun={undefined} />
+      </ul>,
+    )
+    // When: the person presses Pause
+    fireEvent.click(screen.getByRole('button', { name: /^pause$/i }))
+    // Then: the notice leads with "Workflow request failed", then the reason
+    const notice = await screen.findByTestId('kas-control-error')
+    expect(within(notice).getByText('Workflow request failed')).toBeInTheDocument()
+    expect(notice).toHaveTextContent('The run is not running.')
+  })
 })

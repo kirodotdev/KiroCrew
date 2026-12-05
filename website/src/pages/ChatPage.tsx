@@ -1326,8 +1326,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               onPromote={promote} promoting={promoting} onOpenSearch={search.open}
             />
             <ChatDropOverlay active={dragOver} />
-            {/* A run id in the chat's text opens that run (`RunChip`). */}
-            <KasRunLinkScope slotKey={activeSlot}>
+            {/* A run id in the chat's text opens that run (`RunChip`). The
+                header band is the transcript's `headerSpacer` rule. */}
+            <KasRunLinkScope slotKey={activeSlot} messages={messages} headerBand={!titleInTopbar || workerBreadcrumb}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}

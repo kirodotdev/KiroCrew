@@ -131,6 +131,21 @@ describe('KasWorkflowLaunchRow', () => {
     expect(screen.getByRole('button', { name: /Use workflows/ })).toHaveTextContent('Only when asked')
   })
 
+  it("titles a refused pick's notice with the words a failed save of a setting shows", async () => {
+    // Given: a chat on the default whose agent refuses the change
+    readCapabilities.mockResolvedValue(capabilities({ value: 'when-asked', options: AGENT_OPTIONS }))
+    writeLaunch.mockRejectedValue(new Error('Kiro Agent did not accept the change to Use workflows. This chat keeps its earlier setting.'))
+    fireEvent.click(await findRow())
+
+    // When: the person picks Only for large tasks
+    fireEvent.click(screen.getByRole('radio', { name: 'Only for large tasks' }))
+
+    // Then: the notice leads with "Couldn't save this setting.", then the reason
+    const notice = await screen.findByRole('alert')
+    expect(within(notice).getByText("Couldn't save this setting.")).toBeInTheDocument()
+    expect(notice).toHaveTextContent('This chat keeps its earlier setting.')
+  })
+
   it('posts nothing for a value the agent reports, nor for a pick of the current value', async () => {
     // Given: a chat whose agent reports delegate-all, a value nobody picked here
     readCapabilities.mockResolvedValue(capabilities({ value: 'delegate-all', options: AGENT_OPTIONS }))

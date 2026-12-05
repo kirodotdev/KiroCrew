@@ -834,7 +834,11 @@ Stop only.
   after it that opens the step in the side panel's run view (an error note is
   the error notice instead), a run's id in the chat's text in backticks draws as a chip
   that shows the run's name and opens the run in the side panel
-  (`KasRunLinks.tsx`, the chat's own runs only; Ctrl/Cmd+click copies the id),
+  (`KasRunLinks.tsx`, the chat's own runs only; Ctrl/Cmd+click copies the id);
+  while the shared state read or the chat's run listing fails, a transcript
+  that names a run id in backticks shows the notice "Couldn't load the workflow
+  runs" with the read's reason and Ask the agent above it, under the title row,
+  since its ids stay copy chips, and a transcript that names none shows nothing;
   and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
@@ -847,7 +851,8 @@ Stop only.
   the current one checked. A pick of another value posts it for this chat
   (`useKasWorkflowLaunch`): the row shows the pick while it is on its way, then the
   agent's read-back, and a refused pick, a turn in flight included, leaves the
-  earlier value with an `ErrorNotice` under the row, with no hand-off, since the
+  earlier value with an `ErrorNotice` under the row, titled "Couldn't save this
+  setting." (the Kiro Workflows switch's words for a failed save), with no hand-off, since the
   menu sits over the composer's draft. A pick of the current value posts nothing.
   The title, labels and subtitles are another Kiro client's copy, keyed by the
   agent's value id as that client keys it; `KasWorkflowLaunchRow.tsx` cites the
@@ -918,7 +923,8 @@ Stop only.
   shelf (`agentBadge`), and the main chat's model chip and model and effort
   picker (`kasStepModelPicker.tsx`). The picker lists the step session's own
   models and levels (the transcript's `modelOptions` and `effortOptions`), posts a
-  pick with `useKasSetStepModel`, and shows a refusal under the box; a pick
+  pick with `useKasSetStepModel`, and shows a refusal under the box, titled
+  "Workflow request failed"; a pick
   applies from the step's next turn. A finished step, or one whose models Kiro
   Agent has not reported, shows its model and effort as a label (`modelBadge`),
   the session's reading before the run tree's. The composer locks its box with

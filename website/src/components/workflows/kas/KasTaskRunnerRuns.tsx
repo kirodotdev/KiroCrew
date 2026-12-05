@@ -235,7 +235,7 @@ export function KasTaskRunnerRunCard({
           {/* No hand-off: the hand-off leaves the page, and the page holds a
               picked workflow's launch form inputs and the other tabs' unsaved
               drafts (the workspace override, a refined spec). */}
-          <ErrorNotice message={failure} variant="inline" testId="kas-control-error" />
+          <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={failure} variant="inline" testId="kas-control-error" />
         </div>
       ) : null}
       {expanded ? (

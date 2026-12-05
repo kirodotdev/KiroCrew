@@ -119,7 +119,7 @@ export function KasWorkflowLaunchRow({ slot }: { slot: string | null }) {
         </div>
       )}
       {/* No hand-off: the menu sits over the composer, which may hold an unsent draft. */}
-      <ErrorNotice className="px-2" variant="inline" message={launch.errorMessage} />
+      <ErrorNotice className="px-2" variant="inline" title={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')} message={launch.errorMessage} />
     </div>
   )
 }

@@ -146,7 +146,16 @@ export function KasStepComposer({
   const lockedReason = !canReply
     ? i18nT(stepRunning ? 'apps.workflows.kas.composer_running_hint' : 'apps.workflows.kas.composer_idle_hint')
     : ''
-  const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : picker.error
+  const replyError = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : null
+  const error = replyError ?? picker.error
+  // A failed reply reads as the chat's own failed send; a refused model or
+  // effort pick as a failed workflow request, the title the run's own
+  // controls give theirs.
+  const errorTitle = replyError
+    ? i18nT('pages.chatSidebar.needsMeCard.send_failed')
+    : picker.error
+      ? i18nT('pages.overview.workflowLibrary.request_failed')
+      : undefined
 
   return (
     // The last item of the step's chat column and the panel's bottom bar: the
@@ -192,13 +201,7 @@ export function KasStepComposer({
         {actionsError}
         {/* No hand-off: the reply draft in the box above is kept for another try,
             and a refused model pick leaves the chip on the model in force. */}
-        <ErrorNotice
-          title={reply.isError ? i18nT('pages.chatSidebar.needsMeCard.send_failed') : undefined}
-          message={error}
-          variant="inline"
-          className="mt-1"
-          testId="kas-step-reply-error"
-        />
+        <ErrorNotice title={errorTitle} message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
       </div>
     </div>
   )
