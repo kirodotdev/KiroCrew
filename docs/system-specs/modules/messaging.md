@@ -4811,7 +4811,7 @@ kind goes to it:
 | `pickers.py` | the `/model` and `/agent` keyboards, the `_Picker` record, prune and consume, and their apply (the tables stay on the dispatcher) |
 | `callbacks.py` | `on_callback`: every inline-button prefix |
 | `spawn_approval.py` | `deliver_spawn_approval` and its destination checks |
-| `commands.py` | `/kirocrew dashboard`, `/yolo`, `/cron`, `/spawn`, `/task`, `/link`, `/unlink`, `/compact`, `_require_direct_chat`, `_reply_markdown` |
+| `commands.py` | `/kirocrew dashboard`, `/yolo`, `/cron`, `/spawn`, `/task`, `/link`, `/unlink`, `/compact`, `_require_direct_chat`, `_reply_markdown` (a render past one message is split by rendered length and sent in parts, in order and into the same Topic, as `send_markdown` does) |
 | `voice.py` | `/voice`, `_voice_enabled`, `_speak_reply` |
 
 A new command's handler goes to `commands.py`; its dispatch stays in `handle_message`.
