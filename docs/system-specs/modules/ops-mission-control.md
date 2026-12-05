@@ -2269,6 +2269,9 @@ breaking arming.
 
 `rotation-check` lives on the `always` tier by necessity — on the gated tier an
 off-shift instance could never re-arm itself (`test_store_and_gate_arming.py` asserts this).
+The scheduler's own failure pause is off for it as well: its manifest entry sets
+`auto_pause_after_failures: 0`, so a run of failed arm calls does not pause the one job
+that resumes the others (see "`rotation-check` is a script" below).
 
 **Only an `on_shift` cron may ship paused.** Nothing in the codebase flips a manifest
 `enabled: false`, and `POST /rotation/arm` arms *only* the `on_shift` tier — it cannot
@@ -2280,7 +2283,8 @@ exit, not by shipping paused.
 What ships enabled is therefore exactly the non-`on_shift` crons: `rotation-check` (`always`)
 and `ledger-hygiene` (`primary`). `ledger-hygiene` carries an explicit step-0 guard
 (`configured=true` → else `NO output`). `rotation-check` has no early stop: it always POSTs
-`/rotation/arm` and stays silent on an empty `changed` list, because that route is the only
+`/rotation/arm` and stays silent on an empty `changed` list (it is a script, so a run
+starts no model turn), because that route is the only
 thing that pauses `dispatch` and `reconcile` again once the last signal source is removed. `ledger-hygiene` is the ONLY caller of the
 git ledger sync, the vector-index import, and closed-incident pruning, so a paused one would
 leave all three dead in production. `reconcile` and `dispatch` are `on_shift` crons
@@ -2443,7 +2447,7 @@ managed tools its jobs call:
 
 | Agent | Jobs | Tools |
 |---|---|---|
-| `ops-mission-control-heartbeat` | `rotation-check`, `reconcile`, `ledger-hygiene` | `fs_read`, `ops_mission_control_api`, `send_message` |
+| `ops-mission-control-heartbeat` | `reconcile`, `ledger-hygiene` (and `rotation-check` on an install whose job predates the script, until the app is disabled and enabled again) | `fs_read`, `ops_mission_control_api`, `send_message` |
 | `ops-mission-control-dispatch` | `dispatch`, and the investigations it launches | `fs_read`, `ops_mission_control_api`, `spawn_run`, `send_message` |
 
 An investigation launched with `spawn_run` inherits the dispatch agent, which is all an
@@ -2467,6 +2471,40 @@ card (pinned by `test_an_auto_ops_job_keeps_auto_on_the_apps_agent` and
 all.** `rotation.apply_tiers(shift, cron_service, watching=...)` computes the tier map and
 moves the app's jobs itself; the rotation-check cron just POSTs `/rotation/arm` and reports whether
 `changed` came back non-empty.
+
+#### `rotation-check` is a script
+
+The manifest entry names `backend/crons/rotation_check.py:run` as the job's `script`, so
+the scheduler runs that file in its sandboxed child every 300 seconds and starts no agent.
+The job is one fixed call whose usual answer is "nothing moved"; as an agent job it cost a
+model turn per run, 288 a day on an idle install, before the answer was read.
+
+- **The call.** `ctx.call_tool("kirocrew-core", "ops_mission_control_api", {"method":
+  "POST", "path": "/rotation/arm"})`: the same managed tool the agent used, under the
+  job's own `cron:<id>` session, so the route sees the app's own job and not a raw HTTP
+  caller.
+- **Empty `changed`.** The script returns with no output and sends nothing.
+- **Non-empty `changed`.** It sends one line through `ctx.notify`, naming the jobs resumed
+  and the jobs paused. This is the SOP's step 3, a notice only on a genuine transition.
+- **A failed call** (an answer that is not `ok: true`, or not JSON) raises. The run is
+  recorded as failed and the next tick tries again.
+- **It cannot end up paused by failing.** The entry sets `auto_pause_after_failures: 0`,
+  the scheduler's per-job "never pause" value. Script jobs otherwise pause after 5 failed
+  runs in a row, and nothing would resume this one. Known limit: the scheduler still backs
+  a failing job off, so after 5 failures in a row the next tries are spaced up to an hour
+  apart until one succeeds.
+- **The entry keeps `agent` and `message`.** The scheduler prefers `script` when a job has
+  both. `script` is a create-only field, so an install whose job was created before this
+  keeps its agent job, which still needs both, until the app is disabled and enabled again.
+  `auto_pause_after_failures` is applied in place, so that older job also stops being
+  pausable by failures.
+- **The file sits alone in `backend/crons/`.** The script launcher puts the script's
+  directory first on `sys.path`, and `backend/secrets.py` would shadow the standard
+  library `secrets` module in the child.
+
+Pinned by `tests/test_rotation_check_script.py`: the shipped manifest registers a script
+job with limit 0, the other jobs stay agent jobs with the default limit, an empty `changed`
+sends nothing, and a non-empty one sends the report.
 
 This replaced an agent-driven loop, and the reason is worth keeping: off shift the armed
 set still legitimately contains `ops-mission-control/rotation-check`, because that is an
@@ -3018,7 +3056,7 @@ generated from `rotation.TIER_CRONS` + `app.json` and a test asserts it stays in
 |---|---|---|---|
 | `dispatch` | 120s | on_shift | paused — it claims and acts, so it must not fire before a provider is configured |
 | `reconcile` | 900s | **on_shift** | paused — it POSTs `incident/transition` and edits Slack, so exactly ONE instance may correct the shared board |
-| `rotation-check` | 300s | always | **live** — it is what re-arms the gated tiers, so on a gated tier an off-shift instance could never recover |
+| `rotation-check` | 300s | always | **live**, a script with no model turn — it is what re-arms the gated tiers, so on a gated tier an off-shift instance could never recover |
 | `ledger-hygiene` | `17 3 * * *` | primary | **live** — nightly, primary-gated, and 409s on a non-leader |
 
 Caveat inherited from the App Kit: disabling the app deletes its crons and

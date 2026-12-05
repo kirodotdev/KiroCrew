@@ -108,6 +108,8 @@
     {
       "name": "rotation-check",
       "agent": "ops-mission-control-heartbeat",
+      "script": "backend/crons/rotation_check.py:run",
+      "auto_pause_after_failures": 0,
       "every": 300,
       "silent": true,
       "persistent_session": false,

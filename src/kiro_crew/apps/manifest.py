@@ -246,6 +246,7 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout": "a whole number of seconds",
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
+    "auto_pause_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -794,6 +795,7 @@ class AppManifest:
         if self.crons:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
             from kiro_crew.cron_service.fields import validate_create_timeouts
+            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -838,6 +840,11 @@ class AppManifest:
                 )
             except ValueError as exc:
                 errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.auto_pause_after_failures is not None:
+                try:
+                    validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:
                 errors.append(
                     f"cron entry {cron.name!r}: 'enabled' must be a JSON boolean "
