@@ -763,10 +763,11 @@ Stop only.
   on with the step count, the watch it waits on, why it paused, or, for a
   finished run, the step count or the step it failed at, and the duration when
   the run has an end, which Kiro Agent records for a completed run and not for
-  a failed or stopped one), when it last changed, and its controls: Open run
-  takes one of the line's two button places, the run's first control (Pause,
-  Resume, Retry failed steps or Run again) the other, and the rest, Stop always
-  among them, sit under the card's More menu. The buttons wrap under the line
+  a failed or stopped one), when it last changed, and at most two controls: the
+  run's own, then Open run, both buttons when they are two (a completed run's Run
+  again and Open run), else the first (Pause, Resume, Retry failed steps, or Open
+  run for a run that waits on the person) beside the card's More menu with the
+  rest, Stop always among them. The buttons wrap under the line
   where they do not fit beside it (a phone). A finished
   run is counted by its tree's steps (`runStepTally`), and the project's list
   reads no tree, so the tab has the trees of the rail's runs and of the
@@ -776,12 +777,9 @@ Stop only.
   reads for it) shows no step count. Clicking the line selects the card: the
   accent outline, the launching chat and the start time, and the steps tree once
   it is read (a row opens the run's chat on that step); a second click on the
-  selected card's line folds it, as its chevron does. Open run is a grey icon
-  right after the title (`ExternalLink`, named and tooltipped "Open run"),
-  shown on the selected card, on any card under the pointer and always on a
-  touch screen; the card's line button lies under the line's text, so the icon
-  sits beside the title without a button inside a button. Open run opens
-  the run in the side panel of the chat that launched it, on that chat's
+  selected card's line folds it, as its chevron does. Open run ("Open <run> in
+  the Workflows panel", the words the inline card's Open run and the run-id chip
+  carry) opens the run in the side panel of the chat that launched it, on that chat's
   Workflows tab, on the step the run waits on, else the running one, else the
   last finished one (`useOpenRunInChat`, which Customize's run cards use too).
   It puts the Workflows tab in front in that chat's tab strip before it enters
@@ -974,8 +972,8 @@ dock draws one per run row; the inline card's header holds the first of the run'
 button and More actions with the rest and Open run (`buttons` and `onOpenRun`
 of `useKasRunControls`), so a running run's Stop is a More item there; a Task
 Runner card keeps its Stop under its More menu, with the same
-confirm, since Open run takes one of the card line's two button places
-(`buttons` and `menuOnly` of `useKasRunControls`); no row of the steps tree has
+confirm, and Open run after the run's controls, in the same two places
+(`menuOnly` and `onOpenRun` of `useKasRunControls`); no row of the steps tree has
 a Stop, whatever a step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
 button carries) even where the other controls are icons, as a plain button

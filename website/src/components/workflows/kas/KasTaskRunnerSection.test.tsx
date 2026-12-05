@@ -39,12 +39,14 @@ function Tab({ onState }: { onState?: (workflows: KasTaskRunnerWorkflows) => voi
 
 const card = (id: string) => screen.getAllByTestId('kas-run-card').find(el => el.getAttribute('data-workflow-id') === id) as HTMLElement
 
-/** The names of the buttons on a card's line, Open run after its title and the
- *  run's controls, the More menu's trigger left out; shown or not, as a touch
- *  screen shows them all. */
+/** Every button on a card's line after the line's own button and chevron: the
+ *  run's controls and the More menu's trigger. */
+const lineControls = (el: HTMLElement) => within(within(el).getByTestId('kas-run-card-actions')).queryAllByRole('button')
+
+/** The names of a card line's control buttons, the More menu's trigger left out. */
 const lineButtons = (el: HTMLElement) =>
-  [within(el).queryByTestId('kas-open-run'), ...within(within(el).getByTestId('kas-run-card-actions')).queryAllByRole('button', { hidden: true })]
-    .filter((b): b is HTMLElement => !!b && b.getAttribute('data-testid') !== 'kas-run-more')
+  lineControls(el)
+    .filter(b => b.getAttribute('data-testid') !== 'kas-run-more')
     .map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
 
 /** Open the card's More menu and list its items. */
@@ -115,17 +117,16 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(row.className.split(' ')).toEqual(expect.arrayContaining(['sticky', 'bottom-0']))
   })
 
-  it('selecting a card outlines it, unfolds its steps and shows Open run, and selecting another folds it back', async () => {
+  it('selecting a card outlines it and unfolds its steps, and selecting another folds it back', async () => {
     // Given: a project with two finished runs
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1), finished(2)], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
     await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2))
     // When: the person clicks the first card's line
     fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-line'))
-    // Then: that card is selected and unfolded, with Open run and its steps
+    // Then: that card is selected and unfolded, with its steps
     expect(card('done-1')).toHaveAttribute('data-selected', 'true')
     expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
-    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).not.toContain('opacity-0')
     expect(within(card('done-1')).getByTestId('kas-steps-tree')).toBeInTheDocument()
     // When: the person clicks the second card's line
     fireEvent.click(within(card('done-2')).getByTestId('kas-run-card-line'))
@@ -133,9 +134,6 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(card('done-2')).toHaveAttribute('data-selected', 'true')
     expect(card('done-1')).not.toHaveAttribute('data-selected')
     expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
-    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).toEqual(
-      expect.arrayContaining(['opacity-0', 'group-hover:opacity-100', '[@media(hover:none)]:opacity-100']),
-    )
   })
 
   it('a second click on the selected card folds it, and a third unfolds it, keeping it selected', async () => {
@@ -157,36 +155,50 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
   })
 
-  it("puts Open run as an icon right after the card's title, named for what it does", async () => {
+  it("draws no control between the card's title and its detail, and names the line's own button by both", async () => {
     // Given: a project with one running run its chat launched
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
     // When: the tab lists its card
     renderWithProviders(<Tab />)
-    const open = await screen.findByTestId('kas-open-run')
-    // Then: the icon follows the title, outside the line's own button, and is named Open run
-    expect(within(card('run-1')).getByTestId('kas-run-card-title').nextElementSibling).toBe(open)
-    expect(within(card('run-1')).getByTestId('kas-run-card-line')).not.toContainElement(open)
-    expect(open).toHaveAccessibleName('Open run')
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    // Then: the detail follows the title, and the line's text holds no button but its own
+    expect(within(card('run-1')).getByTestId('kas-run-card-title').nextElementSibling).toBe(within(card('run-1')).getByTestId('kas-run-card-detail'))
+    expect(within(card('run-1')).getByTestId('kas-run-card-line').parentElement?.querySelectorAll('button')).toHaveLength(1)
     // and the line's own button is still named by the run's title and detail
     expect(within(card('run-1')).getByTestId('kas-run-card-line')).toHaveAccessibleName(/^Review and fix Step 1\/3 · Review/)
   })
 
-  it("Open run opens the run in its chat's Workflows tab", async () => {
+  it("Open run on a finished run's line opens the run in its chat's Workflows tab", async () => {
     // Given: a project with one finished run its chat launched, its card selected, and that chat left on its Git tab
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
     openPanelView('chat-1', 'git')
     const { store } = renderWithProviders(<Tab />)
     fireEvent.click(await screen.findByTestId('kas-run-card-line'))
     // When: the person presses Open run
-    fireEvent.click(screen.getByRole('button', { name: 'Open run' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Done 1 in the Workflows panel' }))
     // Then: the chat's side panel opens with its Workflows tab in front, showing that run on its default step
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'done-1' })
     expect(panelStripOf('chat-1').activeId).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
+  it("Open run under a live run's More menu opens the run in its chat's Workflows tab", async () => {
+    // Given: a project with one running run its chat launched, and that chat left on its Git tab
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
+    openPanelView('chat-1', 'git')
+    const { store } = renderWithProviders(<Tab />)
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    // When: the person picks Open run under the card's More menu
+    await moreItems(card('run-1'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open Review and fix in the Workflows panel' }))
+    // Then: the chat's side panel opens with its Workflows tab in front, showing that run
+    expect(getKasSelection('chat-1')).toEqual({ workflowId: 'run-1' })
+    expect(panelStripOf('chat-1').activeId).toBe('workflows')
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
   it.each([
-    { state: 'running', row: kasRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Pause'], menu: ['Stop run'] },
+    { state: 'running', row: kasRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Pause'], menu: ['Stop run', 'Open Review and fix in the Workflows panel'] },
     {
       state: 'waiting on the person',
       row: kasRow({
@@ -195,21 +207,27 @@ describe('the Task Runner Workflows tab runs', () => {
         blocking: { nodeId: 'review', label: 'Review', sessionId: 's-review', toolCallId: null, kind: 'question' },
         controls: kasControls({ primary: 'open', needsAttention: true }),
       }),
-      line: ['Open run'],
+      line: ['Open Review and fix in the Workflows panel'],
       menu: ['Stop run'],
     },
-    { state: 'paused', row: { ...paused(1), workflowId: 'run-1' }, line: ['Open run', 'Resume'], menu: ['Stop run'] },
-    { state: 'failed', row: kasFailedRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Retry failed steps'], menu: ['Run again'] },
-    { state: 'completed', row: { ...finished(1), workflowId: 'run-1', actions: ['restart' as const] }, line: ['Open run', 'Run again'], menu: null },
-  ])("a $state run's card line holds at most two buttons, with Stop only under More", async ({ row, line, menu }) => {
+    { state: 'paused', row: { ...paused(1), workflowId: 'run-1' }, line: ['Resume'], menu: ['Stop run', 'Open Paused 1 in the Workflows panel'] },
+    {
+      state: 'failed',
+      row: kasFailedRow({ workflowId: 'run-1', slotKey: 'chat-1' }),
+      line: ['Retry failed steps'],
+      menu: ['Run again', 'Open Nightly review in the Workflows panel'],
+    },
+    { state: 'completed', row: { ...finished(1), workflowId: 'run-1', actions: ['restart' as const] }, line: ['Run again', 'Open Done 1 in the Workflows panel'], menu: null },
+  ])("a $state run's card line holds at most two controls, with Stop only under More", async ({ row, line, menu }) => {
     // Given: a project with one run in that state, launched by a chat
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [row], approvals: [], revision: 1 })
     // When: the tab lists its card
     renderWithProviders(<Tab />)
     await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
-    // Then: its line holds Open run and at most one of the run's controls, and no Stop
+    // Then: its line holds at most two controls, the More menu's trigger counted, and no Stop
+    expect(lineControls(card('run-1')).length).toBeLessThanOrEqual(2)
     expect(lineButtons(card('run-1'))).toEqual(line)
-    // and its More menu holds the rest, or there is none
+    // and its More menu holds the rest, Open run among them, or there is none
     if (menu) expect(await moreItems(card('run-1'))).toEqual(menu)
     else expect(within(card('run-1')).queryByTestId('kas-run-more')).toBeNull()
   })
@@ -238,7 +256,8 @@ describe('the Task Runner Workflows tab runs', () => {
     fireEvent.click(await screen.findByTestId('kas-run-card-line'))
     // Then: its steps show, and nothing offers to open it
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
-    expect(screen.queryByTestId('kas-open-run')).toBeNull()
+    expect(screen.queryByRole('button', { name: /in the Workflows panel$/ })).toBeNull()
+    expect(screen.queryByTestId('kas-run-more')).toBeNull()
   })
 
   it("a finished run listed without its tree unfolds its start, then its steps and count once its chat's read brings the tree", async () => {

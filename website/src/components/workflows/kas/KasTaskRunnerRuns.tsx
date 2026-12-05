@@ -1,13 +1,12 @@
 /**
  * A project's KAS runs as the Task Runner draws them. Its Workflows tab
  * (`KasTaskRunnerSection.tsx`) draws one card per run, one line long, that
- * unfolds its steps tree when selected and offers Open run as a grey icon
- * right after the title, which takes one of the line's two button places; the
- * run's first control takes the other, and the rest, Stop always among them,
- * sit under the card's More menu:
+ * unfolds its steps tree when selected and ends in at most two controls: the
+ * run's own, then Open run, all buttons when they are two, else the first
+ * beside a More menu with the rest, Stop always among them:
  *
- *   ▶ build [↗]      Step 1/3 · Review                 1m ago  [⏸] [⋯]
- *   ✔ docs-pass [↗]  Step 4/4 · 3m 40s                 3h ago  [↻]
+ *   ▶ build      Step 1/3 · Review                 1m ago  [⏸] [⋯]
+ *   ✔ docs-pass  Step 4/4 · 3m 40s                 3h ago  [↻] [↗]
  *
  * Its run rail lists the runs among its own, two lines each, and a click on
  * one opens the tab on that run's card:
@@ -16,12 +15,11 @@
  *     ⚯ 1/2 · Needs you
  */
 import { useEffect, useId, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, ExternalLink, Workflow } from 'lucide-react'
+import { ChevronDown, ChevronRight, Workflow } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import Clickable from '../../../components/Clickable'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { IconButton } from '../../../components/ui'
 import { useAppSelector } from '../../../store'
 import { fmtDateTime, fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -32,7 +30,6 @@ import {
   leafSteps,
   liveStatusLine,
   needsAttention,
-  ROW_BUTTONS,
   runElapsedMs,
   runRecency,
   runSection,
@@ -102,13 +99,11 @@ const CARD_MENU_ONLY: readonly KasRunControlId[] = ['stop']
 /**
  * One run of the Workflows tab as a card. Folded, it is one line: status icon,
  * title, the detail line (`runCardDetail`), when it last changed, and the
- * run's first control, with the rest, Stop always among them, under a More
- * menu. A click on the line selects the card: the accent outline, the chat
- * that launched it and when it started, then its steps tree once the run's
- * tree is read (each step with its agent and duration; a row opens the run's
- * chat on that step); a second click folds it. Open run, a grey icon after
- * the title, shows on the selected card, on any card under the pointer, and
- * always on a touch screen.
+ * run's controls with Open run last, at most two places, the rest, Stop
+ * always among them, under a More menu. A click on the line selects the card:
+ * the accent outline, the chat that launched it and when it started, then its
+ * steps tree once the run's tree is read (each step with its agent and
+ * duration; a row opens the run's chat on that step); a second click folds it.
  */
 export function KasTaskRunnerRunCard({
   row,
@@ -161,12 +156,12 @@ export function KasTaskRunnerRunCard({
     card?.scrollIntoView?.({ block: card.offsetHeight > window.innerHeight / 2 ? 'start' : 'center' })
     onRevealed()
   }, [reveal, onRevealed])
-  // Open run takes one of the line's two button places, so the run's controls
-  // get the other; Stop is never a button here, only a More item, while the
+  // Open run is the last of the run's controls, so the line's two places are
+  // the group's; Stop is never a button here, only a More item, while the
   // run's chat card, its run view and the dock each keep one Stop in sight.
   const { controls, failure } = useKasRunControls(row, {
-    buttons: openRun ? ROW_BUTTONS - 1 : ROW_BUTTONS,
     menuOnly: CARD_MENU_ONLY,
+    onOpenRun: openRun ? () => openRun() : undefined,
   })
   const detail = runCardDetail(row)
   const lineId = useId()
@@ -184,7 +179,7 @@ export function KasTaskRunnerRunCard({
   return (
     <li
       ref={cardRef}
-      className={`group rounded-lg border min-w-0 scroll-my-4 ${selected ? 'border-accent/60 ring-1 ring-accent/40 bg-accent/5' : 'border-border bg-bg-elevated'}`}
+      className={`rounded-lg border min-w-0 scroll-my-4 ${selected ? 'border-accent/60 ring-1 ring-accent/40 bg-accent/5' : 'border-border bg-bg-elevated'}`}
       data-testid="kas-run-card"
       data-workflow-id={row.workflowId}
       data-selected={selected ? 'true' : undefined}
@@ -208,9 +203,7 @@ export function KasTaskRunnerRunCard({
         ) : (
           <span className="shrink-0 w-5" aria-hidden="true" />
         )}
-        {/* The line's button lies under its text, so Open run can sit right
-            after the title without a button inside a button; the text keeps
-            naming the line's button. */}
+        {/* The line's button lies under its text, which keeps naming it. */}
         <div className="relative flex-1 basis-48 min-w-0 flex items-center gap-2 py-1.5 text-[13px] text-text">
           <button
             type="button"
@@ -224,18 +217,6 @@ export function KasTaskRunnerRunCard({
           <span id={`${lineId}-title`} className="font-semibold text-text-strong truncate min-w-0 max-w-[50%]" data-testid="kas-run-card-title">
             {title}
           </span>
-          {openRun ? (
-            // Grey and shown only under the pointer, on the selected card, or
-            // always on a touch screen, which has no pointer to reveal it.
-            <IconButton
-              aria-label={i18nT('apps.workflows.kas.tool_open_run')}
-              className={`relative z-[1] shrink-0 -my-1 ${selected ? '' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'}`}
-              onClick={() => openRun()}
-              data-testid="kas-open-run"
-            >
-              <ExternalLink size={13} aria-hidden="true" />
-            </IconButton>
-          ) : null}
           {detail ? (
             <span id={`${lineId}-detail`} className="text-[12px] text-muted truncate min-w-0 shrink-[100]" data-testid="kas-run-card-detail">
               {detail}
