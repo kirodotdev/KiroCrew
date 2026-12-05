@@ -99,6 +99,26 @@ async def test_an_empty_observe_turn_says_so_and_is_not_retried(tmp_path, router
 
 
 @pytest.mark.asyncio
+async def test_an_empty_observe_turns_notice_names_its_localized_copy(tmp_path, router):
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    # Given: an observe turn that reads nothing from Kiro Agent
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    _scripted(client, [_complete(synthetic_completion=True)])
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the turn runs
+    await _drive(state, slot, message)
+
+    # Then: its notice row names the token the dashboard reads its translated copy by
+    (row,) = [m for m in slot.messages if "did not reply to the workflow" in (m["content"] or "")]
+    assert (row.get("meta") or {}).get("notice") == gn.GATEWAY_NOTICE_WORKFLOW_NO_REPLY
+
+
+@pytest.mark.asyncio
 async def test_an_observe_turn_on_another_session_reads_nothing(tmp_path, router):
     state, client = _runner_state(tmp_path)
     state.sessions.get_or_create.return_value = (client, False, False)
