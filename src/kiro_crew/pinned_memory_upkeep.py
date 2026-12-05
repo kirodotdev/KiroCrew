@@ -255,10 +255,12 @@ def take(key: str) -> str:
 
 
 def drop(key: str) -> None:
-    """Forget every armed reminder of *key*: this turn cannot carry one.
+    """Withhold *key*'s armed reminders: this turn cannot carry one.
 
-    A dropped stage is not spent. The next context reading or pin measurement
-    arms it again if the condition still holds.
+    A dropped context stage is not spent: the next context reading arms it again if
+    the condition still holds. A size reminder (full, over) stays armed for the next
+    turn that can carry it, because no turn re-measures the pins; a pin, an unpin or a
+    send that brings them back under the share clears it.
     """
     with _lock:
         chat = _chats.get(key)
@@ -269,11 +271,8 @@ def drop(key: str) -> None:
                 chat.fired.discard(stage)
         if STAGE_LAST in chat.pending:
             chat.fired.discard(STAGE_WARN)
-        if STAGE_FULL in chat.pending:
-            chat.full_given = False
-        if STAGE_OVER in chat.pending:
-            chat.left_out = ()
-        chat.pending = {}
+        chat.pending.pop(STAGE_WARN, None)
+        chat.pending.pop(STAGE_LAST, None)
 
 
 def rebuilt(key: str) -> None:

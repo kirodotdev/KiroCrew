@@ -97,14 +97,15 @@ class TestContextStages:
 
 class TestSizeStages:
     @pytest.mark.parametrize("left_out,stage", [([], "full"), (["fact a"], "over")])
-    def test_dropped_size_reminder_is_given_once_after_remeasurement(self, left_out, stage):
+    def test_a_withheld_size_reminder_waits_for_the_next_turn_that_can_carry_it(
+        self, left_out, stage
+    ):
         up.measured(KEY, TOTAL, left_out, TOTAL)
         up.drop(KEY)
-        assert not up.take(KEY)
-        up.measured(KEY, TOTAL, left_out, TOTAL)
+        up.observe(KEY, 30.0, 70.0, 10.0)
         assert up.take(KEY)
-        up.drop(KEY)
         up.measured(KEY, TOTAL, left_out, TOTAL)
+        up.drop(KEY)
         assert not up.take(KEY)
         assert [r["stage"] for r in up.summary(KEY)["current"]["reminders"]] == [stage]
 
