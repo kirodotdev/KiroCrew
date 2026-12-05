@@ -321,8 +321,9 @@ class Mask:
     cancelled: bool = False
     #: A lifted governance cache stays read-only: its write and hardlink denies hold.
     read_only_when_cancelled: bool = False
-    #: Seatbelt only: the tree also takes a write deny (the governance cache, the voice
-    #: runtime, a crew-home secret). A bind mask blocks both directions in one rule.
+    #: Seatbelt only: the tree also takes a write deny, which covers rename and unlink.
+    #: Every read-masked tier tree sets it, so a hidden tree is write-denied as well as
+    #: read-denied. A bind mask blocks both directions in one rule.
     write_sealed: bool = False
     #: Seatbelt only: the tree may be a plain file, so it also takes a literal write deny.
     literal_write_sealed: bool = False
@@ -1499,9 +1500,9 @@ def _seatbelt_plan(
                 origin="tier",
                 exposed=tuple(exposed),
                 exposed_ancestors=tuple(window_ancestors(target, exposed)) if exposed else (),
-                write_sealed=is_policy_cache_dir(target)
-                or is_voice_runtime_dir(target)
-                or is_crew_secret,
+                # Every read-masked tier tree is write-sealed too: a hidden tree is
+                # write-denied as well as read-denied.
+                write_sealed=True,
                 literal_write_sealed=is_crew_secret,
             )
         )

@@ -1267,9 +1267,16 @@ the ceiling trades a real capability for no gain. That is also why the answer he
 rather than permissions.
 
 The same `file-write*` deny applies when the cache is hidden outright, because there the
-seatbelt rule denies `file-read*` only while the Linux bind blocks both directions. It is
-scoped to this directory rather than every entry, because widening the others has its own
-blast radius (a write deny on `.aws` would break a legitimate token refresh).
+seatbelt rule denies `file-read*` only while the Linux bind blocks both directions. Every
+other read-masked tier tree takes the same write deny ([security](security.md), "A Seatbelt
+tier mask is write-denied as well as read-denied"), so on Seatbelt a hidden path is
+write-denied wherever it is read-denied, as the Linux bind already makes it. `.aws` is
+masked only at the tiers that also read-deny its credentials file and token caches (cc and
+strict; standard leaves it visible and writable), so a sandboxed tool there could not read
+back a token it refreshed into that folder. The cost is at cc: `~/.aws/config` stays
+readable and is read-only inside the sandbox, as the Linux launcher's restored copy already
+is, so a tool that rewrites it in place, or writes any other file under `~/.aws`, fails
+there and has to run from the operator's own terminal.
 
 Those dir entries are `$HOME`-relative, so `KIROCREW_HOME` moves the cache out from under
 them — a limitation the vault avoids through `_RELOCATED_CREW_HIDDEN_LEAVES`. This one
