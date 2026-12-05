@@ -33,7 +33,7 @@ import { BookOpen, ChevronRight, Pin } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { InstantTip, useInstantTip } from '../components/InstantTip'
 import { i18nT } from '../i18n/t'
-import { findPinnedMemory, useChatPinnedMemory, usePinnedMemoryReveal } from '../pages/chat/PinnedMemoryTab'
+import { findPinnedMemory, useChatPinnedMemoryState, usePinnedMemoryReveal } from '../pages/chat/PinnedMemoryTab'
 
 export interface LessonSavedRef {
   surface: 'lesson'
@@ -112,10 +112,12 @@ export function pinnedMemoryText(entry: Pick<PinnedMemoryRef, 'status' | 'text'>
 export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?: string | null }) {
   const text = pinnedMemoryText(entry)
   const reveal = usePinnedMemoryReveal()
-  const pins = useChatPinnedMemory(entry.status === 'pinned' && reveal ? slot : null)
+  const { pins, failed, retry } = useChatPinnedMemoryState(entry.status === 'pinned' && reveal ? slot : null)
   // A pin the chat still holds opens the side panel at it; any other row has
-  // nowhere to go (an unpinned or deleted memory is not in the list).
-  const pin = pins ? findPinnedMemory(entry, pins) : null
+  // nowhere to go (an unpinned or deleted memory is not in the list). While the
+  // read fails the list cannot say, so the row's own ref opens the panel at the
+  // notice and reads again.
+  const pin = (pins ? findPinnedMemory(entry, pins) : null) ?? (failed && entry.status === 'pinned' ? entry.memory ?? null : null)
   const body = (
     <>
       <Pin size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
@@ -127,7 +129,10 @@ export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?
       {pin && slot && reveal ? (
         <button
           type="button"
-          onClick={() => reveal(slot, pin)}
+          onClick={() => {
+            if (failed) retry()
+            reveal(slot, pin)
+          }}
           // A touch screen reaches the short line through a taller hit area, the look unchanged.
           className="relative inline-flex max-w-full cursor-pointer items-start gap-2.5 rounded-md border-none bg-transparent px-1.5 py-0.5 text-left text-[12px] text-muted transition-colors hover:bg-bg-hover hover:text-text focus-ring-accent [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-3 [@media(pointer:coarse)]:after:content-['']"
           data-testid="pinned-memory-open"

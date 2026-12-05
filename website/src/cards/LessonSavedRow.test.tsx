@@ -4,7 +4,7 @@
  * "updated", and a malformed row draws nothing.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { OPEN_DELAY_MS } from '../components/InstantTip'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -14,7 +14,7 @@ import { api } from '../api/client'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
 import { panelStripOf } from '../hooks/usePanelTabs'
-import { openPinnedMemory, PINNED_MEMORY_VIEW, PinnedMemoryRevealContext } from '../pages/chat/PinnedMemoryTab'
+import PinnedMemoryTab, { openPinnedMemory, PINNED_MEMORY_VIEW, PinnedMemoryRevealContext } from '../pages/chat/PinnedMemoryTab'
 import ConversationCard, { readLessonSavedRef, readPinnedMemoryRef } from './ConversationCard'
 import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
 import { LESSONS_ROUTE, lessonsRoute } from './LessonSavedRow'
@@ -224,6 +224,37 @@ describe('a pin the chat still holds opens the side panel at it', () => {
     await act(async () => {})
     expect(screen.queryByTestId('pinned-memory-open')).toBeNull()
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('stays a button while the read fails, and opens the notice again with a new read', async () => {
+    const read = vi.spyOn(api, 'chatPinnedMemory')
+      .mockRejectedValueOnce(new Error('pinned memory could not be read; try again'))
+      .mockReturnValueOnce(new Promise(() => {}))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <Provider store={reduxStore}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <PinnedMemoryRevealContext.Provider value={chatPageReveal}>
+              <ConversationCard message={pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } })} slot={SLOT} />
+              <PinnedMemoryTab slot={SLOT} />
+            </PinnedMemoryRevealContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    )
+    const notice = await screen.findByTestId('pinned-memory-error')
+    expect(within(notice).getByRole('button', { name: i18nT('components.chatPane.retry') })).toBeInTheDocument()
+    // The person closes the notice; the line still has somewhere to go.
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
+    await waitFor(() => expect(screen.queryByTestId('pinned-memory-error')).toBeNull())
+    const open = screen.getByTestId('pinned-memory-open')
+    expect(open.tagName).toBe('BUTTON')
+    fireEvent.click(open)
+    expect(panelStripOf(SLOT).activeId).toBe(PINNED_MEMORY_VIEW)
+    // Pressing it reads again, and the notice with Retry is back while it does.
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('pinned-memory-error')).toHaveTextContent(i18nT('components.pinnedMemoryPanel.load_failed'))
   })
 
   it('stays a plain line once the chat no longer pins it, or for an unpin', async () => {

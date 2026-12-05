@@ -8,7 +8,8 @@
  * exists only while the preview is on and the chat pins something, or while a
  * failed read's notice is open (`useChatPinnedMemoryShown`); it has no controls
  * but that notice's, because unpinning is asked of the agent too. A failed read
- * keeps the last good list on screen.
+ * keeps the last good list on screen, and a pin line stays pressable meanwhile:
+ * it opens this item at the notice and reads again.
  *
  * Data: `GET /api/chat/slots/{slot}/pinned-memory`, read under one query key
  * per chat that every pinned row and this item share. A pin or unpin the agent
@@ -65,6 +66,9 @@ export interface ChatPinnedMemoryState {
   pins: ChatPinnedMemoryEntry[] | undefined
   /** The failure's sentence, `null` when there is nothing to show. */
   failure: string | null
+  /** The newest read failed, whether or not its notice was closed. */
+  failed: boolean
+  /** Read again, and show the notice again if this read fails too. */
   retry: () => void
   dismiss: () => void
 }
@@ -74,6 +78,8 @@ const rowsRead = new Map<string, number>()
 
 // The failure a person closed, per chat, by when it happened: a new failure shows again.
 const dismissedAt = new Map<string, number>()
+// When each chat's newest failed read (not a 404) happened.
+const faultAt = new Map<string, number>()
 const dismissListeners = new Set<() => void>()
 function subscribeDismiss(listener: () => void): () => void {
   dismissListeners.add(listener)
@@ -84,7 +90,7 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
   const key = slot ?? null
   const rows = useAppSelector(pinnedRowCount(key))
   const queryClient = useQueryClient()
-  const { data, error, errorUpdatedAt, refetch } = useQuery({
+  const { data, error, errorUpdatedAt, dataUpdatedAt, isFetching, refetch } = useQuery({
     queryKey: ['chat-pinned-memory', key],
     queryFn: () => api.chatPinnedMemory(key as string),
     enabled: !!key,
@@ -107,24 +113,31 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
   const closed = useSyncExternalStore(subscribeDismiss, () => (key ? dismissedAt.get(key) : undefined))
   // A 404 is a chat the gateway has not registered yet: nothing to show, not a fault.
   const fault = error && !isNotFoundError(error) ? error : null
-  const failure = fault && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
-  const pins = data ? (data.enabled ? data.pins : []) : error ? [] : undefined
+  useEffect(() => {
+    if (key && fault) faultAt.set(key, errorUpdatedAt)
+  }, [key, fault, errorUpdatedAt])
+  // A read again after a failure with no answer yet clears the query's error
+  // until it settles; the failure stays said meanwhile, so the notice and its
+  // item do not vanish under the person who pressed Retry or a pin line.
+  const rereading = !error && isFetching && !!key && errorUpdatedAt > dataUpdatedAt && faultAt.get(key) === errorUpdatedAt
+  const failed = !!fault || rereading
+  const failure = failed && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
+  const pins = data ? (data.enabled ? data.pins : []) : error || rereading ? [] : undefined
   return {
     pins,
     failure,
-    retry: () => { void refetch() },
+    failed,
+    retry: () => {
+      // A closed notice opens again: a person who asks again sees the answer.
+      if (key && dismissedAt.delete(key)) for (const listener of dismissListeners) listener()
+      void refetch()
+    },
     dismiss: () => {
       if (!key) return
       dismissedAt.set(key, errorUpdatedAt)
       for (const listener of dismissListeners) listener()
     },
   }
-}
-
-/** This chat's pins, or `undefined` while unknown: the last good answer while a
- *  read fails, an empty list when the preview is off or the chat pins nothing. */
-export function useChatPinnedMemory(slot: string | null | undefined): ChatPinnedMemoryEntry[] | undefined {
-  return useChatPinnedMemoryState(slot).pins
 }
 
 /** Whether the side panel offers the item: the chat pins something, or its pin
