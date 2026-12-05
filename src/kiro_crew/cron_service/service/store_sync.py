@@ -100,23 +100,36 @@ def _snapshot(jobs: list[CronJob], include_disabled: bool) -> list[CronJob]:
     return [j for j in jobs if j.enabled]
 
 
-def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]:
+def _synced_snapshot(
+    self: CronService, include_disabled: bool, strict: bool = False
+) -> list[CronJob]:
     """Refresh from disk under the store lock, then snapshot. WORKER-THREAD ONLY.
 
     Runs the blocking read/hash/parse + bounded lock spin OFF the event
     loop (via :meth:`list_jobs_async` / :meth:`get_job_async` /
     :meth:`run_job` -> ``asyncio.to_thread``). Degrades to the current
     in-memory snapshot if the store is too contended to lock, so a read
-    never raises :class:`CronStoreBusy` into a caller. A worker-thread
-    ``_sync()`` may reach ``_arm_timer``, which hands the (re)arm back to
-    the bound event loop thread-safely (see :meth:`_arm_timer`), so no
-    caller-side drain is required.
+    never raises :class:`CronStoreBusy` into a caller -- unless *strict*,
+    which re-raises it for a caller that must not decide on a stale cache, and
+    raises :class:`CronStoreUnreadable` when the store file could not be read.
+    A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
+    (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
+    so no caller-side drain is required.
     """
     try:
         with self._file_lock():
             self._sync()
+            if strict and self._load_failed:
+                # The store could not be read, so _jobs is the cache: refuse.
+                raise self._unreadable_error()
+            if strict and not self._path.exists():
+                # _sync keeps _jobs when the store is gone (an unsaved reaper
+                # update); a strict reader sees the store as it is: no jobs.
+                return []
     except CronStoreBusy:
-        pass  # too contended for a guaranteed-fresh read — use the cache
+        if strict:
+            raise
+        # too contended for a guaranteed-fresh read — use the cache
     return self._snapshot(list(self._jobs), include_disabled)
 
 
@@ -134,9 +147,16 @@ async def list_jobs_async(self: CronService, include_disabled: bool = False) -> 
     return jobs
 
 
-async def get_job_async(self: CronService, job_id: str) -> CronJob | None:
-    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`."""
-    jobs = await asyncio.to_thread(self._synced_snapshot, True)
+async def get_job_async(self: CronService, job_id: str, *, strict: bool = False) -> CronJob | None:
+    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`.
+
+    *strict* raises :class:`CronStoreBusy` instead of answering from the cache
+    when the store lock cannot be taken; an access check passes it so a stale
+    owner never reads as the current one.
+    """
+    # The plain read keeps its one-argument call, which run-path tests patch.
+    extra = (True,) if strict else ()
+    jobs = await asyncio.to_thread(self._synced_snapshot, True, *extra)
     for job in jobs:
         if job.id == job_id:
             return job
