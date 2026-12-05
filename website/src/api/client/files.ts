@@ -361,7 +361,10 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
      *  for a caller that needs them in hand. The raw `Response`: a refusal is the
      *  caller's to read, not an error. */
     fileRaw: (path: string, signal: AbortSignal) =>
-      fetch('/api/file-raw?path=' + encodeURIComponent(path), { signal }),
+      fetch('/api/file-raw?path=' + encodeURIComponent(path), { signal }).then((res) => {
+        checkSessionExpired(res)
+        return res
+      }),
     screenshot: () => post('/api/screenshot').then(j) as Promise<{ path: string }>,
     /** A ```plantuml fence as SVG from the host's PlantUML. The route's designed
      *  answers keep the code view unjournaled: no renderer (404), not the owner

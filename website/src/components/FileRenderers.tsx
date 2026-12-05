@@ -20,7 +20,6 @@ import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
 import { inlineRelativeImages, planRelativeImages } from './htmlPreviewImages'
-import { contentHash } from '../lib/contentHash'
 import {
   MD_EM_CLS,
   MD_HEADING_CLS,
@@ -484,9 +483,10 @@ export const HtmlViewer = memo(function HtmlViewer({ content, filePath }: { cont
 /** The frame waits for the relative-image pass (bounded by its timeout), so the
  *  document loads once with its images instead of reloading when they land. */
 function InlinedHtmlFrame({ content, filePath }: { content: string; filePath: string }) {
-  const hash = useMemo(() => contentHash(content), [content])
   const query = useQuery({
-    queryKey: ['html-preview-images', filePath, content.length, hash],
+    // The content itself, not a hash: two versions of an attacker-written file
+    // must never share a cached render.
+    queryKey: ['html-preview-images', filePath, content],
     queryFn: ({ signal }) => inlineRelativeImages(content, filePath, signal),
     staleTime: Infinity,
     gcTime: 0,
@@ -495,7 +495,22 @@ function InlinedHtmlFrame({ content, filePath }: { content: string; filePath: st
     // another file never shows this one's.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === filePath ? prev : undefined),
   })
-  return <HtmlFrame html={query.data ?? (query.isPending ? '' : content)} />
+  const html = query.data?.html ?? (query.isPending ? '' : content)
+  const failure = query.data?.failure
+  if (!failure) return <HtmlFrame html={html} />
+  return (
+    <div className="h-full flex flex-col gap-2">
+      {/* No hand-off: the preview can sit beside an unsaved edit of this file,
+          and the hand-off's navigation would unmount it. */}
+      <ErrorNotice
+        impact="partial"
+        title={i18nT('components.fileRenderers.html_preview_images_failed')}
+        message={failure.message ?? i18nT('pages.chatPage.http_status', { status: failure.status ?? 0 })}
+        testId="html-preview-image-error"
+      />
+      <div className="min-h-0 flex-1"><HtmlFrame html={html} /></div>
+    </div>
+  )
 }
 
 function HtmlFrame({ html }: { html: string }) {

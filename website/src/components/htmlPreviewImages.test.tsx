@@ -38,15 +38,19 @@ function frame(): HTMLIFrameElement {
   return screen.getByTitle(i18nT('components.fileRenderers.html_preview')) as HTMLIFrameElement
 }
 
-/** The `src` of every `<img>` in the frame's document, in order. */
-function frameImageSrcs(): string[] {
-  const doc = new DOMParser().parseFromString(frame().getAttribute('srcdoc') ?? '', 'text/html')
-  return Array.from(doc.querySelectorAll('img')).map((img) => img.getAttribute('src') ?? '')
+/** The `src` of every `<img>` in serialized HTML, in order. Read as text, never
+ *  parsed back into a document: the serializer always double-quotes attributes. */
+function imageSrcs(html: string): string[] {
+  return Array.from(html.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g), (m) => m[1])
 }
 
-async function frameLoaded() {
-  await waitFor(() => expect(frame().getAttribute('srcdoc')).not.toBe(''))
+function frameImageSrcs(): string[] {
+  return imageSrcs(frame().getAttribute('srcdoc') ?? '')
 }
+
+/** What every inlined document starts with: the fixed doctype, then the CSP as
+ *  the first element of `<head>`. */
+const INLINED_PREFIX = `<!DOCTYPE html>\n<html><head><meta http-equiv="Content-Security-Policy" content="${INLINED_CSP}">`
 
 afterEach(() => {
   vi.useRealTimers()
@@ -63,7 +67,7 @@ describe('HtmlViewer relative images', () => {
       '<!DOCTYPE html><p>zzq text</p><img src="a.png"><img src="img/b.png"><img src="../img/c.png">'
     } />)
     await waitFor(() => expect(frameImageSrcs()).toEqual([PNG_DATA_URL, PNG_DATA_URL, PNG_DATA_URL]))
-    expect(frame().getAttribute('srcdoc')).toMatch(/^<!DOCTYPE html>/)
+    expect(frame().getAttribute('srcdoc')?.startsWith(INLINED_PREFIX)).toBe(true)
     expect(frame().getAttribute('srcdoc')).toContain('zzq text')
     expect(requested.sort()).toEqual([
       '/home/u/site/img/c.png',
@@ -77,10 +81,7 @@ describe('HtmlViewer relative images', () => {
     renderViewer(<HtmlViewer filePath={FILE} content={'<head><style>p{}</style></head><img src="a.png">'} />)
     await waitFor(() => expect(frameImageSrcs()).toEqual([PNG_DATA_URL]))
     expect(frame().getAttribute('sandbox')).toBe('')
-    const doc = new DOMParser().parseFromString(frame().getAttribute('srcdoc') ?? '', 'text/html')
-    const first = doc.head.firstElementChild
-    expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
-    expect(first?.getAttribute('content')).toBe(INLINED_CSP)
+    expect(frame().getAttribute('srcdoc')?.startsWith(INLINED_PREFIX)).toBe(true)
   })
 
   it('decodes the reference and drops its query and fragment, reading a shared file once', async () => {
@@ -112,18 +113,57 @@ describe('HtmlViewer relative images', () => {
     expect(requested).toEqual([])
   })
 
-  it('leaves a refused, missing or non-image file broken, with no error shown', async () => {
-    const requested = serveFiles({}, (path) => {
-      if (path.endsWith('refused.png')) return HttpResponse.json({ error: 'denied' }, { status: 403 })
-      if (path.endsWith('text.png')) return new HttpResponse('zzq', { headers: { 'Content-Type': 'text/plain' } })
-      return HttpResponse.json({ error: 'not found' }, { status: 404 })
-    })
-    const content = '<p>zzq body</p><img src="refused.png"><img src="missing.png"><img src="text.png">'
+  it('leaves a refused or missing file broken and names the refusal above the frame', async () => {
+    const requested = serveFiles({}, (path) => (path.endsWith('refused.png')
+      ? HttpResponse.json({ error: 'zzq path is sensitive' }, { status: 403 })
+      : HttpResponse.json({ error: 'not found' }, { status: 404 })))
+    const content = '<p>zzq body</p><img src="refused.png"><img src="missing.png">'
     renderViewer(<HtmlViewer filePath={FILE} content={content} />)
-    await waitFor(() => expect(requested).toHaveLength(3))
-    await frameLoaded()
+    await waitFor(() => expect(screen.getByTestId('html-preview-image-error')).toHaveTextContent(
+      i18nT('components.fileRenderers.html_preview_images_failed'),
+    ))
+    // Either refusal may land first; the notice names one of them.
+    expect(screen.getByTestId('html-preview-image-error').textContent).toMatch(/zzq path is sensitive|not found/)
+    expect(requested).toHaveLength(2)
     expect(frame().getAttribute('srcdoc')).toBe(content)
-    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('leaves a non-image file broken and shows the gateway refusing it', async () => {
+    // The route's own answer for a file whose bytes are not an image.
+    serveFiles({}, () => HttpResponse.json({ error: 'file content is not a recognized format' }, { status: 403 }))
+    const content = '<p>zzq body</p><img src="notes.txt">'
+    renderViewer(<HtmlViewer filePath={FILE} content={content} />)
+    await waitFor(() => expect(screen.getByTestId('html-preview-image-error')).toHaveTextContent('file content is not a recognized format'))
+    expect(frame().getAttribute('srcdoc')).toBe(content)
+  })
+
+  it("replaces the file's own CSP so it cannot block the inlined images", async () => {
+    serveFiles({ '/home/u/site/pages/a.png': PNG })
+    renderViewer(<HtmlViewer filePath={FILE} content={'<head><meta http-equiv="content-security-policy" content="img-src https:"></head><img src="a.png">'} />)
+    await waitFor(() => expect(frameImageSrcs()).toEqual([PNG_DATA_URL]))
+    const html = frame().getAttribute('srcdoc') ?? ''
+    expect(html.startsWith(INLINED_PREFIX)).toBe(true)
+    expect(html.toLowerCase().split('http-equiv="content-security-policy"')).toHaveLength(2)
+  })
+
+  it('shows a dropped read above the frame and still inlines the rest', async () => {
+    serveFiles({}, (path) => (path.endsWith('drop.png')
+      ? HttpResponse.error()
+      : new HttpResponse(PNG, { headers: { 'Content-Type': 'image/png' } })))
+    renderViewer(<HtmlViewer filePath={FILE} content={'<img src="drop.png"><img src="a.png">'} />)
+    await waitFor(() => expect(frameImageSrcs()).toEqual(['drop.png', PNG_DATA_URL]))
+    expect(screen.getByTestId('html-preview-image-error')).toBeInTheDocument()
+  })
+
+  it('keeps the CSP first and every image on data: whatever the source doctype and head hold', async () => {
+    serveFiles({ '/home/u/site/pages/a.png': PNG, '/home/u/site/pages/b.png': PNG })
+    const content = `<!DOCTYPE html PUBLIC '"><!--'><html><head><meta http-equiv="Content-Security-Policy" content="img-src https:"><title><!--</title></head><style>img{background:url(https://example.com/x)}</style></head><body><img src="a.png"><p>--></p><img src="b.png"><!--`
+    renderViewer(<HtmlViewer filePath={FILE} content={content} />)
+    // How much of the crafted source survives as elements is the parser's call;
+    // what must hold is that every image that does is a data: URL under the CSP.
+    await waitFor(() => expect(frameImageSrcs()).toContain(PNG_DATA_URL))
+    expect(frameImageSrcs().every((src) => src === PNG_DATA_URL)).toBe(true)
+    expect(frame().getAttribute('srcdoc')?.startsWith(INLINED_PREFIX)).toBe(true)
   })
 
   it('leaves an image over the per-image ceiling as written', async () => {
@@ -180,12 +220,11 @@ describe('inlineRelativeImages document budget', () => {
       '/home/u/site/pages/b.png': PNG,
     })
     const content = '<img src="a.png"><img src="b.png">'
-    const html = await inlineRelativeImages(content, FILE, undefined, {
+    const { html } = await inlineRelativeImages(content, FILE, undefined, {
       ...INLINE_LIMITS,
       parallel: 1,
       documentBytes: PNG.byteLength + 1,
     })
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    expect(Array.from(doc.querySelectorAll('img')).map((img) => img.getAttribute('src'))).toEqual([PNG_DATA_URL, 'b.png'])
+    expect(imageSrcs(html)).toEqual([PNG_DATA_URL, 'b.png'])
   })
 })

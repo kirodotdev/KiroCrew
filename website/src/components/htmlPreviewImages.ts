@@ -16,7 +16,8 @@ import { withDeadline } from '../lib/withDeadline'
  *
  * Anything the gateway refuses, anything that is not an image, and anything
  * over a limit below keeps the `src` as written, which is the broken image the
- * preview showed before.
+ * preview showed before. A read the gateway refused or the network dropped is
+ * also returned as `failure`, for the viewer to show.
  *
  * Once the file's own markup holds those bytes, its CSS could test them with
  * attribute selectors and report the answer through a remote `url()`. A
@@ -111,17 +112,33 @@ export function planRelativeImages(content: string, filePath: string): InlinePla
   return targets.size ? { doc, targets } : null
 }
 
-/** The image's bytes, or `null` when the gateway refused it, it is not an
- *  image, or it is larger than `maxBytes`. The request is aborted once this
+/** A read that failed: the gateway's refusal (its `error` text and status) or a
+ *  dropped request (its error message, the transport journal's key). */
+export interface InlineFailure {
+  message: string | null
+  status: number | null
+}
+
+export interface InlineResult {
+  html: string
+  failure: InlineFailure | null
+}
+
+/** The image's bytes; a failure when the gateway refused it; `null` when it is
+ *  not an image or is larger than `maxBytes`. The request is aborted once this
  *  returns, so a refused or oversized body stops downloading there. */
-async function readImage(path: string, maxBytes: number, outer: AbortSignal): Promise<Blob | null> {
+async function readImage(path: string, maxBytes: number, outer: AbortSignal): Promise<Blob | InlineFailure | null> {
   const ac = new AbortController()
   const relay = () => ac.abort()
   outer.addEventListener('abort', relay, { once: true })
   try {
     const res = await api.fileRaw(path, ac.signal)
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown } | null
+      return { message: typeof body?.error === 'string' ? body.error : null, status: res.status }
+    }
     const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
-    if (!res.ok || !/^image\/[a-z0-9.+-]+$/.test(type) || !res.body || Number(res.headers.get('content-length')) > maxBytes) return null
+    if (!/^image\/[a-z0-9.+-]+$/.test(type) || !res.body || Number(res.headers.get('content-length')) > maxBytes) return null
     const reader = res.body.getReader()
     const chunks: Uint8Array[] = []
     let size = 0
@@ -148,36 +165,32 @@ function dataUrlOf(blob: Blob): Promise<string> {
   })
 }
 
-function doctypeOf(doc: Document): string {
-  const dt = doc.doctype
-  if (!dt) return ''
-  const ids = dt.publicId
-    ? ` PUBLIC "${dt.publicId}"${dt.systemId ? ` "${dt.systemId}"` : ''}`
-    : dt.systemId ? ` SYSTEM "${dt.systemId}"` : ''
-  return `<!DOCTYPE ${dt.name}${ids}>`
-}
-
 /**
  * Read the relative images and return the document with each one that arrived
- * in time, within the limits, swapped for a `data:` URL. Returns `content`
- * itself when none did. Never rejects: a failed read leaves its image as written.
+ * in time, within the limits, swapped for a `data:` URL (`content` itself when
+ * none did), and the first read that failed. Never rejects: a failed read
+ * leaves its image as written.
  */
 export async function inlineRelativeImages(
   content: string,
   filePath: string,
   outer: AbortSignal | undefined,
   limits: InlineLimits = INLINE_LIMITS,
-): Promise<string> {
+): Promise<InlineResult> {
   const plan = planRelativeImages(content, filePath)
-  if (!plan) return content
+  if (!plan) return { html: content, failure: null }
   const queue = Array.from(plan.targets.keys())
   const ready = new Map<string, string>()
+  let failure: InlineFailure | null = null
   let used = 0
   const worker = async (signal: AbortSignal) => {
     for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
       if (signal.aborted || used >= limits.documentBytes) return
-      const blob = await readImage(path, limits.imageBytes, signal).catch(() => null)
-      if (!blob || signal.aborted || used + blob.size > limits.documentBytes) continue
+      const blob = await readImage(path, limits.imageBytes, signal).catch((e: unknown) => (
+        signal.aborted ? null : { message: e instanceof Error ? e.message : String(e), status: null }
+      ))
+      if (blob && !(blob instanceof Blob)) failure ??= blob
+      if (!(blob instanceof Blob) || signal.aborted || used + blob.size > limits.documentBytes) continue
       used += blob.size
       const url = await dataUrlOf(blob).catch(() => null)
       if (url && !signal.aborted) ready.set(path, url)
@@ -188,13 +201,21 @@ export async function inlineRelativeImages(
     // A read that ignores its abort must not hold the text past the deadline.
     new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
   ])).catch(() => {})
-  if (!ready.size) return content
+  if (!ready.size) return { html: content, failure }
   for (const [path, url] of ready) {
     for (const img of plan.targets.get(path) ?? []) img.setAttribute('src', url)
+  }
+  // The file's own policy would intersect with this one, and one that leaves out
+  // `data:` would block the very images inlined here. Dropping it opens no load
+  // this one blocks, and the frame still runs no script.
+  for (const own of Array.from(plan.doc.querySelectorAll('meta[http-equiv]'))) {
+    if (own.getAttribute('http-equiv')?.trim().toLowerCase() === 'content-security-policy') own.remove()
   }
   const csp = plan.doc.createElement('meta')
   csp.setAttribute('http-equiv', 'Content-Security-Policy')
   csp.setAttribute('content', INLINED_CSP)
   plan.doc.head.prepend(csp)
-  return doctypeOf(plan.doc) + plan.doc.documentElement.outerHTML
+  // A fixed doctype, as `widgetSrcdoc.ts` writes: the source's own doctype text
+  // is never re-serialized, so nothing it holds can reopen markup around the CSP.
+  return { html: `<!DOCTYPE html>\n${plan.doc.documentElement.outerHTML}`, failure }
 }
