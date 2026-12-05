@@ -259,6 +259,10 @@ class _PendingOidcLogin:
     profiles: list[control_plane.KiroProfile] = field(default_factory=list)
     selected: str = ""
     choice_deadline: datetime | None = None
+    # The store's sign-in generation when ``held_token`` was approved. The pick
+    # saves only while it is unchanged, so a sign-in that finished during the wait
+    # is not overwritten by this older approval.
+    signin_gen: str = ""
 
 
 def _choice_answer(pending: _PendingOidcLogin) -> dict[str, Any]:
@@ -820,6 +824,12 @@ class KasLoginService:
         await self._clear_transport_failures(login_id)
         if token is None:
             return {"status": "pending"}
+        # Read at approval, before the profile lookup, for a wait for a pick.
+        signin_gen = (
+            await asyncio.to_thread(self._store.signin_generation)
+            if pending.resolve_profile
+            else ""
+        )
         if pending.start_url:
             token.extra[START_URL_EXTRA_KEY] = pending.start_url
         pinned = (
@@ -866,7 +876,7 @@ class KasLoginService:
                 await self._forget(login_id)
                 return {"status": "error", "code": "no_kiro_profile"}
             if len(profiles) > 1:
-                return await self._wait_for_pick(login_id, pending, token, profiles)
+                return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
         return await self._persist_and_finish(login_id, token)
 
@@ -876,6 +886,7 @@ class KasLoginService:
         pending: _PendingOidcLogin,
         token: KasToken,
         profiles: list[control_plane.KiroProfile],
+        signin_gen: str,
     ) -> dict[str, Any]:
         """Hold an approved token that lists several profiles until the user picks one.
 
@@ -893,6 +904,7 @@ class KasLoginService:
             pending.profiles = profiles
             pending.selected = current if current in arns else arns[0]
             pending.choice_deadline = deadline
+            pending.signin_gen = signin_gen
         logger.info("IdC login lists %d Kiro profiles; asking which to use", len(profiles))
         return _choice_answer(pending)
 
@@ -912,9 +924,13 @@ class KasLoginService:
             return _choice_answer(pending)
         if all(profile.arn != profile_arn for profile in pending.profiles):
             raise UnknownProfileError(profile_arn)
-        return await self._persist_and_finish(login_id, replace(held, profile_arn=profile_arn))
+        return await self._persist_and_finish(
+            login_id, replace(held, profile_arn=profile_arn), signin_gen=pending.signin_gen
+        )
 
-    async def _persist_and_finish(self, login_id: str, token: KasToken) -> dict[str, Any]:
+    async def _persist_and_finish(
+        self, login_id: str, token: KasToken, *, signin_gen: str | None = None
+    ) -> dict[str, Any]:
         """Save an approved token; the shared terminal step of every poll flavor.
 
         Runs under the pending lock, save included, and only while the login is
@@ -942,6 +958,7 @@ class KasLoginService:
                 token,
                 begun_gen=self._signout_gen.get(login_id, ""),
                 replaces=self._replaces.get(login_id, ""),
+                signin_gen=signin_gen,
             )
             if result.get("code") == "signed_out_during_login":
                 entry = self._drop_records(login_id)
@@ -955,7 +972,12 @@ class KasLoginService:
         return result
 
     async def _save_token(
-        self, token: KasToken, *, begun_gen: str | None = None, replaces: str = ""
+        self,
+        token: KasToken,
+        *,
+        begun_gen: str | None = None,
+        replaces: str = "",
+        signin_gen: str | None = None,
     ) -> dict[str, Any]:
         """Write an approved token to the store and shape the poll's terminal answer.
 
@@ -965,6 +987,8 @@ class KasLoginService:
         under the store's sign-out flock and is skipped -- answering
         ``signed_out_during_login`` -- when the generation has moved: that is the
         cross-process half of the sign-out guard (``TokenStore.signout_generation``).
+        *signin_gen* (the sign-in generation a held approval was read under) is
+        compared the same way, answering ``signed_in_during_login``.
 
         *replaces* names an explicit account switch. The store resolves by fixed
         slot priority (external_idp > builder_id > identity_center > social), not
@@ -984,14 +1008,18 @@ class KasLoginService:
         will still show the account that won, and Sign out clears it by hand.
         """
 
-        def _locked_save() -> tuple[bool, list[str], bool]:
-            saved = False
+        def _locked_save() -> tuple[str, list[str], bool]:
+            refused = ""
             removed: list[str] = []
             failed = False
 
             def _compare_save_replace() -> None:
-                nonlocal saved, failed
+                nonlocal refused, failed
                 if begun_gen is not None and self._store.signout_generation() != begun_gen:
+                    refused = "signed_out_during_login"
+                    return
+                if signin_gen is not None and self._store.signin_generation() != signin_gen:
+                    refused = "signed_in_during_login"
                     return
                 # A new sign-in is an account change to the fingerprint even when
                 # every claim matches (two same-kind accounts, one profileArn), so
@@ -1002,7 +1030,6 @@ class KasLoginService:
                 # moved marker, which reads as an account change -- the safe side.
                 self._store.bump_signin_generation()
                 self._store.save(token)
-                saved = True
                 if not replaces:
                     return
                 for other in KNOWN_IDENTITIES:
@@ -1018,12 +1045,12 @@ class KasLoginService:
                         failed = True
 
             self._store.with_signout_lock(_compare_save_replace)
-            return saved, removed, failed
+            return refused, removed, failed
 
         try:
-            saved, removed, failed = await asyncio.to_thread(_locked_save)
-            if not saved:
-                return {"status": "error", "code": "signed_out_during_login"}
+            refused, removed, failed = await asyncio.to_thread(_locked_save)
+            if refused:
+                return {"status": "error", "code": refused}
         except TokenStoreError as err:
             # Disk full / read-only store: the login was approved but we cannot
             # persist it. Report error (not authorized); the caller drops the

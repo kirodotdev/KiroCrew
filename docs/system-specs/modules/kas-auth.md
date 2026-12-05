@@ -482,8 +482,12 @@ carries when it is listed (an unreadable store reads as none), else the first. A
 of a waiting login never polls the redeemed device code again: without `profile_arn`
 it repeats the same answer; with a listed one it stores that profile through the same
 `_persist_and_finish` as any poll, so a cancel, a sign-out in this process (404) or in
-another (`signed_out_during_login`, 409) wins exactly as there; an ARN the login did
-not offer answers `400 unknown_profile`, stores nothing and leaves the login waiting.
+another (`signed_out_during_login`, 409) wins exactly as there. A sign-in that finished
+during the wait, in any process, wins too: the poll that redeemed the code read the
+vault's sign-in generation, and the pick compares it in the same locked compare as the
+sign-out generation; a moved one stores and removes nothing and answers
+`signed_in_during_login` (409). An ARN the login did not offer answers
+`400 unknown_profile`, stores nothing and leaves the login waiting.
 `profile_arn` on a login that is not waiting is ignored. The wait lasts
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
@@ -755,7 +759,9 @@ credential, inside the same flock; a token refresh does not bump it. The fingerp
 folds the marker in when it is set, so both of its readers (the KAS bundle-route model
 catalog and the pre-turn identity sweep) see every completed sign-in as an account
 change; a same-account re-sign-in therefore turns the catalog cold and retires sessions
-once. A vault no sign-in has marked yet keeps the fingerprint it had. The bump is
+once. A vault no sign-in has marked yet keeps the fingerprint it had. A company
+sign-in waiting for a profile pick reads the marker at approval and saves the pick
+only while it is unchanged (above), so the marker is that wait's fence too. The bump is
 not best-effort: a marker that cannot be written fails the login with
 `token_store_failed` before the credential is saved, since a saved sign-in the
 fingerprint cannot see would keep serving the previous account's state; a save that
