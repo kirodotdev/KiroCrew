@@ -4367,12 +4367,14 @@
       "owner_ceilings_saved": "Saved.",
       "owner_ceilings_save_failed": "Not saved: {{error}}",
       "owner_ceilings_changed": "This setting changed while you were editing it, so your edit was not saved. The current values are shown now. Make your change again.",
-      "owner_ceilings_state_unreadable": "{{productName}} can't read this setting right now, so it can't be changed here.",
-      "owner_ceilings_state_corrupt": "This setting's file is damaged, so it can't be changed here.",
-      "owner_ceilings_state_outside_shape": "This setting holds values this page can't show, so it can't be changed here.",
-      "owner_ceilings_state_refused": "{{productName}} doesn't keep this setting for this app, so it can't be changed here.",
+      "owner_ceilings_state_unreadable": "{{productName}} can't read {{file}} right now, so this setting can't be changed here. Reload the page to try again. If it keeps failing, check that file in the {{productName}} data folder.",
+      "owner_ceilings_state_corrupt": "{{file}} is damaged, so this setting can't be changed here. Fix or replace that file by hand in the {{productName}} data folder, then reload this page.",
+      "owner_ceilings_state_outside_shape": "{{file}} holds a value this page can't show ({{detail}}), so this setting can't be changed here. Change that value by hand in the file in the {{productName}} data folder, then reload this page.",
+      "owner_ceilings_state_refused": "{{productName}} doesn't keep this setting for this app, so it can't be changed here. The app's publisher has to change how the app declares it.",
       "owner_ceilings_pair_unnamed": "In {{label}}, a row has a value but no name. Add a name or remove the row.",
-      "owner_ceilings_pair_duplicate": "In {{label}}, two rows use the name {{name}}. Give each row its own name."
+      "owner_ceilings_pair_duplicate": "In {{label}}, two rows use the name {{name}}. Give each row its own name.",
+      "owner_ceilings_add_row": "Add row",
+      "owner_ceilings_remove_row": "Remove row"
     },
     "appPage": {
       "loading_app": "Loading app…"

@@ -9289,12 +9289,14 @@
       "owner_ceilings_saved": "Gespeichert.",
       "owner_ceilings_save_failed": "Nicht gespeichert: {{error}}",
       "owner_ceilings_changed": "Diese Einstellung wurde geändert, während du sie bearbeitet hast, daher wurde deine Änderung nicht gespeichert. Jetzt werden die aktuellen Werte angezeigt. Nimm deine Änderung erneut vor.",
-      "owner_ceilings_state_unreadable": "{{productName}} kann diese Einstellung gerade nicht lesen, daher kann sie hier nicht geändert werden.",
-      "owner_ceilings_state_corrupt": "Die Datei dieser Einstellung ist beschädigt, daher kann sie hier nicht geändert werden.",
-      "owner_ceilings_state_outside_shape": "Diese Einstellung enthält Werte, die diese Seite nicht anzeigen kann, daher kann sie hier nicht geändert werden.",
-      "owner_ceilings_state_refused": "{{productName}} speichert diese Einstellung für diese App nicht, daher kann sie hier nicht geändert werden.",
+      "owner_ceilings_state_unreadable": "{{productName}} kann {{file}} gerade nicht lesen, daher kann diese Einstellung hier nicht geändert werden. Lade die Seite neu, um es noch einmal zu versuchen. Wenn es weiter fehlschlägt, prüfe diese Datei im Datenordner von {{productName}}.",
+      "owner_ceilings_state_corrupt": "{{file}} ist beschädigt, daher kann diese Einstellung hier nicht geändert werden. Repariere oder ersetze diese Datei von Hand im Datenordner von {{productName}} und lade dann diese Seite neu.",
+      "owner_ceilings_state_outside_shape": "{{file}} enthält einen Wert, den diese Seite nicht anzeigen kann ({{detail}}), daher kann diese Einstellung hier nicht geändert werden. Ändere diesen Wert von Hand in der Datei im Datenordner von {{productName}} und lade dann diese Seite neu.",
+      "owner_ceilings_state_refused": "{{productName}} speichert diese Einstellung für diese App nicht, daher kann sie hier nicht geändert werden. Wer die App veröffentlicht, muss ändern, wie die App sie deklariert.",
       "owner_ceilings_pair_unnamed": "In {{label}} hat eine Zeile einen Wert, aber keinen Namen. Füge einen Namen hinzu oder entferne die Zeile.",
-      "owner_ceilings_pair_duplicate": "In {{label}} verwenden zwei Zeilen den Namen {{name}}. Gib jeder Zeile einen eigenen Namen."
+      "owner_ceilings_pair_duplicate": "In {{label}} verwenden zwei Zeilen den Namen {{name}}. Gib jeder Zeile einen eigenen Namen.",
+      "owner_ceilings_add_row": "Zeile hinzufügen",
+      "owner_ceilings_remove_row": "Zeile entfernen"
     },
     "appPage": {
       "loading_app": "App wird geladen…",

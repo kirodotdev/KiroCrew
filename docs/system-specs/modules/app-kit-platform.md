@@ -16069,10 +16069,14 @@ does not land. A row names the app, the file and the keys a save replaced, never
 **The page** (`website/src/pages/AppDetailOwnerCeilings.tsx`). The app's detail page shows
 one card per declared ceiling for an installed app, with a control per field: radio
 buttons for a `choice` (with "Not set" unless required), checkboxes for `choices`, a text
-box, name and value rows, and rows of those for a `list`; never raw JSON. A state other
-than `ok` or `absent` shows why and no form; a stale save says so and reads the file
-again; name and value rows that cannot become one object as entered (two rows with one
-name, a value with no name) stop the save with a message instead of dropping a row; a
+box, name and value rows, and rows of those for a `list`; never raw JSON; Save stays in
+view at the bottom of a long form. A state other than `ok` or `absent` shows why and no
+form: it names the file (and, out of shape, the value) and says the file is fixed by hand,
+with no agent hand-off, because no agent can reach the file; a stale save says so and
+reads the file again; name and value rows that cannot become one object as entered (two
+rows with one name, a value with no name) stop the save with a hint beside Save (not an error: nothing
+failed) instead of dropping a row; text goes to the gateway as entered, so the gateway is
+the one place that trims and a value shown unchanged is saved back byte for byte; a
 draft is rebuilt in the same render that a new declaration arrives, so no control renders
 against a value of another shape; a session the owner gate refuses sees nothing. An
 app's own page links to

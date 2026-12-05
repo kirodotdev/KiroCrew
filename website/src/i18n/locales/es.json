@@ -9463,12 +9463,14 @@
       "owner_ceilings_saved": "Guardado.",
       "owner_ceilings_save_failed": "No se guardó: {{error}}",
       "owner_ceilings_changed": "Este ajuste cambió mientras lo editabas, así que tu cambio no se guardó. Ahora se muestran los valores actuales. Vuelve a hacer tu cambio.",
-      "owner_ceilings_state_unreadable": "{{productName}} no puede leer este ajuste ahora mismo, así que no se puede cambiar aquí.",
-      "owner_ceilings_state_corrupt": "El archivo de este ajuste está dañado, así que no se puede cambiar aquí.",
-      "owner_ceilings_state_outside_shape": "Este ajuste tiene valores que esta página no puede mostrar, así que no se puede cambiar aquí.",
-      "owner_ceilings_state_refused": "{{productName}} no guarda este ajuste para esta app, así que no se puede cambiar aquí.",
+      "owner_ceilings_state_unreadable": "{{productName}} no puede leer {{file}} ahora mismo, así que este ajuste no se puede cambiar aquí. Recarga la página para volver a intentarlo. Si sigue fallando, revisa ese archivo en la carpeta de datos de {{productName}}.",
+      "owner_ceilings_state_corrupt": "{{file}} está dañado, así que este ajuste no se puede cambiar aquí. Arregla o reemplaza ese archivo a mano en la carpeta de datos de {{productName}} y luego recarga esta página.",
+      "owner_ceilings_state_outside_shape": "{{file}} tiene un valor que esta página no puede mostrar ({{detail}}), así que este ajuste no se puede cambiar aquí. Cambia ese valor a mano en el archivo, en la carpeta de datos de {{productName}}, y luego recarga esta página.",
+      "owner_ceilings_state_refused": "{{productName}} no guarda este ajuste para esta app, así que no se puede cambiar aquí. Quien publica la app tiene que cambiar cómo la app lo declara.",
       "owner_ceilings_pair_unnamed": "En {{label}}, una fila tiene valor pero no nombre. Añade un nombre o quita la fila.",
-      "owner_ceilings_pair_duplicate": "En {{label}}, dos filas usan el nombre {{name}}. Dale a cada fila su propio nombre."
+      "owner_ceilings_pair_duplicate": "En {{label}}, dos filas usan el nombre {{name}}. Dale a cada fila su propio nombre.",
+      "owner_ceilings_add_row": "Añadir fila",
+      "owner_ceilings_remove_row": "Quitar fila"
     },
     "appPage": {
       "loading_app": "Cargando la app…",

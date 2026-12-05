@@ -100,7 +100,11 @@ describe('AppDetailOwnerCeilings', () => {
     api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ state: 'outside_shape', values: undefined, error: 'file.mode holds an empty value' })] })
     render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
     const card = await screen.findByTestId('app-owner-ceiling')
-    expect(within(card).getByText(i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape'))).toBeInTheDocument()
+    // It names the file and the value, and offers no agent hand-off: the agent cannot reach the file.
+    expect(within(card).getByText(i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', {
+      file: 'tunes_policy.json', detail: 'file.mode holds an empty value',
+    }))).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: /agent/i })).toBeNull()
     expect(within(card).queryByRole('radio')).toBeNull()
     expect(within(card).queryByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') })).toBeNull()
   })
@@ -129,7 +133,10 @@ describe('AppDetailOwnerCeilings', () => {
     const [, second] = within(card).getAllByRole('textbox', { name: i18nT('pages.appDetailPage.owner_ceilings_pair_name') })
     fireEvent.change(second, { target: { value: 'env' } })
     fireEvent.click(within(card).getByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') }))
-    expect(await within(card).findByText(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }))).toBeInTheDocument()
+    const hint = await within(card).findByTestId('owner-ceiling-hint')
+    expect(hint).toHaveTextContent(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }))
+    // A hint about the form, not a failed request: no error notice.
+    expect(within(card).queryByRole('alert')).toBeNull()
     expect(api.setAppOwnerCeiling).not.toHaveBeenCalled()
   })
 
@@ -173,7 +180,10 @@ describe('owner ceiling form values', () => {
   it('reads and writes each type in the stored shape, empty left out and a list as rows', () => {
     const labels: AppOwnerCeilingField = { key: 'labels', label: 'Labels', type: 'pairs', required: false, maxItems: 4 }
     expect(toForm(labels, { env: 'prod' })).toEqual([['env', 'prod']])
-    expect(toWire(labels, [['', ''], [' env ', ' prod ']])).toEqual({ env: 'prod' })
+    // Sent as entered; the gateway is the one place that trims, so an untouched value
+    // (here a leading U+FEFF, which the gateway keeps) goes back byte for byte.
+    expect(toWire(labels, [['', ''], ['env', '\uFEFFprod']])).toEqual({ env: '\uFEFFprod' })
+    expect(toWire(RULES.fields![0], ' pager ')).toBe(' pager ')
     expect(toWire(labels, [['', '']])).toBeUndefined()
     expect(toWire(MODE, '')).toBeUndefined()
     expect(toWire(RULES, [])).toEqual([])

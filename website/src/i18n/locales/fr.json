@@ -9463,12 +9463,14 @@
       "owner_ceilings_saved": "Enregistré.",
       "owner_ceilings_save_failed": "Non enregistré : {{error}}",
       "owner_ceilings_changed": "Ce réglage a changé pendant que tu le modifiais, donc ta modification n'a pas été enregistrée. Les valeurs actuelles sont maintenant affichées. Refais ta modification.",
-      "owner_ceilings_state_unreadable": "{{productName}} ne peut pas lire ce réglage pour le moment, il ne peut donc pas être modifié ici.",
-      "owner_ceilings_state_corrupt": "Le fichier de ce réglage est endommagé, il ne peut donc pas être modifié ici.",
-      "owner_ceilings_state_outside_shape": "Ce réglage contient des valeurs que cette page ne peut pas afficher, il ne peut donc pas être modifié ici.",
-      "owner_ceilings_state_refused": "{{productName}} ne conserve pas ce réglage pour cette application, il ne peut donc pas être modifié ici.",
+      "owner_ceilings_state_unreadable": "{{productName}} ne peut pas lire {{file}} pour le moment, ce réglage ne peut donc pas être modifié ici. Recharge la page pour réessayer. Si ça échoue encore, vérifie ce fichier dans le dossier de données de {{productName}}.",
+      "owner_ceilings_state_corrupt": "{{file}} est endommagé, ce réglage ne peut donc pas être modifié ici. Répare ou remplace ce fichier à la main dans le dossier de données de {{productName}}, puis recharge cette page.",
+      "owner_ceilings_state_outside_shape": "{{file}} contient une valeur que cette page ne peut pas afficher ({{detail}}), ce réglage ne peut donc pas être modifié ici. Modifie cette valeur à la main dans le fichier, dans le dossier de données de {{productName}}, puis recharge cette page.",
+      "owner_ceilings_state_refused": "{{productName}} ne conserve pas ce réglage pour cette application, il ne peut donc pas être modifié ici. L'éditeur de l'application doit changer la façon dont elle le déclare.",
       "owner_ceilings_pair_unnamed": "Dans {{label}}, une ligne a une valeur mais pas de nom. Ajoute un nom ou retire la ligne.",
-      "owner_ceilings_pair_duplicate": "Dans {{label}}, deux lignes utilisent le nom {{name}}. Donne à chaque ligne son propre nom."
+      "owner_ceilings_pair_duplicate": "Dans {{label}}, deux lignes utilisent le nom {{name}}. Donne à chaque ligne son propre nom.",
+      "owner_ceilings_add_row": "Ajouter une ligne",
+      "owner_ceilings_remove_row": "Retirer la ligne"
     },
     "appPage": {
       "loading_app": "Chargement de l'application…",
