@@ -15,7 +15,8 @@ media-type sniff, a descriptor-pinned path walk, copy, open and no-replace renam
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
-server) otherwise looks
+server, the app's own sealed record, the venv checks and edition answer a pull-and-build
+asks) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -39,7 +40,9 @@ a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
 born, a tier, policy or settings read only answers, an MCP server serves only the
-app's own handlers, and an audit row is attributed to the app the gateway named.
+app's own handlers, the sealed record read answers only for the app the gateway named, a
+venv check only answers about the venv the caller names, and an audit row is attributed
+to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -170,6 +173,10 @@ if TYPE_CHECKING:
         redact_local_paths,
         scrub_outbound,
     )
+    from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
+        SealedRecordUnreadable,
+        read_sealed_record,
+    )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
         OutputLimitExceeded,
         SandboxUnavailableError,
@@ -199,6 +206,13 @@ if TYPE_CHECKING:
         UrlRejectedError,
         address_is_not_public,
         vet_public_url,
+    )
+    from kiro_crew.apps.backend_sdk.venv_sync import (  # noqa: F401
+        dep_sync_module_path,
+        edition_configured,
+        installed_package_origin,
+        locked_console_scripts,
+        venv_not_mapped_to,
     )
 
 #: The App Kit seam level this gateway provides; the package exists from level 7.
@@ -314,6 +328,13 @@ _LAZY_EXPORTS: dict[str, str] = {
     "UrlRejectedError": "urls",
     "address_is_not_public": "urls",
     "vet_public_url": "urls",
+    "SealedRecordUnreadable": "sealed_record",
+    "read_sealed_record": "sealed_record",
+    "dep_sync_module_path": "venv_sync",
+    "edition_configured": "venv_sync",
+    "installed_package_origin": "venv_sync",
+    "locked_console_scripts": "venv_sync",
+    "venv_not_mapped_to": "venv_sync",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -403,6 +424,13 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AppSlackUnrecorded": 50,
     "apply_session_bus_address": 52,
     "provider_executable_candidates": 52,
+    "SealedRecordUnreadable": 54,
+    "read_sealed_record": 54,
+    "dep_sync_module_path": 55,
+    "edition_configured": 55,
+    "installed_package_origin": 55,
+    "locked_console_scripts": 55,
+    "venv_not_mapped_to": 55,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

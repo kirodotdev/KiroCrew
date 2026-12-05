@@ -128,6 +128,8 @@ _LISTED_PATHS = 20
 _TODO_HEAD_CHARS = 64 * 1024
 # `git hook run` (and its --ignore-missing) first shipped in this git.
 _HOOK_RUN_GIT = (2, 36)
+# `git merge-tree --write-tree` first shipped in this git.
+_MERGE_TREE_GIT = (2, 38)
 
 # Files inside git's own directory, so none is ever committed.
 _MESSAGE_PREFIX = "prepare-pr-commit-msg-"

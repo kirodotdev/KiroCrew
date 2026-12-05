@@ -2033,7 +2033,12 @@ as a success: the run ended inside it, so the phase did not complete. So does an
 earlier phase the run ended inside: `pipeline()` has no barrier between stages, so a
 later phase can start while an earlier one still has an agent in flight, and that
 phase reads **stopped** rather than ok beside its stopped row. A `finished`
-run's current phase is ok and a `failed` run's is failed. The tree
+run's current phase is ok and a `failed` run's is failed. A resumed host run reuses
+each step's agent id (`taskrunner:<index>`), so a step a pause or a gateway restart
+cut has no finish and then a second `agent_started`: the fold marks the earlier row
+`stopped` when the same id starts again, that row reads **stopped** whatever the run
+status, and both phase verdicts skip it so the retry decides them (pinned by
+`website/src/test/workflowRunModel.cutStep.test.tsx`). The tree
 (`WorkflowRunTree.tsx`) and the graph (`planModel.ts`, `WorkflowRunGraph.tsx`) share
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,

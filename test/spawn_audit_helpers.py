@@ -38,6 +38,10 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # and paths the runner created; none comes from the agent or the model.
         # The case's `build.sh`, run on a fresh empty directory before any agent.
         "eval/tasks.py::build_repo",
+        # A followup's `prepare` script from the case directory, run as `sh <script>
+        # <stage>` on a fresh directory the runner made, never the agent's repo: its
+        # files are then placed in the repo with no link followed (`_place_file`).
+        "eval/tasks.py::_prepare_round",
         # `git add/commit` in a repo `build_repo` just made, for the
         # no-model `--check` gate only; no agent has touched that repo.
         "eval/tasks.py::apply_reference",

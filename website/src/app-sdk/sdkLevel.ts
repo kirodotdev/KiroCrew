@@ -188,5 +188,18 @@
  * Level 52 adds two backend SDK reads for an app that runs its own provider CLI (where
  * the host looks for one, and the session-bus pin its environment takes) and four state
  * fields on the backend's chat slot status; the dashboard gains nothing at that level.
+ *
+ * Level 53 adds a former built-in's legacy entries to the backend's chat slot crew log
+ * read (the core entry types its pin row names, written by the gateway before the seam);
+ * the dashboard gains nothing at that level.
+ *
+ * Level 54 adds the backend's `ctx.sealed_record`, one record per app that every sandbox
+ * seals read-only and only the host writes, and the backend SDK's read of it; the
+ * dashboard gains nothing at that level.
+ *
+ * Level 55 adds five backend SDK reads for an app that pulls and rebuilds a checkout
+ * (the dependency sync's venv checks, the path of the sync module it runs in its own
+ * sandboxed spawn, and whether the host runs an edition dashboard); the dashboard gains
+ * nothing at that level.
  */
-export const APP_SDK_LEVEL = 52
+export const APP_SDK_LEVEL = 55

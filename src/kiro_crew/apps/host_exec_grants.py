@@ -41,7 +41,8 @@ from kiro_crew.config.paths import config_dir
 logger = logging.getLogger(__name__)
 
 #: Top-level crew-home directory holding one empty marker file per app the owner has
-#: enabled through the authenticated enable path. Sealed read-only in the sandbox and
+#: enabled through the authenticated enable path, and each app's own
+#: ``<app>.record.json`` (``sealed_record_sdk``). Sealed read-only in the sandbox and
 #: pre-created so it exists (and is a mount point) before any spawn. Mirrored by name
 #: in ``sandbox_leaves._CREW_READONLY_LEAVES`` / ``_CREW_CHILD_READABLE_LEAVES`` and
 #: ``sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES``.

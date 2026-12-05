@@ -1196,7 +1196,16 @@ server.serve_forever()
 #: server is withheld by name, and each server is narrowed to a list of its own.
 _POLICIES: dict[str, Any] = {
     "open": None,
-    "excluding": {"exclude": ["spawn_run", "send_message", "cron_add", "search_docs", "set_goal"]},
+    "excluding": {
+        "exclude": [
+            "spawn_run",
+            "send_message",
+            "cron_add",
+            "search_docs",
+            "set_goal",
+            "work_ledger_rebuild",
+        ]
+    },
     "including": {
         "exclude": ["spawn_list"],
         "include": {
@@ -1204,6 +1213,7 @@ _POLICIES: dict[str, Any] = {
             "kirocrew-cron": ["cron_list"],
             "kirocrew-guide": [],
             "kirocrew-mate": ["goal_read", "set_goal"],
+            "kirocrew-work": ["work_brief", "work_report"],
         },
     },
     "unregistered": None,

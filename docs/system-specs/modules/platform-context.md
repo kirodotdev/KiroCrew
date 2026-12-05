@@ -1255,7 +1255,15 @@ Wired sites:
   only because of the unset default, `remote_control/default_notice.py` logs one
   line and rings one `system.agent` bell note naming who can now reach it and the
   off command, and records it in `<data home>/remote-control-notice.json` so it is
-  said once. A Builder ID or social sign-in, which can never host, is refused
+  said once. A personal Crew's text (`PERSONAL_TEXT`) says only the owner's own
+  Kiro account can reach it, that it reaches their chats and settings, and both
+  off routes; a team or workload Crew keeps `TEXT`. The gateway picks between them
+  from the config the relay started with (`server_runtime/tunnel.py`), not from a
+  later edit. `GET /api/remote-control`
+  adds `cannot_host_yet: true` when the relay client's snapshot carries that flag
+  on a Crew `personal_by_default` holds for, and the Settings Remote Control card
+  then shows one line in place of its not-connected hints. A bind the relay cannot
+  reach (`stopped`) is not marked there: no sign-in helps it. A Builder ID or social sign-in, which can never host, is refused
   before any request as `lease.LeaseSignInCannotHost`; the lease client holds on a
   fixed `SIGN_IN_CANNOT_HOST_RECHECK_SECONDS` step and logs it once. With the switch off, it imports no relay client modules;
   the headless API server builds none, so the relay client does not start there.
@@ -1934,13 +1942,12 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (a URL a page or an unlisted host built,
-  run only as the origin's own sign-in, or an empty one for a page's own request:
-  start at the origin).
+  `navigate`, `renew` or `page_request` (an empty sign-in URL for a page's own
+  request: start at the origin). It assists and never blocks: a bounce it signs is
+  opened again, and any other answer lets the bounce go on to the sign-in host, so
+  the browser signs in with its own seeded session.
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
-  which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
-  sign-in URL comes plain (a host off them is marked `page_request`,
-  and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
+  which scope only the bulk `cookies()` pull, and may be a host a page moved the tab
   to or named, so the provider MUST refuse an origin its own sign-in service does
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
   own cookies for that one origin, plus an optional `landing` URL the tab opens

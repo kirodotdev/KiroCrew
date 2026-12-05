@@ -19,7 +19,6 @@ from kiro_crew.github_runner import (
     GITHUB_OWNER_SEGMENT_RE,
     GITHUB_REPO_SEGMENT_RE,
     SetupError,
-    resolve_gh,
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
@@ -41,7 +40,7 @@ from kiro_crew.monitoring.models import (
     MonitorObservationStatus,
     ProviderErrorKind,
 )
-from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied
+from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied, resolve_monitor_gh
 from kiro_crew.monitoring.pull_request import (
     PullRequestCheck,
     PullRequestFacts,
@@ -298,7 +297,7 @@ class GitHubPullRequestProvider:
     def __init__(
         self,
         *,
-        resolver: GitHubResolver = resolve_gh,
+        resolver: GitHubResolver = resolve_monitor_gh,
         runner: GitHubRunner = run_gh,
     ) -> None:
         self._resolver = resolver
