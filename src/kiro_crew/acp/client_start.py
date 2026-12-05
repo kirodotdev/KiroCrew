@@ -35,7 +35,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable
 
 from kiro_crew import __version__, acp_tool_gate, agent_scratch
 from kiro_crew import kiro_cli as kiro_cli_mod
@@ -894,6 +894,22 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
     return error
 
 
+async def _activation_frame(client: AcpClient, frame: Awaitable[Any]) -> Any:
+    """Await one mode or model frame of a session that already exists.
+
+    The child that dies here created the session and then failed applying its mode
+    or model, so the start ends with the same non-transient error, naming the stage
+    and carrying its stderr, that an exit during ``session/new`` ends with.
+    """
+    try:
+        return await frame
+    except AcpError as exc:
+        exited = await _start_exit_error(client, exc, "session activation")
+        if exited is None:
+            raise
+        raise exited from exc
+
+
 @client_session_start
 async def _initialize_session(self: AcpClient) -> None:
     """Handshake: initialize → session/load or session/new → set_mode → set_model."""
@@ -1180,7 +1196,7 @@ async def _initialize_session(self: AcpClient) -> None:
         _model_log, _ = redact_credentials(_model_log)
         logger.info("ACP session created: %s (model=%s)", self._session_id, _model_log)
         if self._pins_starting_mode:
-            await self._pin_starting_mode(session_resp)
+            await _activation_frame(self, self._pin_starting_mode(session_resp))
     self._last_activity = time.monotonic()
     # The session exists, so the pi process that read the MCP handoff file has
     # started; the file has no further reader and goes now.
@@ -1252,9 +1268,12 @@ async def _initialize_session(self: AcpClient) -> None:
             self._activated_model = ""
             self._mode_frame_awaited = True
             self._mode_frame_superseded = False
-            await self._send_request(
-                METHOD_SET_MODE,
-                {"sessionId": self._session_id, "modeId": self._agent},
+            await _activation_frame(
+                self,
+                self._send_request(
+                    METHOD_SET_MODE,
+                    {"sessionId": self._session_id, "modeId": self._agent},
+                ),
             )
             logger.info("ACP agent activated: %s", self._agent)
         else:
@@ -1288,7 +1307,7 @@ async def _initialize_session(self: AcpClient) -> None:
             raise
 
     # 5. Set model — override if Kiro Crew config specifies non-default.
-    await self._apply_startup_model()
+    await _activation_frame(self, self._apply_startup_model())
 
     # 6. Arm permission routing for harnesses whose asking is a session
     #    config option. AFTER the model apply (both write config options, and

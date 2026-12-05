@@ -48,7 +48,7 @@ from kiro_crew.acp.client import (
     advertised_model_ids,
     resolve_usable_model,
 )
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, METHOD_SET_MODE
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only APIs (os.kill, /proc, ps, AF_UNIX sockets)"
@@ -671,6 +671,83 @@ class TestEnsureReady:
         assert attempts["init"] == 2
         assert client._session_id == "sid"
         assert client._kill_process.await_count == 1
+
+    @staticmethod
+    def _dies_on_set_mode(client, *, killed: bool = False) -> dict:
+        """Wire *client* to an adapter that creates the session and exits on set_mode."""
+        spawns = {"n": 0}
+        ids = {"n": 0}
+
+        async def _spawn():
+            spawns["n"] += 1
+            client._process = _live_process()
+
+        async def _send(method, params):
+            if method == METHOD_SET_MODE:
+                client._process.returncode = 1
+                if killed:
+                    client._kill_sent = "SIGTERM"
+                raise AcpProcessDied("ACP process exited (code=1)")
+            ids["n"] += 1
+            return ids["n"]
+
+        async def _wait(req_id, timeout=0.0, *, method="", expected_mcp=None):
+            if req_id == 1:  # initialize is the first request of the handshake
+                return {"protocolVersion": 1, "agentCapabilities": {}}
+            return {"sessionId": "sid"}
+
+        client._spawn = _spawn
+        client._send_request = _send
+        client._wait_for_response = _wait  # type: ignore[assignment]
+        client._stderr_lines = ["adapter: bad mode name"]
+        client._snapshot_process_tree = AsyncMock()
+        client._kill_process = AsyncMock()
+
+        def _reset():
+            client._process = None
+
+        client._reset_state = _reset
+        return spawns
+
+    @pytest.mark.asyncio
+    async def test_an_adapter_that_dies_applying_a_mode_ends_with_its_stderr(self, tmp_path):
+        """A child that creates the session and dies on the following mode frame
+        is a dead adapter, not a dropped link: the start ends on the same terminal
+        error, with the child's stderr, that an exit during session/new ends with.
+        """
+        client = _client(tmp_path)
+        self._dies_on_set_mode(client)
+
+        with pytest.raises(AcpError) as caught:
+            await client.ensure_ready()
+
+        error = caught.value
+        assert str(error) == (
+            "the agent exited during session activation (code=1) — adapter: bad mode name"
+        )
+        assert error.transient is False
+        assert not isinstance(error, AcpProcessDied)
+
+    @pytest.mark.asyncio
+    async def test_a_mode_frame_death_in_a_temporary_chat_carries_no_stderr(self, tmp_path):
+        client = _client(tmp_path)
+        client.memory_mode = "temporary"
+        self._dies_on_set_mode(client)
+
+        with pytest.raises(AcpError) as caught:
+            await client.ensure_ready()
+
+        assert str(caught.value) == "the agent exited during session activation (code=1)"
+
+    @pytest.mark.asyncio
+    async def test_a_mode_frame_death_this_client_caused_keeps_its_error(self, tmp_path):
+        client = _client(tmp_path)
+        self._dies_on_set_mode(client, killed=True)
+
+        with pytest.raises(AcpError) as caught:
+            await client.ensure_ready()
+
+        assert isinstance(caught.value, AcpProcessDied)
 
     @pytest.mark.asyncio
     async def test_auth_required_propagates_after_the_retry(self, tmp_path):

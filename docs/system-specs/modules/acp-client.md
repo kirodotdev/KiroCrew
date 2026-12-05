@@ -2492,7 +2492,14 @@ the scope, and that wait comes out of the 240 s window of `initialize` (see
 [scope admission](#scope-admission)).
 If the first attempt times out, `ensure_ready()` kills the process and retries once
 with a fresh spawn — this handles slow kiro-cli first launches where MCP servers are
-still initializing. A scope admission timeout is not retried.  `_wait_for_response()` checks `shutdown_event` each iteration
+still initializing. A scope admission timeout is not retried. A child that exits
+after the session was created, while its mode and model frames are applied
+(`_activation_frame()`), ends the start through `_start_exit_error()` with stage
+`session activation`, the same non-transient error an exit during `session/new` ends
+with, so the chat does not retry it as "Connection lost". An error frame the child
+answered, a kill this client sent and a pipe that broke with the child still running
+keep their existing error.
+`_wait_for_response()` checks `shutdown_event` each iteration
 so init aborts promptly on Ctrl+C instead of blocking for the full timeout.
 
 When the second attempt fails too and the harness handshook as a release outside its
