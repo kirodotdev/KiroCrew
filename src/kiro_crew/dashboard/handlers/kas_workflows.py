@@ -36,10 +36,6 @@ from kiro_crew.dashboard.handlers.workflows import (
 
 logger = logging.getLogger(__name__)
 
-#: Most inputs one launch may carry, and the longest value.
-_MAX_INPUTS = 64
-_MAX_INPUT_CHARS = 16 * 1024
-
 
 #: Operations that only READ a run the router already holds. When the switch is
 #: off these stay available (together with Stop) so a run still in flight can be
@@ -385,12 +381,17 @@ def _run_label(raw: Any) -> str | None:
 
 
 def _inputs(raw: Any) -> dict[str, str] | None:
+    """A launch's inputs when they are an object of strings, else None.
+
+    How many there may be and how long each may be is the router's bound
+    (``prepare_launch``), so a launch past it gets the router's refusal.
+    """
     raw = raw or {}
-    if not isinstance(raw, dict) or len(raw) > _MAX_INPUTS:
+    if not isinstance(raw, dict):
         return None
     out: dict[str, str] = {}
     for key, value in raw.items():
-        if not isinstance(key, str) or not isinstance(value, str) or len(value) > _MAX_INPUT_CHARS:
+        if not isinstance(key, str) or not isinstance(value, str):
             return None
         out[key] = value
     return out
