@@ -240,8 +240,8 @@ class MonitoringConfig:
     require_system_cli: bool = field(
         default=False,
         metadata=_meta(
-            "Monitors run only system-installed gh and glab",
-            "Which gh and glab the pull request and workflow-run monitors may "
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
             "run with the owner's sign-in. Off, the default: the copy the gateway "
             "user could run in a terminal, under the rule Issue Radar and the pull "
             "request sidebar use, so a user-owned install (Homebrew, a package "

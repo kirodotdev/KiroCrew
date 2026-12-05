@@ -1,10 +1,10 @@
-"""Which gh and glab a monitor runs: one rule, ``monitors_require_system_cli``.
+"""Which gh, glab and az a monitor runs: one rule, ``monitors_require_system_cli``.
 
 Off (the default) a monitor accepts the copy its user could run in a terminal, such
 as a user-owned link into a package manager's own bin directory. On, from
 ``monitoring.require_system_cli`` or ``KIROCREW_PROVIDER_BIN_STRICT``, it accepts
 only what the strict branch of ``validate_provider_executable`` accepts, which is
-the rule the glab monitor applied unconditionally before.
+the rule the glab and az monitors applied unconditionally before.
 
 The table runs real files through the real check, on POSIX only. A root-owned
 binary is borrowed from the host (``/usr/bin/true``); the user-owned ones live
@@ -14,6 +14,7 @@ under ``tmp_path``.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -34,7 +35,7 @@ _posix_walk = pytest.mark.skipif(
 
 _ROOT_BINARY = "/usr/bin/true"
 _OVERRIDE = github_runner.PROVIDER_CLI_OVERRIDE_ENV
-_CLIS = ("gh", "glab")
+_CLIS = ("gh", "glab", "az")
 
 
 def _root_binary_or_skip() -> str:
@@ -156,10 +157,17 @@ def test_each_monitor_cli_is_accepted_exactly_as_the_rule_says(
         assert raised.value.reason == "executable_untrusted"
 
 
-def test_the_strict_rule_is_the_one_the_glab_monitor_always_applied(rule, monkeypatch):
-    """On: the same call main made for every glab probe, and nothing else."""
-    executable = "glab"
-    rule(setting=True, env=False)
+@pytest.mark.parametrize("executable", ["glab", "az"])
+@pytest.mark.parametrize(
+    ("setting", "env", "protected"),
+    [(False, False, False), (True, False, True), (False, True, True)],
+)
+def test_glab_and_az_take_one_validation_whose_strictness_is_the_rule(
+    rule, monkeypatch, executable, setting, env, protected
+):
+    """On: the same call main made for every glab and az probe, and nothing else.
+    Off: the same call with the relaxed check."""
+    rule(setting=setting, env=env)
     calls: list[tuple[str, bool]] = []
 
     def validate(candidate: str, *, require_protected: bool = False) -> str:
@@ -173,7 +181,24 @@ def test_the_strict_rule_is_the_one_the_glab_monitor_always_applied(rule, monkey
         lambda name: (f"/usr/bin/{name}",),
     )
     assert provider_cli_module.resolve_provider_cli(executable) == f"/usr/bin/{executable}"
-    assert calls == [(f"/usr/bin/{executable}", True)]
+    assert calls == [(f"/usr/bin/{executable}", protected)]
+
+
+def test_the_rule_relaxes_exactly_the_three_monitor_clis():
+    """The maintainer's decision names gh, glab and az; nothing else widens."""
+    assert provider_cli_module._RELAXABLE_MONITOR_CLIS == {"gh", "glab", "az"}
+    assert provider_cli_module._RELAXABLE_MONITOR_CLIS == provider_cli_module._MONITOR_PROVIDER_CLIS
+
+
+def test_the_setting_names_every_cli_it_decides():
+    from dataclasses import fields
+
+    from kiro_crew.config.service_sections import MonitoringConfig
+
+    (spec,) = [f for f in fields(MonitoringConfig) if f.name == "require_system_cli"]
+    text = " ".join(str(value) for value in spec.metadata.values())
+    for executable in provider_cli_module._RELAXABLE_MONITOR_CLIS:
+        assert re.search(rf"\b{executable}\b", text), executable
 
 
 def test_off_the_github_monitors_resolve_gh_as_every_other_gh_caller(rule, monkeypatch):

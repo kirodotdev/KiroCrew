@@ -78,15 +78,15 @@ class _OutputTooLarge(ValueError):
 
 
 #: Provider CLIs the setting can relax: the maintainer's recorded decision on
-#: monitor CLIs (``docs/decisions/``) names these two; every other monitor CLI
+#: monitor CLIs (``docs/decisions/``) names these three; every other monitor CLI
 #: keeps the strict rule.
-_RELAXABLE_MONITOR_CLIS = frozenset({"gh", "glab"})
+_RELAXABLE_MONITOR_CLIS = frozenset({"gh", "glab", "az"})
 
 
 def monitors_require_system_cli() -> bool:
     """Whether the pull request monitors run only a system-installed provider CLI.
 
-    The one decision for every monitor's ``gh`` and ``glab``
+    The one decision for every monitor's ``gh``, ``glab`` and ``az``
     (:data:`_RELAXABLE_MONITOR_CLIS`). Off, the
     default, a monitor runs the copy the gateway user could run in a terminal,
     under the rule the dashboard's provider surfaces use. On, it runs only a
@@ -115,8 +115,8 @@ def resolve_provider_cli(executable: str) -> str:
 
     The rule is :func:`monitors_require_system_cli` for a CLI it may relax, and the
     strict rule for any other. With the rule off, ``gh`` resolves exactly as every
-    other ``gh`` caller does (:func:`resolve_gh`) and ``glab`` takes the same
-    relaxed check through the loop below.
+    other ``gh`` caller does (:func:`resolve_gh`) and ``glab`` and ``az`` take
+    the same relaxed check through the loop below.
     """
     if executable not in _MONITOR_PROVIDER_CLIS:
         raise SetupError("unsupported provider CLI", reason="unsupported_provider")

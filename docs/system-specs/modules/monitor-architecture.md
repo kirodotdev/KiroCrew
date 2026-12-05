@@ -435,13 +435,13 @@ to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
 
-`monitoring.require_system_cli` (boolean, default `false`) decides which `gh`
-and `glab` a monitor may run (`_RELAXABLE_MONITOR_CLIS`, the two the maintainer's
+`monitoring.require_system_cli` (boolean, default `false`) decides which `gh`,
+`glab` and `az` a monitor may run (`_RELAXABLE_MONITOR_CLIS`, the three the maintainer's
 decision names); every other monitor CLI keeps the strict rule. It feeds the one decision
 `monitoring.provider_cli.monitors_require_system_cli`, which
 `resolve_provider_cli` and `resolve_monitor_gh` (the GitHub pull
 request and workflow-run providers, and the prompt loop's pull request fetcher
-`probes/gh_pr.py`) both read on every `gh` or `glab` probe. A `monitoring` section that is not an
+`probes/gh_pr.py`) both read on every `gh`, `glab` or `az` probe. A `monitoring` section that is not an
 object is kept as degraded (`config/validation.py` `_FAIL_CLOSED_PATHS`) and
 answers on. Off, a monitor runs
 the binary the gateway user could run in a terminal; on, or with

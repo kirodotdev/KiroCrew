@@ -6842,11 +6842,11 @@ sentinel through environment construction so the shared minimal-environment
 builder cannot reintroduce the ambient token. GitHub, GitLab,
 and Azure execute only validated absolute `gh`/`glab`/`az` binaries with minimal
 provider-scoped environments. Which binary every monitor (GitHub pull request and
-workflow run, GitLab) may run is one decision,
-`monitoring.provider_cli.monitors_require_system_cli`, for the two CLIs the
-[decision](../../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-or-glab-by-default.md)
+workflow run, GitLab, Azure DevOps) may run is one decision,
+`monitoring.provider_cli.monitors_require_system_cli`, for the three CLIs the
+[decision](../../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-glab-or-az-by-default.md)
 names (`_RELAXABLE_MONITOR_CLIS`); every other monitor CLI keeps the protected policy.
-For `gh` and `glab`, off, the default, it is the
+For `gh`, `glab` and `az`, off, the default, it is the
 same-user rule the dashboard's provider surfaces use, so a user-owned install such
 as a link in a package manager's bin directory works. On, it is the protected
 canonical system-owned policy: root-owned, symlink-free and unwritable by this
