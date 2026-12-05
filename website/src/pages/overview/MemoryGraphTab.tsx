@@ -182,14 +182,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const gen = ++selectGen.current
     const recount = () => {
       const stamp = picRef.current.forgetStamp()
+      setSelectPending(true)
       void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
         if (gen !== selectGen.current) return
         // Counted before a forget: the count may hold the memory; count again.
         if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
+        setSelectPending(false)
         // The same rule as a fresh box: any placement of this build is the same box.
         if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
         setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-      }, error => { if (gen === selectGen.current) setLiveError({ error, retry: () => recountRef.current(kept) }) })
+      }, error => { if (gen === selectGen.current) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, store])
@@ -1484,6 +1486,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setReloads(n => n + 1)
   }
   const failed = !overview && !!pic.error
+  const stage = pic.steps?.stages.find(st => st.state === 'current')
+  const counting = stage ? (stage.count ? `${stage.label} · ${stage.count}` : stage.label) : i18nT('pages.overview.memoryGraphTab.loading_graph_data')
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
     title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
@@ -1569,12 +1573,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => { picRef.current.edited(); rereadDot(opened.id) }} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}
-        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
+        {lit && !picked && !selectPending && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
           {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}
         </div>}
         {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
+        {/* While a box is counted (the server first finishes a catch-up that is due):
+            the catch-up's own stage and counts, else "Loading graph data…", never an old number. */}
+        {selectPending && !picked && <div role="status" data-testid="memory-graph-counting" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-muted tabular-nums shadow-sm">{counting}</div>}
         {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
-          <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
+          <span className="tabular-nums" data-testid={selectPending ? 'memory-graph-counting' : undefined}>{selectPending ? counting : i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
           {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
           <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
             const pick = picked

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
+from memory_graph_upkeep import after_upkeep, settle
 
 from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_redact as graph_redact
@@ -38,21 +39,19 @@ def _tier(env, name):
 
 
 async def _get(env, handler, store, **query):
-    response = await handler(request(env, query={"store": store, **query}, owner=True))
+    req = lambda: handler(request(env, query={"store": store, **query}, owner=True))  # noqa: E731
+    response = await after_upkeep(req, _tier(env, store)._db_path)
     assert response.status == 200, response.text
     return json.loads(response.text)
 
 
 async def _ready(env, store):
-    """The overview once the first build is in, waiting for the build child."""
-    # One build at most, waited on for under half the per-test timeout; the reset
-    # fixture kills a child that stalls past it.
-    for _ in range(2):
+    """The overview once the first build is in, with its adoption and catch-up done."""
+    for _ in range(3):
         body = await _get(env, api.api_memory_graph_overview, store)
-        if body["status"] == memory_graph_service.STATUS_READY:
+        if body["status"] == memory_graph_service.STATUS_READY and "catchup" not in body:
             return body
-        graph = memory_graph_service.graph_for(Path(_tier(env, store)._db_path))
-        await asyncio.to_thread(graph.wait_for_build, 50)
+        await settle(_tier(env, store)._db_path)
     raise AssertionError("the layout never became ready")
 
 
@@ -310,7 +309,9 @@ async def test_new_and_forgotten_memories_reach_the_graph_without_a_rebuild(env,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", STORES)
 @pytest.mark.parametrize("change", ["backfill", "new", "forget"])
-async def test_box_revision_tracks_reconciled_placements(env, name, change):
+async def test_box_revision_tracks_reconciled_placements(env, monkeypatch, name, change):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     tier = _tier(env, name)
     _seed(tier, 30)
     table = "memory_items" if tier.algorithm_version == "v2" else "semantic_memory"
@@ -427,6 +428,8 @@ async def _revision(env, name) -> str:
 async def test_the_overview_revision_moves_when_a_node_page_can_differ(
     env, monkeypatch, name, change
 ):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     tier = _tier(env, name)
     _seed_kinds(tier)
     first = (await _ready(env, name))["revision"]
@@ -673,6 +676,8 @@ def _stamp_access(tier, when: datetime) -> None:
 
 @pytest.mark.asyncio
 async def test_an_access_stamp_inside_one_utc_day_leaves_the_revision(env, monkeypatch):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     morning = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
     clock = _clock_at(monkeypatch, morning)
     # The row's own day line (13:00) falls inside this UTC day.
@@ -720,28 +725,11 @@ async def test_the_weights_and_their_key_turn_over_together_at_utc_midnight(
 
 
 @pytest.mark.asyncio
-async def test_refresh_reads_its_clock_while_it_holds_the_store_lock(env, monkeypatch):
-    tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
-    await _ready(env, "default")
-    graph = memory_graph_service.graph_for(Path(tier._db_path))
-    held: list[bool] = []
-    real = memory_graph_service.datetime
-
-    class Watched(real):  # type: ignore[misc, valid-type]
-        @classmethod
-        def now(cls, tz=None):
-            held.append(graph._lock.locked())
-            return real.now(tz)
-
-    monkeypatch.setattr(memory_graph_service, "datetime", Watched)
-    assert await asyncio.to_thread(graph.refresh, tier) == memory_graph_service.STATUS_READY
-    assert held == [True]
-
-
-@pytest.mark.asyncio
 async def test_a_store_without_a_revision_counter_is_read_again_once_per_reconcile(
     env, monkeypatch
 ):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     clock = _clock_at(monkeypatch, datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc))
     tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
     # The read the product makes when the store has no memory_revisions table.

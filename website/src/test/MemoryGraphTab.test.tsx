@@ -1174,6 +1174,25 @@ describe('the memory graph over every memory', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
+  it('says the box is being counted while the count waits, and Escape still drops it', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    // No blank and no old number in the count's place: the in-progress state.
+    expect((await screen.findByTestId('memory-graph-counting')).textContent).toBe(i18next.t('pages.overview.memoryGraphTab.loading_graph_data'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('memory-graph-counting')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    // The count that comes back after the box went is not taken.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 4 }) })
+    expect(screen.queryByText(/selected/)).toBeNull()
+  })
+
   it('clears a box selection on Escape anywhere on the page', async () => {
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()

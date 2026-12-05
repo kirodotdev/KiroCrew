@@ -59,7 +59,8 @@ async def test_a_box_count_names_the_revision_it_counted_at(env, monkeypatch):
     await _ready(env, "default")
     graph = memory_graph_service.graph_for(Path(tier._db_path))
     counted = graph.sidecar.revision()
-    real = graph.sidecar.ids_in_box
+    # The box read the hand-off shares: the check of the revision and the ids in one go.
+    real = graph.sidecar.ids_at_revision
 
     def then_a_placement(*args, **kwargs):
         found = real(*args, **kwargs)
@@ -69,7 +70,7 @@ async def test_a_box_count_names_the_revision_it_counted_at(env, monkeypatch):
         db.close()
         return found
 
-    monkeypatch.setattr(graph.sidecar, "ids_in_box", then_a_placement)
+    monkeypatch.setattr(graph.sidecar, "ids_at_revision", then_a_placement)
     response = await api.api_memory_graph_select(
         request(env, query={"store": "default", "bbox": EVERYWHERE}, owner=True)
     )
