@@ -4813,9 +4813,10 @@ the dashboard shows a reader in that locale), of the packaged built-in manifests
 (`apps/builtins/*/app.json`) and of the apps installed on this host, read on
 each such question through the listing the Apps page and the App Store use
 (`apps.manager.list_apps`), so an app that ships from its own repository is
-found by name once it is installed. An installed app
-whose manifest cannot be read has no name in that listing and is skipped; a
-listing that fails names no installed app and the search goes on. An installed
+found by name once it is installed. A name shorter than three characters (two
+for a CJK name) is too likely to be an ordinary word and is not matched. An
+installed app whose manifest cannot be read has no name in that listing and is
+skipped; a listing that fails names no installed app and the search goes on. An installed
 app's name never takes words the index already answers to: when the name asked
 alone finds a location, a core page or control keeps them, and the question is
 searched as words. A packaged built-in's name is taken out whatever the index

@@ -439,8 +439,10 @@ def relabel(found: dict[str, Any], lang: str | None, label_lang: str) -> dict[st
 #: search the dashboard for. The apps installed on this host count too
 #: (:func:`_installed_app_names`).
 _BUILTIN_APPS_DIR = Path(__file__).resolve().parent / "apps" / "builtins"
-#: A display name shorter than this is too likely to be an ordinary word.
+#: A display name shorter than this is too likely to be an ordinary word. A CJK
+#: script packs a word into fewer characters, so a CJK name needs only two.
 _MIN_APP_NAME_CHARS = 3
+_MIN_CJK_APP_NAME_CHARS = 2
 #: What a person does to one app; only beside one of these is an app's name
 #: taken out of the search, so "open Dev Fleet" still searches for it.
 _APP_ACTION_RE = re.compile(
@@ -472,11 +474,16 @@ def _manifest_app_names(manifest: object, pick: object = None) -> dict[str, str]
     l10n = manifest.get("l10n")
     if isinstance(l10n, dict):
         found += [entry.get("displayName") for entry in l10n.values() if isinstance(entry, dict)]
-    return {
-        name.strip(): card
-        for name in found
-        if isinstance(name, str) and len(name.strip()) >= _MIN_APP_NAME_CHARS
-    }
+    return {name.strip(): card for name in found if _long_enough(name)}
+
+
+def _long_enough(name: object) -> bool:
+    """Whether *name* is long enough to stand for one app (:data:`_MIN_APP_NAME_CHARS`)."""
+    if not isinstance(name, str):
+        return False
+    text = name.strip()
+    least = _MIN_CJK_APP_NAME_CHARS if _Text.of(text).cjk else _MIN_APP_NAME_CHARS
+    return len(text) >= least
 
 
 def _builtin_app_names() -> dict[str, str]:

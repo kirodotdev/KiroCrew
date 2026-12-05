@@ -25,6 +25,8 @@ PACKAGED_APP = "Juniper Atlas"
 #: Their zh-CN names, which a manifest gives in ``l10n.zh-CN.displayName``.
 INSTALLED_APP_ZH = "金盏花账本"
 PACKAGED_APP_ZH = "杜松图册"
+#: A two-character zh-CN name: a CJK name needs two characters, not three.
+INSTALLED_APP_ZH_SHORT = "账簿"
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -121,14 +123,17 @@ def test_a_name_the_action_question_carries_again_is_taken_out_once(
     assert d.get("named_item") in (None, display)
 
 
+@pytest.mark.parametrize("zh_name", [INSTALLED_APP_ZH, INSTALLED_APP_ZH_SHORT])
 @pytest.mark.parametrize("template", ["卸载 {app}", "卸载{app}", "删除 {app} 应用"])
-def test_an_installed_app_is_found_by_its_localized_name_too(home: Path, template: str) -> None:
+def test_an_installed_app_is_found_by_its_localized_name_too(
+    home: Path, template: str, zh_name: str
+) -> None:
     # The dashboard shows a zh-CN reader the manifest's zh-CN name. The pick is
     # still the record's display name: the Library card carries it as its alias
     # in every locale, so it binds the card whichever language the tab shows.
-    manifest = _manifest("marigold-ledger", INSTALLED_APP, INSTALLED_APP_ZH)
+    manifest = _manifest("marigold-ledger", INSTALLED_APP, zh_name)
     _plant(home, "marigold-ledger", _record("marigold-ledger", INSTALLED_APP), manifest)
-    d = ui_index.find_ui(template.format(app=INSTALLED_APP_ZH), "zh-CN")
+    d = ui_index.find_ui(template.format(app=zh_name), "zh-CN")
     _assert_uninstall_pick(d, INSTALLED_APP)
     _assert_uninstall_pick(ui_index.find_ui(f"uninstall {INSTALLED_APP}", "en"), INSTALLED_APP)
 
@@ -138,17 +143,24 @@ def test_an_installed_app_name_without_an_app_action_is_searched_as_words(home: 
     assert "named_item" not in ui_index.find_ui(f"open {INSTALLED_APP}", "en")
 
 
-def test_a_core_page_keeps_its_name_when_an_installed_app_has_it_too(home: Path) -> None:
-    # The page's own English label, read from the index rather than copied here.
-    label = ui_index.find_ui("page.schedule", "en")["results"][0]["label"]
-    question = f"uninstall {label}"
-    before = ui_index.find_ui(question, "en")
-    _install(home, "same-words", label)
+@pytest.mark.parametrize(("lang", "template"), [("en", "uninstall {app}"), ("zh-CN", "卸载{app}")])
+def test_a_core_page_keeps_its_name_when_an_installed_app_has_it_too(
+    home: Path, lang: str, template: str
+) -> None:
+    # The page's own label in that locale (the zh-CN one is two characters),
+    # read from the index rather than copied here.
+    label = ui_index.find_ui("page.schedule", lang)["results"][0]["label"]
+    question = template.format(app=label)
+    before = ui_index.find_ui(question, lang)
+    # In English the app's own name is the label; in zh-CN its localized name is.
+    display, zh_name = (label, "") if lang == "en" else ("Same Words", label)
+    manifest = _manifest("same-words", display, zh_name)
+    _plant(home, "same-words", _record("same-words", display), manifest)
     # The tie: the app's name, asked alone, is the core page's.
-    alone = ui_index.find_ui(label, "en")
+    alone = ui_index.find_ui(label, lang)
     assert alone["status"] == "ok"
     assert "page.schedule" in [r["id"] for r in alone["results"]]
-    after = ui_index.find_ui(question, "en")
+    after = ui_index.find_ui(question, lang)
     assert "named_item" not in after
     assert after == before
 
