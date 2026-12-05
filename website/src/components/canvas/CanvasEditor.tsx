@@ -540,23 +540,27 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   // A label being typed is saved as it goes, so the page's leave guards see the
-  // draft; the whole edit is one undo step, taken from where it began.
-  const labelStart = useRef<Canvas | null>(null)
+  // draft; the whole edit is one undo step. Only the label is remembered, never the
+  // document, so anything that changed meanwhile (an image dropped on) is kept.
+  const labelStart = useRef<{ id: string; label: string | undefined } | null>(null)
+  useEffect(() => { if (!labeling) labelStart.current = null }, [labeling])
   const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
   const typeLabel = (id: string, text: string) => {
-    labelStart.current ??= canvasRef.current
-    const next = withLabel(canvasRef.current, id, labelFrom(text))
+    const b = canvasRef.current
+    if (labelStart.current?.id !== id) labelStart.current = { id, label: b.connectors.find(k => k.id === id)?.label }
+    const next = withLabel(b, id, labelFrom(text))
     onChange(next)
     canvasRef.current = next
   }
   const endLabel = (id: string, text: string | null) => {
     const start = labelStart.current
     labelStart.current = null
-    if (!start) return
-    const label = text === null ? start.connectors.find(k => k.id === id)?.label : labelFrom(text)
-    if (label === start.connectors.find(k => k.id === id)?.label) { onChange(start); canvasRef.current = start; return }
-    const next = withLabel(start, id, label)
-    commit(next, start)
+    if (!start || start.id !== id) return
+    const label = text === null ? start.label : labelFrom(text)
+    const now = canvasRef.current
+    const next = withLabel(now, id, label)
+    if (label === start.label) onChange(next)
+    else commit(next, withLabel(now, id, start.label))
     canvasRef.current = next
   }
 

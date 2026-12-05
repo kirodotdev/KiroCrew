@@ -185,6 +185,21 @@ describe('typing a line label', () => {
     expect(latest().connectors[0].label).toBe('no')
   })
 
+  it('something changed while a label was open is kept when the label edit ends', () => {
+    render(<Harness initial={board('no')} />)
+    selectLine()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    type('maybe')
+    // The line is deselected from outside (an image dropped on, say): the field goes without a blur.
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Escape' }) })
+    expect(screen.queryByTestId('canvas-connector-label-input')).toBeNull()
+    selectLine()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(latest().connectors[0].label).toBe('maybe')
+    expect(latest().shapes).toHaveLength(2)
+  })
+
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()
