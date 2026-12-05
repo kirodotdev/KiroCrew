@@ -153,7 +153,11 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
     kinds = filters.get("box_kinds") or None
     # Read before the layout lock: a reader that holds the store's lock takes this
     # one, so the store's lock is never taken under it.
-    scores = (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q)) if q else None
+    scores = (
+        (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q))
+        if q
+        else None
+    )
     shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
     # Adoption and box resolution must use the same build.
     with graph._lock:
