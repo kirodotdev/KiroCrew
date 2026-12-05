@@ -935,6 +935,38 @@ class TestBackendTmpContainment:
         assert not root.exists() or list(root.iterdir()) == []
 
     @pytest.mark.asyncio
+    async def test_windows_refuses_a_batch_server_argument_cmd_would_re_read(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        # The pooled spawn makes the stub launchers' refusal: cmd.exe re-reads
+        # a .cmd server's arguments, so `&` would cut one and run the rest.
+        from kiro_crew.mcp_gateway import backend_tmp as bt
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(bt, "config_dir", lambda: home)
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        spawned: list[Any] = []
+
+        async def _spawn(*args, **_kwargs):
+            spawned.append(args)
+            raise AssertionError("a refused launch must not start")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
+
+        with pytest.raises(OSError, match="batch file"):
+            await spawn_backend(
+                _pool_key(),
+                r"C:\tools\npx.cmd",
+                ["https://h/x?a=1&b=2"],
+                {},
+                "/nonexistent-work-dir",
+            )
+        assert spawned == []
+        root = home / "run" / "t"
+        assert not root.exists() or list(root.iterdir()) == []
+
+    @pytest.mark.asyncio
     async def test_shutdown_leaves_the_dir_for_the_sweep(
         self, fake_spawn, monkeypatch, tmp_path
     ) -> None:

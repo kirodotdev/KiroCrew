@@ -17,6 +17,7 @@ import asyncio
 import base64  # noqa: F401
 import binascii  # noqa: F401
 import contextlib
+import errno
 import importlib as _importlib
 import json  # noqa: F401
 import logging
@@ -48,6 +49,7 @@ from kiro_crew.json_line import (  # noqa: F401
     recover_line_id,
     recover_top_level_id,
 )
+from kiro_crew.kas_env_shim import batch_file_argument_refusal
 from kiro_crew.mcp_caller import (  # noqa: F401
     CALLER_CAPABILITY_KEY,
     CALLER_META_KEY,
@@ -809,6 +811,11 @@ async def spawn_backend(
         spawn_env.update(declared_values)
     sandbox_cleanup: Optional[str] = None
     try:
+        # The same refusal both Windows stub launchers make: cmd.exe would
+        # re-read the arguments of a batch-file server.
+        refusal = batch_file_argument_refusal(command, args) if platform_compat.IS_WINDOWS else None
+        if refusal is not None:
+            raise OSError(errno.EINVAL, refusal, command)
         argv, sandbox_cleanup, sandboxed = await _sandboxed_backend_argv(
             [command, *args],
             spawn_env,
