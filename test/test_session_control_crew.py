@@ -888,6 +888,52 @@ def test_an_incognito_tab_cannot_use_crew(env):
     assert env.peer.calls == []
 
 
+def test_a_bot_dm_chat_is_refused_owner_only(env):
+    from kiro_crew import members as members_mod
+
+    env.caller.mode = members_mod.DM_SLOT_MODE
+    assert not crew_mode.slot_is_crew_mode_root(env.caller)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "owner_only")
+    assert body["error"] == (
+        "crew= is open only to the owner's own tab, not a session opened for someone else"
+    )
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
+
+
+def test_a_private_memory_conductor_chat_is_refused(env, monkeypatch):
+    from kiro_crew import member_memory_auth
+
+    monkeypatch.setattr(
+        member_memory_auth,
+        "private_memory_store_for_session",
+        lambda key: "member-bot-1" if key == _key(env.caller) else None,
+    )
+    assert env.caller.memory_mode == "persistent"
+    assert crew_mode.slot_is_crew_mode_root(env.caller)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "private_memory")
+    assert body["error"] == "a private-memory session cannot drive another crew"
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
+
+
+@pytest.mark.parametrize("exc", [OSError("busy"), ValueError("bad record")])
+def test_an_unreadable_memory_store_lookup_is_refused_private_memory(env, monkeypatch, exc):
+    from kiro_crew import member_memory_auth
+
+    def _boom(key):
+        raise exc
+
+    monkeypatch.setattr(member_memory_auth, "private_memory_store_for_session", _boom)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "private_memory")
+    assert body["error"] == "a private-memory session cannot drive another crew"
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
+
+
 def test_outbound_text_is_scrubbed_before_it_leaves(env):
     target = _create(env, title=f"t {PLANTED}")
     assert PLANTED not in json.dumps(env.peer.calls)
