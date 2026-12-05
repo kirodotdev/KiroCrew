@@ -72,6 +72,7 @@ const listed = (job: MemoryCopyJob) => { api.memoryCopyJobsOutgoing.mockResolved
 beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
+  localStorage.removeItem('kirocrew:memory-copy-closed')
   api.memoryRecords.mockResolvedValue({ entries: [LESSON], total: 1, has_more: false, facets: { kind: { directive: 1 } } })
   api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
   api.memoryRecordHistory.mockResolvedValue({ entries: [], has_more: false, current_revision: 1 })
@@ -125,6 +126,8 @@ describe('Copy to… in the selection toolbar', () => {
     expect(within(menu).getByText(tx('copy_to_title', { count: 1, formatted: '1' }))).toBeVisible()
     expect(within(menu).queryByText(tx('global_memory'))).toBeNull()
     expect(within(menu).getByRole('menuitem', { name: /maple/ })).toHaveAttribute('aria-disabled', 'true')
+    // Each bot's count says what it counts: that bot's memories.
+    expect(within(within(menu).getByRole('menuitem', { name: /juniper/ })).getByText(tx('copy_target_size', { count: 4, formatted: '4' }))).toBeVisible()
     fireEvent.click(within(menu).getByRole('menuitem', { name: /juniper/ }))
     expect(onSelectingChange).toHaveBeenCalledWith(false)
     const row = await rowOf()
@@ -310,7 +313,8 @@ describe('each row says what is happening and offers only what can work now', ()
       // On the page it was copied from, Open goes to the target's memory page.
       // A copy that ended on a failure hands it to the agent too.
       const failed = ['repeated_error', 'source_gone'].includes((over as { reason?: string }).reason ?? '')
-      expect(buttons(row)).toEqual([...(failed ? [tx('components.askAgent.ask_the_agent')] : []), ...(undo ? [UNDO()] : []), OPEN()])
+      // The notice's close control has no text, only its name.
+      expect(buttons(row)).toEqual([...(failed ? [tx('components.askAgent.ask_the_agent'), ''] : []), ...(undo ? [UNDO()] : []), OPEN()])
     })
   }
 
@@ -323,7 +327,7 @@ describe('each row says what is happening and offers only what can work now', ()
       source_restored: ['copy_reason_restored', { store: 'reviewer' }], restored: ['copy_reason_restored', { store: 'juniper' }],
       disk_full: ['copy_reason_disk_full', {}], repeated_error: ['copy_reason_repeated_error', {}],
       provider_active: ['copy_reason_provider_active', { target: 'juniper' }],
-      target_unavailable: ['copy_reason_unreadable', { store: 'juniper' }], bot_deleted: ['copy_reason_bot_deleted', {}],
+      target_unavailable: ['copy_reason_unreadable', { store: 'juniper' }], bot_deleted: ['copy_reason_bot_deleted', { target: 'juniper' }],
     }
     for (const [i, reason] of reasons.entries()) {
       const row = await rowOf(String(i).repeat(32))
@@ -332,19 +336,29 @@ describe('each row says what is happening and offers only what can work now', ()
     }
   })
 
-  it('an undone copy that had ended early still says why, and what its undo removed', async () => {
-    api.memoryCopyJobsOutgoing.mockResolvedValue(out(view({ phase: 'undone', state: 'undone', copy_reason: 'source_unavailable', checked: 4, span: 10, percent: 40, undo: { ...LEFT0, forgot: 4 } })))
+  it('once an Undo has begun the row shows the undo only: not the copy line, its notice or why it ended', async () => {
+    const copied = { copy_reason: 'source_unavailable' as const, checked: 4, span: 10, percent: 40, deleted: 3, failed: 2 }
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(
+      view({ job_id: 'a'.repeat(32), phase: 'undone', state: 'undone', ...copied, undo: { ...LEFT0, forgot: 4 } }),
+      view({ job_id: 'b'.repeat(32), phase: 'undoing', state: 'undoing', ...copied, undo: { ...LEFT0, forgot: 1, left: 3 } }),
+    ))
     renderWithProviders(<Harness />)
-    const row = await rowOf()
-    expect(within(row).getByText(tx('copy_reason_unreadable', { store: 'reviewer' }))).toBeVisible()
-    expect(within(row).getByText(n('copy_undone', 4))).toBeVisible()
+    for (const [id, undone] of [['a', 4], ['b', 1]] as const) {
+      const row = await rowOf(id.repeat(32))
+      expect(within(row).getByText(n('copy_undone', undone))).toBeVisible()
+      expect(within(row).getByText(tx('copy_job_title', PAIR))).toBeVisible()
+      expect(within(row).queryByText(n('copy_copied', 5))).toBeNull()
+      expect(within(row).queryByText(n('copy_deleted_source', 3))).toBeNull()
+      expect(within(row).queryByText(tx('copy_failed_rows', { count: 2, formatted: '2' }))).toBeNull()
+      expect(within(row).queryByText(tx('copy_reason_unreadable', { store: 'reviewer' }))).toBeNull()
+    }
   })
 
   it('failed rows and unchecked copies each get a notice that counts only them, and none at zero', async () => {
     const failed = (count: number) => tx('copy_failed_rows', { count, formatted: String(count) })
     const unchecked = (count: number) => tx('copy_unchecked_rows', { count, formatted: String(count) })
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(
-      // 3 forgotten at the source and 2 failed: "Not copied 5", and the notice says 2.
+      // 3 forgotten at the source and 2 failed: "Deleted at source 3", and the notice says 2.
       doneView({ job_id: 'a'.repeat(32), deleted: 3, failed: 2 }),
       // An undo that kept 4 changed copies and could not check 1: the notice says 1.
       doneView({ job_id: 'b'.repeat(32), phase: 'undone', state: 'undone', undo: { forgot: 2, kept: 4, absent: 0, unchecked: 1, left: 0 } }),
@@ -355,11 +369,11 @@ describe('each row says what is happening and offers only what can work now', ()
     ))
     renderWithProviders(<Harness />)
     const copy = await rowOf('a'.repeat(32))
-    expect(within(copy).getByText(n('copy_not_copied', 5))).toBeVisible()
+    expect(within(copy).getByText(n('copy_deleted_source', 3))).toBeVisible()
     expect(within(copy).getByText(failed(2)).closest('[role="alert"]')).not.toBeNull()
     expect(within(copy).getByRole('button', { name: /Ask the agent/ })).toBeVisible()
     const undo = await rowOf('b'.repeat(32))
-    expect(within(undo).getByText(n('copy_left', 5))).toBeVisible()
+    expect(within(undo).getByText(n('copy_kept_changed', 4, { store: 'juniper' }))).toBeVisible()
     expect(within(undo).getByText(unchecked(1)).closest('[role="alert"]')).not.toBeNull()
     const none = await rowOf('c'.repeat(32))
     expect(within(none).queryByRole('alert')).toBeNull()
@@ -410,10 +424,10 @@ describe('each row says what is happening and offers only what can work now', ()
     renderWithProviders(<Harness open={vi.fn()} />)
     const endedRow = await rowOf('a'.repeat(32))
     expect(within(endedRow).getByText(tx('copy_job_title', { source: 'reviewer', target: 'Rowan' }))).toBeVisible()
-    expect(within(endedRow).getByText(tx('copy_reason_bot_deleted'))).toBeVisible()
+    expect(within(endedRow).getByText(tx('copy_reason_bot_deleted', { target: 'Rowan' }))).toBeVisible()
     expect(buttons(endedRow)).toEqual([])
     const finished = await rowOf()
-    expect(within(finished).getByText(tx('copy_reason_bot_deleted'))).toBeVisible()
+    expect(within(finished).getByText(tx('copy_reason_bot_deleted', { target: 'Rowan' }))).toBeVisible()
     expect(buttons(finished)).toEqual([])
   })
 
@@ -425,7 +439,7 @@ describe('each row says what is happening and offers only what can work now', ()
     ))
     renderWithProviders(<Harness />)
     const done = await rowOf('a'.repeat(32))
-    for (const line of [n('copy_copied', 6), n('copy_existing', 2), n('copy_kept_own', 1, { store: 'juniper' }), n('copy_not_copied', 4)]) {
+    for (const line of [n('copy_copied', 6), n('copy_existing', 2), n('copy_kept_own', 1, { store: 'juniper' }), n('copy_deleted_source', 1)]) {
       expect(within(done).getByText(line)).toBeVisible()
     }
     // The 3 failed rows get their notice, whose Ask the agent comes before Undo.
@@ -434,9 +448,9 @@ describe('each row says what is happening and offers only what can work now', ()
     // Copied always shows; the other counts only when not zero.
     const plain = await rowOf('b'.repeat(32))
     expect(within(plain).queryByText(n('copy_existing', 0))).toBeNull()
-    expect(within(plain).queryByText(n('copy_not_copied', 0))).toBeNull()
+    expect(within(plain).queryByText(n('copy_deleted_source', 0))).toBeNull()
     const undone = await rowOf()
-    for (const line of [n('copy_undone', 3), n('copy_left', 2)]) {
+    for (const line of [n('copy_undone', 3), n('copy_kept_changed', 1, { store: 'juniper' })]) {
       expect(within(undone).getByText(line)).toBeVisible()
     }
     // Copies the undo could not check can be tried again.
@@ -564,7 +578,7 @@ describe('the bar and the counts move only with the server’s numbers', () => {
     expect(nowOf(undoing)).toBe('50')
     // Removed and kept, as the payload holds them.
     expect(within(undoing).getByText(n('copy_undone', 6))).toBeVisible()
-    expect(within(undoing).getByText(n('copy_left', 2))).toBeVisible()
+    expect(within(undoing).getByText(n('copy_kept_changed', 2, { store: 'juniper' }))).toBeVisible()
     for (const id of ['c', 'd', 'e']) expect(barOf(await rowOf(id.repeat(32)))).toBeNull()
     // The counts are not a live region that announces every poll.
     expect(copying.closest('[aria-live]')).toBeNull()
@@ -674,5 +688,106 @@ describe('store names', () => {
     expect(within(await rowOf()).getByText(tx('copy_job_title', { source: 'Rita', target: 'June' }))).toBeVisible()
     expect(within(await rowOf('c'.repeat(32))).getByText(tx('copy_job_title', { source: tx('copy_source_memory'), target: 'June' }))).toBeVisible()
     expect(screen.queryByText(/member-|juniper|reviewer/)).toBeNull()
+  })
+})
+
+describe('a person can close every notice on the copy block', () => {
+  const CLOSE = () => tx('components.errorNotice.dismiss')
+  const failed = (count: number) => tx('copy_failed_rows', { count, formatted: String(count) })
+  const unchecked = (count: number) => tx('copy_unchecked_rows', { count, formatted: String(count) })
+  const closeIn = (row: HTMLElement, line: string) => {
+    const notice = within(row).getByText(line).closest('[role="alert"]') as HTMLElement
+    fireEvent.click(within(notice).getByRole('button', { name: CLOSE() }))
+  }
+
+  it('failed rows: closing hides it, a reload keeps it closed, more failures bring it back, and Undo stays', async () => {
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ failed: 2 })))
+    const first = renderWithProviders(<Harness />)
+    closeIn(await rowOf(), failed(2))
+    expect(screen.queryByText(failed(2))).toBeNull()
+    expect(buttons(await rowOf())).toEqual([UNDO()])
+    first.unmount()
+    const again = renderWithProviders(<Harness />)
+    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
+    expect(screen.queryByText(failed(2))).toBeNull()
+    again.unmount()
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ failed: 3 })))
+    renderWithProviders(<Harness />)
+    expect(await screen.findByText(failed(3))).toBeVisible()
+  })
+
+  it('unchecked copies: closing hides it across a reload, and a new Undo run brings it back', async () => {
+    const undone = (run: number, count: number) => doneView({ phase: 'undone', state: 'undone', run, undo: { forgot: 2, kept: 0, absent: 0, unchecked: count, left: 0 } })
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(undone(2, 1)))
+    const first = renderWithProviders(<Harness />)
+    closeIn(await rowOf(), unchecked(1))
+    expect(screen.queryByText(unchecked(1))).toBeNull()
+    // Undo again is still offered for the copy it could not check.
+    expect(buttons(await rowOf())).toEqual([UNDO()])
+    first.unmount()
+    const again = renderWithProviders(<Harness />)
+    expect(await screen.findByText(n('copy_undone', 2))).toBeVisible()
+    expect(screen.queryByText(unchecked(1))).toBeNull()
+    again.unmount()
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(undone(3, 1)))
+    renderWithProviders(<Harness />)
+    expect(await screen.findByText(unchecked(1))).toBeVisible()
+  })
+
+  it('why a copy stopped: closing hides it across a reload, and Undo stays', async () => {
+    const line = tx('copy_reason_disk_full')
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(view({ phase: 'ended', state: 'ended', reason: 'disk_full', actions: ['undo'] })))
+    const first = renderWithProviders(<Harness />)
+    closeIn(await rowOf(), line)
+    expect(screen.queryByText(line)).toBeNull()
+    expect(buttons(await rowOf())).toEqual([UNDO()])
+    first.unmount()
+    renderWithProviders(<Harness />)
+    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
+    expect(screen.queryByText(line)).toBeNull()
+  })
+
+  it('no reply to Copy: closing drops the press, and a new press can still be sent', async () => {
+    api.memoryCopyJobStart.mockRejectedValue(NO_REPLY())
+    let start: Start = async () => {}
+    renderWithProviders(<Harness onStart={s => { start = s }} />)
+    await act(async () => { await start(JUNIPER, { selection: SELECTION, count: 12 }) })
+    const notice = screen.getByText(tx('copy_uncertain')).closest('[role="alert"]') as HTMLElement
+    fireEvent.click(within(notice).getByRole('button', { name: CLOSE() }))
+    expect(screen.queryByText(tx('copy_uncertain'))).toBeNull()
+    const sent = api.memoryCopyJobStart.mock.calls.length
+    api.memoryCopyJobStart.mockImplementation(async () => listed(view()))
+    await act(async () => { await start(JUNIPER, { selection: SELECTION, count: 12 }) })
+    expect(api.memoryCopyJobStart.mock.calls.length).toBe(sent + 1)
+    expect(api.memoryCopyJobStart.mock.calls[sent][2]).not.toBe(api.memoryCopyJobStart.mock.calls[0][2])
+    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
+  })
+
+  it('a press refused because a copy runs, a stale Undo and a failed read can each be closed', async () => {
+    const running = view()
+    api.memoryCopyJobStart.mockRejectedValue(refused('copy_job_unfinished', { job: running }))
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(running))
+    let start: Start = async () => {}
+    const first = renderWithProviders(<Harness onStart={s => { start = s }} />)
+    await act(async () => { await start(JUNIPER, { selection: SELECTION, count: 20 }) })
+    const busy = (await screen.findByText(tx('copy_busy', { store: 'juniper' }))).closest('[role="alert"]') as HTMLElement
+    fireEvent.click(within(busy).getByRole('button', { name: CLOSE() }))
+    expect(screen.queryByText(tx('copy_busy', { store: 'juniper' }))).toBeNull()
+    first.unmount()
+
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ run: 1 })))
+    api.memoryCopyJobUndo.mockResolvedValue(reply(doneView({ run: 3, revision: 12 }), true))
+    const second = renderWithProviders(<Harness />)
+    fireEvent.click(within(await rowOf()).getByRole('button', { name: UNDO() }))
+    closeIn(await rowOf(), await screen.findByText(tx('copy_err_reload')).then(el => el.textContent ?? ''))
+    expect(screen.queryByText(tx('copy_err_reload'))).toBeNull()
+    expect(buttons(await rowOf())).toEqual([UNDO()])
+    second.unmount()
+
+    api.memoryCopyJobsOutgoing.mockRejectedValue(Object.assign(new Error('down'), { status: 503 }))
+    renderWithProviders(<Harness />)
+    const read = (await screen.findByText(tx('copy_err_try_later'))).closest('[role="status"]') as HTMLElement
+    fireEvent.click(within(read).getByRole('button', { name: CLOSE() }))
+    expect(screen.queryByText(tx('copy_err_try_later'))).toBeNull()
   })
 })

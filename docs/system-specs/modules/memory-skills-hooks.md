@@ -3393,21 +3393,35 @@ the targets from their job headers and opens only those; a target it cannot
 read is listed with `error`, and the page says the copies could not be read).
 A deleted bot's kept memory is never opened by a route, so its copies are
 read from its file (`jobs_in_file`), listed with `name` (the name that bot
-last showed), and offer no action; a row that still holds copies says Undo is
-off because the bot was deleted and that a new bot taking over its memory can
-undo it, which is when Undo shows. Each row is titled
+last showed), and offer no action; a row that still holds copies says that bot was deleted and
+that a bot created with its memory can undo it, which is when Undo shows. Each row is titled
 "source → target" with its start time and renders Undo from `actions`, plus
 "Open {target}" on a page that can open the target. Its copy line reads
-"Copied N", then each of "Already there N", "Kept {bot}'s own N" and "Not
-copied N" (forgotten at the source plus failed) only when not zero; an undo
-line reads "Undone N" (forgotten plus already gone), then "Left in place N"
-(kept because changed since, plus not checked) when not zero. How far a copy
+"Copied N", then each of "Already there N", "Kept {bot}'s own N" and "Deleted
+at source N" only when not zero; an undo line reads "Undone N" (forgotten plus
+already gone), then "Kept, changed in {bot} N" when not zero. The rows that
+failed and the copies an undo could not check are counted by their notices
+only, so no number is said twice. Once an Undo has begun, the row shows the
+undo only: the copy line, its notice and why the copy stopped go, and the
+title and start time stay. The Copy to… menu names each bot with its memory
+count ("80 memories"). How far a copy
 or an undo got is the bar's, not a word on the line. Failures are
 `ErrorNotice`s with the agent hand-off, under the line they belong to: the
 rows that failed (`failed`, not the ones forgotten at the source) once the
 copy has stopped reading, and the copies an ended undo could not check
 (`undo.unchecked`, not the ones kept because they changed), each counting only
-those rows and absent at zero; so is a pressed Undo that did not start. A copy
+those rows and absent at zero; so is a pressed Undo that did not start. Every
+notice on the block has the shared `ErrorNotice` close control ("Dismiss").
+A closed job notice (a failure end, failed rows, unchecked copies) is kept in
+this browser's `localStorage` (`memoryCopyClosed.ts`, not backed up to the
+host) with the count it showed, so a reload keeps it closed; it shows again
+when its count grows, and a new copy (a new job) or a new Undo (a new run)
+brings its own. Closing a press's notice (no reply, a refused press, a busy
+pair, a stale Undo) drops it from this page only, and closing a failed read
+holds until a read of that list works again; the lists keep reading on their
+own. Closing never takes a way to retry: Undo and Copy to… stay where they
+are, and a new press after closing "No reply yet" finds what the first may
+have copied already there. A copy
 the owner's own change stopped (a deleted bot, a restore, a memory provider)
 and "Undo is off" stay lines: they are states, not failures. A copying or undoing row
 carries the dashboard's `Progress` bar, determinate from the view (`percent`; reached of the copies the undo
@@ -3425,8 +3439,8 @@ when its `revision` is newer. A press with no reply is resent as is twice (the
 same action id or run, and epoch). When the read of the target's epoch
 before Start gets no reply, nothing was sent, so the page says to try again,
 never that the copy may have started. When Start still gets no reply, the
-source page says the copy may have started, offers Try again (the same press,
-with the epoch it first read) and opens the target bot's memory page; that
+source page says no reply came yet, offers Try again (the same press, with
+the epoch it first read) and opens the target bot's memory page; that
 line goes once a read lists a job with the press's `action_id`. The line for
 a press refused because another copy runs goes once a read shows that copy no
 longer running. An Undo another tab already began says nothing changed, unless

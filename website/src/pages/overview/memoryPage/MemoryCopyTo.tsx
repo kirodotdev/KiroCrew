@@ -34,6 +34,7 @@ import type { GraphBoxPick } from './memoryJump'
 import { MEMORY_QUERY_PREFIXES, MEMORY_STORES_KEY, MemoryStoreAvatar, useMemoryStores } from '../MemoryStoreCard'
 import { errorText } from '../memoryRecordParts'
 import type { SeedItem } from '../memorySeedBatches'
+import { useClosedNotices } from './memoryCopyClosed'
 import { crewDisplayName } from '../../../components/AgentSelector'
 
 /** The reasons a copy ended because something failed, as opposed to a person's
@@ -163,7 +164,7 @@ export function CopyToMenu({ store, count, disabled, onPick, className = 'min-h-
             <span className="block truncate">{storeName(target)}</span>
             {target.provider_replaces && <span className="block text-[12px] text-muted">{t('memoryPage.copy_provider_busy')}</span>}
           </span>
-          {known && <span className="shrink-0 text-[12px] tabular-nums text-muted">{fmtNumber(size)}</span>}
+          {known && <span className="shrink-0 text-[12px] tabular-nums text-muted">{t('memoryPage.copy_target_size', { count: size, formatted: fmtNumber(size) })}</span>}
         </DropdownMenuItem>
       })}
       {/* A failed stores read is not "no bots": it says so and offers to read again. */}
@@ -238,6 +239,7 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
   const openStore = useContext(MemoryStoreOpenContext)
   const named = useNamed()
   const copyError = useCopyError()
+  const { isClosed, close } = useClosedNotices()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   // How far the undo had got when this tab's Undo came back stale, or null.
@@ -278,7 +280,6 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
   const removable = job.undo.left + (job.phase === 'undone' || job.phase === 'undo_ended' ? job.undo.unchecked : 0)
   const undoTotal = reached + job.undo.left
   const undoPct = undoTotal > 0 ? barValue(reached, undoTotal) : 0
-  const notCopied = job.deleted + job.failed
   // A copy's line: how far it read (not a count of memories, so no total), then
   // each count that is not zero. An undo's line: how far it got, then its counts.
   const n = (value: number) => ({ n: fmtNumber(value) })
@@ -288,20 +289,25 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
     t('memoryPage.copy_copied', n(job.copied)),
     job.existing > 0 ? t('memoryPage.copy_existing', n(job.existing)) : '',
     job.kept_own > 0 ? t('memoryPage.copy_kept_own', { store: target, ...n(job.kept_own) }) : '',
-    notCopied > 0 ? t('memoryPage.copy_not_copied', n(notCopied)) : '',
+    job.deleted > 0 ? t('memoryPage.copy_deleted_source', n(job.deleted)) : '',
   ].filter(Boolean)
   const undoLine = reached > 0 || job.state === 'undoing' ? [
     t('memoryPage.copy_undone', n(job.undo.forgot + job.undo.absent)),
-    job.undo.kept + job.undo.unchecked > 0 ? t('memoryPage.copy_left', n(job.undo.kept + job.undo.unchecked)) : '',
+    job.undo.kept > 0 ? t('memoryPage.copy_kept_changed', { store: target, ...n(job.undo.kept) }) : '',
   ].filter(Boolean) : []
   const bar = job.state === 'copying' ? barValue(job.percent, 100) : job.state === 'undoing' ? undoPct : null
   const barLabel = (job.state === 'undoing' ? undoLine : copyLine).join(', ')
-  // Why the copy or its undo ended early; after an Undo, the copy's own end still shows.
+  // Why the copy ended early. Once an Undo has begun, the row shows the undo only.
   const reasonLine = (reason: MemoryCopyReason | null | undefined) => reason
     ? t(REASON_KEYS[reason], { target, store: reason.startsWith('source_') ? source : target })
     : ''
   const why = job.state === 'ended' ? reasonLine(job.reason) : ''
-  const copyWhy = undo || job.phase === 'undone' ? reasonLine(job.copy_reason) : ''
+  // What a closed notice is remembered under (`memoryCopyClosed`): the job, the
+  // run for an undo's notice (a new Undo is a new run), and which notice.
+  const whyKey = `${job.job_id}:${job.run}:reason:${job.reason ?? ''}`
+  const failedKey = `${job.job_id}:failed`
+  const uncheckedKey = `${job.job_id}:${job.run}:unchecked`
+  const undoShown = undo || job.phase === 'undone'
   // Why Undo is missing now, when the row still holds copies to undo: the
   // server's live check, a deleted bot, or another copy of the pair running.
   const offOnly = !readFailed && !job.actions.length && removable > 0 && (job.phase === 'done' || job.phase === 'undone' || job.phase === 'ended' || job.phase === 'undo_ended')
@@ -324,27 +330,28 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
       {job.started_at && <span className="text-[12px] text-muted">{t('memoryPage.copy_started_at', { time: fmtDateTime(job.started_at) })}</span>}</p>
     {/* A failure (unreadable store, full disk, repeated errors) is a notice. The other
         ends are states the owner caused (a deleted bot, a restore, a provider): a line. */}
-    {copyWhy && (FAILED_REASONS.has(job.copy_reason ?? '') ? <ErrorNotice message={copyWhy} askAgent /> : <p>{copyWhy}</p>)}
-    {why && (FAILED_REASONS.has(job.reason ?? '') ? <ErrorNotice message={why} askAgent /> : <p>{why}</p>)}
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    {why && (FAILED_REASONS.has(job.reason ?? '')
+      ? !isClosed(whyKey, 1) && <ErrorNotice message={why} askAgent onDismiss={() => close(whyKey, 1)} />
+      : <p>{why}</p>)}
+    {!undoShown && <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 tabular-nums">{segments(copyLine)}</p>
       {bar !== null && job.state === 'copying' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
-    </div>
+    </div>}
     {/* Rows that failed (not the ones forgotten at the source), once the copy has stopped reading. */}
-    {job.failed > 0 && job.state !== 'copying'
-      && <ErrorNotice message={t('memoryPage.copy_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })} askAgent />}
+    {job.failed > 0 && job.state !== 'copying' && !undoShown && !isClosed(failedKey, job.failed)
+      && <ErrorNotice message={t('memoryPage.copy_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })} askAgent onDismiss={() => close(failedKey, job.failed)} />}
     {undoLine.length > 0 && <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="min-w-0 tabular-nums">{segments(undoLine)}</p>
       {bar !== null && job.state === 'undoing' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>}
     {/* Copies the undo could not check (not the ones kept because they changed), once it has ended. */}
-    {job.undo.unchecked > 0 && (job.phase === 'undone' || job.phase === 'undo_ended')
-      && <ErrorNotice message={t('memoryPage.copy_unchecked_rows', { count: job.undo.unchecked, formatted: fmtNumber(job.undo.unchecked) })} askAgent />}
+    {job.undo.unchecked > 0 && (job.phase === 'undone' || job.phase === 'undo_ended') && !isClosed(uncheckedKey, job.undo.unchecked)
+      && <ErrorNotice message={t('memoryPage.copy_unchecked_rows', { count: job.undo.unchecked, formatted: fmtNumber(job.undo.unchecked) })} askAgent onDismiss={() => close(uncheckedKey, job.undo.unchecked)} />}
     {/* Why Undo is off now (a deleted bot, a store that can't change): a state, not a failure. */}
     {blockedLine && <p>{blockedLine}</p>}
     {/* A pressed Undo that did not start: a failed request. */}
-    {staleUndo && <ErrorNotice message={t('memoryPage.copy_err_reload')} askAgent />}
-    {error ? <ErrorNotice message={copyError(error)} askAgent /> : null}
+    {staleUndo && <ErrorNotice message={t('memoryPage.copy_err_reload')} askAgent onDismiss={() => setStaleAt(null)} />}
+    {error ? <ErrorNotice message={copyError(error)} askAgent onDismiss={() => setError(null)} /> : null}
     {(actions.size > 0 || (openStore && job.target_store !== from && !targetName)) && <div className="flex flex-wrap gap-2">
       {actions.has('undo') && btn(t('memoryPage.copy_undo'), undoCopies)}
       {/* Open goes to the target's memory page, never the page already shown; a
@@ -364,6 +371,9 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
   const named = useNamed()
   const [starting, setStarting] = useState<Starting | null>(null)
   const [unfinished, setUnfinished] = useState<string | null>(null)
+  // A closed read failure stays closed until a read of that list works again:
+  // it holds the time of the last read that worked when it was closed.
+  const [readClosed, setReadClosed] = useState<{ in?: number; out?: number }>({})
   const client = useQueryClient()
   const from = source || 'default'
   const stores = useMemoryStores()
@@ -472,10 +482,12 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
 
   // A failed read is not "no copies": it says so and reads again.
   const readLines = [
-    from !== 'default' && incoming.error ? <ErrorNotice key="in" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+    from !== 'default' && incoming.error && readClosed.in !== incoming.dataUpdatedAt ? <ErrorNotice key="in" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+      onDismiss={() => setReadClosed(old => ({ ...old, in: incoming.dataUpdatedAt }))}
       actions={<button type="button" aria-disabled={incoming.isFetching || undefined} onClick={() => { if (!incoming.isFetching) void incoming.refetch() }}>{t('memoryV2.retry_read')}</button>} /> : null,
     // One line for the copies out of this memory, however many targets failed to read.
-    outgoing.error || (outgoing.data?.targets ?? []).some(row => row.error) ? <ErrorNotice key="out" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+    (outgoing.error || (outgoing.data?.targets ?? []).some(row => row.error)) && readClosed.out !== outgoing.dataUpdatedAt ? <ErrorNotice key="out" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+      onDismiss={() => setReadClosed(old => ({ ...old, out: outgoing.dataUpdatedAt }))}
       actions={<button type="button" aria-disabled={outgoing.isFetching || undefined} onClick={() => { if (!outgoing.isFetching) void outgoing.refetch() }}>{t('memoryV2.retry_read')}</button>} /> : null,
   ].filter(Boolean)
 
@@ -493,9 +505,11 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
       : code === 'copy_epoch_changed' ? () => { void begin({ target: starting.target, what: starting.what, actionId: newActionId() }) } : null
     const open = openStore ? <Btn type="button" className="min-h-9" onClick={() => openStore(starting.target.name)}>{t('memoryPage.copy_open', { store: name })}</Btn> : null
     // Two buttons at most in the action row: with Try again there, Open takes its own
-    // line under the message, inside the notice, so the sentence's "open {store}" still has its button.
+    // line under the message, inside the notice. Closing the notice drops the press: Copy to… is
+    // offered again, and a new press finds what this one may have copied already there.
     pressLine = starting.error ? <ErrorNotice askAgent
-      message={starting.uncertain ? t('memoryPage.copy_uncertain', { store: name }) : copyError(starting.error)}
+      message={starting.uncertain ? t('memoryPage.copy_uncertain') : copyError(starting.error)}
+      onDismiss={() => setStarting(null)}
       footer={again && open ? <div className="mt-1.5">{open}</div> : undefined}
       actions={again
         ? <button type="button" onClick={again}>{t('memoryPage.copy_retry')}</button>
@@ -510,7 +524,7 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
     {readLines}
     {pressLine}
     {/* A press refused because a copy of the pair is running: a failed request, said once. */}
-    {blocked && <ErrorNotice message={t('memoryPage.copy_busy', { store: named(blocked.target_store) })} askAgent />}
+    {blocked && <ErrorNotice message={t('memoryPage.copy_busy', { store: named(blocked.target_store) })} askAgent onDismiss={() => setUnfinished(null)} />}
     {rows.map(row => <JobRow key={row.job.job_id} job={row.job} from={from} readFailed={row.readFailed} targetName={row.targetName} onReply={onReply} />)}
   </div> : null
   // A press whose Start has not answered holds Copy to…, so one press makes one job.
