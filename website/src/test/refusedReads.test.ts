@@ -5,9 +5,11 @@
  * the auth banner may have changed the caller. Every other answer still reaches
  * the gateway on every ask.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { api, ApiError, checkSessionExpired, __resetAuthRecoveryStateForTests } from '../api/client'
 import { isPermissionRefusal } from '../api/apiError'
+import { queryClient } from '../api/queryClient'
+import { QueryObserver } from '@tanstack/react-query'
 
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
 
@@ -135,7 +137,44 @@ describe('the transport keeps a permission refusal', () => {
     })
   })
 
-  it('does not keep a refusal that was in flight when the caller changed', async () => {
+  it('re-reads a query refused for the old caller once another tab of this origin loads', async () => {
+    const reads = { refused: 0, failed: 0, kept: 0, instances: 0 }
+    const ownerOnly = () => new ApiError(403, 'refused', JSON.stringify({ code: 'owner_only' }))
+    const keys = { refused: ['refused-reads-test', 'refused'], failed: ['refused-reads-test', 'failed'],
+      kept: ['refused-reads-test', 'kept'], instances: ['instances'] }
+    const observe = (key: keyof typeof reads, error: () => Error) => new QueryObserver(queryClient, {
+      queryKey: keys[key], retry: false, staleTime: Infinity,
+      queryFn: () => { reads[key] += 1; return Promise.reject(error()) },
+    }).subscribe(() => {})
+    // Queries that loaded for the old caller, then were refused, keep their value.
+    queryClient.setQueryData(keys.kept, 'loaded')
+    queryClient.setQueryData(keys.instances, 'loaded')
+    const stops = [
+      observe('refused', ownerOnly),
+      observe('failed', () => new ApiError(500, 'boom')),
+      observe('kept', ownerOnly),
+      observe('instances', ownerOnly),
+    ]
+    try {
+      await queryClient.refetchQueries({ queryKey: keys.kept })
+      await queryClient.refetchQueries({ queryKey: keys.instances, exact: true })
+      await vi.waitFor(() => expect(reads).toEqual({ refused: 1, failed: 1, kept: 1, instances: 1 }))
+      expect(queryClient.getQueryState(keys.kept)?.data).toBe('loaded')
+
+      const otherTab = new BroadcastChannel('kirocrew-caller-changed')
+      otherTab.postMessage(null)
+      otherTab.close()
+      await vi.waitFor(() => expect(reads).toMatchObject({ refused: 2, instances: 2 }))
+      // A kept value other than a crew list may sit under an unsaved draft: left alone.
+      expect(reads).toMatchObject({ failed: 1, kept: 1 })
+    } finally {
+      stops.forEach((stop) => stop())
+      queryClient.removeQueries({ queryKey: ['refused-reads-test'] })
+      queryClient.removeQueries({ queryKey: keys.instances, exact: true })
+    }
+  })
+
+  it('asks again, and does not keep, a refusal that was in flight when the caller changed', async () => {
     fetchMock.mockImplementation(refusal('owner_only'))
     await settle(api.sharedCrewPeople())
     let release: (r: Response) => void = () => {}
@@ -153,6 +192,8 @@ describe('the transport keeps a permission refusal', () => {
 
     release(json(403, { error: 'refused', code: 'owner_only' }))
     await pending
+    // The old caller's answer was not handed back: the read went out again for the new one.
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/v1/crew/owner/bots')).toHaveLength(2)
     await settle(api.members())
     expect(fetchMock.mock.calls.filter(([url]) => url === '/v1/crew/owner/bots')).toHaveLength(2)
   })
@@ -163,6 +204,17 @@ describe('the transport keeps a permission refusal', () => {
     await settle(api.sharedCrewPeople())
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
+    // A crew list that loaded, then was refused, keeps its value and is not polled.
+    let instanceReads = 0
+    queryClient.setQueryData(['instances'], 'loaded')
+    const stop = new QueryObserver(queryClient, {
+      queryKey: ['instances'], retry: false, staleTime: Infinity,
+      queryFn: () => { instanceReads += 1; return Promise.reject(new ApiError(403, 'refused', JSON.stringify({ code: 'owner_only' }))) },
+    }).subscribe(() => {})
+    onTestFinished(() => { stop(); queryClient.removeQueries({ queryKey: ['instances'], exact: true }) })
+    await queryClient.refetchQueries({ queryKey: ['instances'], exact: true })
+    expect(instanceReads).toBe(1)
+
     fetchMock.mockImplementation(async (url) =>
       url === '/api/auth/refresh' ? json(401, {}) : json(200, { token_accepted: true, owner_ok: true }))
     checkSessionExpired(json(403, {}, { 'X-Auth-Required': 'true' }))
@@ -171,6 +223,8 @@ describe('the transport keeps a permission refusal', () => {
     input.value = 'https://desk.example:6776/?token=owner'
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     await vi.waitFor(() => expect(document.getElementById('mc-session-expired')).toBeNull())
+    // This tab hears no message of its own: the exchange itself asks the crew list again.
+    await vi.waitFor(() => expect(instanceReads).toBe(2))
 
     fetchMock.mockClear()
     fetchMock.mockImplementation(async () => json(200, { people: [] }))

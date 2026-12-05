@@ -27,7 +27,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useQuery } from '@tanstack/react-query'
 import { Home, Loader2, ChevronDown, Pin, Check, Lock, X } from 'lucide-react'
 import { api, type InstanceView } from '../api/client'
-import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { isInstancesUnavailableError } from '../utils/instancesDisabled'
 import { useAppSelector } from '../store'
 import { type WarmConn } from '../store/instancesSlice'
 import { isEmbeddedPane } from '../lib/embedded'
@@ -1467,10 +1467,12 @@ export default function InstanceTabBar({
   const embedded = isEmbeddedPane()
   // Shared with InstancesViewport / InstancesPanel via the React Query cache.
   const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: !embedded })
-  const listOutage = useOutageFailure(instancesQuery.isError, instancesQuery.errorUpdatedAt, instancesQuery.refetch)
-  // Only the gateway's own `instances_disabled` 403 means "feature off"; a
-  // non-owner or Slack-origin 403 is a real failure and shows as one.
-  const disabled = isInstancesDisabledError(instancesQuery.error)
+  // The gateway's own `instances_disabled` 403 means "feature off", and its
+  // `owner_only` 403 to a non-owner (a Shared Crew teammate) means "no crew
+  // list for this page": both hide it, and neither is an outage's failure to
+  // re-read on reconnect. A Slack-origin 403 is a real failure and shows as one.
+  const disabled = isInstancesUnavailableError(instancesQuery.error)
+  const listOutage = useOutageFailure(instancesQuery.isError && !disabled, instancesQuery.errorUpdatedAt, instancesQuery.refetch)
   // Memoize so the `[] ` fallback doesn't produce a fresh array identity on every
   // render, which would otherwise churn the `onSelectInstance` useCallback deps.
   const instances = useMemo(() => instancesQuery.data?.instances ?? [], [instancesQuery.data?.instances])

@@ -742,6 +742,17 @@ principal is read only for a tab the owner check says is not the owner's
 with no answer yet, the account circle stays empty, never falling back to the Crew
 account's initials, and those places keep the note and add a notice that the
 teammate's name could not be loaded, with Try again, which reads the principal again.
+The top bar's crew lists answer a teammate 403 `owner_only` (`GET /api/instances`,
+`GET /api/relay-viewer/crews`), and the teammate's top bar shows no crew list for them,
+as the owner's does with none configured, never an error. Neither list is read again
+after that refusal: not on the poll, a window focus, a tab shown again or a socket
+reconnect (`isInstancesUnavailableError`, and `isPermissionRefusal` in the reconnect
+heal), so the tab writes one denied row per list per page load. Another tab of the
+origin loading may have changed the shared cookie's caller, so then each refused read
+is asked once more, and a refusal still in flight then is asked again rather than
+handed to the new caller. A refused read that kept an earlier value is asked again
+then, and after a token exchanged in this tab's auth banner, only if it is one of the
+two crew lists: another may sit under an unsaved draft.
 
 The managed-environment lane never removes Remote Crew rows; a gone environment's row
 is removed with Remove.

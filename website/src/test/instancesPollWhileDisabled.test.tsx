@@ -97,6 +97,19 @@ describe('the instances read while the feature is off', () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
+  it('is asked once for a caller who is not the owner, as a Shared Crew teammate is', async () => {
+    list.mockImplementation(async () => {
+      throw new ApiError(403, 'owner authorization required', JSON.stringify({ code: 'owner_only' }))
+    })
+    mount()
+    await elapse(2_000)
+    await elapse(POLL_MS)
+    focusWindow()
+    showTab()
+    await elapse(0)
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps polling and refreshing on focus once the list answers', async () => {
     list.mockImplementation(async () => ({ active: true, instances: [], warm_set_cap: 5 }) as never)
     mount()

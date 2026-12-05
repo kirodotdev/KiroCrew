@@ -32,6 +32,7 @@ import { withDeadline } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, invalidateAcrossQueryClients } from './queryClient'
 import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
+import { isRefusedCrewList } from '../utils/instancesDisabled'
 import { i18nT } from '../i18n/t'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
@@ -692,14 +693,13 @@ function showSessionExpiredBanner(lead?: string): void {
       //
       // `data === undefined` narrows it to queries that never carried a
       // successful value: exactly the ones the lapse broke, and the only ones
-      // with nothing to overwrite a draft with. The token may name another
+      // with nothing to overwrite a draft with (and the refused crew lists, draft-free
+      // and re-read by nothing else). The token may name another
       // caller, so the refusals kept for the old one go first, here and in
       // every other tab that shares the cookie.
       callerMayHaveChanged()
       callerChanged?.postMessage(null)
-      invalidateAcrossQueryClients({
-        predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
-      })
+      invalidateAcrossQueryClients({ predicate: (q) => (q.state.status === 'error' && q.state.data === undefined) || isRefusedCrewList(q) })
     }).finally(() => {
       exchange = null
     })
@@ -1513,19 +1513,23 @@ function callerMayHaveChanged(): void {
  */
 const callerChanged: BroadcastChannel | null =
   typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('kirocrew-caller-changed')
-if (callerChanged) callerChanged.onmessage = callerMayHaveChanged
+if (callerChanged) callerChanged.onmessage = () => {
+  callerMayHaveChanged()
+  // The poll, focus and reconnect re-reads skip a permission refusal: ask it again (a kept value only for a crew list: drafts).
+  invalidateAcrossQueryClients({ predicate: (q) => isPermissionRefusal(q.state.error) && (q.state.data === undefined || isRefusedCrewList(q)) })
+}
 callerChanged?.postMessage(null)
 
-/** Hands back *r* once a permission refusal in it is kept, so the next ask sees it. */
-async function keepIfRefused(input: string, r: Response, generation: number): Promise<Response> {
+/** Hands back *r* once a refusal in it is kept, or *reissue*s a refusal meant for the old caller. */
+async function keepIfRefused(input: string, r: Response, generation: number, reissue: () => Promise<Response>): Promise<Response> {
   // Duck-typed: some suites answer with plain objects carrying no `clone`.
   if (r.status !== 403 || typeof r.clone !== 'function') return r
   if (r.headers?.get?.('X-Auth-Required') === 'true') return r
   const kept = r.clone()
   const body = flattenCrewApiError(await kept.clone().text().catch(() => ''))
-  if (generation === callerGeneration && isPermissionRefusal({ status: 403, body })) {
-    refusedReads.set(input, { response: kept, at: Date.now() })
-  }
+  if (!isPermissionRefusal({ status: 403, body })) return r
+  if (generation !== callerGeneration) return reissue()
+  refusedReads.set(input, { response: kept, at: Date.now() })
   return r
 }
 
@@ -1568,7 +1572,8 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
-  return request.then((r) => (isRead ? keepIfRefused(input, r, generation) : r)).catch((error: unknown) => {
+  // Kept after the catch: a re-ask of a refusal for the old caller journals its own rejection.
+  return request.catch((error: unknown) => {
     if (!isDeliberateAbort(error)) {
       const report = recordTransportRejection({
         message: error instanceof Error ? error.message : String(error),
@@ -1579,7 +1584,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
       if (report && typeof error === 'object' && error !== null) attachReport(error as object, report)
     }
     throw error
-  })
+  }).then((r) => (isRead ? keepIfRefused(input, r, generation, () => jfetch(input, init, send)) : r))
 }
 
 /**

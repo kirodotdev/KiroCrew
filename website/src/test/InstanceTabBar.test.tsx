@@ -645,14 +645,40 @@ describe('InstanceTabBar', () => {
     expect(screen.queryByTestId('instance-tab-bar-list-error')).toBeNull()
   })
 
-  it('reports an owner-only 403, which is a real authorization failure and not the feature being off', async () => {
-    const denied = Object.assign(new ApiError(403, 'owner only'), {
-      body: JSON.stringify({ error: 'owner only', code: 'owner_only' }),
+  it('stays hidden on an owner-only 403, which a Shared Crew teammate gets on every page', async () => {
+    const denied = Object.assign(new ApiError(403, 'owner authorization required'), {
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    vi.mocked(api.listInstances).mockRejectedValue(denied)
+    const { container } = renderWithProviders(<InstanceTabBar variant="inline" />)
+    await waitFor(() => expect(api.listInstances).toHaveBeenCalled())
+    await waitFor(() => expect(container).toBeEmptyDOMElement())
+    expect(screen.queryByText('owner authorization required')).toBeNull()
+  })
+
+  it('does not re-ask an owner-only 403 when the gateway comes back from an outage', async () => {
+    onTestFinished(() => setGatewayConnected(true))
+    const denied = Object.assign(new ApiError(403, 'owner authorization required'), {
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    vi.mocked(api.listInstances).mockRejectedValue(denied)
+    const { container } = renderWithProviders(<InstanceTabBar variant="inline" />)
+    await waitFor(() => expect(container).toBeEmptyDOMElement())
+    const reads = vi.mocked(api.listInstances).mock.calls.length
+    act(() => setGatewayConnected(false))
+    act(() => setGatewayConnected(true))
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(vi.mocked(api.listInstances).mock.calls.length).toBe(reads)
+  })
+
+  it('reports a Slack-origin 403, which carries no code and is a real authorization failure', async () => {
+    const denied = Object.assign(new ApiError(403, 'owner-only via Slack'), {
+      body: JSON.stringify({ error: 'owner-only via Slack' }),
     })
     vi.mocked(api.listInstances).mockRejectedValue(denied)
     renderWithProviders(<InstanceTabBar variant="inline" />)
     const notice = await screen.findByTestId('instance-tab-bar-list-error')
-    expect(within(notice).getByText('owner only')).toBeInTheDocument()
+    expect(within(notice).getByText('owner-only via Slack')).toBeInTheDocument()
   })
 
 })
