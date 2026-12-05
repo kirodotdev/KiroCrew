@@ -3910,6 +3910,18 @@ per-sub-agent completion note. Dashboard chat only.
   `served_model_unverified` on `GET /api/spawn/{id}` (`constants.UNVERIFIED_MODEL_NOTE`).
   The dashboard's downgrade chip cannot fire there, since it needs a served id.
   The pin is not refused at spawn: the backend's model list can be stale.
+- **A different model served the pin** — when `model_registry.is_model_downgrade`
+  (the Python twin of the card's `isModelDowngrade`) finds the served id and the
+  effective pin to be different models, `SubagentInfo.served_model_downgrade` is
+  `model <served> (asked for <requested>)`, both ids display-redacted, and `""`
+  otherwise. A wave member's digest line shows it in place of `model <served>`, on
+  any outcome. A completed lone run gets one ``Warning: Agent `<id>` ran on
+  model …`` line on its completion event, a `served_model_downgrade` field on the
+  `spawn_sub_agents` record, a `This agent ran on …` line ahead of a `spawn_status` result, and
+  `served_model_downgrade` on `GET /api/spawn/{id}`. No pin, `auto`, an alias of
+  the pin, or a difference that is only a routing prefix or version tail adds
+  nothing. Notice-only, like the note above
+  ([decision](../../decisions/2026-12-02-a-sub-agent-result-names-the-requested-model-when-a-different-one-served.md)).
 - **Crew's tools withheld** — a claude run whose folder holds a `.claude` settings
   file Crew cannot govern starts with no `mcpServers` array at all (claude-code-provider
   spec, "A project-owned settings file"). When the session is established the run reads
