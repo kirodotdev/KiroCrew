@@ -125,6 +125,9 @@ def taskq_build_record(
         "_agent_prevalidated",
         "approval_mode",
         "_parent_spawn_policy",
+        # A person's approval of a backend that runs without its agent's guards is
+        # a grant too: a recovered row faces the hold again.
+        "_guard_consent",
         WINDOW_ENTRY_RECOVERING,
     )
     durable_params = {k: v for k, v in params.items() if k not in _PROCESS_LOCAL_PARAMS}

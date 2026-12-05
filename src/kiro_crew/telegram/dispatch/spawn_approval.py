@@ -32,6 +32,16 @@ if TYPE_CHECKING:
 #: The dispatcher's one logger, named for the facade module operators filter on.
 logger = logging.getLogger("kiro_crew.telegram.transport_dispatch")
 
+#: Nonces of prompts held for a backend guard (``subagent_backend_guards``): approve
+#: or deny only, so a Trust press on one makes no standing grant
+#: (``callbacks.on_callback``). A nonce stays until its own prompt ends.
+ONE_TIME_NONCES: dict[str, None] = {}
+
+
+def held_for_one_time(nonce: str) -> bool:
+    """Whether the prompt behind *nonce* offers approve and deny only."""
+    return nonce in ONE_TIME_NONCES
+
 
 async def deliver_spawn_approval(
     self: TelegramDispatcher, request_id: str, description: str, parent_session_key: str
@@ -100,76 +110,85 @@ async def deliver_spawn_approval(
     # end-of-turn sweep can land while this coroutine is still in the send.
     # Claiming the window here keeps the sweep off a prompt the operator is
     # looking at; every exit path below releases the claim.
-    facade.TelegramApprovalDecider.arm(key, nonce, detached=True)
-    keyboard = {
-        "inline_keyboard": [
+    from kiro_crew import mate_held_rules
+    from kiro_crew.subagent_backend_guards import guard_hold_in
+
+    # A start held for a backend guard offers approve or deny only: no standing grant.
+    one_time = guard_hold_in(mate_held_rules.current_held()) is not None
+    if one_time:
+        ONE_TIME_NONCES[nonce] = None
+    try:
+        facade.TelegramApprovalDecider.arm(key, nonce, detached=True)
+        rows: list[list[dict[str, str]]] = [
             [
                 {"text": "✅ Approve", "callback_data": f"a:{rid}:{nonce}:1"},
                 {"text": "🚫 Deny", "callback_data": f"a:{rid}:{nonce}:0"},
-            ],
-            [
-                {
-                    "text": "🤝 Trust this conversation",
-                    "callback_data": f"a:{rid}:{nonce}:t",
-                }
-            ],
+            ]
         ]
-    }
-    # The upstream literal scan cannot see credentials split by invisible
-    # format characters. Redact the rendered form before HTML escaping, which
-    # preserves those characters. Keep the destination check after this pass.
-    detail = _display_safe(" ".join((description or "spawn_run").split()))
-    body = f"🔐 Approve sub-agent spawn?\n<pre>{html.escape(detail)}</pre>"
-    if not self._spawn_prompt_destination_permitted(chat_id, thread_id):
-        # Authorization for this destination was withdrawn between the turn that
-        # asked for the spawn and this delivery. Retire the armed nonce and fall
-        # through, so the spawn is still answerable on Slack/dashboard.
-        facade.TelegramApprovalDecider.retire(key)
-        logger.info(
-            "Telegram: not posting the spawn-approval prompt for %s; the "
-            "originating conversation is no longer authorized",
-            rid,
-        )
-        return None
-    try:
-        posted = await client.send_message(
-            chat_id,
-            body,
-            parse_mode="HTML",
-            reply_markup=keyboard,
-            message_thread_id=thread_id,
-        )
-    except asyncio.CancelledError:
-        # The only suspension point between the arm and the wait, so a cancel
-        # here is the one exit that would otherwise leave the window claimed
-        # with no wait coming to release it. Close it, then let the cancel run.
-        facade.TelegramApprovalDecider.retire(key)
-        raise
-    except Exception:
-        # Could not surface it: retire the armed nonce and fall through so the
-        # spawn can still be answered on Slack/dashboard rather than deny by a
-        # timeout nobody could see.
-        facade.TelegramApprovalDecider.retire(key)
-        logger.warning("Telegram: failed to post spawn-approval prompt for %s", rid, exc_info=True)
-        return None
-    if not posted:
-        # This client reports a failed send by RETURNING no message id rather
-        # than by raising (a revoked token, a deleted forum Topic, a chat it
-        # cannot write to, a 5xx past its own retries), so the ``except`` above
-        # does not cover it. Same conclusion: nothing is on screen, so fall
-        # through instead of waiting out the whole decision window on a prompt
-        # nobody can press and handing that silence back as a denial.
-        facade.TelegramApprovalDecider.retire(key)
-        logger.warning(
-            "Telegram: the spawn-approval prompt for %s was not accepted by the "
-            "chat; falling through",
-            rid,
-        )
-        return None
+        if not one_time:
+            rows.append(
+                [{"text": "🤝 Trust this conversation", "callback_data": f"a:{rid}:{nonce}:t"}]
+            )
+        keyboard = {"inline_keyboard": rows}
+        # The upstream literal scan cannot see credentials split by invisible
+        # format characters. Redact the rendered form before HTML escaping, which
+        # preserves those characters. Keep the destination check after this pass.
+        detail = _display_safe(" ".join((description or "spawn_run").split()))
+        body = f"🔐 Approve sub-agent spawn?\n<pre>{html.escape(detail)}</pre>"
+        if not self._spawn_prompt_destination_permitted(chat_id, thread_id):
+            # Authorization for this destination was withdrawn between the turn that
+            # asked for the spawn and this delivery. Retire the armed nonce and fall
+            # through, so the spawn is still answerable on Slack/dashboard.
+            facade.TelegramApprovalDecider.retire(key)
+            logger.info(
+                "Telegram: not posting the spawn-approval prompt for %s; the "
+                "originating conversation is no longer authorized",
+                rid,
+            )
+            return None
+        try:
+            posted = await client.send_message(
+                chat_id,
+                body,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+                message_thread_id=thread_id,
+            )
+        except asyncio.CancelledError:
+            # The only suspension point between the arm and the wait, so a cancel
+            # here is the one exit that would otherwise leave the window claimed
+            # with no wait coming to release it. Close it, then let the cancel run.
+            facade.TelegramApprovalDecider.retire(key)
+            raise
+        except Exception:
+            # Could not surface it: retire the armed nonce and fall through so the
+            # spawn can still be answered on Slack/dashboard rather than deny by a
+            # timeout nobody could see.
+            facade.TelegramApprovalDecider.retire(key)
+            logger.warning(
+                "Telegram: failed to post spawn-approval prompt for %s", rid, exc_info=True
+            )
+            return None
+        if not posted:
+            # This client reports a failed send by RETURNING no message id rather
+            # than by raising (a revoked token, a deleted forum Topic, a chat it
+            # cannot write to, a 5xx past its own retries), so the ``except`` above
+            # does not cover it. Same conclusion: nothing is on screen, so fall
+            # through instead of waiting out the whole decision window on a prompt
+            # nobody can press and handing that silence back as a denial.
+            facade.TelegramApprovalDecider.retire(key)
+            logger.warning(
+                "Telegram: the spawn-approval prompt for %s was not accepted by the "
+                "chat; falling through",
+                rid,
+            )
+            return None
 
-    decider = facade.TelegramApprovalDecider(session_key=session_key)
-    event = SimpleNamespace(request_id=rid)
-    approved = bool(await decider(event))
+        decider = facade.TelegramApprovalDecider(session_key=session_key)
+        event = SimpleNamespace(request_id=rid)
+        approved = bool(await decider(event))
+    finally:
+        ONE_TIME_NONCES.pop(nonce, None)
     if not approved and decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT:
         # Nobody pressed. An elapsed wait is a deny-by-default except when
         # AUTHORIZATION ended during it; reporting ``False`` then would refuse

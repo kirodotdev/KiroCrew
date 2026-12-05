@@ -276,6 +276,9 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         withheld = d.get("crew_tools_withheld")
         if isinstance(withheld, str) and withheld:
             notes.append(f"This agent {withheld}")
+        guard_note = d.get("guard_note")
+        if isinstance(guard_note, str) and guard_note:
+            notes.append(guard_note)
         if notes:
             result = "\n".join([*notes, result])
 

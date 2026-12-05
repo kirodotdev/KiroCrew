@@ -446,6 +446,41 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
     return {"type": action_type, payload_key: payload}
 
 
+def declares_pre_tool_use_hook(hooks: object) -> bool:
+    """Whether a spec's *hooks* field, as written, declares an enabled ``preToolUse`` hook.
+
+    Read from the declaration, not from what a conversion kept, so no cap, length
+    limit or matcher rule applies. Object form: a ``preToolUse`` list holding an
+    object with a non-empty string ``command``. Document form: a trigger that
+    :func:`_hook_document_from_document`'s normalization reads as ``PreToolUse``,
+    ``enabled`` not ``false`` and a ``command`` action with a non-empty command; a
+    ``confirm: true`` document counts.
+    """
+    if isinstance(hooks, dict):
+        entries = hooks.get("preToolUse")
+        return isinstance(entries, list) and any(
+            isinstance(e, dict) and isinstance(e.get("command"), str) and e["command"].strip()
+            for e in entries
+        )
+    if not isinstance(hooks, list):
+        return False
+    for doc in hooks:
+        if not isinstance(doc, dict) or doc.get("enabled") is False:
+            continue
+        raw = doc.get("trigger")
+        trigger = _KAS_TRIGGER_CANONICAL.get(raw.lower()) if isinstance(raw, str) else None
+        action = doc.get("action")
+        if (
+            _event_for_hook_trigger(trigger) == "preToolUse"
+            and isinstance(action, dict)
+            and action.get("type") == "command"
+            and isinstance(action.get("command"), str)
+            and action["command"].strip()
+        ):
+            return True
+    return False
+
+
 def _hook_document_from_document(
     entry: object, *, index: int, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
 ) -> dict | None:

@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -295,6 +296,7 @@ async def acquire_step_session(
     named: bool = False,
     memory_scope: Any = None,
     owning_app: str = "",
+    on_notice: Optional[Callable[[str], None]] = None,
 ) -> tuple[Any, bool, bool]:
     """A step's session: on its chat's KAS process when it may, else a dedicated one.
 
@@ -303,7 +305,57 @@ async def acquire_step_session(
     :func:`forget` when the caller tears the session down. *owning_app* is the app a
     run an app started belongs to (``ExecutionContext.app``): its step gets a
     dedicated session that runs under that app's governance, never a chat's process.
+    The session obtained is judged, before its first prompt, for the guards of its
+    agent's own file that its backend runs without
+    (``subagent_backend_guards.judge_step_session``), whose line goes to
+    *on_notice* when the run's chat has no tab to show it.
     """
+    from kiro_crew.subagent_backend_guards import judge_step_session
+
+    acquired = await _acquire_step_session(
+        sessions,
+        key,
+        parent_session_key=parent_session_key,
+        agent=agent,
+        model=model,
+        cwd=cwd,
+        extra_env=extra_env,
+        effort_kwargs=effort_kwargs,
+        backend_kwargs=backend_kwargs,
+        named=named,
+        memory_scope=memory_scope,
+        owning_app=owning_app,
+    )
+    await judge_step_session(
+        sessions,
+        key,
+        acquired[0],
+        agent=agent,
+        cwd=cwd,
+        origin_key=parent_session_key,
+        # A named session's conversation outlives the step: only its lease is returned.
+        opened=not named,
+        backend_kwargs=backend_kwargs,
+        on_notice=on_notice,
+    )
+    return acquired
+
+
+async def _acquire_step_session(
+    sessions: Any,
+    key: str,
+    *,
+    parent_session_key: str,
+    agent: Optional[str],
+    model: Optional[str],
+    cwd: Optional[str],
+    extra_env: Optional[dict[str, str]],
+    effort_kwargs: Optional[dict],
+    backend_kwargs: Optional[dict],
+    named: bool,
+    memory_scope: Any,
+    owning_app: str,
+) -> tuple[Any, bool, bool]:
     # A re-acquire of the same key (a pool worker's hard reset) decides afresh.
     forget(key)
     effort_kwargs = effort_kwargs or {}

@@ -448,10 +448,10 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
 )
-from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_discord_intent_answers,
-)
+from conftest_resets_discord import _forget_discord_intent_answers  # noqa: E402,F401
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.

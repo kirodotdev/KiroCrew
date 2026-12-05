@@ -546,6 +546,7 @@ def build_agent_fn(
             backend_kwargs=backend_kwargs,
             named=not ephemeral,
             memory_scope=memory_scope,
+            on_notice=opts.get("_on_notice"),
             **shared_nodes.owning_app_kwargs(app),
         )
         shared = shared_nodes.is_placed(key)

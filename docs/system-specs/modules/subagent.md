@@ -2233,6 +2233,99 @@ callback's own auto-approve shortcuts do not answer it; the run it starts is not
 marked. `spawn_async` and the queue pump read that answer off the loop and hand it
 to the gate as `_parent_held_spawn`; a synchronous caller's gate reads it itself.
 
+**A backend that runs without the agent's own guards.** The guards are the agent
+file's enabled `preToolUse` hooks, read from the file's own declaration
+(`kiro_hooks.declares_pre_tool_use_hook`) whatever Kiro Crew's conversion keeps, and its
+`toolsSettings` limits; keys that only grant (`allowedCommands` without
+`denyByDefault`, a boolean `autoAllowReadonly`, read, write, `grep` and `glob`
+`allowedPaths`, a read tool's boolean `allowReadOnly`, `web_fetch.trusted`,
+`subagent.trustedAgents`, and the AWS tool's `allowedServices` list and boolean
+`autoAllowReadonly`) and keys set to `false`,
+`[]` or `{}` are not limits, and on KAS a limit is lost only when neither KAS's
+translation nor Kiro Crew's gate refuses what it covers. Every start is judged through
+one function, `subagent_backend_guards.start_guards`. It names the agent the start
+runs (KAS's projection, else the agent asked for, else the agent the process was
+launched as, else the run's template, where a bot selection runs as its worker) and
+takes that name from `requested_start_agent.requested_start_agent`, the function the
+run's own start (`run_turn`) and a dashboard chat's turns (`eager_spawn`,
+`turn_admission`) take theirs from, so a start that names or records an agent is judged
+as the agent it asks for. Known limits, not handled: an agent file that gains a hook
+in the middle of a turn; a person switching the agent of an existing chat (only its
+creation is judged); a new chat whose inherited record names no template, which comes
+only from a direct call, an old record or a copy of one, and is judged as the slot's
+agent; the session allocation starting another agent than the one asked for (a member
+enrolled in capabilities runs its bound template); hooks on events other than
+`preToolUse`; and a narrowed `tools` or `mcpServers` list. A backend Kiro Crew falls
+back to by itself counts as a configured one. It
+reads that agent's file through the reader the session uses: the project scope under
+its own trust decision, and a bot's own worker as its merged worker spec, by member id
+before the session exists and by session key once it does. So a spawn to a bot's
+worker is held at admission on the same spec its start runs. The off-loop reading uses
+`validate_cwd` for an explicit folder, so equivalent path spellings share the reading
+for the starting agent and backend. A run-time failover hop
+still reads a bot's worker as its stock file. Kiro CLI reads its own file, so nothing
+is lost there. Configuration gives a chat a backend through the configured default,
+the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
+a backend named when the chat was created (its pick, `members.session_backend_pick`)
+is not one. A start that loses a guard on a backend configuration gives (what it gives
+the origin chat, with a workflow step's key resolved to its run's origin, and
+`subagent_start_backend` with no backend named) starts with no prompt; the first time for an (agent, backend, lost guards) set one line says so: a
+notice row in the origin chat when it has a tab, else the run's `guard_note`, which
+its completion and `spawn_status` carry. That line and the prompt's sentence below
+open with what does not run, the agent's guards as the subject (`guard_sentence`: a
+`preToolUse` hook is named as the agent's check before each tool call), then name one
+installed harness that runs it, or for a lost hook say none does (`harness_that_runs`:
+of the selectable harnesses that can start here, never the one that loses it, the
+install's default first, then Kiro Agent, then the first by its picker label; for a
+lost limit only Kiro CLI is checked, and without it no harness is named). The prompt
+(`guard_prompt`) ends there. The line (`guard_notice`)
+also says where to switch when it names a harness: in a chat tab the row's `meta`
+(`kind: backend_guards`, `place: agent_harness`, `copy`) draws the copy with a link
+to Settings > Agent Harness, and every other place (the run's `guard_note`, a
+workflow log, a new chat's first row, a host with no router, channel mirrors) reads
+`Switch in Settings > Agent Harness.`, or the bot's own Profile > Agent harness when
+the origin's harness is a bot's (no link: no route opens that control). The name is
+read with the guard reading, off the loop (`spawn_holds`, `say_once`'s worker
+thread), and rides the hold as `BackendGuardHold.other`; an admission that reads
+inline does not probe, so its hold names no harness. The gateway records each set said, with
+where it was said, in a `guard-lines.json` file of the data home's sub-agents folder
+(bounded, marked only after the line was written, under one lock per event loop): a
+row in a chat ends it, a note on a result ends only more notes. On
+any other backend the planned placement (the parent's process on the shared arm,
+else `subagent_start_backend`) adds a `BackendGuardHold` to the held reasons: its
+sentence goes ahead of rung 5's `spawn_run(...)` prompt. The dashboard decides such a
+prompt one at a time on the Subagents panel's row, the card above the chat input (its
+one-line form or that prompt's own row), the tool approval bar, the command-center
+card, and the notification detail panel and feed row; each draws the whole sentence as
+plain wrapping text beside its Approve control
+(`website/src/utils/spawnApprovalText.ts` `spawnHoldReason`). Each surface
+says it once: its label, heading or title names the task only (`spawnPromptLabel`),
+and while the tool approval bar is up the card above the chat input leaves the
+sentence to the bar. No bulk
+approve covers it (the chat-input card draws no "Approve all" while a pending prompt
+holds one, and an app embed's batch approve is not offered over a group that holds
+one). The dashboard
+record is `person_only`. On Telegram and on the Slack owner card such a prompt offers
+approve or reject only, and a Trust press on it approves that one start and makes no
+standing grant; every other held prompt keeps its Trust control. With nobody to ask,
+or a host decision made with nobody asked, the spawn is
+refused with the security-log reason `backend_guards_unapplied` (a new chat opened by `session_create` or
+`work_dispatch` is judged by the same reader and has no card: [session-control](session-control.md)).
+A prompt shown to a person whose window closed (`cause: approval_timeout`) ends as
+any timed-out spawn prompt does. An approval records `(agent, backend,
+guards)` as the run's `guard_consent` in its `state.json`; a continuation and a retry
+carry it (`_guard_consent`; a durable queue row does not), and it covers a start on the
+same agent and backend that loses nothing else. `acquire_session` judges each arm's
+planned backend before the session is asked for, and `run_turn` judges the backend
+of the session that came back before the first prompt (the planned one when the
+session names none); a start that needs a person
+and has no consent fails with the refusal and its session is closed by the run's
+teardown. A workflow step has nobody to ask: it is judged on the session it obtained,
+before its first prompt, and a refused step's session is closed
+(`judge_step_session`; see `workflows.md`). A configuration, run registry or dashboard state that cannot be read never
+holds, refuses or fails a start that loses nothing, and for one that loses a guard it
+gives no configured backend.
+
 **Channel-side approval delivery.** The single host-wide
 `on_spawn_approval` callback (built in `slack/gateway_runtime/subagent_wiring.py`) consults a
 channel-neutral delivery seam (`messaging/spawn_approval_delivery.py`) FIRST,

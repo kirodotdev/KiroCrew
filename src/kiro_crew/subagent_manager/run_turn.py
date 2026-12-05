@@ -237,6 +237,8 @@ async def _run_inner_impl(
     # effective only for this turn; its next continuation keeps its lineage.
     from dataclasses import replace
 
+    from kiro_crew.subagent_backend_guards import check_started, requested_start_agent
+
     execution = info.execution_context
     durable_selection = (
         execution.selection_kind,
@@ -246,7 +248,7 @@ async def _run_inner_impl(
             else execution.template_id
         ),
     )
-    agent = info.agent or execution.template_id
+    agent = requested_start_agent(info.agent, None, execution.template_id) or ""
     kind = _selection_kind(info)
     if info.crew or execution.member_id or (not info.agent and agent):
         policy_agent = info.crew or (execution.selection_name if kind == "member" else agent)
@@ -473,6 +475,7 @@ async def _run_inner_impl(
     )
 
     _session.capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await check_started(self, info, session_key, agent, client)  # a refusal's teardown closes it
 
     # Both arms above land here with a live session, so this is the one place
     # that can say what its MCP servers reported — before the run spends its

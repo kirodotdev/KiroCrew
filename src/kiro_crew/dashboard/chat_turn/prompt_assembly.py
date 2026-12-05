@@ -48,6 +48,7 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 
 if TYPE_CHECKING:
@@ -1184,7 +1185,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 _context_is_new,
                 session_key,
                 _admission_held=turn._admission_slot,
-                agent=kiro_agent or slot.agent or None,
+                agent=requested_start_agent(kiro_agent, None, slot.agent),
                 resumed=_provider_has_history,
                 workspace=slot.workspace or None,
                 project=_turn_project or None,

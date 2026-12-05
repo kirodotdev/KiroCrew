@@ -231,6 +231,11 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     _worktree_note = "" if _flush_only else str(getattr(info, "worktree_note", "") or "")
     if _worktree_note:
         no_tools_note = f"{no_tools_note}\n{_worktree_note}" if no_tools_note else _worktree_note
+    # The line saying its backend ran it without guards of its agent's own file, when
+    # no tab of its origin could show it (``subagent_backend_guards.say_once``).
+    _guard_note = "" if _flush_only else str(getattr(info, "guard_note", "") or "")
+    if _guard_note:
+        no_tools_note = f"{no_tools_note}\n{_guard_note}" if no_tools_note else _guard_note
     # A run whose session got none of Crew's tools, because a settings file in its
     # folder withheld them, says so and why on any outcome: the parent and the
     # person reading its chat otherwise see only a worker that had no tools.
