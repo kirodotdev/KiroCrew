@@ -1637,7 +1637,24 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     lowered), it refuses the line rather than read on with the written-case option
     words dropped. The top frame pairs by position when its words agree once
     lowered, since its source text can differ only through the pre-walk's
-    lowercase-only rewrites (`VERSION=1; echo $VERSION`). Like the floor's other
+    lowercase-only rewrites (`VERSION=1; echo $VERSION`). That difference also
+    makes the written text the shorter one: it holds `$OUT` where the lowered text
+    holds the value, when the name or the value has upper case. The walk keeps a
+    payload only while it is shorter than the text it came from, and a payload
+    built from the words (an `xargs` rebuild, a script in one expanded word) holds
+    the value either way, so on the written text alone it can fail that test where
+    it passes on the lowered text. The floor therefore hands the written walk the
+    lowered walk's frame sources (`_shell_payload_walk`'s `kept`), and the walk
+    keeps a payload that lowers to one of them whatever its length. A payload
+    that fails the length test is walked only when its lowered text is one of
+    those sources, a finite set, so the written walk still ends. It is not a bound
+    on the frame count: payloads that differ only in case stay one written frame
+    each, with or without `kept`. A line's answer does not change with
+    the length of a variable's value
+    (`cd /tmp; G=<21 characters>; mkdir -p $G; ls | xargs -I{} echo {}` runs no git
+    and no tar and is allowed, as it is with 20). Where the two readings give a
+    payload different words (two names that differ only in case), the written
+    payload lowers to no lowered frame and the backstop still decides. Like the floor's other
     fail-closed reads, it refuses only when the input carries a self-dial signal and a frame with no partner could run git
     or tar (the top frame, or a payload frame that names a git/tar word or an
     expansion); otherwise each such frame keeps the lowered reading, so an ordinary
