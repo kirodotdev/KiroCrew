@@ -6,10 +6,12 @@
  *
  * Rendered in the notification region beside the other result toasts
  * (`notificationSheet.tsx`); a press anywhere announces it through one window
- * event, so the press and the notice need no shared state.
+ * event, so the press and the notice need no shared state. One notice at a
+ * time: the next press replaces it. It leaves when the person closes it or
+ * leaves the page it appeared on.
  */
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import Glass from '../components/Glass'
 import { IconButton } from '../components/ui'
@@ -19,18 +21,31 @@ import type { GuideLinkRefusal } from './guideLinks'
 import { GUIDE_LINK_NOTICE_EVENT } from './guideLinkEvents'
 
 export default function GuideLinkNotice() {
-  const [reason, setReason] = useState<GuideLinkRefusal | null>(null)
+  // `seq` tells a repeated notice from the one it replaces.
+  const [notice, setNotice] = useState<{ reason: GuideLinkRefusal; seq: number } | null>(null)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  // The page the notice appeared on, read once it has rendered there: a press
+  // that also moved (the `/go` page going home) shows it on the page it lands on.
+  const shownOn = useRef<{ seq: number; path: string } | null>(null)
+  const seq = useRef(0)
+  useEffect(() => {
+    if (!notice) return
+    if (shownOn.current?.seq !== notice.seq) shownOn.current = { seq: notice.seq, path: pathname }
+    else if (shownOn.current.path !== pathname) setNotice(null)
+  }, [notice, pathname])
   useEffect(() => {
     const receive = (event: Event) => {
       const r = (event as CustomEvent).detail?.reason
-      if (r === 'unknown' || r === 'refused') setReason(r)
+      // One at a time: a new notice replaces the one on screen.
+      if (r === 'unknown' || r === 'refused') setNotice({ reason: r, seq: (seq.current += 1) })
     }
     window.addEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
     return () => window.removeEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
   }, [])
-  if (!reason) return null
-  const close = () => setReason(null)
+  if (!notice) return null
+  const { reason } = notice
+  const close = () => setNotice(null)
   return (
     <Glass variant="panel" radius={16} role="status" aria-live="polite" data-testid="guide-link-notice"
       className="notif-material glass-shadow pointer-events-auto mt-2 block rounded-2xl px-3 py-2.5 text-[13px]">

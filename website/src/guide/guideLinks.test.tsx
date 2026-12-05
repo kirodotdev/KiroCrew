@@ -29,7 +29,8 @@ import GoLinkPage from './GoLinkPage'
 import { guideLinkPath, isGuideLinkHref, parseGuideLink, resolveGuideLink } from './guideLinks'
 import { isSensitiveSetting, isTrustRootLocationId } from './findTargetPolicy'
 import { LocationProbe } from '../test/GuideLayerTestUtils'
-import { Route, Routes } from 'react-router-dom'
+import { Route, Routes, useNavigate } from 'react-router-dom'
+import { announceGuideLinkNotice } from './guideLinkEvents'
 
 const guidable = SETTINGS_REGISTRY.find(e => e.guidable === true && e.tab === 'browser')!
 const leftOut = SETTINGS_REGISTRY.find(e => e.guidable === false && !isSensitiveSetting(e))!
@@ -206,6 +207,32 @@ describe('a press (B5, one step)', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'the setting' }))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(guidable)))
     expect(screen.queryByTestId('guide-link-notice')).toBeNull()
+  })
+})
+
+describe('the notice leaves', () => {
+  function Nav() {
+    const navigate = useNavigate()
+    return <button type="button" onClick={() => navigate('/settings')}>elsewhere</button>
+  }
+
+  it('shows one notice at a time, the latest press replacing it', async () => {
+    renderWith(<></>)
+    act(() => { announceGuideLinkNotice('refused') })
+    act(() => { announceGuideLinkNotice('unknown') })
+    const notices = await screen.findAllByTestId('guide-link-notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0].textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
+  })
+
+  it('goes away when the person leaves the page it appeared on', async () => {
+    renderWith(<Nav />)
+    act(() => { announceGuideLinkNotice('refused') })
+    await screen.findByTestId('guide-link-notice')
+    fireEvent.click(screen.getByRole('button', { name: 'elsewhere' }))
+    await waitFor(() => expect(screen.queryByTestId('guide-link-notice')).toBeNull())
+    act(() => { announceGuideLinkNotice('unknown') })
+    expect(await screen.findByTestId('guide-link-notice')).toBeTruthy()
   })
 })
 

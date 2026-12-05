@@ -8616,8 +8616,9 @@ an app token), is owner-only behind the CSRF Origin check, accepts a
 guide the tab was walking in any chat is superseded. A link guide is never retired
 as a closed chat, and when its tab's lease lapses it ends (`lease_lapsed`) instead of
 waiting to be claimed again, since a reloaded tab is a new tab. A typed refusal
-(`link_refused`, `link_unknown`) shows the closable notice `guideLinkNotice.tsx` and
-opens nothing; any other failure (an older gateway, a dropped connection) opens the
+(`link_refused`, `link_unknown`) shows the notice `guideLinkNotice.tsx` and opens
+nothing: one notice at a time, the next press replacing it, gone when the person closes
+it or leaves the page it appeared on; any other failure (an older gateway, a dropped connection) opens the
 place's plain route, which the tab's own check already allowed. `GET /go/{kind}/{target}`
 serves the SPA shell, whose `/go` page runs the same press once the socket is up,
 only when the browser marked the load `Sec-Fetch-User: ?1`; any other load is

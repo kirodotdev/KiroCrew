@@ -1,12 +1,12 @@
 ---
 title: Guide links -- one link form that takes a person to a registered place
-status: accepted
+status: in-progress
 author: buluoray
 created: 2026-12-04
 last-audited: 2026-12-04
 audited-at: 63aa18de6e7
 doc-pr: 47503
-implementation-prs: []
+implementation-prs: [47580]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,8 +14,9 @@ superseded-by: []
 
 # RFC: Guide links
 
-**Status:** accepted. buluoray decided its open questions on 2026-12-04
-(section 11). Nothing built; this document changes no code. Every claim
+**Status:** in-progress. buluoray decided its open questions on 2026-12-04
+(section 11). Phase 1 is open in
+[#47580](https://github.com/kirodotdev/KiroCrew/pull/47580). Every claim
 was checked at `origin/main` `63aa18de6e7`. Citations name a file and a
 symbol.
 
