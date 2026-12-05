@@ -21,6 +21,7 @@ from kas_workflow_helpers import (
     failed_state,
     loop_state,
     make_router,
+    name_chat_session,
     parallel_state,
     question_request,
 )
@@ -184,6 +185,217 @@ async def test_a_question_can_be_dismissed(kas):
         resp = await client.post(f"/api/workflows/kas/questions/{key}", json={"dismiss": True})
         assert await resp.json() == {"answered": False, "dismissed": True}
     assert rt.responses == [(6, {"outcome": {"outcome": "cancelled"}})]
+
+
+async def test_run_control_route_pauses_a_run_on_the_process_that_drives_it(kas):
+    # Given: a running run its chat's Kiro Agent process drives
+    rt = driven(kas.router, parallel_state())
+
+    # When: the dashboard pauses it with a reason
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/workflows/kas/runs/w1/pause", json={"reason": "lunch"})
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    # Then: Kiro Agent got the pause for that run, and the answer carries the run's row
+    method, params = rt.calls[-1]
+    assert method == wire.METHOD_PAUSE and params["workflowId"] == "w1"
+    assert body["workflowId"] == "w1" and body["row"]["workflowId"] == "w1"
+    assert ("workflow.kas.pause", "allowed") in kas.audits
+
+
+async def test_run_control_route_refuses_an_unknown_action_and_an_undriven_run(kas):
+    # Given: a run that no live Kiro Agent process drives
+    kas.router.mirror.apply_load({"workflowId": "w1", "state": parallel_state()})
+
+    # When: the dashboard asks for an action that does not exist, then pauses the run
+    async with TestClient(TestServer(_app())) as client:
+        unknown = await client.post("/api/workflows/kas/runs/w1/explode", json={})
+        unknown_body = await unknown.json()
+        paused = await client.post("/api/workflows/kas/runs/w1/pause")
+        paused_body = await paused.json()
+
+    # Then: the unknown action is a 400, and the pause a 409 saying to open the run's chat
+    assert unknown.status == 400 and unknown_body["code"] == "invalid_action"
+    assert paused.status == 409 and paused_body["code"] == "kas_workflow_error"
+    assert "Open the run's chat" in paused_body["error"]
+    assert not any(op.startswith("workflow.kas.") for op, _ in kas.audits)
+
+
+def _park_step_a(kas, rt) -> None:
+    """Step ``a`` of run ``w1`` parks for the person's next message, as KAS reports it."""
+    kas.router.sink_for(rt).on_notification(
+        wire.NOTIFY_NODE_PAUSED,
+        {
+            "workflowId": "w1",
+            "nodeId": "a",
+            "reason": "Step requested user input via send_message.",
+            "attention": [{"kind": "question", "nodeId": "a", "sessionId": "sa"}],
+        },
+    )
+
+
+async def test_step_reply_route_sends_the_reply_as_a_prompt_on_the_steps_session(kas):
+    # Given: a run whose step a is parked for the person's next message
+    rt = driven(kas.router, parallel_state())
+    _park_step_a(kas, rt)
+
+    # When: the dashboard posts the person's reply to that step
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs/w1/steps/a/reply", json={"text": " Use the v2 schema. "}
+        )
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    # Then: the reply reached Kiro Agent as a prompt on step a's own session
+    assert body == {"sent": True}
+    assert rt.calls[-1] == (
+        wire.METHOD_SESSION_PROMPT,
+        {"sessionId": "sa", "prompt": [{"type": "text", "text": "Use the v2 schema."}]},
+    )
+    assert ("workflow.kas.step_reply", "allowed") in kas.audits
+
+
+async def test_step_reply_route_refuses_a_missing_text_an_unknown_step_and_a_busy_step(kas):
+    # Given: a run whose steps are both running, none waiting for a reply
+    rt = driven(kas.router, parallel_state())
+
+    # When: the dashboard posts no text, a reply to a step that never started, and a
+    # reply to a running step
+    async with TestClient(TestServer(_app())) as client:
+        no_text = await client.post("/api/workflows/kas/runs/w1/steps/a/reply", json={})
+        no_text_body = await no_text.json()
+        unknown = await client.post(
+            "/api/workflows/kas/runs/w1/steps/nope/reply", json={"text": "hi"}
+        )
+        unknown_body = await unknown.json()
+        busy = await client.post("/api/workflows/kas/runs/w1/steps/a/reply", json={"text": "hi"})
+        busy_body = await busy.json()
+
+    # Then: each is refused with its own code, and Kiro Agent got no prompt
+    assert no_text.status == 400 and no_text_body["code"] == "invalid_reply"
+    assert unknown.status == 404 and unknown_body["code"] == "step_unknown"
+    assert busy.status == 409 and "not waiting" in busy_body["error"]
+    assert not any(m == wire.METHOD_SESSION_PROMPT for m, _ in rt.calls)
+
+
+async def test_step_transcript_route_answers_404_for_a_step_that_never_started(kas):
+    # Given: a running run with steps a and b
+    driven(kas.router, parallel_state())
+
+    # When: the dashboard reads the chat of a step the run does not have
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.get("/api/workflows/kas/runs/w1/steps/nope/transcript")
+        body = await resp.json()
+
+    # Then: the answer is 404 step_unknown
+    assert resp.status == 404 and body["code"] == "step_unknown"
+
+
+def _permission_request() -> dict:
+    return {
+        "sessionId": "sa",
+        "toolCall": {"title": "Run it", "rawInput": {"command": "npm test"}},
+        "options": [
+            {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
+            {"optionId": "no", "kind": "reject_once", "name": "Reject"},
+        ],
+    }
+
+
+async def test_approval_route_answers_a_held_step_permission_request(kas):
+    # Given: step a of a driven run holds a permission request for the person
+    rt = driven(kas.router, parallel_state())
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        12, "sa", "session/request_permission", _permission_request()
+    )
+    await async_wait_until(lambda: kas.router.approvals(), timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.approvals()[0]["key"]
+
+    # When: the dashboard posts no option, then the person's Allow
+    async with TestClient(TestServer(_app())) as client:
+        missing = await client.post(f"/api/workflows/kas/approvals/{key}", json={})
+        missing_body = await missing.json()
+        resp = await client.post(f"/api/workflows/kas/approvals/{key}", json={"optionId": "yes"})
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    # Then: the empty answer is a 400, and Kiro Agent got the Allow for that request
+    assert missing.status == 400 and missing_body["code"] == "invalid_option"
+    assert body == {"answered": True}
+    assert rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "yes"}})]
+    assert ("workflow.kas.approve", "answered:yes") in kas.audits
+
+
+async def test_approval_route_answers_409_for_a_request_no_longer_held(kas):
+    # Given: no permission request is held
+
+    # When: the dashboard answers a key the router does not hold
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/workflows/kas/approvals/gone", json={"optionId": "yes"})
+        body = await resp.json()
+
+    # Then: the answer is a 409 and nothing is audited as answered
+    assert resp.status == 409 and body["code"] == "kas_workflow_error"
+    assert ("workflow.kas.approve", "answered:yes") not in kas.audits
+
+
+async def test_slot_runs_route_answers_a_chats_runs_with_what_the_router_holds(kas):
+    # Given: run w1 belongs to chat-1's Kiro Agent session
+    driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+
+    # When: the dashboard reads chat-1's runs
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.get("/api/workflows/kas/slots/chat-1/runs")
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    # Then: the answer lists w1 with the held approvals, questions and the revision
+    assert [run["workflowId"] for run in body["runs"]] == ["w1"]
+    assert body["approvals"] == [] and body["questions"] == []
+    assert body["revision"] == kas.router.revision
+    assert "workflow.kas.slot_runs" in kas.refusals
+
+
+async def test_slot_runs_route_maps_a_failed_listing_to_409(kas, monkeypatch):
+    # Given: Kiro Agent refuses to list a chat's runs
+    async def refused(_slot_key):
+        raise router_mod.KasWorkflowError("Kiro Agent could not list the runs.")
+
+    monkeypatch.setattr(kas.router, "chat_runs", refused)
+
+    # When: the dashboard reads the chat's runs
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.get("/api/workflows/kas/slots/chat-1/runs")
+        body = await resp.json()
+
+    # Then: the refusal is a 409 carrying Kiro Agent's reason
+    assert resp.status == 409 and body["error"] == "Kiro Agent could not list the runs."
+
+
+async def test_slot_reconnect_route_sends_an_open_chat_its_reconnect_turn(kas, tmp_path):
+    # Given: an idle open chat whose automatic reconnects ran out
+    sent: list[str] = []
+    slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
+    slot.enqueue_or_run_prompt = lambda message, *_a, **_k: sent.append(message) or True
+    kas.router._reconnect_tries["chat-1"] = 99
+
+    # When: the dashboard asks to reconnect that chat, and then a chat that is not open
+    async with TestClient(TestServer(_app_with({"chat-1": slot}))) as client:
+        resp = await client.post("/api/workflows/kas/slots/chat-1/reconnect")
+        body = await resp.json()
+        closed = await client.post("/api/workflows/kas/slots/gone/reconnect")
+        closed_body = await closed.json()
+
+    # Then: the open chat got one reconnect turn and its tries start over; the closed one is a 400
+    assert resp.status == 202 and body == {"slot": "chat-1"}
+    assert len(sent) == 1 and router_mod.KasWorkflowRouter.reconnect_token(sent[0])
+    assert "chat-1" not in kas.router._reconnect_tries
+    assert closed.status == 400 and closed_body["code"] == "invalid_slot"
+    assert kas.audits.count(("workflow.kas.reconnect", "allowed")) == 1
 
 
 def test_launch_options_are_shape_checked():
