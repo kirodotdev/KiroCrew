@@ -49,6 +49,9 @@ STATE_CONNECTED = "connected"
 STATE_LOGGED_OUT = "logged_out"
 STATE_BANNED = "banned"
 STATE_ERROR = "error"
+#: Where an intentional ``close()`` (a gateway stop, the channel turned off or
+#: reloaded) leaves the client: not connected, and not a failure either.
+STATE_STOPPED = "stopped"
 #: The lifecycle states that mean the link is broken. Every other non-connected
 #: state (``unpaired``, ``pairing``) is a step the operator still has to take,
 #: so its detail is an instruction rather than a failure.
@@ -393,7 +396,7 @@ class WhatsAppClient:
             client.idle(), name="whatsapp-idle"
         )
 
-    async def disconnect(self) -> None:
+    async def disconnect(self, *, stopped: bool = False) -> None:
         if self._idle_task is not None:
             self._idle_task.cancel()
             try:
@@ -414,12 +417,16 @@ class WhatsAppClient:
             # Cleared before the await, so the registry's timeout cancelling a
             # slow stop() cannot leave the stopped client behind as the live one.
             client, self._client = self._client, None
+            if stopped:
+                # Also before the await, for the same timeout: the badge must not
+                # keep reading "connected" for a client that is being stopped.
+                self._set_state(STATE_STOPPED)
             if client is not None:
                 try:
                     await client.stop()
                 except Exception:  # noqa: BLE001 — best-effort teardown
                     logger.debug("whatsapp: stop() during disconnect failed", exc_info=True)
-        if self.state == STATE_CONNECTED:
+        if not stopped and self.state == STATE_CONNECTED:
             has_session = await asyncio.to_thread(self.session_exists)
             self._set_state(STATE_UNPAIRED if not has_session else STATE_ERROR, "disconnected")
 
@@ -429,8 +436,12 @@ class WhatsAppClient:
         ``registry.shutdown_tasks`` closes a channel through ``close()`` and skips
         a handle without one, so this is what stops the SDK client of a reloaded
         or stopped channel and lets its running turns send their last reply.
+
+        It ends in ``STATE_STOPPED``: an intentional close is not a failed link,
+        so Settings shows the channel as not connected rather than as "did not
+        connect".
         """
-        await self.disconnect()
+        await self.disconnect(stopped=True)
 
     async def logout(self) -> None:
         """Unlink this device (invalidates the session DB server-side).

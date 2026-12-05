@@ -27,9 +27,11 @@ from test_whatsapp_client import (
     _install_fake_neonize,
 )
 from test_whatsapp_dispatch import FakeCfg, FakeCtxBuilder, FakeEvent, FakeProvider, FakeSessions
+from test_whatsapp_gateway import FakeState, _orch
 from test_whatsapp_transport import OWN_JID, OWN_LID, event
 
 import kiro_crew.whatsapp.client as wac
+import kiro_crew.whatsapp.gateway as wa_gateway
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.messaging import registry
 from kiro_crew.messaging.driver import APPROVAL_AUTO
@@ -78,6 +80,18 @@ class _SendingAClient(_FakeNewAClient):
 
 class _HoldingSendAClient(_SendingAClient):
     hold = True
+
+
+class _HangingStopAClient(_SendingAClient):
+    """An SDK client whose ``stop()`` never returns, as a wedged one's does."""
+
+    def __init__(self, db_path: str) -> None:
+        super().__init__(db_path)
+        self.stopping = asyncio.Event()
+
+    async def stop(self) -> None:
+        self.stopping.set()
+        await asyncio.Event().wait()
 
 
 class _CutProvider(FakeProvider):
@@ -284,3 +298,47 @@ async def test_a_turn_still_sending_past_the_grace_does_not_hold_the_close(
     await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), FALLBACK_TIMEOUT_SECS)
     assert sdk.sent == [], "a send after the stop fails instead of landing"
     assert sessions.released == 1, "the late turn still ends and frees its session"
+
+
+@pytest.mark.asyncio
+async def test_turning_a_paired_channel_off_reads_as_not_connected_not_failed(
+    fake_sdk: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway's own state observer: a stopped channel is neither up nor broken."""
+    monkeypatch.setattr(wa_gateway, "neonize_available", lambda: True)
+    state = FakeState()
+    client = await wa_gateway.maybe_start_whatsapp(_orch(state=state))
+    assert client is not None
+    sdk = client._client
+    client._set_state(wac.STATE_CONNECTED)
+    assert state.whatsapp_connected is True
+
+    await asyncio.wait_for(_close_channel(client), FALLBACK_TIMEOUT_SECS)
+
+    assert sdk.stopped
+    assert state.whatsapp_connected is False, "a closed channel does not read as connected"
+    assert state.whatsapp_connect_failed is False, "turning it off is not a failed link"
+    assert state.whatsapp_connect_error == ""
+
+
+@pytest.mark.asyncio
+async def test_a_close_cut_during_a_wedged_stop_still_reads_as_not_connected(
+    fake_sdk: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry's timeout cancels a close stuck in ``stop()``; the badge is still right."""
+    monkeypatch.setattr(wa_gateway, "neonize_available", lambda: True)
+    monkeypatch.setattr(sys.modules["neonize.aioze.client"], "NewAClient", _HangingStopAClient)
+    state = FakeState()
+    client = await wa_gateway.maybe_start_whatsapp(_orch(state=state))
+    assert client is not None
+    sdk = client._client
+    client._set_state(wac.STATE_CONNECTED)
+
+    closing = asyncio.ensure_future(client.close())
+    await asyncio.wait_for(sdk.stopping.wait(), FALLBACK_TIMEOUT_SECS)
+    closing.cancel()
+    await asyncio.wait_for(asyncio.gather(closing, return_exceptions=True), FALLBACK_TIMEOUT_SECS)
+
+    assert client._client is None
+    assert state.whatsapp_connected is False
+    assert state.whatsapp_connect_failed is False

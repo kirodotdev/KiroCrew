@@ -12,6 +12,7 @@ from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.whatsapp.client import (
     FAILED_STATES,
     STATE_CONNECTED,
+    STATE_STOPPED,
     WhatsAppClient,
     default_db_path,
     neonize_available,
@@ -232,7 +233,9 @@ async def maybe_start_whatsapp(orch: "GatewayOrchestrator") -> "WhatsAppClient |
                 # text below is the human detail only.
                 state.whatsapp_connect_failed = new_state in FAILED_STATES
                 state.whatsapp_connect_error = (
-                    "" if new_state == STATE_CONNECTED else f"{new_state}: {detail}"[:120]
+                    ""
+                    if new_state in (STATE_CONNECTED, STATE_STOPPED)
+                    else f"{new_state}: {detail}"[:120]
                 )
             if new_state != STATE_CONNECTED or checked_groups:
                 return
