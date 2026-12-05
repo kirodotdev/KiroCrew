@@ -126,6 +126,8 @@ describe('RegistryManager', () => {
     const repoInput = screen.getByPlaceholderText(/app-registry/)
     expect(repoInput).toHaveAttribute('aria-invalid', 'true')
     expect(repoInput).toHaveAttribute('aria-describedby', hint.id)
+    // The hint is not a live region: focus moves to the input so it is read out.
+    expect(document.activeElement).toBe(repoInput)
 
     fireEvent.click(screen.getByText('Cancel'))
     fireEvent.click(screen.getByText('Add Registry'))

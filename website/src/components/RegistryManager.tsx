@@ -5,7 +5,7 @@
  * directly from the Apps UI instead of editing config.json.
  */
 import type React from 'react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import {
   Plus, Trash2, GitBranch, Database, ExternalLink, RefreshCw, X, ShieldCheck, Pin, Users,
@@ -123,6 +123,9 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   // The empty-repo hint is client-side validation, not a failure, so it is kept
   // apart from `error` and shown as a plain hint beside the field.
   const [repoRequired, setRepoRequired] = useState(false)
+  // The hint is not a live region, so an empty submit moves focus to the Repo
+  // input: its aria-describedby then reads the hint out.
+  const repoInputRef = useRef<HTMLInputElement>(null)
   const [trustNotice, setTrustNotice] = useState<string[]>([])
   const [lastSyncedAt, setLastSyncedAt] = useState('')
   // Add, remove, refresh and sync all write to the gateway, so each is refused
@@ -207,7 +210,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
     const name = editName.trim()
     const branch = editBranch.trim()
     setRepoRequired(!repo)
-    if (!repo) { setError(''); return }
+    if (!repo) { setError(''); repoInputRef.current?.focus(); return }
     if (!isValidRepo(repo)) {
       setError(i18nT('components.registryManager.repo_must_be_a_git_url_or_an_alphanumeric_name_h'))
       return
@@ -466,6 +469,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
               <label htmlFor="registry-repo" className="text-[12px] text-muted mb-1 block">{i18nT('components.registryManager.repo')}</label>
               <Input
                 id="registry-repo"
+                ref={repoInputRef}
                 aria-describedby={repoRequired ? 'registry-repo-required' : undefined}
                 aria-invalid={repoRequired ? true : undefined}
                 className="w-full"
