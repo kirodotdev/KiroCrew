@@ -335,6 +335,19 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   )
 
   const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // Keep the open tab's row inside the list. A page opened on a tab below the
+  // fold (a deep link such as /settings/security/docs) otherwise leaves the
+  // highlighted row clipped at the bottom of the scroller. Scrolls only this
+  // list, never the page, and only when the row is actually out of view.
+  React.useLayoutEffect(() => {
+    const list = tabListRef.current
+    const row = list?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!list || !row) return
+    const l = list.getBoundingClientRect()
+    const r = row.getBoundingClientRect()
+    if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom
+    else if (r.top < l.top) list.scrollTop -= l.top - r.top
+  }, [tab, tabs.length])
   // Mobile is a two-level iOS-style navigation: NO explicit ?tab= means the
   // ROOT LIST (all tabs, grouped, tap to drill), an explicit one means the
   // drilled-in detail. The remembered tab deliberately does NOT auto-drill on
