@@ -1854,7 +1854,8 @@ in -- the configured `dashboard.language`, else the tab's `X-UI-Lang` header tha
 (`mate_welcome.hidden_turn_language`, `with_language`;
 [config](config.md#the-tag-also-writes-a-bots-hidden-turns)); a goal check-in's
 `wake.preamble` sentence is swapped the same way, telling it to follow the user's
-language in the thread. The route answers `{"outcome": ...}` (`started`, `already_greeted`,
+language in the thread, and so is a `[Worker report]` or `[User action]` turn's.
+The route answers `{"outcome": ...}` (`started`, `already_greeted`,
 `not_empty`, `busy`, `not_crewmate`, `no_thread`, `not_owed`). A welcome turn that
 fails surfaces through the ordinary turn error path once; the marker is already
 claimed, so it never loops, and the composer stays usable.
@@ -5844,7 +5845,8 @@ the thread's flush delivers every queued line as ONE hidden turn
 person's Stop, once the next turn that starts in the thread has ended, as above):
 after an upgrade notice, before worker reports, never as a steer into a running
 turn. The turn is the
-`[User action]` envelope, `wake.preamble`, `user_action.head`, the lines and
+`[User action]` envelope, `wake.preamble` (its language sentence naming the
+configured tag, `mate_welcome.with_language`), `user_action.head`, the lines and
 `user_action.guidance`, which says these are facts about what the user already did,
 not a new request, and to end with `nothing_to_do` when they change nothing.
 - **Cards.** A user step through the card hook

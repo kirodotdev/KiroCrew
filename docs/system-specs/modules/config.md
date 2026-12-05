@@ -5207,11 +5207,14 @@ KEEP handling", "KEEP-ALIVE header bug") survives.
 
 #### The tag also writes a Bot's hidden turns
 
-A Bot's first welcome and its goal check-ins are hidden gateway turns
+A Bot's first welcome, its goal check-ins, its `[Worker report]` and
+`[User action]` turns, and its upgrade and rebind notices are hidden gateway turns
 (`mate_welcome.dispatch_hidden_turn`) with no user text to follow, and the
 `[UI LANGUAGE]` block scopes itself to tool-call purpose text, so without a
 tag named in the prompt they come back in English. Both preambles
-(`welcome.preamble`, `wake.preamble`) carry one language sentence,
+(`welcome.preamble`, `wake.preamble`) and the notice texts (`upgrade_notice`,
+`upgrade_notice_kept`, `upgrade_notice_held`, `upgrade_notice_policy`,
+`rebind_notice`) carry one language sentence,
 `hidden_turn.language_default` ("`[UI LANGUAGE]` when it is shown, else English"),
 and `mate_welcome.with_language` swaps it in place for one naming the tag, so a
 prompt always holds exactly one language directive. The tag comes from
@@ -5223,8 +5226,11 @@ prompt always holds exactly one language directive. The tag comes from
 byte-identical. The welcome is told to write in the tag
 (`hidden_turn.language_first`); a check-in runs in a thread the user has written
 in, so it is told to follow the user's language there, falling back to the tag
-(`hidden_turn.language_thread_or_tag`). A check-in has no tab behind it, so on a
-"follow the browser" install it keeps the preamble's sentence.
+(`hidden_turn.language_thread_or_tag`). A worker report, a user-action turn and
+the upgrade, kept and rebind notices (`mate_thread_wakes._flush`, which reads the
+tag off the loop) run in the same thread and get the same sentence. None of these
+has a tab behind it, so on a "follow the browser" install they keep the
+default sentence.
 
 ### Response verbosity reaches every agent
 
