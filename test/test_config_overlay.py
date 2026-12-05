@@ -11,6 +11,7 @@ import pytest
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
+from kiro_crew.config import loader_pipeline
 from kiro_crew.config.loader import (
     DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
@@ -459,6 +460,10 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
+    @pytest.mark.skipif(
+        not platform_compat.IS_POSIX,
+        reason="Windows keeps no mode bits; the platform-independent pin is below",
+    )
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
         import logging
         import os
@@ -479,6 +484,24 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is True
         assert "world-writable" in caplog.text
+
+    @pytest.mark.parametrize(("posix", "warns"), [(True, True), (False, False)])
+    def test_world_writable_warning_is_posix_only(
+        self, tmp_path: Path, caplog, monkeypatch, posix: bool, warns: bool
+    ) -> None:
+        """Windows reports 0o666 for every file that is not read-only, so the warning
+        would fire on every Windows overlay read and suggest a chmod that does not exist."""
+        import logging
+        import os
+
+        local_file = tmp_path / "config.local.json"
+        local_file.write_text("{}", encoding="utf-8")
+        os.chmod(local_file, 0o666)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+        reader = loader_pipeline._recording_config_reader([], overlay=True)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            reader(local_file)
+        assert ("world-writable" in caplog.text) is warns
 
 
 class TestSubtractOverlay:

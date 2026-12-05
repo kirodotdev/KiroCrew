@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -197,8 +198,10 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported. The read retries the Windows sharing-violation window, so only a read
-    still refused after it reaches the caller's ``_mark_file_degraded``.
+    reported on POSIX. Windows keeps no mode bits, so ``st_mode`` reads ``0o666`` for
+    every file that is not read-only and the check would always fire. The read retries
+    the Windows sharing-violation window, so only a read still refused after it
+    reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -208,7 +211,7 @@ def _recording_config_reader(
             if not p.is_file():
                 raise FileNotFoundError(p)
             st_mode = p.stat().st_mode
-            if st_mode & 0o002:
+            if platform_compat.IS_POSIX and st_mode & 0o002:
                 logger.warning(
                     "SECURITY: config.local.json is world-writable (%o); "
                     "consider running: chmod 600 %s",
