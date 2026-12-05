@@ -447,6 +447,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_creator_titles,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers

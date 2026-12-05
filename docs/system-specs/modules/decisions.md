@@ -1,6 +1,6 @@
 # Jev Decision Seam
 
-Owners: `src/kiro_crew/decisions/`, `src/kiro_crew/context.py` with `src/kiro_crew/context_assembly/turn_message.py`, `src/kiro_crew/config/sections_decisions.py`, `src/kiro_crew/dashboard/handlers/decisions.py`, the strip hand-off, the tool-card annotation hook and the model-routing hook in `src/kiro_crew/dashboard/chat_turn/decisions_hooks.py` (called from the turn's owners in `src/kiro_crew/dashboard/chat_turn/`: the strip hand-off from `segment_flush.py`, the tool-card hook from `_on_tool_call` in `tool_rows.py`, the routing hook from `turn_dispatch_gates.py`), the `message.steer` call site in `src/kiro_crew/dashboard/chat_api/chat_send.py` with the two stamps in `src/kiro_crew/dashboard/chat_delivery.py`, the `Auto (decision model)` picker entry in `website/src/lib/jevRoute.ts`, and the Decisions card in `website/src/pages/settings/DecisionsCard.tsx` (mounted by `FeaturePreviewsSection.tsx`, read by `pages/settings/decisionsPreview.ts`) with its picker `DecisionsProviderPicker.tsx` and the hosted provider's key field `DecisionsHostedKeyField.tsx`.
+Owners: `src/kiro_crew/decisions/`, `src/kiro_crew/context.py` with `src/kiro_crew/context_assembly/turn_message.py`, `src/kiro_crew/config/sections_decisions.py`, `src/kiro_crew/dashboard/handlers/decisions.py`, `src/kiro_crew/decision_models.py` with `src/kiro_crew/dashboard/handlers/decisions_entries.py` (the models an edition adds, section 17), the strip hand-off, the tool-card annotation hook and the model-routing hook in `src/kiro_crew/dashboard/chat_turn/decisions_hooks.py` (called from the turn's owners in `src/kiro_crew/dashboard/chat_turn/`: the strip hand-off from `segment_flush.py`, the tool-card hook from `_on_tool_call` in `tool_rows.py`, the routing hook from `turn_dispatch_gates.py`), the `message.steer` call site in `src/kiro_crew/dashboard/chat_api/chat_send.py` with the two stamps in `src/kiro_crew/dashboard/chat_delivery.py`, the `Auto (decision model)` picker entry in `website/src/lib/jevRoute.ts`, and the Decisions card in `website/src/pages/settings/DecisionsCard.tsx` (mounted by `FeaturePreviewsSection.tsx`, read by `pages/settings/decisionsPreview.ts`) with its picker `DecisionsProviderPicker.tsx` and the hosted provider's key field `DecisionsHostedKeyField.tsx`.
 
 ## 1. Scope
 
@@ -12,7 +12,7 @@ Consent is the KEYSTONE leaf `~/.kiro/crew/decisions_consent.json` (`config.load
 
 The provider configuration contains endpoint, API-key reference, model and `timeout_ms`. A default timeout is 1000 milliseconds.
 
-**Local models.** The provider may instead be an open-weight System One server the gateway runs on this machine (`decisions/local_models.py`, run by `decisions/local_runtime.py`). It speaks the same wire format, so `SystemOneProvider` is the client for it unchanged; the one field a server reads differently is adapted in its launcher, never in the client -- Strands Decider's server types every choice rubric as a string and answers `422` to the `null` the client sends, so `strands_decider_cpu.py` rewrites a null rubric to `""` on `/v1/systemone` before its app reads the body. The same launcher admits one `/v1/systemone` request at a time: Strands' endpoint is synchronous and its framework would run about 40 concurrently, each on every core, until all of them outlast the client's wait and are still computed after it gave up. A request that cannot start within `QUEUE_WAIT_SECS` (1 s) is answered `503`, which `decide` records with error `provider` and the caller falls back from as it does for any refused decision, and torch runs on half the CPUs the process may use, at most 16, with one inter-op thread. `local_models.LOCAL_MODELS` is the preset catalog the card offers -- today Plumb-4B, Strands Decider 2B and Laya -- and each preset carries the numbers a reader chooses on: `jev_relative_pct` and `hard_relative_pct` (correct answers matched as a share of Jev's on the 231 public JevBench items, overall and on the hard tier; Jev scores 200 and 81 there), measured peak memory, the total-memory threshold at which the card recommends it (derived, `RECOMMEND_RAM_FACTOR` = 4 times the peak, so a recommended model takes at most a quarter of the machine and the owner's other sessions keep the rest), CPU p50/p95 latency, the `timeout_ms` written on switch, and what the runtime needs to run it: the weights' upstream `revision`, every weight file pinned as `ModelFile(path, sha256, size, source)` (`source` names a file mirrored from another upstream repository -- Strands Decider 2B's Qwen3.5-2B base, stored under `base/` and served from its own pinned `qwen3.5-2b-base/<revision>/` directory with its own LICENSE and NOTICE), and the launcher and dependency lock in `local_servers/` by name. `as_payload` drops those four internal fields and adds `download_bytes` and `recommended_total_ram_gb`. The card recommends the FIRST preset in catalog order whose threshold the machine's total memory meets, else hosted Jev; an unknown memory figure recommends Jev. `GET /api/decisions/provider` returns the catalog and which preset the config names (`local_models.active_id`: `jev`, `none`, a preset id, or `custom` for a hand-written address -- a preset is only ever the exact address the route builds, so any other loopback spelling is `custom`), each preset's `installed` (every file verified and the environment built from the current lock), `runtime` (the runtime's `status()`: preset, state, port, bytes done and total, error), plus `loopback` from the same `is_loopback_endpoint` the oracle uses, so the card can say when a hand-written address is sent no key (the oracle also logs that once per address); `PUT /api/decisions/provider` accepts exactly `{"preset": "jev"}`, `{"preset": "none"}`, `{"preset": <local id>}` or `{"preset": "sagemaker", "endpoint_name", "region"[, "profile"]}` and refuses any other body -- a `port` included -- with `400 decisions_provider_invalid_body`, so no field is written verbatim. **SageMaker endpoints.** For the SageMaker body the route builds the address itself (`impl_sagemaker.build_endpoint`): each part is held to the pattern `parse_endpoint` reads it with (the endpoint-name rule, the AWS region shape without the isolated partitions, `AWS_PROFILE_NAME_RE`), and the built address is parsed back before it is used, so no character a part carries can add a path, a host, a port or a query key. A part that fails is `400 decisions_provider_sagemaker_invalid` with `field` naming it; a profile the local AWS config files do not name (`impl_sagemaker.profile_exists`, botocore's `available_profiles`, names only) is `400 decisions_provider_sagemaker_unknown_profile`; a gateway without `boto3` answers `409 decisions_provider_sagemaker_unavailable`. A config that already names a valid `sagemaker://` endpoint keeps its `model` and `timeout_ms`; otherwise the shipped model id and 5000 ms are written. The hosted row (`capabilities.decisions`) governs it, a standing consent is never carried to it (it is not a loopback address), and `_drive_runtime` stops any local preset. The GET reports a valid configured `sagemaker://` address as `active: "sagemaker"` with `sagemaker: {endpoint_name, region, profile}` (`local_models.active_id` itself still answers `custom` for its other callers), an unparseable one stays `custom`, and `sagemaker_available` says whether `boto3` imports. `POST /api/decisions/provider/sagemaker-test` takes the same body and writes nothing: it is refused under the hosted row's deny or when the ceiling's `models` / `endpoints` lists refuse that model or the endpoint's `policy_endpoint` URL (`capability.targets_denied` with no point), then sends one fixed `Noul` through `SageMakerOracle` with a 10 s budget and answers `{ok, latency_ms, error, message}`. `error` is a fixed word from the client's error class (`credentials`, `not_found`, `timeout`, `throttled`, `unavailable`, `model_error`, `protocol`, `failed`) and `message` is that class's own fixed text, or a fixed sentence for an answer the reader refuses, so neither quotes the request, the response or a credential. It needs no consent because it sends no conversation state. Both routes are owner-only and audited. The gateway picks a local preset's port: the one its runtime holds when that preset is RUNNING (after an error -- another program may hold the port -- it probes again), else the first port free on 127.0.0.1 from the preset's default up `PORT_BAND`, else one the OS hands out (`local_runtime.free_port`) -- a band rather than an ephemeral port because the port is picked before a download that can take hours, and any outbound connection on the machine can claim an ephemeral one meanwhile. It builds the endpoint itself (`local_models.endpoint_for`: `http://127.0.0.1:<port>/v1/systemone`, or the shipped Jev default), writes `endpoint`, `model` and `timeout_ms` under `update_config_locked` leaving `api_key` and every other key alone, and audits the write with the endpoint. After the write and the consent carry it drives the runtime: a local preset is `activate`d on the written port, hosted Jev and `none` `deactivate` whatever ran; a write that failed drives nothing. `none` writes `local_models.ENDPOINT_NONE` (the literal `none`, not a URL) and means no decision model: `gate._consented_for` refuses every decision while it is configured whatever the keystone holds, `resume_configured` starts nothing, an enabling consent PUT answers `409 decisions_consent_no_model`, and the PUT never refuses it under governance -- it sends and runs nothing, so it is the in-product way to stop a configured preset on a fleet that withdraws only local models. Under a pinned `capabilities.decisions` deny the card shows only the administrator notice: a preset already running keeps running until the gateway restarts, and `resume_configured` then starts nothing. `GET /api/decisions/local-models/status` returns only the runtime's `status()` and the installed ids, writes no audit row and evaluates no governance, because the card polls it every two seconds through a download. `DELETE /api/decisions/local-models/{id}` removes a downloaded preset's directory under the same switch lock the provider PUT holds, so a delete and an activation of that preset are never interleaved; `404 decisions_local_model_unknown` for an id outside the catalog and `409 decisions_local_model_in_use` for the preset the config names or the runtime serves, or while a stopped worker still holds that preset's files (`LocalModelRuntime.remove` returns False when it cannot take the preset's writer lock -- the status alone cannot say, since `deactivate` resets it before the worker finishes its step). All four routes are owner-only for the reasons the consent pair is. Consent stays bound to the endpoint: a switch TO a local preset re-binds a consent that already stands to the new address, keeping every recorded scope (`consent.rebind_if_enabled`, which checks and writes under the same `_SAVE_LOCK` every consent write holds, so a revocation that lands while the switch runs is never undone; two provider PUTs are serialised end to end, write and carry together, so the config and the keystone cannot end on different addresses), because the owner chose it in that request and nothing it sends leaves the machine; it never creates a consent that did not stand, and does nothing under a fleet denial. A switch back to hosted Jev never carries consent -- that is the direction that starts egress, so it waits for the switch like any other change of address. A local preset's slower answers are bounded by each point's own wait clamp exactly as Jev's are, so on the background points a slow model degrades to fewer decisions. Two points await `decide` inline with no clamp of their own -- `model.route` before a routed turn starts and `message.steer` before a mid-turn send is placed -- so there the preset's `timeout_ms` (5 s for Plumb-4B and Strands Decider 2B, 2 s for Laya) is a delay the owner can see, up from about 1 s against hosted Jev. The sampling percentage and provider use the existing live config snapshot; consent is one small keystone read per decision, performed off the event loop (`asyncio.to_thread` in `decide`, the caller's executor thread in `is_enabled`). Plumb-4B's launcher (`plumb_cpu.py`) loads the model on the Apple Silicon GPU (`mps`) when its environment's torch reports `torch.backends.mps.is_available()` -- the standard macOS wheel the lock pins includes MPS, so no other install is needed -- and on the CPU otherwise; a GPU load that raises is logged and retried on the CPU, `graphs=False` stays on every device (jevk5's graph path is CUDA-only), and the chosen device and dtype are logged as `plumb-4b device=<device> dtype=<dtype>` in `server.log`. It loads bfloat16, except float32 on a CPU load when all three hold: the CPU is x86 and no `/proc/cpuinfo` flags line names `avx512_bf16` or `amx_bf16` (torch computes bfloat16 there by conversion; on one such CPU float32 measured about 3.6 times faster with the same answers, and torch's own mkldnn bf16 probe cannot tell the two cases apart); physical memory is at least `FLOAT32_RAM_FACTOR` (4, kept equal to `RECOMMEND_RAM_FACTOR` by a test, so the float32 server still takes at most a quarter of the machine) times `FLOAT32_PEAK_BYTES` (24 GiB, the float32 load peak measured there); and no cgroup v2 `memory.max` or `memory.high` from the server's own cgroup up to the root is below that peak, so a scope or slice limit that fits bfloat16 never kills or throttles a float32 load. Anything it cannot read -- cgroup v1, no x86 flags line (aarch64), macOS, Windows -- keeps bfloat16, as does MPS. A float32 server holds about 16 GiB between decisions, more than the bfloat16 peak the card shows. It admits one decision at a time and answers `503` to one that cannot start within `QUEUE_WAIT_SECS` (1 s), and it stops the decision in progress once its client has closed the connection: jevk5 has no step of its own to stop a forward pass at, so the launcher puts a torch forward pre-hook on every decoder layer of the pinned transformers model that peeks the connection without waiting. On the CPU the stop lands before the next layer, about a 32nd of a pass, so a long prompt can still hold the gate past the 1 s wait; on `mps`, which queues kernels ahead of the hooks, it lands only before the next pass. A stopped decision sends no answer, and the gate is free for the next one.
+**Local models.** The provider may instead be an open-weight System One server the gateway runs on this machine (`decisions/local_models.py`, run by `decisions/local_runtime.py`). It speaks the same wire format, so `SystemOneProvider` is the client for it unchanged; the one field a server reads differently is adapted in its launcher, never in the client -- Strands Decider's server types every choice rubric as a string and answers `422` to the `null` the client sends, so `strands_decider_cpu.py` rewrites a null rubric to `""` on `/v1/systemone` before its app reads the body. The same launcher admits one `/v1/systemone` request at a time: Strands' endpoint is synchronous and its framework would run about 40 concurrently, each on every core, until all of them outlast the client's wait and are still computed after it gave up. A request that cannot start within `QUEUE_WAIT_SECS` (1 s) is answered `503`, which `decide` records with error `provider` and the caller falls back from as it does for any refused decision, and torch runs on half the CPUs the process may use, at most 16, with one inter-op thread. `local_models.LOCAL_MODELS` is the preset catalog the card offers -- today Plumb-4B, Strands Decider 2B and Laya -- and each preset carries the numbers a reader chooses on: `jev_relative_pct` and `hard_relative_pct` (correct answers matched as a share of Jev's on the 231 public JevBench items, overall and on the hard tier; Jev scores 200 and 81 there), measured peak memory, the total-memory threshold at which the card recommends it (derived, `RECOMMEND_RAM_FACTOR` = 4 times the peak, so a recommended model takes at most a quarter of the machine and the owner's other sessions keep the rest), CPU p50/p95 latency, the `timeout_ms` written on switch, and what the runtime needs to run it: the weights' upstream `revision`, every weight file pinned as `ModelFile(path, sha256, size, source)` (`source` names a file mirrored from another upstream repository -- Strands Decider 2B's Qwen3.5-2B base, stored under `base/` and served from its own pinned `qwen3.5-2b-base/<revision>/` directory with its own LICENSE and NOTICE), and the launcher and dependency lock in `local_servers/` by name. `as_payload` drops those four internal fields and adds `download_bytes` and `recommended_total_ram_gb`. The card recommends the FIRST preset in catalog order whose threshold the machine's total memory meets, else hosted Jev; an unknown memory figure recommends Jev. `GET /api/decisions/provider` returns the catalog and which preset the config names (`local_models.active_id`: `jev`, `none`, a preset id, or `custom` for a hand-written address -- a preset is only ever the exact address the route builds, so any other loopback spelling is `custom`), each preset's `installed` (every file verified and the environment built from the current lock), `runtime` (the runtime's `status()`: preset, state, port, bytes done and total, error), plus `loopback` from the same `is_loopback_endpoint` the oracle uses, so the card can say when a hand-written address is sent no key (the oracle also logs that once per address); `PUT /api/decisions/provider` accepts exactly `{"preset": "jev"}`, `{"preset": "none"}`, `{"preset": <local id>}` or `{"preset": "sagemaker", "endpoint_name", "region"[, "profile"]}`, or `{"preset": <id>}` for an entry an edition registered (section 17), and refuses any other body -- a `port` included -- with `400 decisions_provider_invalid_body`, so no field is written verbatim. **SageMaker endpoints.** For the SageMaker body the route builds the address itself (`impl_sagemaker.build_endpoint`): each part is held to the pattern `parse_endpoint` reads it with (the endpoint-name rule, the AWS region shape without the isolated partitions, `AWS_PROFILE_NAME_RE`), and the built address is parsed back before it is used, so no character a part carries can add a path, a host, a port or a query key. A part that fails is `400 decisions_provider_sagemaker_invalid` with `field` naming it; a profile the local AWS config files do not name (`impl_sagemaker.profile_exists`, botocore's `available_profiles`, names only) is `400 decisions_provider_sagemaker_unknown_profile`; a gateway without `boto3` answers `409 decisions_provider_sagemaker_unavailable`. A config that already names a valid `sagemaker://` endpoint keeps its `model` and `timeout_ms`; otherwise the shipped model id and 5000 ms are written. The hosted row (`capabilities.decisions`) governs it, a standing consent is never carried to it (it is not a loopback address), and `_drive_runtime` stops any local preset. The GET reports a valid configured `sagemaker://` address as `active: "sagemaker"` with `sagemaker: {endpoint_name, region, profile}` (`local_models.active_id` itself still answers `custom` for its other callers), an unparseable one stays `custom`, and `sagemaker_available` says whether `boto3` imports. `POST /api/decisions/provider/sagemaker-test` takes the same body and writes nothing: it is refused under the hosted row's deny or when the ceiling's `models` / `endpoints` lists refuse that model or the endpoint's `policy_endpoint` URL (`capability.targets_denied` with no point), then sends one fixed `Noul` through `SageMakerOracle` with a 10 s budget and answers `{ok, latency_ms, error, message}`. `error` is a fixed word from the client's error class (`credentials`, `not_found`, `timeout`, `throttled`, `unavailable`, `model_error`, `protocol`, `failed`) and `message` is that class's own fixed text, or a fixed sentence for an answer the reader refuses, so neither quotes the request, the response or a credential. It needs no consent because it sends no conversation state. Both routes are owner-only and audited. The gateway picks a local preset's port: the one its runtime holds when that preset is RUNNING (after an error -- another program may hold the port -- it probes again), else the first port free on 127.0.0.1 from the preset's default up `PORT_BAND`, else one the OS hands out (`local_runtime.free_port`) -- a band rather than an ephemeral port because the port is picked before a download that can take hours, and any outbound connection on the machine can claim an ephemeral one meanwhile. It builds the endpoint itself (`local_models.endpoint_for`: `http://127.0.0.1:<port>/v1/systemone`, or the shipped Jev default), writes `endpoint`, `model` and `timeout_ms` under `update_config_locked` leaving `api_key` and every other key alone, and audits the write with the endpoint. After the write and the consent carry it drives the runtime: a local preset is `activate`d on the written port, hosted Jev and `none` `deactivate` whatever ran; a write that failed drives nothing. `none` writes `local_models.ENDPOINT_NONE` (the literal `none`, not a URL) and means no decision model: `gate._consented_for` refuses every decision while it is configured whatever the keystone holds, `resume_configured` starts nothing, an enabling consent PUT answers `409 decisions_consent_no_model`, and the PUT never refuses it under governance -- it sends and runs nothing, so it is the in-product way to stop a configured preset on a fleet that withdraws only local models. Under a pinned `capabilities.decisions` deny the card shows only the administrator notice: a preset already running keeps running until the gateway restarts, and `resume_configured` then starts nothing. `GET /api/decisions/local-models/status` returns only the runtime's `status()` and the installed ids, writes no audit row and evaluates no governance, because the card polls it every two seconds through a download. `DELETE /api/decisions/local-models/{id}` removes a downloaded preset's directory under the same switch lock the provider PUT holds, so a delete and an activation of that preset are never interleaved; `404 decisions_local_model_unknown` for an id outside the catalog and `409 decisions_local_model_in_use` for the preset the config names or the runtime serves, or while a stopped worker still holds that preset's files (`LocalModelRuntime.remove` returns False when it cannot take the preset's writer lock -- the status alone cannot say, since `deactivate` resets it before the worker finishes its step). All four routes are owner-only for the reasons the consent pair is. Consent stays bound to the endpoint: a switch TO a local preset re-binds a consent that already stands to the new address, keeping every recorded scope (`consent.rebind_if_enabled`, which checks and writes under the same `_SAVE_LOCK` every consent write holds, so a revocation that lands while the switch runs is never undone; two provider PUTs are serialised end to end, write and carry together, so the config and the keystone cannot end on different addresses), because the owner chose it in that request and nothing it sends leaves the machine; it never creates a consent that did not stand, and does nothing under a fleet denial. A switch back to hosted Jev never carries consent -- that is the direction that starts egress, so it waits for the switch like any other change of address. A local preset's slower answers are bounded by each point's own wait clamp exactly as Jev's are, so on the background points a slow model degrades to fewer decisions. Two points await `decide` inline with no clamp of their own -- `model.route` before a routed turn starts and `message.steer` before a mid-turn send is placed -- so there the preset's `timeout_ms` (5 s for Plumb-4B and Strands Decider 2B, 2 s for Laya) is a delay the owner can see, up from about 1 s against hosted Jev. The sampling percentage and provider use the existing live config snapshot; consent is one small keystone read per decision, performed off the event loop (`asyncio.to_thread` in `decide`, the caller's executor thread in `is_enabled`). Plumb-4B's launcher (`plumb_cpu.py`) loads the model on the Apple Silicon GPU (`mps`) when its environment's torch reports `torch.backends.mps.is_available()` -- the standard macOS wheel the lock pins includes MPS, so no other install is needed -- and on the CPU otherwise; a GPU load that raises is logged and retried on the CPU, `graphs=False` stays on every device (jevk5's graph path is CUDA-only), and the chosen device and dtype are logged as `plumb-4b device=<device> dtype=<dtype>` in `server.log`. It loads bfloat16, except float32 on a CPU load when all three hold: the CPU is x86 and no `/proc/cpuinfo` flags line names `avx512_bf16` or `amx_bf16` (torch computes bfloat16 there by conversion; on one such CPU float32 measured about 3.6 times faster with the same answers, and torch's own mkldnn bf16 probe cannot tell the two cases apart); physical memory is at least `FLOAT32_RAM_FACTOR` (4, kept equal to `RECOMMEND_RAM_FACTOR` by a test, so the float32 server still takes at most a quarter of the machine) times `FLOAT32_PEAK_BYTES` (24 GiB, the float32 load peak measured there); and no cgroup v2 `memory.max` or `memory.high` from the server's own cgroup up to the root is below that peak, so a scope or slice limit that fits bfloat16 never kills or throttles a float32 load. Anything it cannot read -- cgroup v1, no x86 flags line (aarch64), macOS, Windows -- keeps bfloat16, as does MPS. A float32 server holds about 16 GiB between decisions, more than the bfloat16 peak the card shows. It admits one decision at a time and answers `503` to one that cannot start within `QUEUE_WAIT_SECS` (1 s), and it stops the decision in progress once its client has closed the connection: jevk5 has no step of its own to stop a forward pass at, so the launcher puts a torch forward pre-hook on every decoder layer of the pinned transformers model that peeks the connection without waiting. On the CPU the stop lands before the next layer, about a 32nd of a pass, so a long prompt can still hold the gate past the 1 s wait; on `mps`, which queues kernels ahead of the hooks, it lands only before the next pass. A stopped decision sends no answer, and the gate is free for the next one.
 
 Strands Decider's launcher also stops the decision in progress once its client has closed the connection: its endpoint computes a decision on a worker thread with nothing watching the caller, so once the body is in, `_OneAtATime` waits for the server's `http.disconnect` for that request, and a torch forward pre-hook it puts on every decoder layer of the loaded Qwen base raises `ConnectionAbortedError` before the next layer once the client has gone. A stopped decision sends no answer, and the lock is free for the next one.
 
@@ -127,7 +127,7 @@ An allow list names the models that may answer and refuses everything else (`{"m
 
 ### 7.1 Settings and validation
 
-The Decisions card reads and writes the keystone through `GET`/`PUT /api/decisions/consent`, not localStorage and not the config route, and reads the sampling share from the config GET. It prints the configured endpoint ("Sent to") beside the switch so consent is to an address, and a body-weight notice when consent stands for a different address than the config now names (not when the policy refuses the configured model: `withdrawn`, section 7.2). Below it, the Decision model picker (`DecisionsProviderPicker.tsx`) offers the hosted provider (**Jev, hosted by TypeSafe**; its entry, `decisions-provider-hosted-entry`, also holds its API key field, `DecisionsHostedKeyField.tsx`, drawn while that entry is chosen, and the line naming a refused hosted default; a settings-search hit on the key highlights the entry), each local preset, **Your SageMaker endpoint** (offered whenever the GET carries `sagemaker_available`, so not by an older gateway; three text fields, the parts written through the SageMaker body, a **Test connection** button, and the install command when `boto3` is missing) and **No model** (never greyed out by policy); every other option is greyed out by `provider_permitted` (section 7.2), the presets with its accuracy share, memory and speed, marks the preset `recommendedPreset` picks for the machine's total memory (`GET /api/system`'s `mem_total_gb`), and writes through `PUT /api/decisions/provider`. For a local preset it shows the download size, then the runtime's progress (download, install, start) polled from `GET /api/decisions/local-models/status`, or its error with the server log's tail and **Try again**; an unused downloaded preset gets **Remove download**. There is no port field and no start command: the gateway picks the port and runs the server. While `active` is `none` the switch is held and the egress note reads `decisions_no_model_note` instead. The "set in config.json" pointer is shown only for a `custom` address, the one case the picker cannot name, or while the provider read has not answered. While the provider read reports `loopback: true` -- a local preset, or a hand-written address `is_loopback_endpoint` classifies as this machine -- the egress note reads `decisions_egress_local`: the text goes to the server at that address on this machine, Kiro Crew itself sends none of it over the internet, and where that server forwards it is up to the server. Any other address keeps the general "over the internet" sentence. It carries no `configKey`, because it writes no config path; `test_settingref_schema_fixture.py` pins that `decisions.enabled` is absent from the schema and the card. The backend editable-field validation accepts the bounded integer bucket, the three tier pins and the two `nudge_wake` keys, and nothing else under `decisions`; sensitive provider credentials remain masked in GET output. The card prints the sampling share in both switch states, phrased as a fact about the on state, because the shipped default of 100 means every session and consent must see that before the switch is flipped. A backend exposing only legacy `preview` is unsupported, not an enabled gateway; that state fades the card, including the egress note, and names Settings › About as the fix.
+The Decisions card reads and writes the keystone through `GET`/`PUT /api/decisions/consent`, not localStorage and not the config route, and reads the sampling share from the config GET. It prints the configured endpoint ("Sent to") beside the switch so consent is to an address (for an edition's entry, the entry's label: section 17), and a body-weight notice when consent stands for a different address than the config now names (not when the policy refuses the configured model: `withdrawn`, section 7.2). Below it, the Decision model picker (`DecisionsProviderPicker.tsx`) offers the hosted provider (**Jev, hosted by TypeSafe**; its entry, `decisions-provider-hosted-entry`, also holds its API key field, `DecisionsHostedKeyField.tsx`, drawn while that entry is chosen, and the line naming a refused hosted default; a settings-search hit on the key highlights the entry), each local preset, **Your SageMaker endpoint** (offered whenever the GET carries `sagemaker_available`, so not by an older gateway; three text fields, the parts written through the SageMaker body, a **Test connection** button, and the install command when `boto3` is missing) and **No model** (never greyed out by policy); every other option is greyed out by `provider_permitted` (section 7.2), the presets with its accuracy share, memory and speed, marks the preset `recommendedPreset` picks for the machine's total memory (`GET /api/system`'s `mem_total_gb`), and writes through `PUT /api/decisions/provider`. For a local preset it shows the download size, then the runtime's progress (download, install, start) polled from `GET /api/decisions/local-models/status`, or its error with the server log's tail and **Try again**; an unused downloaded preset gets **Remove download**. There is no port field and no start command: the gateway picks the port and runs the server. While `active` is `none` the switch is held and the egress note reads `decisions_no_model_note` instead. The "set in config.json" pointer is shown only for a `custom` address, the one case the picker cannot name, or while the provider read has not answered. While the provider read reports `loopback: true` -- a local preset, or a hand-written address `is_loopback_endpoint` classifies as this machine -- the egress note reads `decisions_egress_local`: the text goes to the server at that address on this machine, Kiro Crew itself sends none of it over the internet, and where that server forwards it is up to the server. Any other address keeps the general "over the internet" sentence. It carries no `configKey`, because it writes no config path; `test_settingref_schema_fixture.py` pins that `decisions.enabled` is absent from the schema and the card. The backend editable-field validation accepts the bounded integer bucket, the three tier pins and the two `nudge_wake` keys, and nothing else under `decisions`; sensitive provider credentials remain masked in GET output. The card prints the sampling share in both switch states, phrased as a fact about the on state, because the shipped default of 100 means every session and consent must see that before the switch is flipped. A backend exposing only legacy `preview` is unsupported, not an enabled gateway; that state fades the card, including the egress note, and names Settings › About as the fix.
 
 Tests cover strict opt-in and legacy non-migration; sampling; the history budget, its shipped default, its fail-closed coercion, and the keystone ceiling that caps it (including an agent-raised config reaching 0); the omitted `history` key and the transcript read the default budget skips; the sealed log directory, its directory-not-file pre-creation and its no-follow membership; the outcome that is not published when its row was refused; Jev success, malformed replies and failure; credential refusal; log shape, the bounded flat `extra` merge and its core-field protection; real PATCH/GET behavior; actual skill-selection consumption and fallback from an executor thread; the prior-turn walk (order, clipping, role restriction, current-message skip, unsampled turns paying nothing) against a real `ConversationLog`; the single question at a full menu, the retired split vocabulary and the deadline; the refused verdict (503, audited as denied) and the writer's return value; both arms with `agree`, `tokens_saved` and the outcome row; the publish hook present, absent and raising; negative triggers and cap limits; frontend field support, writes, refused writes and generated key parity. These are local/loopback tests. Live provider verification requires a real key and separate consent to send test data.
 
@@ -538,7 +538,8 @@ provider whose spec declares `image` also takes `assets=`. Optional:
 `last_response_meta` (provider-stamped fields merged onto the success row) and
 `async warm()` (open the connection a burst will ride; carries no state).
 
-**The registry** (`provider._REGISTRY`, a closed table): one `ProviderSpec` per
+**The registry** (`provider._REGISTRY`, a closed table; an edition adds a model
+through its platform context instead, section 17): one `ProviderSpec` per
 provider -- `kind`, `lane`, `egress`, `authority`, `governance_row`, `supports`
 (question kinds plus `box` and `image`), `timeout_window`, `factory`, and two
 capability fields a caller may plan around:
@@ -586,4 +587,245 @@ point, and nothing under `browser_harness/`, changes.
 proves the seam: the same `reflex` call, through the real gate, runs a fast wide
 provider with images in `realtime` and a slow one-at-a-time text-only provider in
 `virtual_time`, with only the registry entry changed.
+
+## 17. Decision models an edition adds (`PlatformContext.decision_models`)
+
+`_REGISTRY` stays a closed table. An edition adds a decision model one way: a
+`DecisionModelEntry` (`platform/interfaces_runtime.py`) on the `decision_models`
+slot of its composed platform context, read through `kiro_crew/decision_models.py`.
+The default registry registers nothing, so a standalone install lists, stores and
+asks what it did before the slot existed
+(`test_decisions_edition_entries.py::TestNothingRegisteredIsUnchanged`). Config
+can select a registered entry and cannot load code: an entry comes only from the
+composed context.
+
+**An entry** carries an `id` (a lowercase slug, never a built-in model's id, a
+duplicate, `none`, `custom` or `clef`: boot raises `PlatformCompositionError` in
+`decision_models.validate_registry`, called from `bootstrap._composed_and_checked`);
+the `label`, `description` and `consent_text` the list shows, the last one saying
+what is sent and where; a `position` (`first`: above the built-in models; `last`:
+after them, before "No model"); the `policy_endpoint`, an `https://` address of the
+host a decision reaches; the `model` id and `timeout_ms` written to the config
+(`timeout_ms` is at most `decision_models.MAX_TIMEOUT_MS`, 5,000, what the slowest
+built-in model gets); a `provider` factory; and an async `check`. Boot validation
+imports nothing from the decisions package: the ids an entry may not take are
+spelled in `decision_models.RESERVED_IDS`, held to `capability.reserved_provider_ids()`
+by a test, so an edition with an entry loads no decision gate at process start.
+
+**The address.** `PUT /api/decisions/provider` takes `{"preset": <registered id>}`
+and writes `edition://<id>` with the entry's own model and timeout
+(`handlers/decisions_provider_target.py`, `handlers/decisions_entries.py`). No body
+field is written, an id that is not registered is the same
+`400 decisions_provider_invalid_body` as before, and the route stays owner-only and
+audited. Consent is bound to that address, so a consent recorded for another model
+never covers the entry (the address is not a loopback one, so nothing is carried):
+the owner turns the switch on for it, echoing `edition://<id>`. An `edition://`
+address that names no registered entry is never sent to and cannot be consented to
+(`decision_models.blocks`), on a standalone install too.
+
+**Governance.** The entry is governed as a hosted model that leaves the machine:
+the `capabilities.decisions` row, its own `providers:<id>` item
+(`capability.provider_id` answers the entry's id, `provider_ids` lists it), the
+`endpoints` list for the host `policy_endpoint` names and the `models` list for its
+`model`, on the settings read, the provider and consent writes and on every
+decision. The model is the registered entry's on every one of them
+(`gate.lane_model`), whatever `provider.model` says: `config.json` has other
+writers than the route. `provider.select` answers `provider.entry_spec(entry)`:
+keystone authority, third-party egress, the text question types only, so no image
+and no Box question reaches it.
+
+**The fleet policy comes first.** An entry the policy refuses by any of those four
+parts is listed as not allowed, greyed with the administrator's line like every
+other refused model, and its `check()` is never run: not on the settings read
+(`decisions_entries.refresh_offers` reads the policy first and asks only the
+entries it allows), not on a pick and not on a consent write (both refuse `403
+decisions_capability_denied` before they reach the check). The row then carries
+nothing a check said, no reason line and no action. A known property, not a
+defect: an entry its edition would hide is still listed when the fleet policy
+refuses it, because the policy is asked first and core has no answer from the
+check to act on.
+
+**The host an entry names is the entry's alone.** An address written by hand whose
+host is one a registered entry names in `policy_endpoint` is never sent to and
+cannot be consented to, in a process whose context registers that entry
+(`decision_models.blocks`, asked for every reading of the host,
+`url_policy_hosts`; the one exception is stated below). So a fleet can allow
+exactly one entry: the entry's id
+in the `providers` allow list, its host in the `endpoints` allow list and its
+model in the `models` allow list
+(`test_decisions_edition_entries_policy.py::EXACTLY_ONE_ENTRY`). Without this rule
+the `endpoints` entry would also let core's own client reach that host through a
+hand-written address, which the `providers` list does not govern. The hosted
+default, a `sagemaker://` address, a loopback address and "No model" are never
+stopped by it, so an entry cannot take a built-in model's address. With no entry
+registered nothing is stopped and no address is parsed.
+
+The rule reads the entries through `current_context()`, not through the peek the
+list uses (`decision_models._claimed`). A process with no installed context
+therefore still applies it: a standalone host composes its default context on the
+first decision that names a hand-written address and keeps it; on any other host
+the read raises on each such decision, and the address is stopped. A read that
+fails for any reason, a registry that raises included, stops every hand-written
+address that leaves the machine, because the hosts the entries claim are not
+known. "No model" and the hosted default are answered before any read. The
+peek's own no-context answer, "no entries", is used for the list and for an
+entry's own address, where it sends nothing
+(`TestTheHostRuleWithNoInstalledContext`).
+
+One exception: a process under the policy-only context. A process that runs no
+boot gets the edition's policy parts over the public default for every other
+part (`bootstrap.UNBOOTED_POLICY_SLOTS`). A spawned app backend installs that
+context on its first backend SDK call (`bootstrap.resolve_context_unbooted`), and
+the MCP gateway daemon applies it to one sandbox wrap
+(`compose_policy_context_unbooted`). It holds the edition's fleet policy and the
+default registry. So the rule finds no entry there and stops nothing, while the
+policy still allows the entry's host. The entry's own address is not sent to
+there. `decision_models` is not one of the policy parts on purpose: with it, an
+entry would be usable in a process where every other part of its edition is the
+public default. In such a process this rule is therefore not what keeps a
+hand-written address on the entry's host from a send. What does, as the code
+stands: no module of the backend SDK or of the MCP gateway package imports the
+gate or names the decisions package, and the daemon's scope covers the sandbox
+wrap alone. The gate also needs a consent recorded for that exact address, and
+the consent route refuses one in a process whose context registers the entry.
+The config must name the address, and the provider route writes no hand-written
+address. An LTS build refuses every hand-written address in code
+(`capability.edition_refuses`). App code that imports the gate itself in such a
+process is held by the consent and the config alone
+(`TestTheHostRuleUnderOtherContexts`).
+
+Inside `scoped_context` the rule reads the scope's context, whatever is
+installed. So a scope whose context registers no entry, over an installed
+context that registers one, lets a hand-written address on that entry's host
+pass inside the scope, and the list's peek still reads the installed context.
+Core's one user of a scope is the MCP gateway daemon, for the wrap above.
+
+An entry whose `policy_endpoint` is a literal loopback address does not own its
+host. Boot accepts it, because a model that answers on this machine has no other
+address to name, and the rule never stops a loopback address, because those are
+the built-in local models'. A fleet that allows such an entry's host in the
+`endpoints` list allows a hand-written loopback address as well; the `providers`
+list still tells the entry from the local models.
+
+**The check, and its three states.** `check()` answers a `DecisionModelOffer`.
+`offered`: the entry is listed and can be picked. `unavailable`: it is listed with
+the entry's `reason` line and at most one `action` and cannot be picked. `hidden`:
+it is not listed, not as a row and not in `provider_permitted`. The one action is
+`{kind: "login", label}`, and `login` means the Kiro account: the dashboard draws
+it as a button that opens Settings > Kiro account and picks nothing, and draws no
+button on a build that offers no Kiro sign-in. A check that raises, cancels
+itself, answers anything else or takes longer than
+`decision_models.CHECK_TIMEOUT_SECS` (3 s) reads as `hidden`; the log line carries
+the entry id and the exception's class. When two checks of one entry overlap, the
+one that started last gives the answer, whichever ends last. A request that is
+itself cancelled while it waits leaves the last answer as it was. When that
+cancelled request ran the later of two overlapping checks, no answer is kept from
+either: the earlier check was already replaced, so the entry reads as it did
+before both. Each caller acts on the answer of its own check, kept or not, so a
+pick or a consent write whose check said "not available" is refused even when a
+later check said "offered". The helpers that
+bound a check and coerce its answer are the ones the speech providers use
+(`kiro_crew/provider_checks.py`). Core awaits a check in three places, each an
+owner's action in the Decisions settings and each after the fleet policy allowed
+the entry: the provider GET (every allowed entry, concurrently), the provider PUT
+that picks that entry and the consent PUT that turns consent on for it (that entry
+alone, last of all). Never for a decision, never at registration or start, and
+never for a non-owner request. In both not-available states the provider PUT
+answers `409 decisions_provider_entry_unavailable` and the consent PUT `409
+decisions_consent_no_model` with the entry's reason; both write nothing, so the
+model in use and the recorded consent stay.
+
+**A picked entry that is not available.** The last answer of each check is kept in
+memory with its time. `gate._consented_for` reads it (`decision_models.blocks`, no
+check, no keystone read): an entry whose last answer in this process was not
+`offered` is sent nothing, its provider is not built and no decision row is
+written, until a later check answers `offered`, which needs no restart, or until
+`decision_models.STOP_LAPSE_SECS` (ten minutes) passed since that answer. A lapsed
+answer reads as no answer: the pick stands and the provider is the gate again, as
+after a restart. The stop does not cross process lines: it holds in the process
+that ran the check, and a decision made in another process (an MCP server, a
+sub-agent's process) relies on the entry's provider alone. The lapse is what keeps
+one slow or failed check from turning a
+working entry off until the owner opens Settings again. No check runs at the
+lapse, so `permits: true` on the consent GET after it means the pick stands, not
+that a check answered `offered`. While the stop holds, the
+GET reports
+`active: "none"` with `saved_entry: <id>` and keeps the entry's row whatever its
+state, the config is not rewritten, the consent GET reports `permits: false` with
+`withdrawn: true`, an enabling consent PUT answers `409 decisions_consent_no_model`,
+and the picker marks the entry "Saved, not available" with the button that writes
+`none`. That entry's option stays drawn selected until the owner picks another,
+because it is the owner's saved pick; this is drawing only, and the picker offers
+no write for it. The line under it says first that nothing is sent to the entry,
+then what the button does: it removes only that entry from the settings and no
+decision model is then chosen. A saved entry the ceiling refuses reads the same
+way with the administrator's wording, and is not drawn selected.
+
+**The "Sent to" line.** Beside the switch the card prints where the text goes
+(section 7.1). An entry's address is no web address and names no host, so for an
+`edition://` address whose entry the provider GET lists the line prints the
+entry's `label` in place of the address (`decisionsProviderQuery.sentToEntryLabel`);
+the entry's own `consent_text` in the list says where it sends. With no such
+entry listed, the stored address is printed as it is: the read has not answered,
+or nothing registers that id, and the gateway then reads the address as `custom`.
+
+**After a restart the provider is the gate.** A fresh process has no answer yet and
+runs no check to get one, so the pick stands under its recorded consent and the
+fleet policy. The entry's provider must therefore refuse whenever it does not know
+that the entry is still allowed. Sending nothing until the first GET was not
+taken: it would stop a picked entry at every restart until the owner opened
+Settings.
+
+**The provider call.** `entry.provider(provider_config, model)` builds the provider
+for one decision; *model* is the entry's own, and *provider_config* is the
+`decisions.provider` section of the config file as it is. The gate then awaits
+`ask(state, questions, call=DecisionCall(point, time_left_s))`: the decision
+point's name and what is left of this decision's budget, less the time already
+spent, the provider's build included. The budget is `timeout_ms` in the config
+file or a caller's shorter `max_wait_s`. The pick writes the entry's own
+`timeout_ms`, at most 5,000; another writer of the file can set more, as for a
+built-in model, and the provider is then told that. Only an entry's spec declares
+`provider.CAPABILITY_CALL`, so no built-in provider gets the keyword.
+
+At the end of the budget core cancels `ask` (the provider sees `CancelledError`
+and must let it pass) and writes the row with `error: "timeout"`. A
+`TimeoutError` the provider raises itself reads `timeout` as well, so a provider
+that wants its own time limit to read another way catches it and raises what it
+means. To refuse, the provider raises `DecisionRefused(reason)`, from `ask` or
+from the factory. `decide` returns `None` (the caller's built-in rule) and writes
+the row with `error: "refused:<reason>"` when the reason is a lowercase slug of
+at most 32 characters that starts with a letter, `refused:unspecified` for
+anything else. The word written is the text the pattern matched. It is one word
+the provider chose: core does not check where the word came from, so the
+provider must not take it from the decision. Any other exception reads `error:
+"provider"`. So a time-out, a refusal and a real failure are counted apart. The
+log line names the exception's class only: `decisions: <point> provider refused
+the decision (<Class>)` for a refusal and `provider call failed (<Class>)` for a
+failure, at WARNING the first time for a point and class in a process and at INFO
+after that. Neither the row nor the log line carries decision text.
+
+**A warm-up is not a decision.** `gate.warm` (the browser's fast loop opens its
+connection early) passes the same consent and policy checks as a decision, then
+builds the entry's provider with the same two arguments and awaits its `warm()`
+when it has one, with no argument: no decision point and no time left. Core
+waits for it one second longer than the configured `timeout_ms`. `ask` is not
+called and no row is written.
+
+**Known limits.** The answers are per process: a process that never serves the
+settings read has none, so the pick stands there and the provider is the gate. A
+provider that refuses still reads as enabled (`is_enabled`), so a caller builds
+its state each time and each refusal writes one row. The sign-in button does not
+bring the reader back to Decisions. When the reader comes back, the picker reads
+the provider GET again and the check runs again: while its last read lists an
+entry, the picker reads on each mount (`DecisionsProviderPicker.tsx`,
+`refetchOnMount`). With no entry listed the cached read stands, as on a build with
+no edition. The entry's text (label, description, consent
+text, reason, action label) is the edition's own, in one language.
+
+**The GET payload** gains two fields, only while an entry is registered: `entries`
+(`{id, label, description, consent_text, position, available, reason, action}` per
+listed entry, in registration order) and `saved_entry`. `provider_permitted` gains
+one answer per listed entry. The Secrets page does not read the hosted model's key
+as in use while the config names an `edition://` address
+(`secrets_usage_readers.scan_decisions`).
 

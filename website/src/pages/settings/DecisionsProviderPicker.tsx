@@ -6,6 +6,7 @@ import { ApiError, apiErrorCode, isNotFoundError } from '../../api/apiError'
 import type {
   DecisionsLocalModel,
   DecisionsLocalRuntimeData,
+  DecisionsModelEntry,
   DecisionsProviderData,
   DecisionsRuntimeStatus,
   DecisionsSageMakerTarget,
@@ -15,6 +16,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { fmtPercent, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { useKiroSignInOffered } from '../developer/useKiroSignInOffered'
+import { useOpenKiroSignIn } from '../developer/useOpenKiroSignIn'
 import { DecisionsHostedKeyField } from './DecisionsHostedKeyField'
 import {
   DECISIONS_PROVIDER_QUERY_KEY,
@@ -24,6 +27,7 @@ import {
   isRefusedHostedDefault,
   isRefusedSageMaker,
   providerPermitted,
+  savedEntryNotAnswering,
   stillSendingSentence,
 } from './decisionsProviderQuery'
 
@@ -321,9 +325,42 @@ function RuntimeStatus({
   return null
 }
 
+/** The gateway's refusal of a pick of an edition entry that is not available now. */
+const CODE_ENTRY_UNAVAILABLE = 'decisions_provider_entry_unavailable'
+
 /**
- * Which decision model answers: the hosted provider, a model on this machine, or the
- * owner's own SageMaker endpoint.
+ * The one step an edition's entry offers while it is not available. Only a sign-in
+ * step is defined, and it means the Kiro account: the button opens Settings > Kiro
+ * account. It signs nothing in and picks nothing by itself, and the reader comes
+ * back to Decisions on their own. A component of its own so its hooks run only when
+ * one is drawn.
+ */
+function EntryAction({ label, disabled }: { label: string; disabled: boolean }) {
+  const openSignIn = useOpenKiroSignIn()
+  // The one action kind means "sign in to the Kiro account". A build that offers no
+  // Kiro sign-in has no page for the button to open, so none is drawn there; nor
+  // while the build's answer has not arrived. The entry's reason line still shows.
+  const offered = useKiroSignInOffered()
+  if (offered !== true) return null
+  return (
+    <div>
+      <Btn disabled={disabled} onClick={() => openSignIn()}>
+        {label}
+      </Btn>
+    </div>
+  )
+}
+
+/**
+ * Which decision model answers: the hosted provider, a model on this machine, the
+ * owner's own SageMaker endpoint, or a model an edition added.
+ *
+ * An edition's entry (`data.entries`) is drawn from the gateway's rows, with the
+ * edition's own name, description and "what is sent where" line, above the built-in
+ * models or after them as the entry asks. One that is not available now is drawn
+ * with its reason and its one action and cannot be chosen; the gateway refuses the
+ * write as well. One still saved while it is not available is marked as saved and
+ * not available, with the button that clears it.
  *
  * Each local preset states, in the reader's terms, how close it comes to the
  * reference model, what memory it needs and how slow it is, and the card marks the
@@ -358,6 +395,11 @@ export function DecisionsProviderPicker({
     queryKey: DECISIONS_PROVIDER_QUERY_KEY,
     queryFn: () => api.getDecisionsProvider(),
     retry: false,
+    // An edition entry's row shows what its check said at the last read, and the read
+    // is what runs the check. A picker that lists an entry therefore reads again each
+    // time it mounts, so an owner who followed an entry's sign-in action and came back
+    // sees what the check says now. With no entry listed the cached read stands.
+    refetchOnMount: query => ((query.state.data?.entries?.length ?? 0) > 0 ? 'always' : true),
   })
   // Progress comes from the audit-free status route, every two seconds while the
   // gateway prepares a model and not at all once it settles. Armed by the provider
@@ -435,6 +477,13 @@ export function DecisionsProviderPicker({
   // A refused option is SHOWN, greyed and saying so, never hidden: a model that
   // silently vanished would read as one this build does not ship.
   const blockedId = (id: string) => !providerPermitted(data, id)
+  // The models an edition added; none on a gateway without one, or an older gateway.
+  const entries: DecisionsModelEntry[] = Array.isArray(data.entries) ? data.entries : []
+  const entryOf = (id: string) => entries.find(e => e.id === id)
+  // An entry that is listed but not available now cannot be chosen either: the gateway
+  // refuses the write, so its row is locked the way a refused model's is.
+  const unavailableId = (id: string) => entryOf(id)?.available === false
+  const lockedId = (id: string) => blockedId(id) || unavailableId(id)
   // An older gateway reports no SageMaker fields and would refuse the body.
   const sageMakerOffered = typeof data.sagemaker_available === 'boolean'
   const hiddenId = (id: string) => id === PRESET_SAGEMAKER && !sageMakerOffered
@@ -452,13 +501,25 @@ export function DecisionsProviderPicker({
   const totalGb = memQ.data
   const recommended = recommendedPreset(presets.filter(p => !blockedId(p.id)), totalGb)
   // A refused model still saved in the settings: the gateway reports `active: "none"`
-  // for it, but "No model" is not what is saved, so no option is drawn selected; the
-  // saved one is marked as saved and refused instead.
+  // for it, but "No model" is not what is saved, so no option is chosen; the saved one
+  // is marked as saved and refused instead (`drawnChosen` for what is drawn).
   const refusedDefault = isRefusedHostedDefault(data)
-  const savedRefusedId = refusedDefault ? (isRefusedSageMaker(data) ? PRESET_SAGEMAKER : PRESET_JEV) : null
+  const savedRefusedId = refusedDefault
+    ? (savedEntryNotAnswering(data) ?? (isRefusedSageMaker(data) ? PRESET_SAGEMAKER : PRESET_JEV))
+    : null
+  // The saved model is an edition's entry the policy allows: it is not available now,
+  // which is not the administrator's doing, so it gets its own words.
+  const savedUnavailable = savedRefusedId !== null && entryOf(savedRefusedId) !== undefined && !blockedId(savedRefusedId)
   const configuredChoice =
     data.active === 'custom' || hiddenId(data.active) || refusedDefault ? '' : data.active
   const chosen = selected ?? configuredChoice
+  // Which option is DRAWN selected. An entry saved and not available now is still the
+  // owner's own pick, so its option stays drawn selected until another is picked; an
+  // empty list under a switch that reads on said nothing about what was picked. It is
+  // drawing only: `chosen` stays empty, so nothing is offered to write. A model the
+  // administrator refuses is not drawn so, as before.
+  const drawnChosen = (id: string) =>
+    chosen === id || (selected === null && savedUnavailable && id === savedRefusedId)
   // The hosted provider's key field: shown while that entry is chosen, and never for a
   // provider the policy refuses.
   const hostedKeyShown = chosen === PRESET_JEV && !blockedId(PRESET_JEV)
@@ -478,7 +539,7 @@ export function DecisionsProviderPicker({
       (chosen === PRESET_NONE && refusedDefault) ||
       (sageMakerChosen && !sameSageMaker(smValue, data.sagemaker)))
   const sageMakerReady = !sageMakerChosen || (sageMakerAvailable && smValue.endpoint_name !== '' && smValue.region !== '')
-  const canSave = needsSave && sageMakerReady && !frozen && !saveMut.isPending && !blockedId(chosen)
+  const canSave = needsSave && sageMakerReady && !frozen && !saveMut.isPending && !lockedId(chosen)
   const save = () => saveMut.mutate(sageMakerChosen ? { preset: chosen, sagemaker: smValue } : { preset: chosen })
   const removable = presets.filter(p => p.installed && p.id !== data.active && p.id !== runtime?.preset)
   // Every option the picker offers is refused; "No model" is then the only choice.
@@ -494,7 +555,7 @@ export function DecisionsProviderPicker({
               ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_jev')
               : chosen === PRESET_SAGEMAKER
                 ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_sagemaker')
-                : (presets.find(p => p.id === chosen)?.name ?? chosen),
+                : (entryOf(chosen)?.label ?? presets.find(p => p.id === chosen)?.name ?? chosen),
         })
 
   // A preset that just failed to start here is not one to recommend for this machine.
@@ -521,7 +582,12 @@ export function DecisionsProviderPicker({
     savedRefusedId === id ? (
       <div className="flex flex-col gap-1" data-testid="decisions-saved-refused">
         <p className="text-[12px] text-warn m-0">
-          {i18nT('pages.developer.featurePreviewsTab.decisions_hosted_refused', { name })}
+          {i18nT(
+            savedUnavailable
+              ? 'pages.developer.featurePreviewsTab.decisions_entry_saved_unavailable'
+              : 'pages.developer.featurePreviewsTab.decisions_hosted_refused',
+            { name },
+          )}
         </p>
         {stillSending && (
           <p className="text-[12px] text-warn m-0" data-testid="decisions-still-sending">
@@ -543,11 +609,18 @@ export function DecisionsProviderPicker({
   const answering = (id: string) =>
     (id === PRESET_NONE && !refusedDefault) ||
     (consentOn &&
-      (id === PRESET_JEV || id === PRESET_SAGEMAKER || (runtime?.preset === id && runtime.state === 'running')))
+      (id === PRESET_JEV ||
+        id === PRESET_SAGEMAKER ||
+        entryOf(id) !== undefined ||
+        (runtime?.preset === id && runtime.state === 'running')))
   const activeBadge = (id: string) =>
     id === savedRefusedId ? (
       <span className="rounded bg-bg px-1.5 text-[11px] text-warn border border-border">
-        {i18nT('pages.developer.featurePreviewsTab.decisions_provider_saved_refused')}
+        {i18nT(
+          savedUnavailable
+            ? 'pages.developer.featurePreviewsTab.decisions_provider_saved_unavailable'
+            : 'pages.developer.featurePreviewsTab.decisions_provider_saved_refused',
+        )}
       </span>
     ) : id === data.active && answering(id) ? (
       <span className="rounded bg-bg px-1.5 text-[11px] text-muted border border-border">
@@ -560,23 +633,24 @@ export function DecisionsProviderPicker({
       key={id}
       data-provider-entry={id}
       data-provider-blocked={blockedId(id) ? 'true' : undefined}
+      data-provider-unavailable={unavailableId(id) ? 'true' : undefined}
       className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 ${
-        blockedId(id) ? 'cursor-not-allowed' : 'cursor-pointer'
-      } ${chosen === id ? 'border-accent bg-bg' : 'border-border bg-bg'}`}
+        lockedId(id) ? 'cursor-not-allowed' : 'cursor-pointer'
+      } ${drawnChosen(id) ? 'border-accent bg-bg' : 'border-border bg-bg'}`}
     >
       <input
         type="radio"
         name={headingId}
         aria-label={name}
         className="mt-1"
-        checked={chosen === id}
-        disabled={frozen || saveMut.isPending || (blockedId(id) && chosen !== id)}
+        checked={drawnChosen(id)}
+        disabled={frozen || saveMut.isPending || (lockedId(id) && chosen !== id)}
         onChange={() => setSelected(id)}
       />
       <span className="flex flex-col gap-0.5 min-w-0">
         {/* A refused model's name and figures fade; the line saying why does not, so
             the reason keeps its full contrast. */}
-        <span className={`flex flex-col gap-0.5 min-w-0 ${blockedId(id) ? 'opacity-60' : ''}`}>
+        <span className={`flex flex-col gap-0.5 min-w-0 ${lockedId(id) ? 'opacity-60' : ''}`}>
           <span className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-text">
             {name}
             {activeBadge(id)}
@@ -589,8 +663,36 @@ export function DecisionsProviderPicker({
             {i18nT('pages.developer.featurePreviewsTab.decisions_provider_blocked')}
           </span>
         )}
+        {/* An edition's entry that is not available now: its own reason, as given. The
+            administrator's line above wins when both hold. */}
+        {!blockedId(id) && unavailableId(id) && (
+          <span className="text-[12px] text-warn" data-testid="decisions-entry-reason">
+            {entryOf(id)?.reason || i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')}
+          </span>
+        )}
       </span>
     </label>
+  )
+
+  // One edition entry: its option, its one action while it is not available, and the
+  // line and button that clear it when it is the saved model and nothing is sent to it.
+  const entryOption = (e: DecisionsModelEntry) => (
+    <div key={e.id} className="flex flex-col gap-1.5" data-testid={`decisions-provider-edition-entry-${e.id}`}>
+      {option(
+        e.id,
+        e.label,
+        <>
+          <span className="text-[12px] text-muted">{e.description}</span>
+          {/* What is sent and where, in the entry's words: body weight, like the egress
+              note beside the switch, because it is what the reader agrees to. */}
+          <span className="text-[12px] text-text">{e.consent_text}</span>
+        </>,
+      )}
+      {!blockedId(e.id) && !e.available && e.action?.kind === 'login' && (
+        <EntryAction label={e.action.label} disabled={frozen} />
+      )}
+      {clearSaved(e.id, e.label)}
+    </div>
   )
 
   return (
@@ -623,6 +725,7 @@ export function DecisionsProviderPicker({
           {i18nT('pages.developer.featurePreviewsTab.decisions_all_models_blocked')}
         </p>
       )}
+      {entries.filter(e => e.position === 'first').map(entryOption)}
       {/* The hosted provider's ENTRY: its option, the line saying a configured hosted
           default is refused, and its API key. The only place its name is drawn, and
           the anchor a settings-search hit on the key lands on (`settingsManual.ts`):
@@ -696,6 +799,7 @@ export function DecisionsProviderPicker({
           notSending={!consentOn && data.active === PRESET_SAGEMAKER && sameSageMaker(smValue, data.sagemaker)}
         />
       )}
+      {entries.filter(e => e.position !== 'first').map(entryOption)}
       {option(
         PRESET_NONE,
         i18nT('pages.developer.featurePreviewsTab.decisions_provider_none'),
@@ -767,7 +871,12 @@ export function DecisionsProviderPicker({
         <ErrorNotice
           variant="inline"
           message={
-            sageMakerRefusal(saveMut.error) ?? i18nT('pages.developer.featurePreviewsTab.decisions_provider_save_failed')
+            sageMakerRefusal(saveMut.error) ??
+            // The gateway asked an edition's entry again at the write and it is not
+            // available now; the re-read that follows redraws the entry that way.
+            (apiErrorCode(saveMut.error) === CODE_ENTRY_UNAVAILABLE
+              ? i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')
+              : i18nT('pages.developer.featurePreviewsTab.decisions_provider_save_failed'))
           }
         />
       )}
