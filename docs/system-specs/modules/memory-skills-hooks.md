@@ -2658,7 +2658,7 @@ build drops them, and a page reload starts empty. When the overview query was
 dropped while the tab was away, the first overview that lands makes that choice
 (same build: read again in place; another build: dropped). A re-read tile that no longer
 holds a row keeps it drawn at its last place until the re-read pass ends, so a
-row that moved to a tile read later never blinks out. When a pass has read again
+row that moved to a tile read later never blinks out. A read that started before the last store change never replaces a row that a newer read already brought (`NodeCache` keeps each row's read epoch), so a memory read first in its new tile stays there. When a pass has read again
 every tile the current kind filter and bounds need, every other cached tile that
 was read before the store last changed (of another filter, of bounds the layout
 no longer has, or a whole-store read the total has outgrown) is dropped with the
