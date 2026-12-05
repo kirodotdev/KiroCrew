@@ -156,16 +156,22 @@ describe('useRefreshScheduler', () => {
     expect(fetchMock.mock.calls.length).toBe(callsAfter)
   })
 
-  it('asks who is signed in again after the gateway could not be reached', async () => {
+  it('asks who is signed in again, with no end, after the gateway could not be reached', async () => {
+    vi.mocked(keepPicturesOf).mockClear()
     const nowSec = Math.floor(Date.now() / 1000)
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
+    // The first ask fails at the network, and so do the next two back-offs.
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
     renderProbe()
     await advance(0)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    // The first answer was a network failure: it is asked again after the backoff.
-    await advance(2000)
-    expect(fetchMock.mock.calls.filter(c => c[0] === '/api/auth/me')).toHaveLength(2)
+    await advance(60 * 1000 + 1000)
+    await advance(4 * 60 * 1000 + 1000)
+    expect(keepPicturesOf).not.toHaveBeenCalled()
+    // The gateway answers again: the next back-off refreshes, and who is signed in is read.
+    fetchMock.mockReset()
+    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
+      ? status(200, { refreshed_at: nowSec, session_exp: nowSec + TWENTY_H, refresh_exp: nowSec + 30 * 86400 })
+      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
+    await advance(16 * 60 * 1000 + 1000)
     expect(keepPicturesOf).toHaveBeenCalledWith('alice')
   })
 

@@ -146,7 +146,11 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   const meQuery = useQuery({
     queryKey: ['auth-me'],
     queryFn: async (): Promise<AuthMeResponse | null> => {
-      const resp = await fetch('/api/auth/me', { credentials: 'include' })
+      // The gateway not reachable for a moment answers as a null does: the backoff
+      // below asks again, for as long as it takes. Nothing that waits on who is
+      // signed in (the memory graph's stored picture) shows until a person is named.
+      let resp: Response
+      try { resp = await fetch('/api/auth/me', { credentials: 'include' }) } catch { return null }
       if (resp.status === 404) {
         // Older server; no refresh-token support. Mark stopped, surface
         // null so the scheduling effect bails.
@@ -175,7 +179,8 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
           return null
         }
         // Cookies rotated; retry /api/auth/me ONCE.
-        const retry = await fetch('/api/auth/me', { credentials: 'include' })
+        let retry: Response
+        try { retry = await fetch('/api/auth/me', { credentials: 'include' }) } catch { return null }
         if (retry.ok) return retry.json() as Promise<AuthMeResponse>
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn(`[refresh] re-auth retry still unauthenticated (${retry.status})`)
@@ -184,11 +189,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       if (!resp.ok) return null
       return resp.json() as Promise<AuthMeResponse>
     },
-    // A rejected fetch (the gateway not reachable for a moment) is asked again,
-    // a few times with backoff: what waits on who is signed in (the memory graph)
-    // would otherwise wait with no answer. Every answer the server gives is final above.
-    retry: (failures, error) => error instanceof TypeError && failures < 4,
-    retryDelay: failures => Math.min(30_000, 1000 * 2 ** failures),
+    retry: false,
     // staleTime longer than typical access TTL (20h) so routine renders
     // don't refetch; only invalidateQueries (after successful refresh)
     // triggers a re-fetch.

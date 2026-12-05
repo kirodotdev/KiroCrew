@@ -745,13 +745,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const run = detailRead.current
     if (run.running) { run.again = true; return }
     run.running = true
-    const gen = fetchGen.current
+    const gen = fetchGen.current, stamp = picRef.current.forgetStamp()
     readDetails(store, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows }) => {
       if (gen !== fetchGen.current || picRef.current.picture !== picture) return
       // The view's rows have been read: one that did not come back gets none, and is not asked again.
       const got = new Set(rows.map(r => r.id))
       // Names and links change; the points the canvas holds do not.
-      if (picRef.current.addDetails([...rows, ...seen.filter(r => !got.has(r.id) && !details?.has(r.id))]) && cosmosRef.current) liveFns.current.detailsIn()
+      const took = picRef.current.addDetails([...rows, ...seen.filter(r => !got.has(r.id) && !details?.has(r.id))], stamp)
+      // Read before a forget: asked again.
+      if (took === null) { run.again = true; return }
+      if (took && cosmosRef.current) liveFns.current.detailsIn()
     }, () => {}).finally(() => {
       run.running = false
       if (run.again) { run.again = false; if (cosmosRef.current) liveFns.current.fetchDetails() }
@@ -764,12 +767,18 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const nameDot = useCallback((node: GraphNodeRow, named: () => void) => {
     if (node.label || naming.current.has(node.id)) return
     naming.current.add(node.id)
-    const e = 0.01
+    const e = 0.01, stamp = picRef.current.forgetStamp()
+    let again = false
     readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows }) => {
       const fresh = rows.find(r => r.id === node.id)
-      if (fresh && picRef.current.addDetails([fresh])) named()
-    }, () => {}).finally(() => naming.current.delete(node.id))
+      const took = fresh ? picRef.current.addDetails([fresh], stamp) : false
+      // Read before a forget: asked again.
+      if (took === null) again = true
+      else if (took) named()
+    }, () => {}).finally(() => { naming.current.delete(node.id); if (again) nameDotRef.current(node, named) })
   }, [store])
+  const nameDotRef = useRef(nameDot)
+  nameDotRef.current = nameDot
   const fetchVisible = useCallback(() => {
     // Every view change asks the notice rule first, even while a pass is in flight.
     settleTileNotice()
@@ -1304,8 +1313,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setMeaningUnavailable(null)
     if (!search) { setLit(null); flownFor.current = null; return }
     let live = true
+    const stamp = picRef.current.forgetStamp()
     void api.memoryGraphSearch(store, search, { kinds, mode }).then(r => {
       if (!live) return
+      // Asked before a forget: its matches and counts may still hold the memory; ask again.
+      if (picRef.current.startedBeforeForget(stamp)) { setReloads(n => n + 1); return }
       if (!sameBuild(r.layout, layoutRef.current)) { liveFns.current.relayout(); return }
       setLit({ set: litFrom(r.matches), total: r.total, matches: r.matches })
       // The camera fits what lit up, wherever in the store it is: for a new query
@@ -1434,14 +1446,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // leaves the picture (onForgotten).
     if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster }); return }
     const e = 0.01
-    const drawn = layoutRef.current
+    const drawn = layoutRef.current, stamp = picRef.current.forgetStamp()
     readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
       if (seq !== tapSeq.current) return
+      // Read before a forget: asked again.
+      if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer at the drawn layout that lacks it says it is gone; a build
       // under way or a layout that moved says nothing about it, and it stays.
       if (!fresh) { if (layout !== undefined && layout === drawn) gone(node.id); return }
-      picRef.current.addDetails([fresh])
+      picRef.current.addDetails([fresh], stamp)
       setOpened({ id: fresh.id, ref: fresh.ref, record: fresh.record, cluster: node.cluster })
     }, (error: unknown) => { if (seq === tapSeq.current) setLiveError({ error, retry: () => openNode(node) }) })
   }, [gone, store])
@@ -1453,12 +1467,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const p = picRef.current.picture
     const at = p ? p.ids.indexOf(id) : -1
     if (!p || at < 0) return
-    const e = 0.01, x = p.xs[at], y = p.ys[at]
+    const e = 0.01, x = p.xs[at], y = p.ys[at], stamp = picRef.current.forgetStamp()
     readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows }) => {
       const fresh = rows.find(r => r.id === id)
-      if (fresh && picRef.current.addDetails([fresh]) && cosmosRef.current) liveFns.current.detailsIn()
+      const took = fresh ? picRef.current.addDetails([fresh], stamp) : false
+      // Read before a forget: asked again.
+      if (took === null) { rereadRef.current(id); return }
+      if (took && cosmosRef.current) liveFns.current.detailsIn()
     }, () => {})
   }, [store])
+  const rereadRef = useRef(rereadDot)
+  rereadRef.current = rereadDot
   /** Read the picture again now; the drawn one stays until the swap. The search runs again with it. */
   const reload = () => {
     setLiveError(null)

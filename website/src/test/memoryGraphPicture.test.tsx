@@ -398,28 +398,12 @@ describe('the picture hook', () => {
     vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [dot(A, 0), dot(B, 0.5)], cursor: null } as never)
     const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper('u1') })
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
-    act(() => { result.current.addDetails([{ ...NODE(A, 0), label: 'read for a view' }]) })
+    act(() => { result.current.addDetails([{ ...NODE(A, 0), label: 'read for a view' }], result.current.forgetStamp()) })
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...big, revision } as never)
     const before = result.current.picture
     act(() => { if (asked) result.current.refresh(); else __startTimedForTests('s', 'u1') })
     await waitFor(() => expect(result.current.picture).not.toBe(before))
     expect(result.current.details?.get(A)?.label === 'read for a view').toBe(kept)
-  })
-
-  it('a memory forgotten while a read runs does not come back with that read', async () => {
-    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper('u1') })
-    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
-    let answer: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
-    act(() => { result.current.refresh() })
-    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2))
-    act(() => { result.current.forget(A) })
-    // The read's page was taken before the forget: it still holds A.
-    await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
-    await waitFor(() => expect(result.current.refreshing).toBe(false))
-    expect(result.current.picture?.ids).toEqual([B])
-    // Its topic's name, from the overview that read took before the forget, stays away too.
-    expect(result.current.overview?.clusters?.[0].label).toBeNull()
   })
 
   it("leaves a forgotten memory's topic unnamed until the next read", async () => {
@@ -430,13 +414,64 @@ describe('the picture hook', () => {
     expect(result.current.overview?.clusters?.[0].label).toBeNull()
   })
 
-  it('takes a forgotten memory out of the picture and out of what is stored', async () => {
+  describe('a forget makes every answer started before it go whole (one counter per store)', () => {
+    /** The server after the forget of A: A gone, the topic's name cleared. */
+    const afterForget = () => {
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], count: 1, label: null }], totals: { fact: 1 } } as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [NODE(B, 0.5)], cursor: null } as never)
+    }
+
+    it('path 1, a picture read: started before the forget, landing after it, is not drawn and is read again', async () => {
+      const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper('u1') })
+      await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+      let answer: (v: unknown) => void = () => {}
+      vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      act(() => { result.current.refresh() })
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2))
+      act(() => { result.current.forget(A) })
+      afterForget()
+      // The read's overview named the topic before the forget, and its page still holds A.
+      await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(result.current.refreshing).toBe(false))
+      expect(result.current.picture?.ids).toEqual([B])
+      expect(result.current.overview?.clusters?.[0].label).toBeNull()
+    })
+
+    it("path 2, the names for a kept picture: asked before the forget, they are not taken and are asked again", async () => {
+      await savePicture(picture('u1', 's', { savedAt: 5000 }))
+      let answer: (v: unknown) => void = () => {}
+      vi.mocked(api.memoryGraphOverview).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper('u1') })
+      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1))
+      act(() => { result.current.forget(A) })
+      afterForget()
+      await act(async () => { answer(OVERVIEW) })
+      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2))
+      await act(async () => {})
+      expect(result.current.overview?.clusters?.[0].label).toBeNull()
+    })
+
+    it('path 3, the kept picture: looked up before the forget, it is not drawn, and the forget drops what was kept', async () => {
+      await savePicture(picture('u1', 's', { savedAt: 5000 }))
+      afterForget()
+      const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper('u1') })
+      // The look at the browser's store has started; the forget lands before it answers.
+      act(() => { result.current.forget(A) })
+      await waitFor(() => expect(result.current.picture?.ids).toEqual([B]))
+      expect(result.current.overview?.clusters?.[0].label).toBeNull()
+      expect(await loadPicture('u1', 's')).not.toHaveProperty('ids', [A, B])
+    })
+  })
+
+  it('takes a forgotten memory out of the picture, and drops what the browser kept for the store', async () => {
     const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper('u1') })
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
     act(() => { result.current.forget(A) })
     expect(result.current.picture?.ids).toEqual([B])
     expect(result.current.overview?.totals?.fact).toBe(1)
-    await waitFor(async () => expect((await loadPicture('u1', 's'))?.ids).toEqual([B]))
+    // What the browser kept for this store goes with the forget; the next read keeps the store anew.
+    await waitFor(async () => expect(await loadPicture('u1', 's')).toBeNull())
   })
 
   it.each([

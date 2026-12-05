@@ -167,6 +167,15 @@ export async function savePicture(picture: Picture): Promise<void> {
   }))
 }
 
+/** `user`'s stored picture of `store` goes (a memory of it was forgotten on this
+ *  page: what was kept may hold its place and its topic's count). */
+export async function dropPicture(user: string, store: string): Promise<void> {
+  const key = pictureKey(user, store)
+  await transact<true>('readwrite', (ops, done) => withIndex(ops, user, index => {
+    ops.del(key, () => ops.put({ ...index, entries: index.entries.filter(e => e.key !== key) }, INDEX, () => done(true)))
+  }))
+}
+
 /** The stored picture's size in the browser's store for `store`, in bytes (an estimate). */
 export async function storedBytes(user: string, store: string): Promise<number | null> {
   const index = checkIndex(await transact<unknown>('readonly', (ops, done) => ops.get(INDEX, done)))

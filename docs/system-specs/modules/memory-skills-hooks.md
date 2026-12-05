@@ -2685,9 +2685,16 @@ any text, closing and taking the dot out of the picture when the record is gone.
 A hover or a keyboard focus on a dot with no title yet (a far view) reads that
 dot's title and names it when it lands. A memory forgotten
 from the Graph tab's detail leaves the canvas with its name and links in the
-frame the forget succeeds, before any read (`NodeCache.forget`; a read that
-started before the forget, a picture read among them, does not bring it back), and stays when the forget
-fails; neither a forget nor an edit in the detail starts a graph read. During a new build's hold or a running morph it leaves when that ends.
+frame the forget succeeds, before any read, and stays when the forget
+fails. The page keeps one forget count per store (`useGraphPicture`'s `forgets`): a forget
+on the page raises it and drops the browser's kept picture of that store (`dropPicture`).
+Every answer that can put a dot, a topic name or a title on the graph takes the count when
+it starts, and one that started under an older count is dropped whole and asked again
+(`startedBeforeForget`, the one check): a picture read, the names for a kept picture, the
+kept picture's look-up, a view's titles, a hovered or focused dot's title, a tapped dot's
+read, an edited dot's re-read and a search. A recall's live lights and a box count carry
+no name or title and are not checked. Neither a forget nor an edit in the detail starts a
+graph read of its own. During a new build's hold or a running morph it leaves when that ends.
 Another open page of the same store (another browser tab or device), and the
 mounted Graph tab after a forget from the Memories tab, show it at their next
 refresh. A memory moved by a placement can sit at its old place for the

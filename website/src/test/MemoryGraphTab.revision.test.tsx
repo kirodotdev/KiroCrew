@@ -502,3 +502,132 @@ describe('the fixes of the first CI round', () => {
     expect(screen.queryAllByRole('status').map(s => within(s).queryByRole('button')).find(Boolean)).toBeFalsy()
   })
 })
+
+describe('a forget drops every graph answer started before it and asks again (one counter per store)', () => {
+  /** A store of more than a page (dots with no titles). `view` answers the view's
+   *  title read; a read at one dot's place answers that dot's row. */
+  function store(view: () => Promise<unknown>) {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
+    const dots = NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight }))
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
+      if (box[2] - box[0] >= 1) return view()
+      const row = NODES.find(n => n.x >= box[0] && n.x <= box[2] && n.y >= box[1] && n.y <= box[3])
+      return Promise.resolve({ status: 'ready', layout: 'L1', nodes: row ? [row] : [], cursor: null })
+    }) as never)
+  }
+  const at = (g: { positions: Float32Array }, x: number) => [...g.positions].findIndex((v, i) => i % 2 === 0 && v === x) / 2
+  const readsAt = (x: number) => vi.mocked(api.memoryGraphNodes).mock.calls.filter(c => { const b = c[1] as number[]; return b[2] - b[0] < 1 && b[0] <= x && b[2] >= x }).length
+  const viewReads = () => vi.mocked(api.memoryGraphNodes).mock.calls.filter(c => { const b = c[1] as number[]; return b[2] - b[0] >= 1 }).length
+  /** Open cc (at 0, 40) with its record read held; `forgetCc` answers it with no row:
+   *  the detail finds cc gone, and the graph forgets it on this page. */
+  async function openCc(g: { positions: Float32Array; config: { onPointClick?: (i: number) => void } }) {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryRecords).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    act(() => g.config.onPointClick!(at(g, 0)))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalled())
+    const before = g.positions.length
+    return async () => {
+      await act(async () => { answer({ entries: [], total: 0, has_more: false }) })
+      // The forget has landed: cc is off the canvas.
+      await waitFor(() => expect(g.positions.length).toBe(before - 2), LAZY_INIT)
+    }
+  }
+
+  it("path 4, a view's titles: read before the forget, they are not taken and the view is read again", async () => {
+    const held: ((v: unknown) => void)[] = []
+    store(() => new Promise(r => { held.push(r) }))
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    await waitFor(() => expect(viewReads()).toBe(1), LAZY_INIT)
+    await forgetCc()
+    // The answer from before the forget carries aa under its old title.
+    await act(async () => { held[0]({ status: 'ready', layout: 'L1', nodes: [{ ...NODES[0], label: 'aa old title' }, NODES[1]], cursor: null }) })
+    await waitFor(() => expect(viewReads()).toBe(2), LAZY_INIT)
+    act(() => g.config.onPointMouseOver!(at(g, -50)))
+    await waitFor(() => expect(screen.getByTestId('memory-graph-hover').textContent).toContain('aa text'), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-hover').textContent).not.toContain('aa old title')
+  })
+
+  it("path 5, a hovered dot's title: read before the forget, it is not taken and is read again", async () => {
+    store(() => new Promise(() => {}))
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    let answer: (v: unknown) => void = () => {}
+    const plain = vi.mocked(api.memoryGraphNodes).getMockImplementation()!
+    vi.mocked(api.memoryGraphNodes).mockImplementationOnce((() => new Promise(r => { answer = r })) as never)
+    act(() => g.config.onPointMouseOver!(at(g, -50)))
+    await waitFor(() => expect(readsAt(-50)).toBe(1))
+    await forgetCc()
+    vi.mocked(api.memoryGraphNodes).mockImplementation(plain)
+    await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: [NODES[0]], cursor: null }) })
+    await waitFor(() => expect(readsAt(-50)).toBe(2), LAZY_INIT)
+  })
+
+  it("path 6, a tapped dot's read: answered after a forget made while it ran, it is read again before it opens", async () => {
+    store(() => new Promise(() => {}))
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    let answer: (v: unknown) => void = () => {}
+    const plain = vi.mocked(api.memoryGraphNodes).getMockImplementation()!
+    vi.mocked(api.memoryGraphNodes).mockImplementationOnce((() => new Promise(r => { answer = r })) as never)
+    act(() => g.config.onPointClick!(at(g, -50)))
+    await waitFor(() => expect(readsAt(-50)).toBe(1))
+    await forgetCc()
+    vi.mocked(api.memoryGraphNodes).mockImplementation(plain)
+    await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: [NODES[0]], cursor: null }) })
+    await waitFor(() => expect(readsAt(-50)).toBe(2), LAZY_INIT)
+  })
+
+  it("path 7, an edited dot's re-read: answered after a forget, it is not taken and is read again", async () => {
+    // A small store: titles come with the picture, and bb opens at once.
+    const changed = { ...RECORD, text: 'Updated lesson', revision: 'r2' }
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'p', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: RECORD, after: changed, operation: 'set' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    renderTab()
+    const g = await drawn()
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryEditApply).mockImplementation(async () => {
+      // The re-read of bb's row waits. From now on bb reads as edited and aa as gone.
+      vi.mocked(api.memoryGraphNodes).mockImplementationOnce((() => new Promise(r => { answer = r })) as never)
+      vi.mocked(api.memoryRecords).mockImplementation((async (_s: string, q: { filters: { ref: string[] } }) => (q.filters.ref[0] === NODES[1].ref
+        ? { entries: [changed], total: 1, has_more: false } : { entries: [], total: 0, has_more: false })) as never)
+      return { changed_count: 1 } as never
+    })
+    act(() => g.config.onPointClick!(at(g, 50)))
+    const panel = await screen.findByTestId('memory-record-detail')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: changed.text } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Apply changes (1)', exact: true }))
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+    // While it waits, aa is opened and found gone: the graph forgets it on this page.
+    act(() => g.config.onPointClick!(at(g, -50)))
+    await waitFor(() => expect(g.positions.length).toBe(4), LAZY_INIT)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [{ ...NODES[1], label: changed.text }], cursor: null } as never)
+    await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: [{ ...NODES[1], label: changed.text }], cursor: null }) })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(3), LAZY_INIT)
+  })
+
+  it('path 8, a search: answered after a forget made while it ran, it is asked again', async () => {
+    store(() => new Promise(() => {}))
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSearch).mockReturnValueOnce(new Promise(r => { answer = r }) as never).mockReturnValue(new Promise(() => {}) as never)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'cc' } })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(1), LAZY_INIT)
+    await forgetCc()
+    // It still counts cc, the memory just forgotten: it is not shown, and the search is asked again.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }], total: 1 }) })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2), LAZY_INIT)
+    expect(screen.queryByText(i18nT('memoryPage.graph_found', { count: 1, formatted: '1' }))).toBeNull()
+  })
+})
