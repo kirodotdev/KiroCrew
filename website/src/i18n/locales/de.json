@@ -10527,10 +10527,10 @@
       "owner_ceilings_saved": "Gespeichert.",
       "owner_ceilings_save_failed": "Nicht gespeichert: {{error}}",
       "owner_ceilings_changed": "Diese Einstellung wurde geändert, während du sie bearbeitet hast, daher wurde deine Änderung nicht gespeichert. Jetzt werden die aktuellen Werte angezeigt. Nimm deine Änderung erneut vor.",
-      "owner_ceilings_state_unreadable": "Kiro Crew kann diese Einstellung gerade nicht lesen, daher kann sie hier nicht geändert werden.",
+      "owner_ceilings_state_unreadable": "{{productName}} kann diese Einstellung gerade nicht lesen, daher kann sie hier nicht geändert werden.",
       "owner_ceilings_state_corrupt": "Die Datei dieser Einstellung ist beschädigt, daher kann sie hier nicht geändert werden.",
       "owner_ceilings_state_outside_shape": "Diese Einstellung enthält Werte, die diese Seite nicht anzeigen kann, daher kann sie hier nicht geändert werden.",
-      "owner_ceilings_state_refused": "Kiro Crew speichert diese Einstellung für diese App nicht, daher kann sie hier nicht geändert werden.",
+      "owner_ceilings_state_refused": "{{productName}} speichert diese Einstellung für diese App nicht, daher kann sie hier nicht geändert werden.",
       "owner_ceilings_pair_unnamed": "In {{label}} hat eine Zeile einen Wert, aber keinen Namen. Füge einen Namen hinzu oder entferne die Zeile.",
       "owner_ceilings_pair_duplicate": "In {{label}} verwenden zwei Zeilen den Namen {{name}}. Gib jeder Zeile einen eigenen Namen."
     },

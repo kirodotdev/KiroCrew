@@ -220,7 +220,7 @@ def _read_view(declaration: dict[str, Any]) -> tuple[CeilingView, dict[str, Any]
 
 #: One lock per ceiling file, so two saves of one file never interleave.
 _LOCKS_GUARD = threading.Lock()
-_FILE_LOCKS: dict[str, threading.Lock] = {}
+_FILE_LOCKS: dict[str, threading.Lock] = {}  # process-cache-ok: unheld locks, no state
 
 
 def _file_lock(file: str) -> threading.Lock:

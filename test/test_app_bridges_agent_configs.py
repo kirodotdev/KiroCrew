@@ -238,6 +238,13 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
                 "config_keys": ["probe-owned"],
                 "credentialMasks": ["secrets.json"],
                 "agentReadOnlyDirs": ["notes"],
+                "ownerCeilings": [
+                    {
+                        "file": "probe_policy.json",
+                        "title": "Probe limits",
+                        "fields": [{"key": "mode", "label": "Mode", "type": "text"}],
+                    }
+                ],
                 "platform": {"requiresDesktopApp": True},
                 "permissions": {"storage": True},
                 "ui": {"entry": "ui/dist/index.js"},
