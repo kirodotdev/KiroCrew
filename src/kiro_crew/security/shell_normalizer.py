@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from .call_views import once_per_call
+from .call_views import once_per_call, substitution_budget
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
@@ -985,9 +985,20 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     A value that REFERENCES an already-tracked variable is expanded before it is
     classified, so a name assembled across several assignments still resolves to the
     literal the shell will run.
+
+    Every substitution is charged to the gate call's budget before it is built
+    (:func:`~kiro_crew.security.call_views.substitution_budget`); past it a use stays
+    as written and the gate refuses the command.
     """
     values: dict[str, str] = {}
     out: list[str] = []
+    charge = substitution_budget(("tokens", tuple(tokens)))
+
+    def _value(match: "re.Match[str]", value: "str | None") -> str:
+        if value is None or not charge(len(value) - len(match.group(0))):
+            return match.group(0)
+        return value
+
     # ``X=<name>;$X <verb>`` glues the assignment and the next command into ONE token,
     # because ``shlex`` splits on whitespace only.  Split on top-level control operators
     # first so the assignment is seen as an assignment and the use as a use.
@@ -1019,7 +1030,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
                 # already-tracked variable is a literal once expanded, and left
                 # unexpanded it reads as computed and the append is dropped.
                 tail = _VAR_USE_RE.sub(
-                    lambda m: values.get(m.group(1) or m.group(2), m.group(0)), tail
+                    lambda m: _value(m, values.get(m.group(1) or m.group(2))), tail
                 )
             if _is_computed_value(tail):
                 # No literal to concatenate. Over-approximate exactly as the assignment
@@ -1043,7 +1054,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # result a literal at all: left unexpanded it looks computed, the earlier
             # binding stays in place, and the reassignment is silently ignored.
             expanded = _VAR_USE_RE.sub(
-                lambda m: values.get(m.group(1) or m.group(2), m.group(0)),
+                lambda m: _value(m, values.get(m.group(1) or m.group(2))),
                 assign.group(2),
             )
             if expanded != assign.group(2):
@@ -1088,12 +1099,12 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # matters where it is used as a program or verb, and a wrong guess there is a
             # refusal, not a bypass.  The ``:-``/``:+``/``:=``/``:?`` DEFAULT forms are
             # excluded: they carry their own literal and are resolved separately.
-            token = _PARAM_TRANSFORM_RE.sub(lambda m: values.get(m.group(1), m.group(0)), token)
+            token = _PARAM_TRANSFORM_RE.sub(lambda m: _value(m, values.get(m.group(1))), token)
             token = _INDIRECT_VAR_USE_RE.sub(
-                lambda m: values.get(values.get(m.group(1), ""), m.group(0)), token
+                lambda m: _value(m, values.get(values.get(m.group(1), ""))), token
             )
             token = _VAR_USE_RE.sub(
-                lambda m: values.get(m.group(1) or m.group(2), m.group(0)), token
+                lambda m: _value(m, values.get(m.group(1) or m.group(2))), token
             )
         out.append(token)
     return out
