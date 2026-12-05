@@ -868,11 +868,12 @@ class SignInGuard:
             # by itself: the post is not sent again.
             if signed:
                 outcome["reason"] = "resubmit"
-        elif reopen and answers_reopen and signed:
-            # The guard's own re-open was sent back to sign in; a renewal signs only
-            # past the window, so re-opening again would repeat that every window for
-            # as long as the tab stays open. The page is the agent's to open. A native
-            # outcome is not signed: its one re-open below is bounded per window.
+        elif reopen and answers_reopen and signed and not outcome.get("round"):
+            # The guard's own re-open was sent back to sign in and this sign opened a
+            # new window: re-opening again would repeat that every window for as long
+            # as the tab stays open. The page is the agent's to open. A second, other
+            # sign-in inside the window (``round``) and a native outcome keep their
+            # re-open below: each is bounded per window.
             outcome["reason"] = "nav_failed"
         elif reopen and self.active:
             try:
