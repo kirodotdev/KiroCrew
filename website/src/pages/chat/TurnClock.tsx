@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { Bell, Timer, X } from 'lucide-react'
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { Glass } from '../../components/Glass'
 import { Btn } from '../../components/ui'
 import { useSecondClock } from '../../hooks/useSecondClock'
@@ -51,7 +52,7 @@ function TurnElapsed({ startedTs }: { startedTs: number }) {
 const TurnClock = memo(function TurnClock({ slot }: { slot: string | null }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const startedTs = useAppSelector(s => {
-    const row = (s.dashboard.slots ?? []).find(x => x.key === slot)
+    const row = slotRowByKey(s.dashboard.slots ?? [], slot)
     return row?.running && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
   })
   const notifyOn = useChatCompleteNotify()
