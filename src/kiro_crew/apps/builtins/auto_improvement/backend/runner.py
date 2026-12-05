@@ -745,7 +745,7 @@ class RunSupervisor:
         # repo. Checking out first makes the scope reflect the branch actually under
         # test.
         clone_dir = str(config.get("clone") or "").strip()
-        branch = str(config.get("branch") or "").strip() or "main"
+        branch = clone_setup.configured_base(config)
         if clone_dir:
             clone_path = Path(clone_dir)
             # These preconditions precede checkout because checkout itself touches refs and
@@ -841,7 +841,10 @@ class RunSupervisor:
             # the contract wins; the flag stays as an explicit operator opt-out for a
             # target whose suite genuinely cannot force a measurable win.
             canary_advisory=_as_bool(config.get("canaryAdvisory"), False),
-            direct_commit=_as_bool(config.get("directCommit"), False),
+            # Only onto a branch the operator named: the repository default resolved
+            # from origin/HEAD is never a direct-push target, so such a run drafts.
+            direct_commit=_as_bool(config.get("directCommit"), False)
+            and bool(str(config.get("branch") or "").strip()),
             candidate_admission=candidate_admission,
         )
 
@@ -1061,7 +1064,7 @@ class RunSupervisor:
                 # against current HEAD, as before) because calibration writes a ruler the
                 # operator can inspect and re-run, rather than starting an edit loop.
                 clone_dir = str(config.get("clone") or "").strip()
-                branch = str(config.get("branch") or "").strip() or "main"
+                branch = clone_setup.configured_base(config)
                 if clone_dir:
                     ok, note = clone_setup.checkout_branch(Path(clone_dir), branch)
                     if not ok:

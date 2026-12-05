@@ -832,6 +832,7 @@ async def _handle_draft_pr(request: web.Request) -> web.StreamResponse:
             return {"ok": False, "error": str(exc)}
         if not isolated:
             return {"ok": False, "error": "repository isolation check failed — re-run setup"}
+        base_ref = clone_setup.configured_base(config)
 
         body = body_path.read_text(encoding="utf-8")
         # The queued body leads with the summary as an H1; the recipe wants the
@@ -848,7 +849,7 @@ async def _handle_draft_pr(request: web.Request) -> web.StreamResponse:
         diff_text = diff_path.read_text(encoding="utf-8")
         staged = commit_mod.materialize_queued_diff(
             clone=Path(clone),
-            branch=normalize_branch(str(config.get("branch") or "origin/main")),
+            branch=normalize_branch(base_ref),
             config=config,
             diff_text=diff_text,
         )
@@ -899,7 +900,7 @@ async def _handle_draft_pr(request: web.Request) -> web.StreamResponse:
             user=str(config.get("githubUser") or "") if provider == "github" else "",
             clone_path=Path(clone),
             pr_queue_dir=queue,
-            base_ref=str(config.get("branch") or "origin/main"),
+            base_ref=base_ref,
             # From config, not the clone — see clone_setup._disable_push.
             fetch_url=clone_setup.resolve_origin_url(config) or None,
         )
@@ -1154,7 +1155,7 @@ async def _handle_watcher_start(request: web.Request) -> web.StreamResponse:
             pr=pr_ref,
             kind=str(finding.get("kind") or ""),
             target=str(finding.get("target") or ""),
-            base_ref=str(config.get("branch") or "origin/main"),
+            base_ref=clone_setup.configured_base(config),
             clone=str(config.get("clone") or ""),
         )
         return registry.status(fp) or {"fp": fp, "status": getattr(state, "status", "")}

@@ -231,7 +231,7 @@ switching either gives you a separate set, and the same defect is never filed tw
 PR or a GitLab draft MR. The app never marks it ready, never merges, and never enables
 auto-merge or merge-when-pipeline-succeeds — those stay yours.
 
-**Autocommit** (`directCommit`). A verified fix is committed straight to your base branch.
+**Autocommit** (`directCommit`). A verified fix is committed straight to your base branch. It needs a base branch you picked: with **Repository default** the run drafts instead, and **Commit** asks you to choose a base branch first.
 Use it on a feature branch you own. Guards that still apply:
 
 * A **non-overridable protected-branch denylist** (`main`, `master`, `develop`,  <!-- wokeignore:rule=master -->

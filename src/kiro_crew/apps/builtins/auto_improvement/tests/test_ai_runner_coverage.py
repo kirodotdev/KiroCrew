@@ -729,12 +729,20 @@ class TestBuildDriver:
         self._locked(sup, {"clone": "  "}, _profile(tmp_path / "clone"))
         assert _no_real_checkout == []
 
-    def test_defaults_to_main(
+    def test_defaults_to_the_fallback_base_when_the_clone_records_no_default(
         self, sup: Any, tmp_path: Path, _no_real_checkout: list[tuple[Path, str]]
     ) -> None:
         self._locked(sup, self._config(tmp_path, branch=""), _profile(tmp_path / "clone"))
-        assert _no_real_checkout[-1][1] == "main"
-        assert FakeSpineDriver.instances[-1].kwargs["branch"] == "main"
+        assert _no_real_checkout[-1][1] == clone_setup.FALLBACK_BASE
+        assert FakeSpineDriver.instances[-1].kwargs["branch"] == clone_setup.FALLBACK_BASE
+
+    @pytest.mark.parametrize(("branch", "direct"), [("", False), ("feat/x", True)])
+    def test_direct_commit_applies_only_to_a_named_branch(
+        self, sup: Any, tmp_path: Path, branch: str, direct: bool
+    ) -> None:
+        config = self._config(tmp_path, branch=branch, directCommit=True)
+        driver = self._locked(sup, config, _profile(tmp_path / "clone"))
+        assert driver.kwargs["direct_commit"] is direct
 
     def test_the_admission_command_reaches_the_driver_and_a_malformed_one_refuses(
         self,
