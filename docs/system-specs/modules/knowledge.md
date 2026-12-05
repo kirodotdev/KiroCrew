@@ -291,7 +291,7 @@ Base metadata always carries `format`, `title` (file stem), `file_size`, `extens
   - **Encoding**: a file starting with a UTF-16 LE/BE BOM (Windows PowerShell 5.1's `Out-File` and `>` default) is decoded as UTF-16; anything else as UTF-8 with an optional BOM stripped, `errors="replace"` in both cases. Decoded text containing NUL (BOM-less UTF-16, binary) logs one WARNING per sweep naming the file and asking for UTF-8, since no rule can contain NUL and its rules match nothing.
   - **`.gitignore` is deliberately NOT read as a fallback.** A scan treats a file that stops being discovered as DELETED and archives its items (`_handle_deleted`), so honouring `.gitignore` implicitly would, on the next sweep, drop already-indexed documents out of every existing folder source whose root happens to be a repository. Creating a `.kiroignore` is an explicit act, so the same removal is the user's intent.
 - **Extension filter**: keeps a file only if its lower-cased suffix is in `FileReader.SUPPORTED` **or** equals `.canvas` (Obsidian canvas files).
-- **Sensitive-path guard**: resolves each candidate (`Path.resolve()`) and skips it if `is_sensitive_path()` matches.
+- **Sensitive-path guard**: resolves each candidate (`Path.resolve()`) on the walk's worker thread and skips it if `is_sensitive_canonical_path()` matches. That gate answers inline off the event loop, so a resolver stall cooldown over the folder's prefix cannot skip a healthy file, which the deletion step would otherwise treat as deleted. `_hash_file` asks the same gate about the path it resolves under `asyncio.to_thread`.
 - Returns `[(full_path, mtime)]`.
 
 **Scan bookkeeping (`_do_scan`)**:
