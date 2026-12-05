@@ -34,6 +34,7 @@ import { GraphLoading } from './memoryGraph/GraphLoading'
 import { graphBuildSteps } from './memoryGraph/graphBuildSteps'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { easeOut, lerp, litFrom, litLinkAlpha, litMark, litScale, litTopic, mixMarks, type Fade, type Lit, type Mark } from './memoryGraph/graphLight'
+import { apiErrorCode } from '../../api/apiError'
 
 // Bundle shape, not runtime: cosmos.gl's d3 modules sit in the `vendor-d3`
 // chunk, which stays a lazy chunk of its own only while a page reaches it
@@ -1252,7 +1253,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
               if (gen !== selectGen.current) return
               setSelectPending(false); setPicked(null)
               // The search already says meaning is not ready; a Retry here would only refuse again.
-              if (askMode === 'meaning' && (error as { status?: number } | null)?.status === 409) { setMeaningUnavailable(error); return }
+              if (askMode === 'meaning' && apiErrorCode(error) === 'meaning_unavailable') { setMeaningUnavailable(error); return }
               setLiveError({ error, retry: () => select(again) })
             })
         }
@@ -1356,7 +1357,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (!live) return
       setLit(null)
       // As the list does: say the model is not ready and offer words instead.
-      if (mode === 'meaning' && (error as { status?: number } | null)?.status === 409) setMeaningUnavailable(error)
+      if (mode === 'meaning' && apiErrorCode(error) === 'meaning_unavailable') setMeaningUnavailable(error)
       else setLiveError({ error, retry: () => setReloads(n => n + 1) })
     })
     return () => { live = false }
