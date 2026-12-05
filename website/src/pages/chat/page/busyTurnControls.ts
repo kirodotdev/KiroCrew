@@ -23,7 +23,7 @@ import { handleStopPress, isEscalationState } from '../../../utils/stopDebounce'
 import { stopRefusalCopy } from '../../../chat-core/stop/useStopPress'
 import { i18nT } from '../../../i18n/t'
 import { answerRejectedMessage } from '../../../utils/questionAnswers'
-import { interceptSlashCommand, isInterceptedSlashCommand } from '../ChatInput'
+import { interceptSlashCommand, isInterceptedSlashCommand, type SlashStage } from '../ChatInput'
 import { baseRevisionFor } from '../../../api/sendRace'
 import { noteComposerSent } from '../shared-crew/typingSignal'
 import type { SteerVars } from './turnActions'
@@ -69,7 +69,7 @@ interface BusyTurnControlsOptions {
   dispatch: AppDispatch
   /** Reports a refused slash command on the composer's notice, while its
    *  origin chat is still on screen (the restored text is then right below). */
-  onSlashRefused?: (res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }) => void
+  onSlashRefused?: (res: { stage?: SlashStage; error?: string }) => void
   /** Reports a Stop the server refused (a cron run this caller may not cancel)
    *  or could not reach, on the page's action-error notice. */
   showActionError?: (message: string, title?: string) => void

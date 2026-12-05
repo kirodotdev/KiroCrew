@@ -7,9 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 
 import { api } from '../api/client'
+import type { KasRecipe } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { KAS_ENGINE_KEY, kasWorkflowsOnNow } from '../components/workflows/kas/useKasWorkflows'
+import { i18nT } from '../i18n/t'
 import { interceptSlashCommand, isInterceptedSlashCommand } from '../pages/chat/ChatInput'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/page/turnActions'
 import { createTestStore } from './helpers'
 
 afterEach(() => {
@@ -58,5 +61,43 @@ describe('the /workflow-* intercept', () => {
     expect(intercepted).toBe(true)
     expect(result).toEqual({ intercepted: true })
     expect(store.getState().chat.activityTab).toBe('workflows')
+  })
+})
+
+describe('a /workflow-run that cannot launch as typed', () => {
+  const recipe = (name: string, source: string): KasRecipe =>
+    ({ name, source, inputs: [{ name: 'pr', type: 'string' }], validationError: null, launchable: true }) as unknown as KasRecipe
+  /** A store whose chat-1 slot works in `project`. */
+  const storeIn = (project: string) => {
+    const base = createTestStore().getState().dashboard
+    return createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-1', project } as never] } })
+  }
+
+  it.each([
+    ['/workflow-run', '/work', [], 'Choose a workflow'],
+    ['/workflow-run review pr=1', '', [], 'Choose a project directory first.'],
+    ['/workflow-run review pr=1', '/work', [recipe('lint', '/work/.kiro/workflows/lint.workflow.json')], "No workflow named review in this chat's project."],
+    [
+      '/workflow-run review pr=1',
+      '/work',
+      [recipe('review', '/work/.kiro/workflows/review.workflow.json'), recipe('review', '/global/.kiro/workflows/review.workflow.json')],
+      'Several workflows are named review.',
+    ],
+    ['/workflow-run review', '/work', [recipe('review', '/work/.kiro/workflows/review.workflow.json')], 'Fill every input to launch.'],
+  ])('%s in project %j is refused with its reason under "Couldn\'t start the run", and opens nothing', async (text, project, recipes, reason) => {
+    // Given: Kiro Workflows on, a chat in that project, and the project's workflows
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes } as never)
+    const launch = vi.spyOn(api, 'kasLaunchRun')
+    const store = storeIn(project)
+    // When: the person sends the command
+    const result = await interceptSlashCommand(text, 'chat-1', store.dispatch)
+    // Then: it fails with that reason, so the composer keeps the text; nothing launched and no tab opened
+    expect(result).toEqual({ intercepted: true, failed: true, error: reason, stage: 'workflow' })
+    const notice = slashRefusal(result as { stage?: 'workflow'; error?: string })
+    expect(i18nT(REFUSED_PRESS_TITLE_KEYS[notice.action])).toBe("Couldn't start the run")
+    expect(notice.message).toBe(reason)
+    expect(launch).not.toHaveBeenCalled()
+    expect(store.getState().chat.activityTab).not.toBe('workflows')
   })
 })

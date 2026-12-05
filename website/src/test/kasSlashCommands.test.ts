@@ -6,13 +6,23 @@ import {
   parseKasWorkflowCommand,
   resolveRunTarget,
   runKasWorkflowCommand,
+  type KasRecipeLookup,
 } from '../components/chat-input/kasSlashCommands'
 
 function run(id: string, status: KasRunRow['status']): KasRunRow {
   return { workflowId: id, status, slotKey: 's1' } as unknown as KasRunRow
 }
 
-const reasons = { noSlot: 'NO_SLOT', noRun: 'NO_RUN', ambiguous: 'AMBIGUOUS' }
+const reasons = {
+  noSlot: 'NO_SLOT',
+  noRun: 'NO_RUN',
+  ambiguous: 'AMBIGUOUS',
+  noName: 'NO_NAME',
+  noProject: 'NO_PROJECT',
+  noRecipe: (name: string) => `NO_RECIPE ${name}`,
+  severalRecipes: (name: string) => `SEVERAL ${name}`,
+  inputsRequired: 'INPUTS_REQUIRED',
+}
 
 describe('parseKasWorkflowCommand (gap 15)', () => {
   it('parses each verb and ignores Crew /workflow and /workflows', () => {
@@ -55,7 +65,7 @@ describe('runKasWorkflowCommand (gap 15)', () => {
   it('status opens the Workflows view and never controls a run', async () => {
     const openWorkflows = vi.fn()
     const control = vi.fn()
-    const ctx = { slot: 's1', listRuns: async () => [], control, resolveRecipe: async () => null, launch: vi.fn(), openWorkflows }
+    const ctx = { slot: 's1', listRuns: async () => [], control, resolveRecipe: async () => ({ problem: 'none' as const }), launch: vi.fn(), openWorkflows }
     expect(await runKasWorkflowCommand({ verb: 'status' }, ctx, reasons)).toEqual({})
     expect(openWorkflows).toHaveBeenCalledTimes(1)
     expect(control).not.toHaveBeenCalled()
@@ -65,7 +75,7 @@ describe('runKasWorkflowCommand (gap 15)', () => {
     const launch = vi.fn().mockResolvedValue(undefined)
     const openWorkflows = vi.fn()
     const r = recipe({ source: 'bundled://code-review', inputs: [{ name: 'pr', type: 'string' }] })
-    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => r, launch, openWorkflows }
+    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => ({ recipe: r }), launch, openWorkflows }
     expect(await runKasWorkflowCommand({ verb: 'run', recipe: 'code-review', inputs: { pr: '123' } }, ctx, reasons)).toEqual({})
     expect(launch).toHaveBeenCalledWith(r, { pr: '123' })
     expect(launch.mock.calls[0][0].source).toBe('bundled://code-review')
@@ -75,41 +85,39 @@ describe('runKasWorkflowCommand (gap 15)', () => {
   it('run with no declared inputs launches straight away', async () => {
     const launch = vi.fn().mockResolvedValue(undefined)
     const r = recipe({ inputs: [] })
-    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => r, launch, openWorkflows: vi.fn() }
+    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => ({ recipe: r }), launch, openWorkflows: vi.fn() }
     await runKasWorkflowCommand({ verb: 'run', recipe: 'code-review', inputs: {} }, ctx, reasons)
     expect(launch).toHaveBeenCalledTimes(1)
   })
 
-  it('run opens the form (does not launch) when a declared input is missing', async () => {
-    const launch = vi.fn()
-    const openWorkflows = vi.fn()
-    const r = recipe({ inputs: [{ name: 'pr', type: 'string' }] })
-    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => r, launch, openWorkflows }
-    await runKasWorkflowCommand({ verb: 'run', recipe: 'code-review', inputs: {} }, ctx, reasons)
-    expect(launch).not.toHaveBeenCalled()
-    expect(openWorkflows).toHaveBeenCalledTimes(1)
-  })
-
-  it('run opens the form when the recipe is unknown or invalid', async () => {
+  it('run that cannot launch as typed fails with its reason, and neither launches nor opens the Workflows view', async () => {
+    // Given: a run command, and a lookup or recipe that stops it in each way
     const launch = vi.fn()
     const openWorkflows = vi.fn()
     const base = { slot: 's1', listRuns: async () => [], control: vi.fn(), launch, openWorkflows }
-    await runKasWorkflowCommand({ verb: 'run', recipe: 'nope', inputs: {} }, { ...base, resolveRecipe: async () => null }, reasons)
-    await runKasWorkflowCommand({ verb: 'run', recipe: 'bad', inputs: {} }, { ...base, resolveRecipe: async () => recipe({ validationError: 'broken' }) }, reasons)
+    const send = (name: string, found: KasRecipeLookup) =>
+      runKasWorkflowCommand({ verb: 'run', recipe: name, inputs: {} }, { ...base, resolveRecipe: async () => found }, reasons)
+    // When / Then: each returns its own reason
+    expect(await send('', { problem: 'none' })).toEqual({ failed: true, error: 'NO_NAME' })
+    expect(await send('nope', { problem: 'no-project' })).toEqual({ failed: true, error: 'NO_PROJECT' })
+    expect(await send('nope', { problem: 'none' })).toEqual({ failed: true, error: 'NO_RECIPE nope' })
+    expect(await send('twin', { problem: 'several' })).toEqual({ failed: true, error: 'SEVERAL twin' })
+    expect(await send('bad', { recipe: recipe({ validationError: 'broken' }) })).toEqual({ failed: true, error: 'broken' })
+    expect(await send('code-review', { recipe: recipe({ inputs: [{ name: 'pr', type: 'string' }] }) })).toEqual({ failed: true, error: 'INPUTS_REQUIRED' })
     expect(launch).not.toHaveBeenCalled()
-    expect(openWorkflows).toHaveBeenCalledTimes(2)
+    expect(openWorkflows).not.toHaveBeenCalled()
   })
 
   it('resume/cancel control the resolved run', async () => {
     const control = vi.fn().mockResolvedValue(undefined)
-    const ctx = { slot: 's1', listRuns: async () => [run('wf_1', 'paused')], control, resolveRecipe: async () => null, launch: vi.fn(), openWorkflows: vi.fn() }
+    const ctx = { slot: 's1', listRuns: async () => [run('wf_1', 'paused')], control, resolveRecipe: async () => ({ problem: 'none' as const }), launch: vi.fn(), openWorkflows: vi.fn() }
     expect(await runKasWorkflowCommand({ verb: 'resume', runId: null }, ctx, reasons)).toEqual({})
     expect(control).toHaveBeenCalledWith('wf_1', 'resume')
   })
 
   it('fails with a reason when there is no slot / no run / it is ambiguous', async () => {
     const control = vi.fn()
-    const base = { control, resolveRecipe: async () => null, launch: vi.fn(), openWorkflows: vi.fn() }
+    const base = { control, resolveRecipe: async () => ({ problem: 'none' as const }), launch: vi.fn(), openWorkflows: vi.fn() }
     expect(await runKasWorkflowCommand({ verb: 'resume', runId: null }, { ...base, slot: null, listRuns: async () => [] }, reasons)).toEqual({ failed: true, error: 'NO_SLOT' })
     expect(await runKasWorkflowCommand({ verb: 'cancel', runId: null }, { ...base, slot: 's1', listRuns: async () => [] }, reasons)).toEqual({ failed: true, error: 'NO_RUN' })
     expect(await runKasWorkflowCommand({ verb: 'cancel', runId: null }, { ...base, slot: 's1', listRuns: async () => [run('a', 'running'), run('b', 'running')] }, reasons)).toEqual({ failed: true, error: 'AMBIGUOUS' })

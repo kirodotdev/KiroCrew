@@ -13141,7 +13141,9 @@
       "chatInput": {
         "kas_cmd_no_slot": "ওয়ার্কফ্লো নিয়ন্ত্রণ করতে প্রথমে একটি চ্যাট খোলো।",
         "kas_cmd_no_run": "এই চ্যাটে কোনো ওয়ার্কফ্লো চলছে না।",
-        "kas_cmd_ambiguous": "একাধিক ওয়ার্কফ্লো চলছে — রান id যোগ করো, যেমন /workflow-resume wf_1234।"
+        "kas_cmd_ambiguous": "একাধিক ওয়ার্কফ্লো চলছে — রান id যোগ করো, যেমন /workflow-resume wf_1234।",
+        "kas_cmd_no_recipe": "এই চ্যাটের প্রজেক্টে {{name}} নামে কোনো ওয়ার্কফ্লো নেই।",
+        "kas_cmd_several_recipes": "{{name}} নামে একাধিক ওয়ার্কফ্লো আছে।"
       },
       "initialPrompt": {
         "copied": "কপি হয়েছে",

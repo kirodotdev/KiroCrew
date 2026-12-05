@@ -18,6 +18,7 @@ import { revealComposer } from '../composerFocus'
 import type { ChatMessage } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
 import { i18nT } from '../../../i18n/t'
+import type { SlashStage } from '../ChatInput'
 import { clearSendRaceNotice, isSendRaceConflict, sendIdempotencyKey, setSendRaceNotice } from '../../../api/sendRace'
 import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import { baseRevisionForPress } from '../../../hooks/sharedCrew/sendRevisionSeed'
@@ -40,6 +41,9 @@ export const REFUSED_PRESS_TITLE_KEYS = {
   fresh_session: 'pages.chatPage.could_not_start_fresh_session',
   repair_images: 'pages.chatPage.could_not_repair_images',
   edit_resend: 'pages.chatPage.could_not_edit_and_resend',
+  // The workflows page's words for a run that did not start; the composer's
+  // /workflow-run uses them so both name the same failure the same way.
+  workflow_run: 'apps.workflows.workflowsPage.couldn_t_start_the_run',
 } as const
 
 export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
@@ -55,7 +59,10 @@ const RERUN_INJECT_KINDS: ReadonlySet<unknown> = new Set(['workflow', 'heartbeat
 /** The refused-press notice for an intercepted slash command that failed. The
  *  title names the command that was refused; the message is the gateway's
  *  reason, or a fallback saying the draft is still in the composer. */
-export function slashRefusal(res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }): { action: RefusedPressAction; message: string } {
+export function slashRefusal(res: { stage?: SlashStage; error?: string }): { action: RefusedPressAction; message: string } {
+  if (res.stage === 'workflow') {
+    return { action: 'workflow_run', message: res.error ?? '' }
+  }
   if (res.stage === 'agent') {
     return { action: 'agent_switch', message: res.error || i18nT('pages.chatPage.agent_command_not_run') }
   }
