@@ -25,6 +25,7 @@ const LSOF_CANDIDATES = ["/usr/sbin/lsof", "/usr/bin/lsof"];
 // the user to allow the app, and on Windows a wildcard holder does not block a
 // loopback bind, so loopback answers the question the respawn will ask.
 const GATEWAY_BIND_HOST = "127.0.0.1";
+const APP_RUN_AS_NODE = /\.app\/Contents\/MacOS\/[^/]+ -e /;
 
 /**
  * Whether a listener could bind `port` on the gateway's loopback address right
@@ -282,7 +283,7 @@ function createPortHolders({
   // gateway from an orphan the previous app left behind (both are children of
   // launchd), but only the agent is a job. Resolves null when any domain cannot
   // be read or lists no services, so the caller keeps its fail-closed verdict.
-  function launchdJobPids() {
+  function launchdJobPids({ agentsOnly = false } = {}) {
     let uid;
     try {
       uid = typeof processObj.getuid === "function" ? processObj.getuid() : os.userInfo().uid;
@@ -295,7 +296,7 @@ function createPortHolders({
         "/bin/launchctl",
         ["print", domain],
         { timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
-        (error, stdout) => resolve(error ? null : launchdServicePids(stdout)),
+        (error, stdout) => resolve(error ? null : launchdServicePids(stdout, { agentsOnly })),
       );
     });
     return Promise.all([`gui/${uid}`, `user/${uid}`, "system"].map(readDomain)).then((sets) => {
@@ -308,6 +309,14 @@ function createPortHolders({
   // cannot be read, which the service-managed check reads as a service.
   function isLaunchdJob(pid) {
     return launchdJobPids().then((jobs) => (jobs ? jobs.has(Number(pid)) : null));
+  }
+
+  function isLaunchdAgent(pid) {
+    return psCommand(pid).then((command) => {
+      if (!command.trim()) return null;
+      if (!APP_RUN_AS_NODE.test(command)) return false;
+      return launchdJobPids({ agentsOnly: true }).then((jobs) => (jobs ? jobs.has(Number(pid)) : null));
+    });
   }
 
   // Every live descendant of `pid`, deepest first. Empty when ps cannot run
@@ -370,6 +379,7 @@ function createPortHolders({
       getPpid: psPpid,
       // An orphan nothing restarts is evicted like any wedged holder.
       isLaunchdJob: processObj.platform === "darwin" ? isLaunchdJob : null,
+      isLaunchdAgent: processObj.platform === "darwin" ? isLaunchdAgent : null,
       kill: (pid, signal) => processObj.kill(pid, signal),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       failClosedOnProbeError: true,
@@ -403,6 +413,7 @@ function createPortHolders({
     psPpid,
     launchdJobPids,
     isLaunchdJob,
+    isLaunchdAgent,
     snapshotGatewayPortPids,
     mintPortPids,
     unverifiedIncumbent,
@@ -421,7 +432,7 @@ function createPortHolders({
  * @param {string} stdout
  * @returns {Set<number>|null}
  */
-function launchdServicePids(stdout) {
+function launchdServicePids(stdout, { agentsOnly = false } = {}) {
   const lines = String(stdout || "").split("\n");
   const start = lines.findIndex((line) => /^\s*services = \{\s*$/.test(line));
   if (start < 0) return null;
@@ -429,10 +440,11 @@ function launchdServicePids(stdout) {
   let rows = 0;
   for (const line of lines.slice(start + 1)) {
     if (/^\s*\}\s*$/.test(line)) break;
-    const match = /^\s*(-?\d+)\s+\S+\s+\S/.exec(line);
+    const match = /^\s*(-?\d+)\s+\S+\s+(\S+)/.exec(line);
     if (!match) continue;
     rows += 1;
     const pid = parseInt(match[1], 10);
+    if (agentsOnly && match[2].startsWith("application.")) continue;
     if (pid > 0) pids.add(pid);
   }
   return rows ? pids : null;

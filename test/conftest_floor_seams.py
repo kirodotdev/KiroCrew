@@ -127,6 +127,7 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
             "STDOUT_LOG": log_dir / "gateway.log",
             "STDERR_LOG": log_dir / "gateway.err",
             "LIVE_PROGRAM": launcher,
+            "APP_BUNDLES": (),
         },
         "kiro_crew.service.common": {"launchd_live_program": lambda: launcher},
     }

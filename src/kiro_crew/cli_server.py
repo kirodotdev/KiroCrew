@@ -383,6 +383,8 @@ async def _gateway(
     if _should_reconcile_launchd_launcher():
         try:
             svc_macos.ensure_live_program()
+            if svc_macos.adopt_app_launch() and svc_macos.restart_into_app_launch():
+                return
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc
