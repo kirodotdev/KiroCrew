@@ -3312,12 +3312,14 @@ while byte-identical to the last acknowledged snapshot, so a reading in the
 block would resend the whole section on every `key_result_progress`. The
 Bot reads current values with `goal_read`.
 
-The briefing is the one part of the snapshot acknowledged on its own. The
-builder hands its rendered `[CURRENT ASSIGNMENT]` text to the delivery as the
-bind's `volatile` span (`build_member_section(briefing_out=...)`), so while the
-rest of the snapshot is acknowledged, a `save_notes` edit sends that section
-alone; any other change, and every forced bind (a start, a compaction, a
-resume), sends the whole snapshot with the briefing in it.
+The briefing and the `[DASHBOARD]` block after it are the one part of the
+snapshot acknowledged on its own. The builder hands their rendered
+`[CURRENT ASSIGNMENT]` and `[DASHBOARD]` text (the block alone when no briefing
+is rendered) to the delivery as the bind's `volatile` span
+(`build_member_section(briefing_out=...)`), so while the rest of the snapshot is
+acknowledged, a `save_notes` edit or a `dashboard_save` that bumps the page's
+package version sends that span alone; any other change, and every forced bind
+(a start, a compaction, a resume), sends the whole snapshot with the span in it.
 
 `ContextBuilder` injects the owner's identity, current permanent rules and
 bound custom-template persona on fresh, warm, resumed, post-compaction and
@@ -3387,7 +3389,12 @@ always documents, the root `AGENTS.md` and undeclared `.kiro/steering`
 documents are kiro-cli default resources: when kiro-cli serves the session and
 `chat.disableInheritingDefaultResources` opts the workspace out, the snapshot
 omits them and keeps the prompt, explicitly declared resources and `SOUL.md`,
-which is Crew's own file rather than a kiro-cli default. The native skill
+which is Crew's own file rather than a kiro-cli default. The root `AGENTS.md`
+is also left out where the harness reads it itself, the answer the steering
+load takes (`context_assembly.agent_spec.harness_reads_agents_md`): Codex,
+OpenCode and Pi, and Claude Code when its session loads the project's memory
+files and the project's `CLAUDE.md` links to or imports it; a profile validation
+pass keeps it. The native skill
 projection keeps each template's declared resources unchanged. The verdict is
 computed once per normal turn, where the harness is known, and handed to the
 snapshot and the folder-steering dedup; no consumer reads the setting itself, and
