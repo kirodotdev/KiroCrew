@@ -18,7 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew import mcp_cron_tool_list, member_memory_auth
+from kiro_crew import mcp_cron_tool_list, mcp_shared, member_memory_auth
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.handlers import cron
@@ -140,6 +140,27 @@ async def test_cron_add_still_refuses_an_unreadable_store(state) -> None:
     reply = await _tool(state, "cron_add", {**_JOB, "name": "second"})
 
     assert _is_unreadable_refusal(reply), reply
+
+
+async def test_the_refusal_is_audited_as_one_failed_tool_call(
+    state, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = await _add_job(state)
+    _store_path().write_bytes(b"{ not json")
+    rows: list[dict[str, Any]] = []
+
+    class _Recorder:
+        def log_tool_invocation(self, **fields: Any) -> None:
+            rows.append(fields)
+
+    monkeypatch.setattr(mcp_shared, "sel", _Recorder)
+
+    reply = await _tool(state, "cron_pause", {"job_id": job_id})
+
+    assert _is_unreadable_refusal(reply), reply
+    assert [(r["tool_name"], r["outcome"], r["session_key"]) for r in rows] == [
+        ("cron_pause", "failed", _KEY)
+    ]
 
 
 async def test_a_channel_agent_s_cron_add_keeps_its_containment_denial(state) -> None:
