@@ -191,6 +191,28 @@ class TestInstallFromDir:
         assert "kirocrew config set agent.kas_bundle true" in out
         assert "kiro-cli is not used on this route" in out
 
+    def test_a_preferred_engine_waiting_on_sign_in_names_the_sign_in(
+        self, cfg, host, local_source, tmp_path, monkeypatch, capsys
+    ):
+        """Unset switch, the build prefers the engine, Crew signed out: sign in, not "turn it on"."""
+        _set_route(monkeypatch, bundle=False)
+        monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: True)
+        monkeypatch.setattr(kas_bundle, "install_bundle", lambda m, **k: _installed(tmp_path))
+        assert cli_kas.kas_cmd(self._args(local_source)) == 0
+        out = capsys.readouterr().out
+        assert "Kiro Crew will use this engine once you sign in to Kiro Crew." in out
+        assert "config set agent.kas_bundle true" not in out
+
+    def test_the_build_default_route_names_the_build_not_kiro_cli(
+        self, cfg, host, local_source, tmp_path, monkeypatch, capsys
+    ):
+        _set_route(monkeypatch, bundle=True, reason="build_default")
+        monkeypatch.setattr(kas_bundle, "install_bundle", lambda m, **k: _installed(tmp_path))
+        assert cli_kas.kas_cmd(self._args(local_source)) == 0
+        out = capsys.readouterr().out
+        assert "this build prefers it while agent.kas_bundle is unset" in out
+        assert "relay cannot run here" not in out
+
     def test_route_on_names_the_restart_only(
         self, cfg, host, local_source, tmp_path, monkeypatch, capsys
     ):
@@ -442,7 +464,11 @@ class TestInstallWhenAlreadyInstalled:
         asked: list = []
 
         def fake_installed_bundle(*, root=None, version=None):
-            asked.append((root, version))
+            # The closing advice reads the route, whose build-default host probe
+            # asks for any engine (no root, no version); only the install's own
+            # lookups are recorded.
+            if (root, version) != (None, None):
+                asked.append((root, version))
             return _installed(tmp_path / "engines", version or _PIN)
 
         monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path / "engines")
@@ -648,6 +674,12 @@ class TestInstallIfInUse:
         # Every host can run the engine unless a test says otherwise, so the
         # answer never depends on the CI host's glibc or architecture.
         _floor_monkeypatch.setattr(cli_kas, "_host_unsupported_reason", lambda: "", raising=False)
+        # Outside the agent sandbox unless a test says otherwise, so a run from an
+        # agent's own shell takes the same path as CI.
+        from kiro_crew import sandbox_launch_mark
+
+        _floor_monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
+        _floor_monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", False)
 
     def _args(self, **over) -> argparse.Namespace:
         base = dict(
@@ -680,6 +712,42 @@ class TestInstallIfInUse:
         monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path / "engines")
         self._failing_download(monkeypatch)
         assert cli_kas.kas_cmd(self._args()) == 1
+
+    def test_inside_an_agent_sandbox_a_missing_engine_is_left_to_the_gateway(
+        self, cfg, tmp_path, monkeypatch, capsys
+    ):
+        """The sandbox seals the engines leaf, so `make build` run by an agent passes.
+
+        Through ``cli.main``, which notes and then clears the marker before the
+        command runs: the check must read the noted answer, not the environment.
+        """
+        from kiro_crew import cli, sandbox_launch_mark
+
+        monkeypatch.setenv(sandbox_launch_mark.SANDBOX_MARKER, "1")
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_k: None)
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", lambda *a, **k: pytest.fail("fetched"))
+        monkeypatch.setattr(cli.sys, "argv", ["kirocrew", "kas", "install", "--if-in-use"])
+        try:
+            cli.main()
+            rc = 0
+        except SystemExit as exc:
+            rc = int(exc.code or 0)
+        assert rc == 0
+        assert sandbox_launch_mark.SANDBOX_MARKER not in os.environ
+        assert "the gateway installs it when it starts" in capsys.readouterr().out
+
+    def test_inside_an_agent_sandbox_a_shared_engine_is_never_reinstalled(
+        self, cfg, tmp_path, monkeypatch, capsys
+    ):
+        """A pod sees the host's engine through the bundled root; no write is tried."""
+        from kiro_crew import sandbox_launch_mark
+
+        monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", True)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_k: _installed(tmp_path))
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", lambda *a, **k: pytest.fail("fetched"))
+        monkeypatch.setattr(kas_bundle, "install_bundle", lambda *a, **k: pytest.fail("installed"))
+        assert cli_kas.kas_cmd(self._args()) == 0
+        assert "already there" in capsys.readouterr().out
 
     def test_a_host_that_cannot_run_the_engine_tries_nothing_and_offers_no_retry(
         self, cfg, monkeypatch, capsys
