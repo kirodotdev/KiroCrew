@@ -100,6 +100,21 @@ def test_an_installed_app_named_in_an_uninstall_question_is_the_pick(
     )
 
 
+@pytest.mark.parametrize("display", ["An App", "App"])
+@pytest.mark.parametrize("question", ["uninstall {app}", "uninstall an app"])
+def test_a_name_the_action_question_carries_again_is_taken_out_once(
+    home: Path, display: str, question: str
+) -> None:
+    # "uninstall <app>" is searched as "uninstall an app", which holds these
+    # names again; the action question is searched as words, not re-read, so
+    # the search ends with an answer.
+    _install(home, "plain-name", display)
+    d = ui_index.find_ui(question.format(app=display), "en")
+    assert d["status"] == "ok", d
+    assert "uninstall" in d["results"][0]["id"]
+    assert d.get("named_item") in (None, display)
+
+
 def test_an_installed_app_name_without_an_app_action_is_searched_as_words(home: Path) -> None:
     _install(home, "marigold-ledger", INSTALLED_APP)
     assert "named_item" not in ui_index.find_ui(f"open {INSTALLED_APP}", "en")

@@ -561,7 +561,9 @@ def find_ui(
     if named is not None:
         # The app is the item to act on: search for the action, and hand the
         # name back so the guide's choose-the-app step outlines that one app.
-        d = find_ui(named[0], lang, surface, label_lang=label_lang, path=path, auto_path=auto_path)
+        # Searched as words, never through _named_app again: the action
+        # question it builds can carry a name of its own ("an app").
+        d = _search(named[0], lang, surface, label_lang, path, auto_path)
         if d.get("status") == "ok":
             return {**d, "named_item": named[1]}
     return _search(q_raw, lang, surface, label_lang, path, auto_path)
@@ -575,8 +577,8 @@ def _search(
     path: Path | None,
     auto_path: Path | None,
 ) -> dict[str, Any]:
-    """:func:`find_ui` for *q_raw*, a stripped question of an allowed length,
-    searched as words: an app name in it is not taken out."""
+    """:func:`find_ui` for *q_raw*, a stripped, nonblank question, searched
+    as words: an app name in it is not taken out."""
     if lang is not None and lang != "" and not _LANG_RE.match(lang):
         return {"error": "'lang' must be a language tag such as 'en' or 'zh-CN'"}
     if surface is not None and surface != "" and not _SURFACE_RE.match(surface):
