@@ -781,6 +781,24 @@ describe('a person can close every notice on the copy block', () => {
     expect(buttons(await rowOf())).toEqual([UNDO()])
   })
 
+  it('a closed read failure stays closed through polls that still fail, and comes back after one that works', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // The route answers, but one target could not be read: a failed read all the same.
+    const partial = { store: STORE, targets: [{ store: 'member-juniper', jobs: [], error: 'store_unavailable' }] }
+    api.memoryCopyJobsOutgoing.mockResolvedValue(partial)
+    renderWithProviders(<Harness />)
+    const notice = (await screen.findByText(tx('copy_err_try_later'))).closest('[role="status"]') as HTMLElement
+    fireEvent.click(within(notice).getByRole('button', { name: CLOSE() }))
+    await reread()
+    await reread()
+    expect(screen.queryByText(tx('copy_err_try_later'))).toBeNull()
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out())
+    await reread()
+    api.memoryCopyJobsOutgoing.mockResolvedValue(partial)
+    await reread()
+    expect(await screen.findByText(tx('copy_err_try_later'))).toBeVisible()
+  })
+
   it('no reply to Copy: closing drops the press, and a new press can still be sent', async () => {
     api.memoryCopyJobStart.mockRejectedValue(NO_REPLY())
     let start: Start = async () => {}

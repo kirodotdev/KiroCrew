@@ -411,9 +411,8 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
   const ownView = useCopyViewState()
   const view = useContext(CopyViewContext) ?? ownView
   const [unfinished, setUnfinished] = useState<string | null>(null)
-  // A closed read failure stays closed until a read of that list works again:
-  // it holds the time of the last read that worked when it was closed.
-  const [readClosed, setReadClosed] = useState<{ in?: number; out?: number }>({})
+  // A closed read failure stays closed until a read of that list works again.
+  const [readClosed, setReadClosed] = useState<{ in?: boolean; out?: boolean }>({})
   const client = useQueryClient()
   const from = source || 'default'
   const stores = useMemoryStores()
@@ -522,14 +521,22 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
   }
   const start = (target: MemoryStoreSummary, what: CopyWhat) => begin({ target, what, actionId: newActionId() })
 
-  // A failed read is not "no copies": it says so and reads again.
+  // A failed read is not "no copies": it says so and reads again. A read that
+  // comes back with a target it could not read failed too, though it answered.
+  const incomingFailed = !!incoming.error
+  const outgoingFailed = !!outgoing.error || (outgoing.data?.targets ?? []).some(row => row.error)
+  // A closed notice comes back only after a read of that list has worked.
+  useEffect(() => {
+    if (!incomingFailed && readClosed.in) setReadClosed(old => ({ ...old, in: false }))
+    if (!outgoingFailed && readClosed.out) setReadClosed(old => ({ ...old, out: false }))
+  }, [incomingFailed, outgoingFailed, readClosed.in, readClosed.out])
   const readLines = [
-    from !== 'default' && incoming.error && readClosed.in !== incoming.dataUpdatedAt ? <ErrorNotice key="in" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
-      onDismiss={() => setReadClosed(old => ({ ...old, in: incoming.dataUpdatedAt }))}
+    from !== 'default' && incomingFailed && !readClosed.in ? <ErrorNotice key="in" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+      onDismiss={() => setReadClosed(old => ({ ...old, in: true }))}
       actions={<button type="button" aria-disabled={incoming.isFetching || undefined} onClick={() => { if (!incoming.isFetching) void incoming.refetch() }}>{t('memoryV2.retry_read')}</button>} /> : null,
     // One line for the copies out of this memory, however many targets failed to read.
-    (outgoing.error || (outgoing.data?.targets ?? []).some(row => row.error)) && readClosed.out !== outgoing.dataUpdatedAt ? <ErrorNotice key="out" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
-      onDismiss={() => setReadClosed(old => ({ ...old, out: outgoing.dataUpdatedAt }))}
+    outgoingFailed && !readClosed.out ? <ErrorNotice key="out" impact="partial" askAgent message={t('memoryPage.copy_err_try_later')}
+      onDismiss={() => setReadClosed(old => ({ ...old, out: true }))}
       actions={<button type="button" aria-disabled={outgoing.isFetching || undefined} onClick={() => { if (!outgoing.isFetching) void outgoing.refetch() }}>{t('memoryV2.retry_read')}</button>} /> : null,
   ].filter(Boolean)
 
