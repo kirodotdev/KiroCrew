@@ -1281,7 +1281,13 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   index stale first: the rebuild stats every transcript and re-reads the metadata line only of
   those whose stamp moved, so a chain member another writer just added is found, and a repeat
   read opens only the transcripts of the session it reads. A log built for each call would read
-  every transcript's metadata line.
+  every transcript's metadata line. A read the tool-reply cut would tear (the cut keeps the first
+  `MAX_RESPONSE_LEN` characters of the sanitized reply, here its oldest messages) is fitted by
+  `_transcript_reply`: it keeps the oldest messages, sized by raw length to `MAX_READ_REPLY_CHARS`
+  and checked against the cut after redaction and sanitizing by `fit_page_reply`, and a line under
+  the title names the newer ones left out and the `max_messages` that reads them (a message added
+  between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
+  a one-message read, are not fitted.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one

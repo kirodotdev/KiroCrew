@@ -32,6 +32,8 @@ from kiro_crew.history_search import (
     semantic_coverage_note,
     split_title_scope,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
+from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
 from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
     TOOL_CALL_OUTPUT_MAX_CHARS,
     schemas,
@@ -39,7 +41,9 @@ from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
 from kiro_crew.validation import (
     GET_CHAT_SESSION_SCHEMA,
     LIST_SESSIONS_SCHEMA,
+    MAX_RESPONSE_LEN,
     SEARCH_CHAT_HISTORY_SCHEMA,
+    sanitize_string,
     validate_tool_args,
 )
 
@@ -581,13 +585,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    lines = [f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", ""]
-    for m in messages:
-        role = str(m.get("role", "?")).title()
-        lines.append(f"**{role}:** {m.get('content') or ''}")
-        lines.append("")
-
-    output = mcp_core._redact_history_output("\n".join(lines))
+    output = _transcript_reply(f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
@@ -596,6 +594,64 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         metadata={"message_count": len(messages)},
     )
     return output
+
+
+def _transcript_reply(header: str, messages: list[dict]) -> str:
+    """*messages* under *header*, redacted, fitted to the tool-reply cut.
+
+    The cut keeps the first ``MAX_RESPONSE_LEN`` characters of the sanitized reply,
+    so a long read would stop inside a message, with its only sign at the end. A
+    reply that fits, or holds one message, is the plain rendering. Otherwise the
+    reply keeps the oldest messages, sized by raw length to ``MAX_READ_REPLY_CHARS``
+    (at least one) and checked against the cut by ``fit_page_reply``, and a line under
+    the title names the newer ones left out and the ``max_messages`` that reads them.
+    The oldest are kept because ``max_messages`` counts back from the newest: that
+    call reaches every message left out while the conversation does not grow.
+
+    shortcut: a message added between the two reads moves the window, so the second
+    read skips that many; the note says so, and a race-free resume needs an offset
+    argument the tool does not have.
+    """
+    rows = [f"**{str(m.get('role', '?')).title()}:** {m.get('content') or ''}" for m in messages]
+
+    def note(shown: int) -> str:
+        newer = len(rows) - shown
+        return (
+            f"Only the first {shown} of these {len(rows)} messages are shown, to fit one "
+            f"tool reply. Call get_chat_session again with the same arguments and "
+            f"max_messages={newer} to read the last {newer}; a message added since this "
+            "read moves that window."
+        )
+
+    def render(page: dict[str, Any]) -> str:
+        lines = [header, ""]
+        if page["next_offset"] < len(rows):
+            lines += [note(page["next_offset"]), ""]
+        for row in page["entries"]:
+            lines += [row, ""]
+        return mcp_core._redact_history_output("\n".join(lines))
+
+    text = render({"entries": rows, "next_offset": len(rows)})
+    # One message has no boundary to cut at, so it goes out whole for the tool layer to cut.
+    if len(rows) == 1 or len(text) * 3 <= MAX_RESPONSE_LEN:
+        return text
+    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+        return text
+    # Sized by raw length, so the render below is usually the only one: fit_page_reply
+    # returns it when it fits, and leaves more out when sanitizing lengthens it.
+    # shortcut: text sanitizing shrinks (hidden characters) keeps fewer messages than
+    # would fit; size by the sanitized rows if such chats turn up.
+    room = MAX_READ_REPLY_CHARS - len(render({"entries": [], "next_offset": 0}))
+    shown = 0
+    while shown < len(rows) and room >= len(rows[shown]) + 2:
+        room -= len(rows[shown]) + 2
+        shown += 1
+    if not shown:
+        # The oldest message passes the budget alone: it goes first, under the note,
+        # and the tool layer cuts it.
+        return render({"entries": rows[:1], "next_offset": 1})
+    page = {"entries": rows[:shown], "has_more": True, "next_offset": shown}
+    return fit_page_reply(page, 0, render)
 
 
 def _get_tool_call_output(cl: ConversationLog, key: str, call_id: str, session_key: str) -> str:
