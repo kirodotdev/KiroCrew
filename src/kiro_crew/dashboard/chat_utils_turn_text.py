@@ -3,7 +3,9 @@
 Promise-only closers (a turn that says it will act and then stops), unfinished-progress
 claims, deferred follow-up promises (a turn that says it will report back later), and
 tool-call markup that leaked into the reply text, each judged with quoted
-code stripped first.
+code stripped first; and a provider-only weighted-token banner at the head of the reply,
+recognized by its exact grammar and kept visible whenever the evidence the turn can see
+could make it an echo.
 
 Served through :mod:`kiro_crew.dashboard.chat_utils`, which callers and tests import and
 patch; this module never imports it.
@@ -12,6 +14,7 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
@@ -24,6 +27,10 @@ from kiro_crew.widget_parse import parse_widgets
 
 #: Every sentence mark, for the character classes below.
 _MARKS = re.escape(LATIN_SENTENCE_ENDS) + SPACED_SENTENCE_ENDS + SPACELESS_SENTENCE_ENDS
+
+# The opening of the "Loaded prompt" chip ``prompt_assembly`` writes for an
+# ``@prompt`` expansion; only the chip, never the body, reaches the transcript.
+_PROMPT_CHIP_PREFIX = "📜 Loaded prompt "
 
 # High-confidence "I will do it right now" endings. Kept deliberately NARROW: a
 # broad natural-language detector risks false positives, duplicate writes, and
@@ -796,3 +803,233 @@ def should_notice_compaction_dropped_leak(
     if stop_reason != end_turn_reason:
         return False
     return prompt_depth == 0
+
+
+# Some model backends occasionally emit their private context-budget reminder as
+# answer text at the end of a long turn. Keep recognition deliberately exact and
+# suppression conservative: ordinary discussion of tokens and quoted/code text
+# survives without provenance. A capacity request the session's own human wrote
+# fails open regardless of request verb or turn kind; typed provider recovery is
+# host-minted provenance.
+# The prefix is recognized at a line break, at end of input, or glued directly to
+# an uppercase letter: the observed provider shapes are a banner-only message and
+# a banner fused to the reply's first word with no separator. A lowercase
+# continuation (``leftover``), punctuation before glued text, and quoted or
+# mid-text mentions are not recognized. Recognition proves only the shape; who
+# authored the bytes is decided by ``classify_provider_budget_banner``.
+# No regex: the banner is the fixed text ``You have <count> weighted tokens left``,
+# compared exactly around one numeric field.
+_PROVIDER_BUDGET_BANNER_HEAD = "You have "
+_PROVIDER_BUDGET_BANNER_TAIL = " weighted tokens left"
+_ASCII_DIGITS = frozenset("0123456789")
+#: The topic words of a model-capacity or token-budget request, compared as whole
+#: words (a two-word entry as two words with one space between). Any text from
+#: the session's own human that names one of them fails open: the banner stays
+#: visible on that turn. A list of question shapes cannot be complete ("how many
+#: tokens are left", "I can still use", "have I got left", "the number of
+#: tokens", "whether I have any tokens left" are a few of the forms a person
+#: uses), and the two mistakes are not symmetric: failing open on a turn that
+#: mentions tokens shows a leaked banner once, which is what every such turn
+#: showed without suppression, while a missed wording deletes an answer the
+#: person asked for. So no verb, subject or question shape is required, and a
+#: message about an API token or a project budget fails open too.
+_PROVIDER_BUDGET_TOPIC_PHRASES = frozenset(
+    {
+        "token",
+        "tokens",
+        "budget",
+        "budgets",
+        "capacity",
+        "quota",
+        "quotas",
+        "allowance",
+        "allowances",
+        "context window",
+        "context windows",
+    }
+)
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _skip_blanks(text: str, pos: int) -> int:
+    while pos < len(text) and text[pos] in " \t":
+        pos += 1
+    return pos
+
+
+def _is_banner_count(field: str) -> bool:
+    """A plain ASCII count (``8154``) or one grouped by commas in threes (``8,154``)."""
+    groups = field.split(",")
+    if not all(group and set(group) <= _ASCII_DIGITS for group in groups):
+        return False
+    return len(groups) == 1 or (len(groups[0]) <= 3 and all(len(g) == 3 for g in groups[1:]))
+
+
+def _banner_end(text: str, pos: int) -> int | None:
+    """Where a banner whose fixed text ends at ``pos`` stops, or None if it is not one.
+
+    It stops before an ASCII uppercase letter glued to it (left in place), or
+    after an optional ``.``/``!``, blanks and either the end of the text or one
+    or more line breaks and the blanks after them.
+    """
+    if pos < len(text) and "A" <= text[pos] <= "Z":
+        return pos
+    if pos < len(text) and text[pos] in ".!":
+        pos += 1
+    pos = _skip_blanks(text, pos)
+    if pos == len(text):
+        return pos
+    after = pos
+    while True:
+        if text.startswith("\r\n", after):
+            after += 2
+        elif text.startswith("\n", after):
+            after += 1
+        else:
+            break
+    return None if after == pos else _skip_blanks(text, after)
+
+
+def strip_provider_budget_banner(text: str) -> tuple[str, bool]:
+    """Remove one leading provider-only weighted-token banner.
+
+    Returns ``(clean_text, removed)``. A leading-only rule is intentional: the
+    provider artifact arrives before answer prose, while the same words later in
+    an answer can be legitimate user-facing discussion. The fixed parts are
+    compared exactly and the count field must be ASCII digits.
+    """
+    source = text or ""
+    start = _skip_blanks(source, 0)
+    if not source.startswith(_PROVIDER_BUDGET_BANNER_HEAD, start):
+        return text, False
+    field_start = start + len(_PROVIDER_BUDGET_BANNER_HEAD)
+    field_end = field_start
+    while field_end < len(source) and (
+        source[field_end] in _ASCII_DIGITS or source[field_end] == ","
+    ):
+        field_end += 1
+    if not _is_banner_count(source[field_start:field_end]):
+        return text, False
+    if not source.startswith(_PROVIDER_BUDGET_BANNER_TAIL, field_end):
+        return text, False
+    end = _banner_end(source, field_end + len(_PROVIDER_BUDGET_BANNER_TAIL))
+    if end is None:
+        return text, False
+    return source[end:], True
+
+
+def mentions_provider_budget(message: str) -> bool:
+    """Return whether the asker's text names tokens, a budget, capacity or a quota.
+
+    Any such mention fails open, with no verb, subject or question shape
+    required: a leaked banner then stays visible on that turn, which is what
+    every such turn shows without suppression, while a missed wording would
+    delete an answer the person asked for. Whitespace is folded before the
+    search so a wrapped or double-spaced message reads the same. Fixed
+    synthetic provider-recovery text never consults this gate.
+    """
+    # Lower-case one character at a time, keeping any character whose lower case
+    # is longer (``İ``), so word boundaries stay where the message has them.
+    folded = "".join(
+        low if len(low := ch.lower()) == 1 else ch for ch in " ".join((message or "").split())
+    )
+    return any(_names_word(folded, phrase) for phrase in _PROVIDER_BUDGET_TOPIC_PHRASES)
+
+
+def _names_word(text: str, phrase: str) -> bool:
+    """Whether ``phrase`` occurs in ``text`` with no word character on either side."""
+    start = text.find(phrase)
+    while start != -1:
+        end = start + len(phrase)
+        if (start == 0 or not _is_word_char(text[start - 1])) and (
+            end == len(text) or not _is_word_char(text[end])
+        ):
+            return True
+        start = text.find(phrase, start + 1)
+    return False
+
+
+def classify_provider_budget_banner(
+    text: str,
+    user_authority: str,
+    *,
+    is_provider_recovery: bool,
+    is_transient_recovery: bool,
+    prior_visible_output: bool,
+    tool_results: Iterable[str] = (),
+) -> tuple[str, bool]:
+    """Classify one exact leading banner using artifact-specific provenance.
+
+    ``bool`` means the matched prefix is provider metadata. The checks that keep
+    the text visible run before either strip, so they hold on every turn kind:
+    a typed transient retry may legitimately repeat the original answer, a
+    mention of tokens, a budget, capacity or a quota in ``user_authority`` keeps
+    the bytes, and the banner's count (the same number, however grouped, in any
+    case, wording or language) in ``user_authority`` itself or in a tool result
+    in ``tool_results`` is evidence the reply echoes, reformats, translates or
+    repeats text the turn can see. A count in neither is the provider's own
+    figure. The caller passes as ``user_authority`` the turn's own payload
+    unless it is runner- or app-authored (a payload another session or a
+    scheduled job injected is read like typed text), plus each consumed steer
+    the session's human typed, never a recovery's own continuation text, and as
+    ``tool_results`` the text of every tool result delivered to the model this
+    turn.
+
+    Only then do the strips apply. Typed provider recovery has host-minted
+    ownership and removes the prefix. For an ordinary turn, grammar alone cannot
+    prove authorship: a leading prefix before semantic answer text remains
+    byte-for-byte visible, and a banner-only tail is stripped only after the
+    turn already delivered visible model output. Nothing stripped is deleted:
+    the caller demotes it to a collapsed notice row
+    (``segment_flush._append_provider_budget_notice``), so no completeness check
+    is needed and a regenerated answer, or an echo whose prompt uses wording
+    this classifier has never seen, loses nothing — it shows as a notice when
+    the keep signals above do not fire.
+    """
+    stripped, matched = strip_provider_budget_banner(text)
+    if not matched:
+        return text, False
+    if is_transient_recovery or mentions_provider_budget(user_authority):
+        return text, False
+    # The echo evidence is the banner's count, taken as the banner wrote it.
+    # The human's own words this turn, or a tool result delivered this turn,
+    # that contains that exact run of digits is what a reply in the banner's
+    # shape may be echoing or repeating. A different number, or none, is no
+    # evidence. Nothing stripped is deleted -- the caller demotes it to a
+    # collapsed notice row -- so a plain match of the count as written is
+    # enough: an echo that regroups or rescripts the digits shows as a notice.
+    banner_prefix = text[: len(text) - len(stripped)]
+    count = "".join(ch for ch in banner_prefix if ch in _ASCII_DIGITS or ch == ",")
+    if count and (count in user_authority or any(count in result for result in tool_results)):
+        return text, False
+    if is_provider_recovery:
+        return stripped, True
+    if prior_visible_output and not stripped:
+        return stripped, True
+    return text, False
+
+
+#: The size bound on ``user_authority``: what the session's own human wrote this
+#: turn (the prompt and every consumed steer). A steer's admission records are
+#: released when it settles, so this copy is the only one left and needs its own
+#: bound. Past it a text is not joined on.
+TURN_EVIDENCE_MAX_CHARS = 1_000_000
+
+
+def extend_user_authority(authority: str, texts: Iterable[str]) -> tuple[str, bool]:
+    """Join *texts* onto *authority* (one per line) while its size bound holds.
+
+    Returns ``(authority, fits)``. ``fits`` is False once a text was left out
+    because the bound was reached.
+    """
+    for text in texts:
+        if not text:
+            continue
+        joined = f"{authority}\n{text}"
+        if len(joined) > TURN_EVIDENCE_MAX_CHARS:
+            return authority, False
+        authority = joined
+    return authority, True

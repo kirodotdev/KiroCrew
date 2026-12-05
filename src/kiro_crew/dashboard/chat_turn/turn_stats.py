@@ -1277,7 +1277,7 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         state.sessions.check_context_usage(session_key, client)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-    if turn._turn_lands:
+    if turn._turn_lands and not turn._recovering_provider_artifact:
         # An unacted turn (promise-only, or a tool call leaked as text) is
         # deliberately NOT recorded as a landed success: it announced or
         # serialized work it never did, so counting it would tell the
