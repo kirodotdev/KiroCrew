@@ -8,6 +8,7 @@ import { parseFrontmatter } from './SkillForm'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from './ModelEffortDropdown'
+import TruncatedText from './TruncatedText'
 import type { Skill, SkillTreeEntry } from '../types'
 
 import { i18nT } from '../i18n/t'
@@ -310,7 +311,7 @@ export default function SkillDirectoryBrowser({
           tags={stripTags}
           loadedByAgents={skill?.loaded_by_agents}
         />
-        <div className="text-[11px] font-mono text-muted mb-2 truncate" title={selected}>{selected || i18nT('components.skillDirectoryBrowser.no_file_selected')}</div>
+        <TruncatedText full={selected || i18nT('components.skillDirectoryBrowser.no_file_selected')} className="block text-[11px] font-mono text-muted mb-2" />
         {fileLoading && <div className="text-muted text-[12px] animate-pulse">{i18nT('components.skillDirectoryBrowser.loading_file')}</div>}
         {fileErr && (
           <div className="text-danger text-[12px] flex items-start gap-1.5">
