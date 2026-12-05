@@ -87,7 +87,7 @@ export function KasRunRowCompact({
       </div>
       {controlFailure ? (
         <div className="pl-5 pr-1 pb-1">
-          <ErrorNotice message={controlFailure} variant="inline" askAgent testId="kas-control-error" />
+          <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" askAgent testId="kas-control-error" />
         </div>
       ) : null}
       {canExpand && expanded ? (

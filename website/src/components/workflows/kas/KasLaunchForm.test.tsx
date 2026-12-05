@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
+
+import { api } from '../../../api/client'
 
 import { renderWithProviders } from '../../../test/helpers'
 import type { KasRecipe } from '../../../api/client'
@@ -63,5 +65,23 @@ describe('KasLaunchForm — humanized input labels (CX r8)', () => {
     expect(screen.getByTestId('kas-input-hint-pr_url')).toHaveTextContent('pr_url · string')
     // The humanized name ("PR URL") is what labels the field.
     expect(screen.getByLabelText(/PR URL/)).toBeTruthy()
+  })
+})
+
+describe('KasLaunchForm: a failed launch', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("is titled Couldn't start the run, with the reason", async () => {
+    // Given: a launch whose chat folder cannot be read
+    vi.spyOn(api, 'chatFolders').mockRejectedValue(new Error('folders unavailable'))
+    renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [] })} project="/p" idPrefix="t" />)
+    await screen.findByTestId('kas-launch-form')
+    // When: the person launches it
+    fireEvent.click(launchBtn())
+    // Then: the notice's title says the run did not start, and its message says why
+    const reason = await screen.findByText('folders unavailable')
+    expect(reason.closest('[role="alert"]')).toHaveTextContent("Couldn't start the run")
   })
 })

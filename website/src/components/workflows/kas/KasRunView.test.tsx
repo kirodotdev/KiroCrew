@@ -259,3 +259,29 @@ describe('KasRunCard — reconnect and chat', () => {
     expect(screen.getByText(/needs you: review/i)).toBeInTheDocument()
   })
 })
+
+describe('KasRunCard: each failure under the notice, titled', () => {
+  it('a refused control says a workflow request failed, then why', async () => {
+    // Given: a running run's card whose Pause comes back refused
+    control.mockRejectedValue(new Error('The run is not running.'))
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
+    // When: the person presses Pause
+    fireEvent.click(button(/^pause$/i))
+    // Then: the card's notice carries the title and the refusal
+    const card = screen.getByTestId('kas-run-card')
+    expect(await within(card).findByText('Workflow request failed')).toBeInTheDocument()
+    expect(within(card).getByText('The run is not running.')).toBeInTheDocument()
+  })
+
+  it('a refused approval answer is titled Could not send that decision., then why', async () => {
+    // Given: a blocked run's card whose approval answer comes back refused
+    answer.mockRejectedValue(new Error('That approval was already answered.'))
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
+    // When: the person answers the approval
+    const approval = screen.getByTestId('kas-approval')
+    fireEvent.click(within(approval).getByRole('button', { name: /allow once/i }))
+    // Then: the approval's notice carries the title and the refusal
+    expect(await within(approval).findByText('Could not send that decision.')).toBeInTheDocument()
+    expect(within(approval).getByText('That approval was already answered.')).toBeInTheDocument()
+  })
+})

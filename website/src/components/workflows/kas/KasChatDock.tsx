@@ -127,7 +127,7 @@ function DockRow({ row, slotKey, now, buttons }: { row: KasRunRow; slotKey: stri
       {controls}
       {/* Hand-off on: the composer beneath persists its draft per chat, and
           the dock holds none. */}
-      <ErrorNotice message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />
     </div>
   )
 }

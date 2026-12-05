@@ -83,7 +83,7 @@ function KasTaskRunnerSectionBody() {
         <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.pick_project')}</p>
       )}
       {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
-      <ErrorNotice message={errorText(recipes.error)} variant="inline" />
+      <ErrorNotice title={i18nT('components.slashCommandMenu.workflows_load_failed')} message={errorText(recipes.error)} variant="inline" />
       {recipe ? (
         <>
           {recipe.description ? <p className="m-0 text-[13px] text-text">{recipe.description}</p> : null}
@@ -96,7 +96,7 @@ function KasTaskRunnerSectionBody() {
       ) : null}
       <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
       {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
-      <ErrorNotice message={errorText(state.error)} variant="inline" />
+      <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(state.error)} variant="inline" />
       <KasRunList
         runs={state.data?.runs ?? []}
         approvals={state.data?.approvals ?? []}

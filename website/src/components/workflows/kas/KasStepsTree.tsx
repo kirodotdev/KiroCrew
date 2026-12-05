@@ -16,6 +16,7 @@ import { createContext, useContext, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Eye, RotateCw, Workflow } from 'lucide-react'
 
 import type { KasNodeDescriptor, KasRunNode, KasRunRow } from '../../../api/client'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
@@ -26,7 +27,6 @@ import {
   loopBodyChildren,
   loopIterationCount,
   nodeWaitLabel,
-  retryWaitLine,
   stepDurationMs,
   stepIterationInstances,
   stepNeedsYou,
@@ -34,6 +34,11 @@ import {
 } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { KasTreeStepControls } from './KasParityControls'
+
+/** A step row's secondary line: a status, or a failure drawn as the error notice. */
+type StepSecondary =
+  | { failure?: false; text: string; warn: boolean; testid: string }
+  | { failure: true; title?: string; text: string; testid: string }
 
 /** A finished step's duration, e.g. `2m 10s`, or null while it runs or when KAS
  *  carries no timing for it. */
@@ -376,12 +381,16 @@ function TreeNode({
   const needsYou = run ? stepNeedsYou(run, shown) : false
   // A step row's secondary line, in priority order (gap 1 / 23). A step that
   // waits on the person reads "Needs you", the run's own word for it; one that
-  // is only paused reads "Paused", though it still takes a reply.
-  const retry = retryWaitLine(shown)
+  // is only paused reads "Paused", though it still takes a reply. A retry
+  // wait's reason and a failed step's reason are failures: the error notice,
+  // titled by what happened, with Kiro Agent's reason as its message.
+  const retryReason = shown.retryWait?.reason?.trim() || null
   const waitTag = nodeWaitLabel(shown)
   const watchLine = isWatch ? watchOutcomeLabel(shown) : null
-  const secondary = retry
-    ? { text: retry, warn: true, testid: 'kas-step-retry-wait' }
+  const secondary: StepSecondary | null = shown.retryWait
+    ? retryReason
+      ? { failure: true, title: i18nT('apps.workflows.kas.retry_wait_plain'), text: retryReason, testid: 'kas-step-retry-wait' }
+      : { failure: true, text: i18nT('apps.workflows.kas.retry_wait_plain'), testid: 'kas-step-retry-wait' }
     : waitTag
       ? { text: waitTag, warn: true, testid: 'kas-step-wait' }
       : needsYou
@@ -390,9 +399,11 @@ function TreeNode({
           ? { text: stepStatusLabel(shown.status), warn: false, testid: 'kas-step-paused' }
           : watchLine
             ? { text: watchLine, warn: false, testid: 'kas-watch-outcome' }
-            : shown.reason
-              ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
-              : null
+            : shown.reason && shown.status === 'failed'
+              ? { failure: true, title: i18nT('apps.workflows.kas.state_failed'), text: shown.reason, testid: 'kas-step-reason' }
+              : shown.reason
+                ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
+                : null
   const content = (
     <>
       <KasStepGlyph status={shown.status} />
@@ -403,7 +414,21 @@ function TreeNode({
           {i18nT('apps.workflows.kas.will_be_replaced')}
         </span>
       ) : null}
-      {secondary ? (
+      {secondary?.failure ? (
+        <span className="min-w-0 overflow-hidden" data-testid={secondary.testid}>
+          {/* No hand-off: every surface that draws this tree holds a draft
+              beside it (see KasTreeStepControls). */}
+          <ErrorNotice
+            title={secondary.title}
+            message={secondary.text}
+            variant="inline"
+            impact="minor"
+            className="max-w-full"
+            messageClassName="truncate"
+            messageTooltip={secondary.text}
+          />
+        </span>
+      ) : secondary ? (
         <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn' : 'text-muted'}`} data-testid={secondary.testid}>
           {secondary.text}
         </span>

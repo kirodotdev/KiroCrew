@@ -235,3 +235,19 @@ describe('combined', () => {
     expect(rows.at(-1)).toHaveAttribute('data-workflow-id', 'wf-await')
   })
 })
+
+describe('a refused control', () => {
+  it("names a refused Pause as a failed workflow request, with Kiro Agent's reason", async () => {
+    // Given: the combined dock, open, whose Pause comes back refused
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
+    renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="combined" defaultExpanded />)
+    const row = screen.getAllByTestId('kas-dock-row').find(r => r.dataset.workflowId === 'wf-3')
+    if (!row) throw new Error('no Docs pass row')
+    // When: the person pauses the Docs pass run
+    fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
+    // Then: the row's notice says a workflow request failed, then why
+    const notice = await within(row).findByTestId('kas-control-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The run is not running.')
+  })
+})

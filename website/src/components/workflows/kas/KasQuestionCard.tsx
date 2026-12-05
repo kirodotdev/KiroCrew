@@ -209,6 +209,7 @@ export function KasQuestionForm({
   title,
   pending,
   error,
+  errorTitle,
   onSubmit,
   onDismiss,
 }: {
@@ -216,6 +217,8 @@ export function KasQuestionForm({
   title: string
   pending: boolean
   error?: unknown
+  /** The failure notice's title: what the refused request was (a send or a dismiss). */
+  errorTitle?: string
   onSubmit: (answers: KasQuestionAnswers) => void
   onDismiss: () => void
 }) {
@@ -257,7 +260,7 @@ export function KasQuestionForm({
         />
       ))}
       {/* No hand-off: the picked answers and the typed text above are a draft not yet sent. */}
-      <ErrorNotice message={error ? (error instanceof Error ? error.message : String(error)) : null} variant="inline" />
+      <ErrorNotice title={errorTitle} message={error ? (error instanceof Error ? error.message : String(error)) : null} variant="inline" />
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         <Btn type="button" onClick={onDismiss} disabled={pending} data-testid="kas-question-dismiss">
           {i18nT('apps.workflows.kas.question_dismiss')}
@@ -275,12 +278,16 @@ export function KasQuestionCard({ question, stepLabel }: { question: KasQuestion
   const pending = mutation.isPending && mutation.variables?.key === question.key
   const title = question.title || (stepLabel ? i18nT('apps.workflows.kas.question_from_step', { step: stepLabel }) : i18nT('apps.workflows.kas.question_title'))
   const failure = mutation.error && mutation.variables?.key === question.key ? mutation.error : null
+  const failureTitle = mutation.variables?.dismiss
+    ? i18nT('components.pendingQuestionCard.dismiss_failed')
+    : i18nT('pages.chatSidebar.needsMeCard.send_failed')
   return (
     <KasQuestionForm
       question={question}
       title={title}
       pending={pending}
       error={failure}
+      errorTitle={failureTitle}
       onSubmit={answers => mutation.mutate({ key: question.key, answers })}
       onDismiss={() => mutation.mutate({ key: question.key, dismiss: true })}
     />

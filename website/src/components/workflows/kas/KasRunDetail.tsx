@@ -22,8 +22,6 @@ import {
   liveStatusLine,
   nodeCan,
   pauseLine,
-  planUpdateIsWarning,
-  planUpdateLine,
   questionsFor,
   runElapsedMs,
   runStepTally,
@@ -32,7 +30,7 @@ import {
   stepAwaitsReply,
   stepNeedsYou,
 } from './kasModel'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -149,7 +147,7 @@ export function KasRunDetail({
         </span>
       </header>
       {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
-      <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" testId="kas-control-error" />
 
       {live?.kind === 'blocking' ? (
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
@@ -162,14 +160,7 @@ export function KasRunDetail({
         <p className="m-0 text-[12px] text-muted">{live.text}</p>
       ) : null}
 
-      {planUpdateLine(row) ? (
-        <p
-          className={`m-0 text-[12px] ${planUpdateIsWarning(row) ? 'text-warn' : 'text-muted'}`}
-          data-testid="kas-detail-plan-update"
-        >
-          {planUpdateLine(row)}
-        </p>
-      ) : null}
+      <KasPlanUpdateLine row={row} testId="kas-detail-plan-update" />
 
       <KasLoopExhaustedControls row={row} />
 

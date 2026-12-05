@@ -63,6 +63,17 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     expect(localStorage.getItem('mc-preview-kas-workflows')).toBeNull()
   })
 
+  it("says the setting could not be read, with the reason, when the engine read fails", async () => {
+    // Given: the engine read refused
+    stubCard({})
+    vi.mocked(api.workflowEngine).mockRejectedValue(new Error('engine probe unavailable'))
+    // When: the section draws
+    renderSection()
+    // Then: under the switch, a notice titled as a settings read failure carries the reason
+    const reason = await screen.findByText('engine probe unavailable')
+    expect(reason.closest('[role="alert"]')).toHaveTextContent('Could not load the settings.')
+  })
+
   it('says it has no effect until the backend is Kiro Agent', async () => {
     stubCard({ engine: 'crew', backend: 'builtin', kas_backend: false, kas_workflows: false })
     renderSection()

@@ -42,8 +42,6 @@ import {
   liveStatusLine,
   pauseLine,
   planSummary,
-  planUpdateIsWarning,
-  planUpdateLine,
   questionsFor,
   runBadge,
   runElapsedMs,
@@ -56,7 +54,7 @@ import {
 import { AgentTag, KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
 import { KasApprovalCard, approvalAnswerFailure } from './KasRunView'
-import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
 import { setKasSelection } from './kasSelection'
@@ -153,7 +151,6 @@ export function KasRunCardCompact({
   // The structured pause line is drawn under the card (it may carry KAS's own
   // detail), so the header's live line does not repeat it.
   const parked = live?.kind === 'reason' && pauseLine(row) ? null : live
-  const planUpdate = planUpdateLine(row)
   // A step parked on the person's input: the card names the real question (from
   // the step's own note) and offers a Reply, in place of the generic pause line.
   const waitNode = readOnly ? null : inputWaitNode(row.nodes)
@@ -222,7 +219,7 @@ export function KasRunCardCompact({
       {controlFailure ? (
         <div className="px-3 pb-2">
           {/* No hand-off: the card's question forms below may hold picked answers. */}
-          <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
+          <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" testId="kas-control-error" />
         </div>
       ) : null}
       {readOnly ? (
@@ -250,14 +247,7 @@ export function KasRunCardCompact({
           <KasPauseReasonLine row={row} />
         </div>
       ) : null}
-      {planUpdate ? (
-        <div
-          className={`px-3 pb-2 text-[12px] ${planUpdateIsWarning(row) ? 'text-warn' : 'text-muted'}`}
-          data-testid="kas-inline-plan-update"
-        >
-          {planUpdate}
-        </div>
-      ) : null}
+      <KasPlanUpdateLine row={row} className="px-3 pb-2" testId="kas-inline-plan-update" />
       {showTree ? (
         <div className="px-3 pb-2" data-testid="kas-inline-tree">
           <button
@@ -306,7 +296,8 @@ export function KasRunCardCompact({
  * The real question a step asked when it parked for input — its latest
  * `send_message` note, read from the step's own transcript — with a Reply that
  * opens the step's composer. Until the note loads (or when none is found) it
- * falls back to KAS's own pause line, so the card is never blank.
+ * falls back to KAS's own pause line, so the card is never blank; a failed read
+ * also says so under the quote.
  */
 function InputWaitLine({ row, node, onReply }: { row: KasRunRow; node: KasRunNode; onReply: () => void }) {
   const query = useKasStepTranscript(row.workflowId, node.id, node.path ?? null)
@@ -322,6 +313,13 @@ function InputWaitLine({ row, node, onReply }: { row: KasRunRow; node: KasRunNod
           <KasPauseReasonLine row={row} />
         )}
       </div>
+      {/* No hand-off: the card's question forms below may hold picked answers. */}
+      <ErrorNotice
+        title={i18nT('apps.workflows.workflowRunTree.transcript_load_failed')}
+        message={query.isError ? (query.error instanceof Error ? query.error.message : String(query.error)) : null}
+        variant="inline"
+        impact="minor"
+      />
       {/* The one filled button on the card: opens this step in the run view. */}
       <button
         type="button"

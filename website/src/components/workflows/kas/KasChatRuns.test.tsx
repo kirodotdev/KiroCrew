@@ -158,3 +158,20 @@ describe('KasChatRuns — list', () => {
     expect(state).not.toHaveBeenCalled()
   })
 })
+
+describe('KasChatRuns: a refused control', () => {
+  it('says a workflow request failed, then why, under the run row', async () => {
+    // Given: Kiro Workflows on, one live run in chat-1, and its Pause refused
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    const row = await screen.findByTestId('kas-panel-row')
+    // When: the person presses the row's Pause
+    fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
+    // Then: the notice under the row carries the title and the refusal
+    const notice = await screen.findByTestId('kas-control-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The run is not running.')
+  })
+})

@@ -565,6 +565,11 @@ Render through the shared notice instead of hand-rolling a banner:
 Enable `askAgent` only when navigating away cannot discard an unsaved draft; otherwise
 leave it off and document what must stay in place.
 
+Give the notice a `title` that names what failed ("Workflow request failed",
+"Couldn't load the workflow runs") and pass the failure's own text as `message`,
+never folded into a catalog sentence: `message` is the key the notice finds the
+failure's report by. With no reason to show, the title's sentence is the message.
+
 ## Animations
 
 `animate-rise` on cards and banners, `animate-scale-in` on inline reveals. Both

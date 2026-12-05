@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { ChatMessage } from '../../../types'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasApproval, kasControls, kasIncludeRow, kasRow } from '../../../test/kasFixtures'
+import { kasApproval, kasAwaitingRow, kasControls, kasIncludeRow, kasRow, mapKasNodes } from '../../../test/kasFixtures'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
 import { KasInlineRunCard, KasRunCardCompact, extractKasWorkflowId, isKasRunWorkflowTool, planMetaLine, runFooterLine } from './KasInlineRunCard'
@@ -377,5 +377,45 @@ describe('KasInlineRunCard', () => {
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
     expect(await screen.findByText('generic')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-inline-card')).toBeNull()
+  })
+})
+
+describe('KasRunCardCompact: each failure under the notice, titled', () => {
+  it('a refused control says a workflow request failed, then why', async () => {
+    // Given: a card whose Pause comes back refused
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new ApiError(409, 'The run is not running.', JSON.stringify({ code: 'kas_workflow_error' })))
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+    // When: the person presses Pause
+    fireEvent.click(screen.getByRole('button', { name: /^pause$/i }))
+    // Then: the notice carries the title and the refusal
+    const notice = await screen.findByTestId('kas-control-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The run is not running.')
+  })
+
+  it("a rejected plan change shows Kiro Agent's reason under the error notice, titled Plan update rejected", () => {
+    // Given: a run whose latest plan change Kiro Agent rejected
+    const row = kasRow({ lastPlanUpdate: { outcome: 'rejected', reason: 'too risky', at: 'x' } })
+    // When: its card draws
+    renderWithProviders(<KasRunCardCompact row={row} approvals={[]} />)
+    // Then: the plan line is a notice whose title is the rejection and whose message is the reason
+    const notice = within(screen.getByTestId('kas-inline-plan-update')).getByRole('status')
+    expect(within(notice).getByText('Plan update rejected')).toBeInTheDocument()
+    expect(within(notice).getByText('too risky')).toBeInTheDocument()
+  })
+
+  it("a step question whose transcript cannot be read says so, and the pause line stays", async () => {
+    // Given: a run whose Review step waits for input, and that step's transcript read refused
+    vi.spyOn(api, 'kasStepTranscript').mockRejectedValue(new ApiError(500, 'transcript store unavailable', '{}'))
+    const awaiting = kasAwaitingRow()
+    const row = { ...awaiting, nodes: mapKasNodes(awaiting.nodes, n => (n.id === 'review' ? { ...n, waitingFor: 'input' } : n)) }
+    // When: its card draws
+    renderWithProviders(<KasRunCardCompact row={row} approvals={[]} />)
+    // Then: under the quote, a notice names the failed read, and the pause line still says what the step waits for
+    const question = screen.getByTestId('kas-inline-question')
+    const notice = await within(question).findByRole('status')
+    expect(notice).toHaveTextContent("Couldn't load this step's transcript.")
+    expect(notice).toHaveTextContent('transcript store unavailable')
+    expect(within(question).getByTestId('kas-pause-reason')).toHaveTextContent('Review needs you.')
   })
 })

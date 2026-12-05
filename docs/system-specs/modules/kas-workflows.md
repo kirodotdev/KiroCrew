@@ -764,7 +764,7 @@ Stop only.
   the chat draws as one line that opens the step (its status as the steps tree
   draws it, a green check once the step completed, then the step, its agent and
   the note's first line cut to fit, and Needs you while a waiting note's step is
-  still parked; an error note keeps its red line), and an edit of an earlier
+  still parked; an error note is the error notice), and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
 - The chat side panel's Workflows tab, which its + menu offers once the chat has a
@@ -826,9 +826,26 @@ button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
 and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
-form it belongs to; the hand-off to the agent is offered only where the surface
-holds no unsent draft (a launch form's inputs, a question's picked answers, a
-step's reply).
+form it belongs to, titled with what failed and with the reason as it came as
+its message: "Workflow request failed" for a refused run, step or loop control,
+New workflow or Delete; "Couldn't start the run" for a launch; "Could not send
+that decision." for an approval answer; "Could not send the reply." for a
+question answer or a step reply, and "Couldn't dismiss this question. Try
+again." for a dismiss; "Couldn't load the workflow runs", "Couldn't load saved
+workflows" and "Couldn't load this step's transcript." for those reads (on the
+inline card under the step's question, with the pause line kept); "Could not
+load the settings." under the Kiro Workflows switch when the engine probe fails,
+where a failed save keeps "Couldn't save this setting.". Kiro Agent's own
+failures are notices too: a run paused on a temporary error or on a step out of
+retries (the pause line is the title and Kiro Agent's detail the message), a
+rejected plan change ("Plan update rejected", `partial`: the run goes on with
+its plan), a failed step's reason ("Failed") and a retry wait's reason
+("Retrying after an error.") in the steps tree (`minor`), and a step's error
+note in the parent chat ("A step in workflow {{name}} failed"). With no reason
+from Kiro Agent the line itself is the message, untitled. Other pause reasons,
+an applied or dropped plan change and other step reasons stay status lines. The
+hand-off to the agent is offered only where the surface holds no unsent draft
+(a launch form's inputs, a question's picked answers, a step's reply).
 
 A step that waits on the person has one name, Needs you, the word the run's own
 badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists
