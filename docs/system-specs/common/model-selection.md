@@ -1065,19 +1065,21 @@ its own once the cache refreshes with a list that carries it.
   rule is in [session-control](../modules/session-control.md).
 - **A Bot's own chat follows the person's latest choice.** Its `slot.model` and
   `slot.reasoning_effort` outrank the Bot's profile on every turn, and that chat
-  shows no model or effort control, so a save of the Bot's `model` clears the
-  chat's own model (with `jev_route` and a deferred switch) and a save of its
+  shows no model or effort control, so a change of the Bot's `model` clears the
+  chat's own model (with `jev_route` and a deferred switch) and a change of its
   `reasoning_effort` clears the chat's own effort (`dashboard/bot_chat_follow.py`).
   A queued `session_set_model` pick stays queued: each save moves only its own
   field's pick generation, so `apply_pending_model_pick` drops that half and keeps
-  the other. `PUT /api/agents/{name}` clears on every save
-  whose body carries the field, an unchanged value included, after it has
+  the other. `PUT /api/agents/{name}` clears a field only when the save changes
+  its stored value, so a rename, or a body that repeats the stored model or
+  effort, keeps the chat's picks. It clears after it has
   rebuilt the session defaults for a changed effort or a changed model, so a turn
   that consumes the queued reset restarts on the saved values (a Bot that
   inherits a model reaches its session through the session manager's own
   config, which that rebuild replaces); the Bot editor sends
-  both fields on every save, renaming included, and the Bot's `set_model` card
-  goes through the same route. A change of `agents.<name>.model` or
+  `model` and `reasoning_effort` only when the person changed them, and the
+  Profile card's rows and the Bot's `set_model` card
+  go through the same route. A change of `agents.<name>.model` or
   `agents.<name>.reasoning_effort` from any other writer (`kirocrew agent update
   --model`, `kirocrew config set`, a hand edit of `config.json`) clears it through
   the config watcher's `bot_chat.follow` applier, which runs after the session
