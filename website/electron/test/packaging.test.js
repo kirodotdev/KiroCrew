@@ -35,15 +35,7 @@ const UNINSTALLER_TEMPLATE = path.join(
   "uninstaller.nsh"
 );
 
-function normalizedNsisBlock(source, pattern) {
-  const match = source.match(pattern);
-  assert.ok(match, `expected NSIS block matching ${pattern}`);
-  return match[0]
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .join("\n");
-}
+const { normalizedNsisBlock } = require("./packaging-test-helpers");
 
 function tiffPages(file) {
   const bytes = fs.readFileSync(file);
@@ -468,8 +460,11 @@ describe("first-download installer design contract", () => {
   it("cross-fades native pages without stalling extraction and enforces an install-time ceiling", () => {
     const assistedInstallerTemplate = fs.readFileSync(ASSISTED_INSTALLER_TEMPLATE, "utf8");
     assert.doesNotMatch(installer, /Page custom/);
-    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
-    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
+    // Sleeps: upstream's app-close waits (copied into the running-app override; pinned in
+    // packaging.running-app.test.js) and the uninstall retry (pinned in "deletes the app executable").
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), [
+      "Sleep 300", "Sleep 1000", "Sleep 300", "Sleep 1000", "Sleep 2000", "Sleep 500",
+    ]);
     assert.match(installer, /KIRO_SPI_GETCLIENTAREAANIMATION/);
     assert.match(installer, /SystemParametersInfoW/);
     assert.match(installer, /AnimateWindow\(p \$HWNDPARENT, i \$\{KIRO_FADE_IN_MS\}, i \$0/);
@@ -858,8 +853,9 @@ describe("first-download installer design contract", () => {
       installer,
       /Function KiroAbortPre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd[\s\S]*?!define MUI_PAGE_FUNCTION_ABORTWARNING KiroAbortPre/
     );
-    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
-    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), [
+      "Sleep 300", "Sleep 1000", "Sleep 300", "Sleep 1000", "Sleep 2000", "Sleep 500",
+    ]);
   });
 
   it("never relocates the install root on an update", () => {
