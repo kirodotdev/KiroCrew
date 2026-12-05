@@ -474,13 +474,11 @@ def _manifest_app_names(manifest: object, pick: object = None) -> dict[str, str]
     l10n = manifest.get("l10n")
     if isinstance(l10n, dict):
         found += [entry.get("displayName") for entry in l10n.values() if isinstance(entry, dict)]
-    return {name.strip(): card for name in found if _long_enough(name)}
+    return {name.strip(): card for name in found if isinstance(name, str) and _long_enough(name)}
 
 
-def _long_enough(name: object) -> bool:
+def _long_enough(name: str) -> bool:
     """Whether *name* is long enough to stand for one app (:data:`_MIN_APP_NAME_CHARS`)."""
-    if not isinstance(name, str):
-        return False
     text = name.strip()
     least = _MIN_CJK_APP_NAME_CHARS if _Text.of(text).cjk else _MIN_APP_NAME_CHARS
     return len(text) >= least
