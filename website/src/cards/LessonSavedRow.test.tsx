@@ -214,12 +214,6 @@ describe('a pin the chat still holds opens the side panel at it', () => {
     expect(reduxStore.getState().chat.activityOpen).toBe(true)
   })
 
-  it('finds the pin by the text an older row quoted', async () => {
-    vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: whole }] })
-    renderRow(pinnedRow({ text: quoted }))
-    expect(await screen.findByTestId('pinned-memory-open')).toBeInTheDocument()
-  })
-
   it('stays a plain line once the chat no longer pins it, or for an unpin', async () => {
     const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.2', pinned_at: 1, text: 'another' }] })
     renderRow(pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } }))

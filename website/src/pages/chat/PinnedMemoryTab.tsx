@@ -32,11 +32,10 @@ const REVEAL_MARK_MS = 1600
 /** The side panel view this item is. */
 export const PINNED_MEMORY_VIEW = 'pinned-memory' as const
 
-/** What a pinned row names: the pin's ref when the row carries one, and the
- *  text it quotes (all an older row has). */
+/** What a pinned row names: the pin's ref (rows written before it carried one
+ *  open nothing; the feature is a preview, so none were released). */
 export interface PinnedMemoryTarget {
   memory?: { kind: string; id: string }
-  text: string
 }
 
 // One count per transcript array, however many pin lines and panels read it.
@@ -69,6 +68,9 @@ export interface ChatPinnedMemoryState {
   dismiss: () => void
 }
 
+// How many pin lines each chat held when its pins were last read.
+const rowsRead = new Map<string, number>()
+
 // The failure a person closed, per chat, by when it happened: a new failure shows again.
 const dismissedAt = new Map<string, number>()
 const dismissListeners = new Set<() => void>()
@@ -93,11 +95,13 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
   })
   // A new pin line means the list changed: read it again, keeping the current
   // answer on screen meanwhile so the item and the lines do not blink.
-  const seenRows = useRef(rows)
+  // Kept per chat, not per mount: a pin changed while another chat was on
+  // screen is read again when this one comes back.
   useEffect(() => {
-    if (seenRows.current === rows) return
-    seenRows.current = rows
-    if (key) void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory', key] })
+    if (!key) return
+    const seen = rowsRead.get(key)
+    rowsRead.set(key, rows)
+    if (seen !== undefined && seen !== rows) void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory', key] })
   }, [rows, key, queryClient])
   const closed = useSyncExternalStore(subscribeDismiss, () => (key ? dismissedAt.get(key) : undefined))
   const failure = error && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
@@ -129,17 +133,8 @@ export function useChatPinnedMemoryShown(slot: string | null | undefined): boole
 
 /** The pin *target* names in *pins*, or null when the chat no longer pins it. */
 export function findPinnedMemory(target: PinnedMemoryTarget, pins: readonly ChatPinnedMemoryEntry[]): ChatPinnedMemoryEntry | null {
-  if (target.memory) {
-    return pins.find(p => p.kind === target.memory!.kind && p.id === target.memory!.id) ?? null
-  }
-  // An older row carries no ref, only the memory it quoted: whole, or its start
-  // ending in an ellipsis. A start opens a pin only when no other pin shares it.
-  const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
-  const cut = target.text.endsWith('\u2026')
-  const quoted = flat(cut ? target.text.slice(0, -1) : target.text)
-  if (!quoted) return null
-  const hits = pins.filter(p => (cut ? flat(p.text).startsWith(quoted) : flat(p.text) === quoted))
-  return hits.length === 1 ? hits[0] : null
+  const ref = target.memory
+  return ref ? pins.find(p => p.kind === ref.kind && p.id === ref.id) ?? null : null
 }
 
 // ── The pin to bring into view, per chat ──

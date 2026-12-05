@@ -118,7 +118,6 @@ const NEW_MENU_GROUPS: { id: string; items: { kind: AddMenuKind; icon: ReactNode
       { kind: 'workers', icon: <Users size={15} /> },
       { kind: 'summary', icon: <ListTree size={15} /> },
       { kind: 'pins', icon: <Pin size={15} /> },
-      // Offered only while the chat pins a memory (`hasPinnedMemory`).
       { kind: 'pinned-memory', icon: <Brain size={15} /> },
       { kind: 'changes', icon: <GitPullRequest size={15} /> },
       { kind: 'issues', icon: <CircleDot size={15} /> },
@@ -170,7 +169,6 @@ const AddMenuItem = forwardRef<ElementRef<typeof DropdownMenuItem>, ComponentPro
  *  **Workers is offered only on a Crew Mode root or one of its workers**
  *  (`crewMode`), and **Workflows is hidden until the chat has a workflow run**
  *  (`hasWorkflowRuns`): with none, that panel can only say there are none,
- *  **Pinned memory is offered only while the chat pins a memory** (`hasPinnedMemory`),
  *  and **Search is offered only while the host has a chat to search**
  *  (`searchAvailable`).
  *  The permanently pinned views (Changes / Files / Artifacts) are never listed;
@@ -195,7 +193,7 @@ const AddMenuItem = forwardRef<ElementRef<typeof DropdownMenuItem>, ComponentPro
  *  bucket would be orphaned by the re-key). Withheld here and from the pinned
  *  block alike — an empty view is worse than no view. */
 export function newMenuSections(
-  opts: { terminalEnabled: boolean; summaryEnabled: boolean; hasWorkflowRuns: boolean; hasPinnedMemory?: boolean; hiddenViews?: ReadonlySet<SidePanelWithholdable>; crewMode?: boolean; searchAvailable?: boolean },
+  opts: { terminalEnabled: boolean; summaryEnabled: boolean; hasWorkflowRuns: boolean; hiddenViews?: ReadonlySet<SidePanelWithholdable>; crewMode?: boolean; searchAvailable?: boolean },
 ): { id: string; items: { kind: AddMenuKind; icon: ReactNode }[] }[] {
   return NEW_MENU_GROUPS
     .map(group => ({
@@ -205,7 +203,6 @@ export function newMenuSections(
         && (opts.summaryEnabled || item.kind !== 'summary')
         && (!!opts.crewMode || item.kind !== 'workers')
         && (opts.hasWorkflowRuns || item.kind !== 'workflows')
-        && (!!opts.hasPinnedMemory || item.kind !== 'pinned-memory')
         && (!!opts.searchAvailable || item.kind !== 'search')
         && (item.kind === 'search' || !opts.hiddenViews?.has(item.kind))
         && !(PINNED_VIEWS as string[]).includes(item.kind),
