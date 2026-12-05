@@ -2153,13 +2153,14 @@ Refresh and that periodic re-read ask the overview with `reconcile=1` first, and
 the server reconciles the layout whatever the store's stamps say, at most once
 every 5 s per store (`StoreGraph.refresh`'s `force`, `FORCED_RECONCILE_SECS`;
 any other value of the parameter is the plain poll); the memories are read again
-under that answer. A plain poll reconciles only when the store's file stamp or
+under that answer. A memory read again keeps its tile drawn until the new read
+of that tile lands; only a new build drops the tiles. A plain poll reconciles only when the store's file stamp or
 its revision counter moved, so it shows a change when one of those moved, and
 anything else shows at the next Refresh or periodic re-read. At the same
-revision a plain poll asks again only for a tile that never arrived (a failed
-read). A tile's read-error notice shows only while a tile in view is missing:
-it goes when the last missing tile arrives, when a pan leaves only cached tiles
-in view, and when the view zooms out to topics (`settleTileNotice`); a search
+revision a plain poll asks again for tiles whose latest read did not land.
+A tile's read-error notice shows while a tile in view has a failed read, even
+if its old dots are still drawn. Retry keeps the notice until the last failed
+tile in view reads successfully or leaves the view (`settleTileNotice`); a search
 or box-count notice stays.
 The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
 first is the layout's build time and three counters in its meta
@@ -2321,9 +2322,10 @@ unless the pan reaches the layout bounds. These gestures are the camera's only
 owner: cosmos.gl's own d3-zoom stays on its canvas even with `enableZoom: false`
 and would start a pan on a one-finger touch event or a mouse press over a point,
 from a transform `setViewTransform` never updates, so the tab gives it a filter
-that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys move focus to the nearest node
-(or cluster) on screen in that direction, Enter opens the focused memory or
-zooms into the focused cluster, and Escape clears it; Escape anywhere on the
+that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys move focus to the nearest memory
+on screen in that direction, at every zoom, Enter opens the focused memory, and
+Escape clears it; the focus line reads the memory's title, its topic and that
+topic's count; Escape anywhere on the
 page also cancels an active box drag or a pending count and clears the selection,
 through the shared Escape stack (`useEscapeLayer`); a cancelled drag selects
 nothing on pointer-up, and a cancelled count cannot restore the selection.
@@ -2561,9 +2563,10 @@ and responses retain their memory-field redaction. The text is read for naming
 only and never written to the layout file. The
 canvas wraps a name over at most 2 lines of 150 px (96 px on a canvas under
 600 px, so two or three names fit side by side) and never cuts it or adds "…";
-a name that still does not fit drops its last word (`topicLines`). Each name is
-centred on its own disc, sliding in just far enough to show whole when the disc
-is near an edge. Names are placed in spiral order (`topicOrder`): with the whole
+a name that still does not fit drops its last word (`topicLines`). Each name
+stands over its topic's memories, sliding in just far enough to show whole near
+an edge. A tap or click on a topic's name flies the camera into that topic
+(`flyIntoTopicAt`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
 store in view, by distance from the layout's middle; zoomed in, by distance
 from the topic nearest the middle of the screen, so the place being looked at
 is named first. A name is skipped when its grid cell already has one (cells
@@ -2585,8 +2588,11 @@ first sentence end, colon, semicolon, dash or comma, skipping a leading date or
 time) (`canvasLabel`), wrapped over at most 2 lines of 160 px between words, or
 between characters in text with no spaces (`memoryLines`). A title is never cut
 and never contains "…": one that does not fit, or whose source already carries
-an ellipsis, leaves that memory unnamed. Hover names use the same measured
-placement and two-line rule, up to 320 px wide, and stay inside all four canvas
+an ellipsis, leaves that memory unnamed. A hover name is the memory's title and,
+on its own lines, its topic and that topic's count ("<topic> · N memories",
+left out when it does not fit). A touch screen has no hover: the memory a tap
+opens shows the same topic line as the Topic field of its detail. Hover names
+use the same measured placement and two-line rule, up to 320 px wide, and stay inside all four canvas
 edges and outside the zoom-control and pan-hint corners. They have no CSS
 truncation; text that cannot fit is available in the detail view opened by a tap.
 A memory's name sits beside its mark, vertically centred, 6 px from its
@@ -2629,28 +2635,63 @@ content box, inside its 1 px border, which is the box cosmos.gl draws in. A topi
 distinctive tags or key namespaces, skipping ids (an `issue-`, `pr` or `#`
 reference, any run of 4+ digits, a bare number) and spellings that differ only
 by `-`, `_` or `.`. On a phone the kind pills keep one row that scrolls
-sideways, its clipped edges faded, so the canvas stays on screen. Up to 50,000
-memories of the selected kinds (`NODE_BUDGET`) are drawn as memories at every
-zoom: the tab sums those kinds' overview totals (all kinds when none is selected)
-and reads them whole, in parallel, on one fixed grid of tiles per layout (`gridStep`, 4 × 4;
+sideways, its clipped edges faded, so the canvas stays on screen. The graph draws
+memories at every zoom; there is no cluster stage and no cap on the rows read or
+kept. The memories of the selected kinds are read whole, for a store of any size:
+the tab sums those kinds' overview totals (all kinds when none is selected) and
+reads them in parallel, on one fixed grid of tiles per layout (`gridStep`, 4 × 4;
 a selection of one page is one read), following the cursor over pages of at most
-2,000 (`PAGE_CAP`), and shows the clusters with their topic labels only until
-the tiles in view are in. Tiles are read nearest the middle of the view first, and
-once the view is zoomed in past the whole store, the first tile in view is enough
-to draw memories; the rest join as they come, so a slow read never leaves the view
-holding one growing, empty cluster disc. A larger selection draws clusters zoomed out and reads
-the grid tiles around the view as it opens into nodes. Overview clusters still
-include all kinds until cluster replies carry per-kind counts. A tile is read in
-the background and joins the drawing when it arrives; cached tiles are not read
-again. Above 60,000 cached nodes (`CACHE_CAP`), off-screen tiles are evicted oldest
-first. Each arriving tile protects the current view's tile keys and selected kinds,
-so a pan during a read changes which tiles are kept. Tiles in view stay even if
-they alone exceed the cap; a single oversized tile is also kept whole. Evicted
-tiles are read again when needed. When the overview is read again (a write, a
-rebuilt layout), the drawn memories stay as they are until every tile in view is
-back (at most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the
-whole; then each mark moves from where it was drawn to its new place over 900 ms
-(`MORPH_MS`, `morphStart`; at once under reduced motion). Tiles that arrive within 250 ms join
+2,000 (`PAGE_CAP`). Tiles are read nearest the middle of the view first, and each
+tile is drawn as it arrives: nothing waits for the full set. Nothing is drawn
+under the dots: a topic shows as its dots and its name alone, on the canvas's
+own background, so a tile that has not landed yet is empty canvas. A topic's
+name stands on one of its drawn memories, so a topic with none drawn yet has no
+name. A pass that starts with nothing drawn (no tile read and no held picture,
+so the first read of a store) shows the tab's loading line ("Loading graph
+data...") over the canvas's top left until that pass ends, so a half-read view
+reads as loading; a re-read with memories drawn shows none. A row that
+gains a vector is placed again and leaves its old slot empty until the next
+full build ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)).
+The tab keeps the last store's tiles while it is
+unmounted (`keptTiles`): a return draws every dot it knew at once and reads each
+tile again in place; a tab that mounts for another store drops them, a new
+build drops them, and a page reload starts empty. When the overview query was
+dropped while the tab was away, the first overview that lands makes that choice
+(same build: read again in place; another build: dropped). A re-read tile that no longer
+holds a row keeps it drawn at its last place until the re-read pass ends, so a
+row that moved to a tile read later never blinks out. A read that started before the last store change never replaces a row that a newer read already brought (`NodeCache` keeps each row's read epoch), so a memory read first in its new tile stays there. When a pass has read again
+every tile the current kind filter and bounds need, every other cached tile that
+was read before the store last changed (of another filter, of bounds the layout
+no longer has, or a whole-store read the total has outgrown) is dropped with the
+rows only it held (`NodeCache.retain`): no pass would read it again. Until then
+the old tiles stay drawn, so a change of filter or bounds never empties the
+picture. Another filter's tiles read since the last store change stay, so going
+back to that filter reads nothing; the next store change makes them stale and the
+pass after it drops them. Overview clusters still include all
+kinds until cluster replies carry per-kind counts. A tile is read in the
+background and joins the drawing when it arrives; a fresh cached tile is not read
+again, and no tile is evicted. A store change under one build (a row placed,
+a weight or a record changed, Refresh, the periodic re-read; `sameBuild`) keeps
+every cached tile drawn and marks it stale; each is read again and replaced
+whole as its read lands, and a read that started before the change stays stale
+and is read once more. Only a new build (another `built_at`) drops the tiles:
+then the drawn memories stay as they are until every tile in view is back (at
+most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the whole;
+then each mark moves from where it was drawn to its new place over 900 ms
+(`MORPH_MS`, `morphStart`; at once under reduced motion). A memory forgotten
+from the Graph tab's detail leaves the canvas with its name and links in the
+frame the forget succeeds, before any read (`NodeCache.forget`; a read that
+started before the forget does not bring it back), and stays when the forget
+fails. During a new build's hold or a running morph it leaves when that ends.
+Another open page of the same store (another browser tab or device) gets no
+event for a forget: its dot leaves when that page's next overview read sees the
+new revision and the tile is read again, which is the page's 30 s poll
+(`MEMORY_PAGE_POLL_MS`) or its return to view, plus one whole re-read pass (about
+4 s on a 22k store, 11.6 s on a 92,060-row one at full network speed). A forget
+from the Memories tab of the same page reaches the mounted Graph tab the same
+way, through the invalidation of the `memory-graph` queries, within one overview
+read and one whole re-read pass. A memory moved by a placement can sit at its old place for the
+same time. Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
 mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
 their look never jumps when the zoom stops, and repaints once more when it
@@ -2683,21 +2724,19 @@ past the canvas edge, or one the last placement dropped while its fade-out
 runs, is hidden (`filter: opacity(0)`), so no name shows cut. Each name binds
 its element after every render, so a kept name rides from its own placement.
 During a pan or zoom by
-hand nothing is picked again under the finger and the level of detail holds in
-both directions: clusters stay clusters and only scale, memories stay memories
-(picked again from the cache when the view leaves them), and names are picked
-again and the level is decided once, after the view settles. A finger never shows a hover name. New names fade in and departing
+hand the memories stay drawn (picked again from the cache when the view leaves
+them), a tile that arrives waits for the settle unless nothing is drawn yet, and
+names are picked again once, after the view settles. A finger never shows a hover name. New names fade in and departing
 names fade out over the camera's same 250 ms cubic ease-out, instantly under
 reduced motion. If no memory title fits a sparse view, topic names remain its
-fallback. In the memories view, the fallback's and a dense view's topic names
+fallback. The fallback's and a dense view's topic names
 each stand on a memory of their topic drawn on screen, not on the topic's centre:
 zoomed in, or for a small topic, its memories lie spread around that centre, and a
 name there stood in the space between them (`scanOnScreen`). The name takes the
 memory nearest the centre and stays on it while that memory is drawn on screen, is
 eligible (while a search is lit, only its hits are) and the name stays placed (a
 collision can drop it), so a small pan never moves a name being read. A topic with no memory on screen is not
-named. A name that moves to another memory (its memory left the screen, or the
-clusters view opened into memories) fades in on the new memory and, when its old
+named. A name that moves to another memory (its memory left the screen) fades in on the new memory and, when its old
 place is still on screen, out there (one already past the edge is hidden there),
 instantly under reduced motion. One pass over the drawn memories counts
 those on screen, keeps the first 301 for titles and picks each topic's memory. When no
@@ -2894,9 +2933,10 @@ exactly the rows its bounded reply carries, by the positions
 `bound_recall_payload` reports in `kept`, never by matching redacted text, which
 two ids can share. A bounded lookup of those ids in the
 existing layout runs off the event loop and adds their cluster ids and the layout
-revision. It never builds a layout. The tab uses cluster identities only for its
-current revision, so reads light the cluster overview even before any node tiles
-are cached. If the lookup fails, node-level activity still works. The tab of that store
+revision. It never builds a layout. The tab lights memories by id only: ids are
+salted per layout file, the same across placements, so a frame lights its dots
+whatever placement it was read at, and the tab does not read the frame's cluster
+ids or layout revision. A frame naming a memory not drawn yet lights nothing. The tab of that store
 (`memoryGraph/graphActivityRunner.ts`) lights at most 20 hits a second, coalesced.
 A session start lights its own marks without spreading. A recall lights its origin
 and up to four nearest marks within 14% of the cluster's radius immediately,
@@ -2948,8 +2988,8 @@ box and zoom, even when it keeps every memory. Camera picks with unchanged
 ordered ids keep the same array and GPU positions. Camera picks and later tile
 arrivals within the same layout and kind filter, the one that releases a held
 picture and moves the marks included, remap retained lights by memory id
-without restarting their clocks and keep queued hits. Layout replacements,
-kind-filter changes and switches between clusters and nodes reset activity.
+without restarting their clocks and keep queued hits; a row placed under the
+same build keeps them too. A new build and a kind-filter change reset activity.
 Links and lights index the drawn memories. cosmos.gl's
 point occlusion culling is off: it drew every mark twice and changed no pixel
 by more than 2 levels on the 23k store. The canvas is
@@ -2965,10 +3005,15 @@ salt (`_graph_id`, `id_salt` in the sidecar's meta, never sent), so two keys tha
 stay two nodes, each opening its own memory; `record.id` stays the plain redacted id the
 Memories list shows. The record
 ref stays opaque. A node's label is redacted whole, then cut to
-80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the layout
-on which the box was drawn: after that layout changes, Retry clears the selection
-without a request, and a count is accepted only for the drawn layout. The hand-off
-carries that layout as `box_layout`. With an active word search, a box selects
+80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the build
+on which the box was drawn: after a new build, Retry clears the selection
+without a request. Under one build every other memory keeps its place, so the
+box is counted under the newest placement the overview names, and a count is
+accepted only for that layout. A count that comes back from a newer placement
+(a memory written elsewhere since) reads the overview again and counts the same
+box once more when that read lands, so the person does not drag twice; a second
+newer placement clears the box. The hand-off carries the layout it was counted
+under as `box_layout`. With an active word search, a box selects
 only the matches the graph lights inside it: the box and kind filter cut to the
 first 50,000 matches of the graph search's word matcher, in its order
 (`memory_graph_selection.lit`). Every reader of a box resolves it in one place,
@@ -2982,8 +3027,14 @@ placement counter in the sidecar's meta table. Each nonempty `place()` increment
 that counter in the same transaction as its new or moved rows; removals do not
 increment it. A full build starts at zero with its new build time; the reconcile
 before its adoption counts what it places.
-A reply from another revision makes the tab drop its cached nodes and box count
-and read the overview again. The build
+A reply read across a placement of the same build names the newer placement; only one
+read across a rebuild says `changed`. A box count names the revision it was counted at,
+so its hand-off takes exactly the rows counted.
+A reply from another build makes the tab drop its cached nodes and box count
+and read the overview again; a node reply from a newer placement of
+the same build is used as it is, since every other row kept its place. A search
+reply from a newer placement is lit as it is and the overview is read again, so
+the tiles that hold a hit placed since are read again and every hit has a dot. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`
 and `embeddings_child._child_creationflags()`, and files the vector fingerprint
 of every row that has one, whatever its width, so a mixed-width store is not

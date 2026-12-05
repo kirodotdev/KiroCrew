@@ -22326,6 +22326,8 @@
     "facet_tags": "태그",
     "field_created": "생성",
     "field_updated": "업데이트",
+    "field_topic": "주제",
+    "topic_memories_other": "메모리 {{formatted}}개",
     "filters": "필터",
     "for_experiences": "{{group}} · 경험",
     "for_facts_lessons": "{{group}} · 사실, 학습 내용",
