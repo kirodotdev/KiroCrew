@@ -2459,8 +2459,18 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → View → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). While it is
+on, every mount of the page off the phone layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)

@@ -326,6 +326,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 import { api } from '../../api/client'
 import { resetDashboardOnLoad } from './dashboardOnLoad'
 import { CREW_SESSIONS_TAB_ID } from './membersPageModel'
+import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs, VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
@@ -678,6 +679,35 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
     expect(classes()).not.toContain('md:flex')
+  })
+
+  it('with "Keep the roster open on the Bots page" on, every visit opens with the roster pinned, and its close lasts until the next visit', async () => {
+    localStorage.setItem(ROSTER_KEEP_OPEN_KEY, '1')
+    const rows = [
+      row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
+      row({ name: 'research', slug: 'research' }),
+    ]
+    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
+    const visit = async () => {
+      const page = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
+      await screen.findByTestId('member-identity-pill')
+      return page
+    }
+    // Pinned with no click on the switcher: beside the thread at md+, with its own close.
+    const first = await visit()
+    expect(classes()).toContain('md:flex')
+    expect(screen.getByTestId('member-roster-hide')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('member-roster-hide'))
+    await waitFor(() => expect(classes()).not.toContain('md:flex'))
+    first.unmount()
+    // Leaving the page and coming back pins it again in this tab.
+    const second = await visit()
+    expect(classes()).toContain('md:flex')
+    second.unmount()
+    // A new tab or window holds none of this tab's sessionStorage, and opens pinned too.
+    sessionStorage.clear()
+    await visit()
+    expect(classes()).toContain('md:flex')
   })
 
   it('a team view keeps the roster column beside it on desktop, pinned or not — it is the only way back', async () => {

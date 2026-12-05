@@ -87,6 +87,12 @@ The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
 is the first switch under [Proactive](#proactive) on the Bot's
 **Schedules** tab.
 
+On a wide screen, opening a chat on the Bots page folds the roster into the
+switcher at the top of the thread. **Show the full roster** in that switcher
+brings the column back beside the chat for that browser tab. To keep it open in
+every tab and window of the browser, turn on Settings → Display → View → **Keep
+the roster open on the Bots page**.
+
 ## The standing thread
 
 Opening a Bot opens one durable, pinned thread with it — not a new chat.

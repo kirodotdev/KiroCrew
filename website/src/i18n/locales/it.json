@@ -19398,6 +19398,8 @@
         "task_runner_save_failed": "Impossibile salvare l'impostazione di Task Runner. Riprova.",
         "show_discover": "Mostra Scopri nella barra laterale",
         "show_discover_hint": "Se disattivato, Scopri esce dalla barra laterale sinistra solo in questo browser. Aprilo con Scopri app nella pagina Libreria o da Cerca in tutto. Finché è disattivato, il numero di aggiornamenti delle app compare su Libreria.",
+        "keep_bots_roster_open": "Tieni aperto l’elenco dei Bot nella pagina Bot",
+        "keep_bots_roster_open_hint": "Apre la pagina Bot con l’elenco dei Bot accanto alla chat, in ogni scheda e finestra di questo browser. Se chiudi l’elenco, resta chiuso finché non riapri la pagina Bot. Sul telefono questa impostazione non si applica.",
         "channels": "Mostra Canali",
         "channels_hint": "Se disattivato, Canali esce dalla barra laterale sinistra e da Cerca in tutto. Non viene eliminato né fermato nulla: i tuoi canali e gli agenti che ci lavorano restano.",
         "channels_save_failed": "Impossibile salvare l'impostazione di Canali. Riprova.",

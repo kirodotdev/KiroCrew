@@ -19398,6 +19398,8 @@
         "task_runner_save_failed": "Impossible d'enregistrer le réglage Task Runner. Réessaie.",
         "show_discover": "Afficher Découvrir dans la barre latérale",
         "show_discover_hint": "Désactivé, Découvrir disparaît de la barre latérale gauche dans ce navigateur uniquement. Ouvre-le avec Découvrir des apps sur la page Bibliothèque ou depuis Rechercher partout. Tant qu’il est désactivé, le nombre de mises à jour d’apps s’affiche sur Bibliothèque.",
+        "keep_bots_roster_open": "Garder la liste des Bots ouverte sur la page Bots",
+        "keep_bots_roster_open_hint": "Ouvre la page Bots avec la liste des Bots à côté du chat, dans chaque onglet et chaque fenêtre de ce navigateur. Si tu fermes la liste, elle reste fermée jusqu’à ce que tu rouvres la page Bots. Sur un téléphone, ce réglage ne s’applique pas.",
         "channels": "Afficher Canaux",
         "channels_hint": "Désactivé, Canaux disparaît de la barre latérale gauche et de Rechercher partout. Rien n’est supprimé ni arrêté : tes canaux et les agents qui y travaillent sont conservés.",
         "channels_save_failed": "Impossible d'enregistrer le réglage Canaux. Réessaie.",

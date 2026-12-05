@@ -137,6 +137,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Touch screen layout choice, mounted by DisplayPanel's View page. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
   'TouchLayoutSetting.tsx': { tab: 'display', params: { sub: 'view' } },
+  // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's View page.
+  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'view' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's

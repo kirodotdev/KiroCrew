@@ -18,6 +18,7 @@ import { useMobileRosterBar, type MobileRosterBarState } from '../../components/
 import { SIDE_PANEL_MIN_W } from '../chat/SidePanel'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
+import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
 import { type MembersPageTeamsRead } from './useMembersPageTeams'
 
@@ -101,12 +102,17 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // reopens a crewmate) this pin is the one way to reach them. It lives in
   // sessionStorage (ROSTER_PINNED_KEY): leaving the page and coming back keeps
   // it (issue #19464), but a new tab or window starts folded, the desktop norm,
-  // and it is not a saved setting. Picking a row keeps the pin; the roster header's close
+  // unless "Keep the roster open on the Bots page" (ROSTER_KEEP_OPEN_KEY, kept
+  // per browser) is on: then every mount starts pinned, so a close lasts until
+  // the page mounts again. A phone mount ignores that setting: its roster is a
+  // drawer with no pinned column, and a pin there would draw the roster as the
+  // whole page on the landing's first frame. Picking a row keeps the pin; the roster header's close
   // control or the switcher action (now "Hide the roster") lifts it. A TEAM
   // view is not folded: it draws no switcher and its Back is `md:hidden`, so on
   // desktop the roster column is the only way out of `/members?team=<id>` and
   // stays beside the pane there, pinned or not.
-  const [rosterPinned, setRosterPinned] = useState(() => safeGetSessionItem(ROSTER_PINNED_KEY) === '1')
+  const [rosterPinned, setRosterPinned] = useState(() =>
+    safeGetSessionItem(ROSTER_PINNED_KEY) === '1' || (!isMobile && safeGetItem(ROSTER_KEEP_OPEN_KEY) === '1'))
   // A desktop landing that has not opened its crewmate YET. The URL sync
   // effect (useMembersPageNavigation.ts) opens one on every desktop visit that names no team (the
   // URL's member, else the remembered or last-chatted one), but an effect runs

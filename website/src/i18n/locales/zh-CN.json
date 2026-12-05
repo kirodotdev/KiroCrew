@@ -18418,6 +18418,8 @@
         "task_runner_save_failed": "无法保存 Task Runner 设置。请重试。",
         "show_discover": "在侧边栏显示“发现”",
         "show_discover_hint": "关闭后，“发现”只会在此浏览器中从左侧导航栏移除。可以用“库”页面上的“发现应用”按钮或“全局搜索”打开它。关闭期间，应用更新数会显示在“库”上。",
+        "keep_bots_roster_open": "在 Bot 页面保持 Bot 列表打开",
+        "keep_bots_roster_open_hint": "在此浏览器的每个标签页和窗口中，打开 Bot 页面时，Bot 列表都会显示在聊天旁边。关闭列表后，它会保持关闭，直到你再次打开 Bot 页面。在手机上，此设置不生效。",
         "channels": "显示频道",
         "channels_hint": "关闭后，频道会从左侧导航栏和“全局搜索”中移除。不会删除或停止任何内容：你的频道以及其中正在工作的智能体都会保留。",
         "channels_save_failed": "无法保存频道设置。请重试。",
