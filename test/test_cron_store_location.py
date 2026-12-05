@@ -338,14 +338,14 @@ def test_a_linked_store_that_cannot_be_read_is_left_in_place(
             raise PermissionError(13, "Permission denied", str(self))
         return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "read_text", unreadable)
-    migrate_legacy_store(tmp_path)
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", unreadable)
+        migrate_legacy_store(tmp_path)
 
     assert legacy.is_symlink()
     assert not (tmp_path / STORE_DIR / MARKER).exists()
     assert not (tmp_path / _CRONS_FILE).exists()
     assert not (tmp_path / "cron-history" / "migrated").exists()
-    monkeypatch.undo()
     assert _job_names(tmp_path) == ["kept"]
 
 
@@ -370,12 +370,11 @@ def test_startup_recovery_leaves_an_unreadable_old_store_when_the_move_cannot_ru
 def test_two_retirements_in_the_same_second_keep_both_copies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time
-
     from kiro_crew.cron_service import store_location
+    from kiro_crew.testing.clock import ManualClock
 
-    one_second = time.struct_time((2026, 12, 5, 0, 0, 0, 5, 339, 0))
-    monkeypatch.setattr(store_location.time, "gmtime", lambda *_a: one_second)
+    # Frozen (tick 0): both set-asides read the same second.
+    ManualClock().install(monkeypatch, store_location)
     writable_store_path(tmp_path)  # the layout is recorded, so later files are set aside
     for n in (1, 2):
         (tmp_path / LEGACY_CRONS_FILE).write_text(f'{{"jobs": [], "n": {n}}}', encoding="utf-8")
