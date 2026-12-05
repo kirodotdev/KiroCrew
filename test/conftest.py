@@ -405,9 +405,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
 )
-from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_aws_vend_state,
-)
+from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
 )
@@ -504,6 +502,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_project_hooks import _reset_project_hook_files_audit  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )

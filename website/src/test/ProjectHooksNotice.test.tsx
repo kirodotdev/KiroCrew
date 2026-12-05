@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const setProjectHooksConsent = vi.fn()
@@ -66,6 +66,79 @@ describe('ProjectHooksNotice', () => {
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off'))
     expect(document.body.textContent).toContain('running because you turned them on')
     expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo')
+  })
+
+  it('offers only Turn off on a blocked row, even after a read-back', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'off', enabled: false, blocked: true })
+    const r = row('blocked')
+    render(<ProjectHooksNotice message={r} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalled())
+    await new Promise((res) => setTimeout(res, 0))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
+    expect(isProjectHooksNotice(r)).toBe(true)
+  })
+
+  it('renders a blocked row in the blocked tone with Turn off and the agent hand-off', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: true, blocked: true })
+    const r = row('blocked')
+    r.content = 'ℹ BLOCKED-ROW-TEXT'
+    render(<ProjectHooksNotice message={r} askAgent />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalled())
+    await act(async () => {})
+    const notice = screen.getByTestId('project-hooks-notice-blocked')
+    expect(within(notice).getByText('BLOCKED-ROW-TEXT')).toBeTruthy()
+    expect(within(notice).getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
+    expect(within(notice).getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+  })
+
+  it('says the hooks run once a blocked row reads again', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: true, blocked: false })
+    const r = row('blocked')
+    r.content = 'BLOCKED-ROW-TEXT'
+    ;(r.meta as Record<string, unknown>).project_hooks_on_text = 'ON-TEXT-FROM-GATEWAY'
+    render(<ProjectHooksNotice message={r} askAgent={false} />)
+    await waitFor(() => expect(screen.getByText('ON-TEXT-FROM-GATEWAY')).toBeTruthy())
+    expect(document.body.textContent).not.toContain('BLOCKED-ROW-TEXT')
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
+  })
+
+  it('clears a blocked card by itself once the gateway reads the file again', async () => {
+    vi.useFakeTimers()
+    try {
+      getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: true, blocked: true })
+      const r = row('blocked')
+      r.content = 'BLOCKED-ROW-TEXT'
+      ;(r.meta as Record<string, unknown>).project_hooks_on_text = 'ON-TEXT-FROM-GATEWAY'
+      render(<ProjectHooksNotice message={r} askAgent={false} />)
+      await act(async () => {})
+      expect(screen.getByTestId('project-hooks-notice-blocked')).toBeTruthy()
+      const card = screen.getByTestId('notice-card')
+      expect(card.getAttribute('data-tone')).toBe('blocked')
+      getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: true, blocked: false })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      expect(screen.getByText('ON-TEXT-FROM-GATEWAY')).toBeTruthy()
+      expect(screen.queryByTestId('project-hooks-notice-blocked')).toBeNull()
+      // The same card stays mounted; only its tone and text change.
+      expect(screen.getByTestId('notice-card')).toBe(card)
+      expect(card.getAttribute('data-tone')).toBe('info')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the gateway blocked text when a Turn on lands blocked', async () => {
+    getProjectHooksConsent.mockResolvedValueOnce({ state: 'unset', enabled: false, blocked: false })
+    setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
+    const r = row('off')
+    const meta = r.meta as Record<string, unknown>
+    meta.project_hooks_blocked_text = 'BLOCKED-TEXT-FROM-GATEWAY'
+    render(<ProjectHooksNotice message={r} askAgent={false} />)
+    getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: false, blocked: true })
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() => expect(screen.getByText('BLOCKED-TEXT-FROM-GATEWAY')).toBeTruthy())
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
   })
 
   it('matches only its own tags', () => {
