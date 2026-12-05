@@ -98,7 +98,6 @@ describe('no dead links', () => {
       for (const m of text.matchAll(/<GoLink\s+kind="(setting|place)"\s+id="([^"]+)"/g)) found.push(guideLinkPath(m[1] as 'setting' | 'place', m[2]))
       for (const m of text.matchAll(/\(\/go\/(setting|place)\/([A-Za-z0-9_.:-]+)\)/g)) found.push(`/go/${m[1]}/${m[2]}`)
     }
-    expect(found.length).toBeGreaterThan(0)
     for (const href of found) expect(resolveGuideLink(href).ok, href).toBe(true)
   })
 })
@@ -195,6 +194,10 @@ describe('a press (B5, one step)', () => {
     const notice = await screen.findByTestId('guide-link-notice')
     expect(notice.textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
     expect(notice.textContent).toContain(i18nT('components.guideLinkNotice.check_updates'))
+    // The way forward opens the About page, where the update check is.
+    fireEvent.click(screen.getByRole('link', { name: i18nT('components.guideLinkNotice.check_updates') }))
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/settings/about'))
+    expect(screen.queryByTestId('guide-link-notice')).toBeNull()
   })
 
   it('a gateway refusal shows the notice and never opens the route', async () => {

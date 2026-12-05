@@ -17,7 +17,6 @@ import Glass from '../components/Glass'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { IconButton } from '../components/ui'
 import { i18nT } from '../i18n/t'
-import GoLink from './GoLink'
 import type { GuideLinkRefusal } from './guideLinks'
 import { GUIDE_LINK_NOTICE_EVENT } from './guideLinkEvents'
 import ErrorNotice from '../components/ErrorNotice'
@@ -61,14 +60,15 @@ export default function GuideLinkNotice() {
   const { reason, failure } = notice
   const close = () => setNotice(null)
   const text = i18nT(reason === 'unknown' ? 'components.guideLinkNotice.unknown' : 'components.guideLinkNotice.refused')
-  const wayForward = reason === 'unknown'
-    ? <GoLink kind="setting" id="about.version" className="mt-1 inline-flex text-accent hover:underline" onOpen={close}>
-        {i18nT('components.guideLinkNotice.check_updates')}
-      </GoLink>
-    : <a href="/settings" className="mt-1 inline-flex text-accent hover:underline"
-        onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); guardedLeave(() => { close(); navigate('/settings') }, '/settings') }}>
-        {i18nT('components.guideLinkNotice.open_settings')}
-      </a>
+  // Where the person goes on from: the About page, whose own button checks
+  // for updates (or which offers the update), or the Settings home.
+  const to = reason === 'unknown' ? '/settings/about' : '/settings'
+  const wayForward = (
+    <a href={to} className="mt-1 inline-flex text-accent hover:underline"
+      onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); guardedLeave(() => { close(); navigate(to) }, to) }}>
+      {i18nT(reason === 'unknown' ? 'components.guideLinkNotice.check_updates' : 'components.guideLinkNotice.open_settings')}
+    </a>
+  )
   if (failure) {
     // The gateway refused the press: a failed request, so the shared error
     // surface carries it with its report.
