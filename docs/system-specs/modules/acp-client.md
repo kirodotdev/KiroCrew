@@ -3461,9 +3461,10 @@ known to read a session-level element's `_meta.kiro.timeout`
 session has no remote workspace, the active agent's own stdio servers
 (`SessionExtras.hoist_user_servers`, set by `runtime_session_setup._kas_custom_agents`;
 a remote workspace's `"*"` grant becomes the array's servers, so a moved server
-would gain it). KAS ignores `versionNegotiation` in the agent block and probes
-every block server with `server/discover` first, so a server that speaks only the
-classic `initialize` is started, killed and started again. A moved user server
+would gain it). In the agent block KAS probes a server that names no
+`versionNegotiation` with `server/discover` first (that it reads the key in a
+block was measured only for a registered sub-agent's entry, below), so a server
+that speaks only the classic `initialize` is started, killed and started again. A moved user server
 carries `_meta.kiro.versionNegotiation` `legacy` (or `auto` when its entry names
 that), so KAS starts it once with `initialize`, as kiro-cli does, and the
 `_meta.kiro.timeout` the block would give it (its own `timeout` or `timeoutMs`,
@@ -3636,8 +3637,18 @@ spec the same way kiro-cli v2 does where the wire allows it:
   returns the batch it was given.
 - The agent's `availableAgents` names are registered in the same batch
   (`acp/kas_subagent_targets.py`, appended by `KasHarness.session_extras`, so
-  `session/load` re-sends them too). KAS's `invoke_sub_agent` looks a name up only
-  in the session's registry, the batch plus the on-disk profiles it keeps. It keeps
+  `session/load` re-sends them too). A registered agent's stdio servers stay in
+  its own entry, so KAS starts them only when that agent runs, and each that names
+  no `versionNegotiation` carries `legacy` on the wire (`on_legacy_negotiation`,
+  applied by `_dispatch.attach_kas_custom_agents` to every entry after the first,
+  never to the batch Kiro Crew keeps, whose declarations `kas_engine_child_grants`
+  compares byte for byte; an entry's own value, `auto` included, is kept, and so is
+  a server the first entry declares exactly alike, so the two stay one declaration):
+  measured on KAS 0.66.145 through kiro-cli 3.8.2's relay, the engine reads the
+  key there and starts a classic-only server once, where without it a server whose
+  probe verdict the engine has not cached (`<kiro home>/cache/mcp-stdio-era.json`)
+  is probed, killed and started again. KAS's `invoke_sub_agent` looks a name up
+  only in the session's registry, the batch plus the on-disk profiles it keeps. It keeps
   no profile written for kiro-cli (`allowedTools` or `toolsSettings` and no
   `permissions`), so a name the batch lacks is answered `Agent '<name>' not found
   in registry`; it does keep a profile that carries a `permissions` block, which is
