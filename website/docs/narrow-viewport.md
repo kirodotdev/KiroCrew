@@ -47,16 +47,15 @@ With the keyboard open, reserve 20 CSS px below the shared viewport. Keep that
 clearance through a delayed native layout expansion, then release it with the
 closing transition so both composer and transcript stay aligned.
 
-The context disables extra composer padding and independent translation inside
-this viewport. A later shell resize cannot double-lift it or change the list's
-height independently. The virtualizer retains ownership of scrolling: following
+The context disables extra composer padding inside this viewport. A later shell
+resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
 stays following, and a reader above the tail keeps their anchor. No row transforms
 or new scrollTop writes are involved. Pinch zoom releases the height override,
 and returning to normal scale restores keyboard sizing. Cleanup cancels the
 tween and releases the override. `useKeyboardChatViewport.test.tsx` covers these
 transitions; browser replay also mounts the real virtualizer and scroll shell.
-Standalone composers retain `useKeyboardLift` and `useKeyboardDockMotion` as
-their fallback, including the terminal's existing lift path.
+Standalone composers retain `useKeyboardLift` as their fallback, including the
+terminal's existing lift path.
 
 ## Layout and sizing
 

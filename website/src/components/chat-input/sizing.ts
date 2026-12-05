@@ -5,7 +5,6 @@ import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import { useKeyboardLift } from '../../hooks/useKeyboardLift'
-import { useKeyboardDockMotion } from '../../hooks/useKeyboardDockMotion'
 import { KeyboardChatViewportContext } from '../../hooks/useKeyboardChatViewport'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
 
@@ -350,15 +349,13 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
 
 /**
  * Inside KeyboardChatViewport, the shared height already clears the keyboard.
- * Only standalone composers need their own extra padding and movement.
+ * Only standalone composers need their own extra padding.
  * ChatInput also uses that padding value to keep the shelf fade above the keyboard.
  */
 export function useInputAreaKeyboardLift() {
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const managed = useContext(KeyboardChatViewportContext)
-  const visualOffset = useRef(0)
-  const keyboardLift = useKeyboardLift(inputAreaRef, !managed, visualOffset)
-  useKeyboardDockMotion(inputAreaRef, keyboardLift, visualOffset, !managed)
+  const keyboardLift = useKeyboardLift(inputAreaRef, !managed)
   return { inputAreaRef, keyboardLift }
 }
 
