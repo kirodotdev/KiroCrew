@@ -234,6 +234,9 @@ export interface CanvasEditorProps {
   documentId?: string
 }
 
+/** *b* with line *id*'s label set to *label*. */
+const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
+
 export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
@@ -294,11 +297,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   /** The image whose alt text is being typed: each keystroke replaces its one history entry. */
   const liveAlt = useRef<string | null>(null)
 
+  /** The line whose label is being typed and its label when typing began; the typing is saved as it goes. */
+  const labelStart = useRef<{ id: string; label: string | undefined } | null>(null)
+
   const commit = useCallback((next: Canvas, before: Canvas = canvasRef.current) => {
     liveColour.current = false
     liveAlt.current = null
     const after = toFile(next)
-    undo.current = [...undo.current, { before: toFile(before), after }].slice(-HISTORY_CAP)
+    // A label typed so far is its own undo step, taken before this one (an image
+    // landing mid-edit, say), so each undo takes back one thing.
+    const typed = labelStart.current
+    const now = typed ? before.connectors.find(k => k.id === typed.id)?.label : undefined
+    const steps = typed && now !== typed.label ? [{ before: toFile(withLabel(before, typed.id, typed.label)), after: toFile(before) }] : []
+    if (typed) labelStart.current = { ...typed, label: now }
+    undo.current = [...undo.current, ...steps, { before: toFile(before), after }].slice(-HISTORY_CAP)
     redo.current = []
     save(after)
   }, [save, toFile])
@@ -542,9 +554,16 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   // A label being typed is saved as it goes, so the page's leave guards see the
   // draft; the whole edit is one undo step. Only the label is remembered, never the
   // document, so anything that changed meanwhile (an image dropped on) is kept.
-  const labelStart = useRef<{ id: string; label: string | undefined } | null>(null)
-  useEffect(() => { if (!labeling) labelStart.current = null }, [labeling])
-  const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
+  // Typing that ends with no blur (the line deselected from outside) is still recorded.
+  useEffect(() => {
+    if (labeling || !labelStart.current) return
+    const typed = labelStart.current
+    labelStart.current = null
+    const b = canvasRef.current
+    if (b.connectors.find(k => k.id === typed.id)?.label === typed.label) return
+    undo.current = [...undo.current, { before: toFile(withLabel(b, typed.id, typed.label)), after: toFile(b) }].slice(-HISTORY_CAP)
+    redo.current = []
+  }, [labeling, toFile])
   const typeLabel = (id: string, text: string) => {
     const b = canvasRef.current
     if (labelStart.current?.id !== id) labelStart.current = { id, label: b.connectors.find(k => k.id === id)?.label }

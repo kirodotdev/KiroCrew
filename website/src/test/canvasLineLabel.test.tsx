@@ -198,6 +198,9 @@ describe('typing a line label', () => {
     fireEvent.keyDown(field(), { key: 'Enter' })
     expect(latest().connectors[0].label).toBe('maybe')
     expect(latest().shapes).toHaveLength(2)
+    // The typing that ended with no blur is still one undo step.
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().connectors[0].label).toBe('no')
   })
 
   it('two quick presses released in place open the field', () => {
