@@ -413,6 +413,7 @@ class ChatSlotSDK:
         model: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        agent_kind: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -460,11 +461,27 @@ class ChatSlotSDK:
         *workspace*, the agent's bound workspace is stamped, the one the route derives;
         a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
         takes one. ``""`` or ``None`` leaves either to the slot's default.
+
+        *agent_kind* (seam level 58) states the namespace *agent* names, as the route's
+        ``agent_kind`` does: ``"template"`` resolves and judges the agent file of that
+        name, never a ``config.agents`` row (a Bot) that shares it, and is stamped on the
+        new slot, so every turn resolves it the same way. A template nothing answers to
+        raises :class:`ChatSlotRefused` and creates nothing. ``""`` or ``None`` is a name
+        alone; any other value, or a kind with no *agent*, raises ``ValueError``.
         """
         self.check_key(key)
-        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+        for name, value in (
+            ("model", model),
+            ("agent", agent),
+            ("workspace", workspace),
+            ("agent_kind", agent_kind),
+        ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
+        if agent_kind not in (None, "", "template"):
+            raise ValueError('agent_kind must be "template" or empty')
+        if agent_kind and not agent:
+            raise ValueError("agent_kind needs an agent")
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -489,7 +506,9 @@ class ChatSlotSDK:
             if project is not None:
                 birth_project = await self._judged_project(project)
             if agent:
-                birth_workspace = await self._judged_agent(key, agent, birth_project)
+                birth_workspace = await self._judged_agent(
+                    key, agent, birth_project, agent_kind or ""
+                )
             existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
@@ -517,6 +536,8 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
+        if agent_kind:
+            slot.agent_kind = agent_kind
         return slot, True
 
     async def _judged_project(self, project: str) -> str:
@@ -531,12 +552,13 @@ class ChatSlotSDK:
             f"project refused: {payload.get('error') or 'not a directory'}",
         )
 
-    async def _judged_agent(self, key: str, agent: str, project: str) -> str:
+    async def _judged_agent(self, key: str, agent: str, project: str, agent_kind: str = "") -> str:
         """The workspace *agent* is bound to, or :class:`ChatSlotRefused`.
 
-        Judged by the rule the new-chat route applies to an app
-        (``slot_ownership.app_agent_refusal``): an agent whose bindings run as a Bot's
-        own is refused, and so is one the config cannot judge. That last case fails
+        Resolved in the *agent_kind* namespace and judged by the rule the new-chat route
+        applies to an app (``slot_ownership.app_agent_refusal``): an agent whose bindings
+        run as a Bot's own is refused, and so is one the config cannot judge, and a
+        stated namespace nothing answers to, as the route refuses it. The second case fails
         closed exactly when the config load raises, the resolution raises, or the
         load could not read the rows that name the Bots (``config.json`` or
         ``config.local.json`` present but unparseable and loaded as defaults, or its
@@ -549,7 +571,7 @@ class ChatSlotSDK:
         try:
             cfg = await asyncio.to_thread(_host(handlers, "KiroCrewConfig").load)
             resolve = _host(handlers, "_resolved_birth_bindings")
-            bindings = await resolve(cfg, agent, project_dir=project or None)
+            bindings = await resolve(cfg, agent, project_dir=project or None, agent_kind=agent_kind)
         except Exception as exc:  # noqa: BLE001 - an unchecked agent is refused
             logger.warning("%s: could not resolve agent %r", self._app, agent, exc_info=True)
             self._audit_denial("chat_slot_create", key, unavailable)
@@ -560,6 +582,9 @@ class ChatSlotSDK:
             if reason == unavailable:
                 raise ChatSlotRefused(f"agent {agent!r} could not be checked")
             raise ChatSlotRefused(reason)
+        if agent_kind and not getattr(bindings, "requested_resolved", True):
+            self._audit_denial("chat_slot_create", key, "agent_choice_unavailable")
+            raise ChatSlotRefused(f"no {agent_kind} {agent!r} is available")
         if not getattr(bindings, "requested_resolved", True):
             logger.info("%s: agent %r resolves to no agent yet; stamped as named", self._app, agent)
         return str(_host(handlers, "_workspace_name_for_dir")(cfg, bindings.workspace_dir) or "")
