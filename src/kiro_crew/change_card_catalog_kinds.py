@@ -267,6 +267,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.completion_keep_chars",
         "agent.fallback_model",
         "agent.model",
+        # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
+        # applied card shapes every later rewrite, but each rewrite lands in the
+        # composer for the user to read before sending, and the card offers undo.
+        "agent.optimizer_instructions",
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",

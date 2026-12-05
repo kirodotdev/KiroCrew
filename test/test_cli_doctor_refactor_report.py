@@ -23,7 +23,7 @@ import sys
 import urllib.error
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -198,6 +198,12 @@ class _Host:
         mp.setattr(cli_doctor, "MIN_NODE_VERSION", (20, 0, 0))
         mp.setattr(KiroCrewConfig, "load", classmethod(lambda cls: self.cfg))
         mp.setattr(KiroCrewConfig, "load_credentials", lambda cfg, **kw: dict(self.creds))
+        # The memory index is on by default; its row must not depend on whether this
+        # interpreter has the optional usearch extra.
+        usearch = ModuleType("usearch")
+        usearch.index = ModuleType("usearch.index")  # type: ignore[attr-defined]
+        mp.setitem(sys.modules, "usearch", usearch)
+        mp.setitem(sys.modules, "usearch.index", usearch.index)  # type: ignore[attr-defined]
         # A test run from an agent's shell is itself confined: pin the vantage.
         mp.setattr(confinement, "_doctor_vantage_confined", lambda: False)
         mp.setattr(cli_doctor, "resolve_kiro_cli", lambda: self.kiro)
@@ -502,6 +508,7 @@ Vector Memory (in-process embeddings)
                Install: PIP faiss-cpu
   model:       ✅ <TMP>/model.gguf
   embeddings:  ✅ always-on
+  index:       ✅ memory index 'on' (local backend)
 
 Speech-to-Text
   status:      ⏹ disabled (enable from dashboard → Settings → Voice → Speech-to-Text)
@@ -869,6 +876,7 @@ Vector Memory (in-process embeddings)
   faiss:       ⏹ not installed (optional) — episodic recall uses the stdlib fallback; installing faiss-cpu accelerates it
   model:       ❌ custom model unusable — not a GGUF file
   embeddings:  ✅ always-on
+  index:       ✅ memory index 'on' (local backend)
 
 Speech-to-Text
   provider:    ✅ local

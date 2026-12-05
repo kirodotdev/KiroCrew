@@ -1033,6 +1033,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "turn's failure reason is not served here.",
     ),
     (
+        "Crew API artifact comments",
+        "dashboard/crew_api_artifact_comments.py",
+        "The text of each comment on an artifact, served by GET "
+        "/v1/crew/artifacts/{artifact_id}/comments and in the answer to its POST, "
+        "redacted with the route's _redact (the exfiltration-URL scanner, then the "
+        "credential scanner, as the dashboard's own comment list runs them) on its way out. A comment posted through the route is redacted before "
+        "it is stored. The author's login goes to the machine owner alone; an app "
+        "gets the author's kind.",
+    ),
+    (
         "Crew API response stream",
         "dashboard/crew_api_response_stream.py",
         "The text deltas of a streamed POST /v1/responses turn pass through "

@@ -466,7 +466,7 @@ describe('valueAt', () => {
 })
 
 describe('AllSettingsList rows with a long current value', () => {
-  const APPS = ['personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'code-review-sage', 'expense-tracker', 'recipe-box', 'spec-builder']
+  const APPS = ['personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'habit-tracker', 'expense-tracker', 'recipe-box', 'spec-builder']
   const LONG_ENTRIES = [
     { path: 'agent.apps_trusted', type: 'array', label: 'Trusted Apps', help: '', defaultValue: [], allSettings: { mode: 'control', page: { tab: 'security' } } },
     { path: 'agent.sandbox_extra_paths', type: 'array', label: 'Sandbox extra paths', help: '', defaultValue: [], allSettings: { mode: 'readonly', reason: 'safety' } },

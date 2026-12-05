@@ -30,7 +30,7 @@ _EXECUTION = ExecutionContext(
 
 
 class _Slot(SimpleNamespace):
-    def append(self, role: str, text: str, css: str) -> None:
+    def append(self, role: str, text: str, css: str, *, meta: dict | None = None) -> None:
         self.messages.append((role, text))
 
 

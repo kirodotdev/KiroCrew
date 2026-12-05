@@ -13,7 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
-import { sameCompanyPortal } from '../utils/companySignIn'
+import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 
 /**
  * The one cache entry every Kiro sign-in surface reads the stored sign-in
@@ -51,6 +51,26 @@ export type ActiveSession = { provider: KasLoginProvider; extra?: KasLoginExtra 
   | ({ kind: 'device' } & KasLoginDeviceSession)
   | ({ kind: 'loopback' } & KasLoginLoopbackSession)
 )
+
+/** The `reason` a begin refusal's JSON body names (the start-URL rule it broke), or ''. */
+export function refusalReason(err: unknown): string {
+  if (!(err instanceof ApiError)) return ''
+  try {
+    const reason = (JSON.parse(err.body || '{}') as { reason?: unknown }).reason
+    return typeof reason === 'string' ? reason : ''
+  } catch {
+    return ''
+  }
+}
+
+/** A company sign-in whose own poll answered authorized confirms its pair:
+ *  remembered for the next form, and marked so it fills ahead of the gateway's
+ *  default. A cancel that finds some credential stored does not count: that
+ *  credential may be another sign-in's. */
+function rememberLandedCompanySignIn(landed: ActiveSession | null): void {
+  if (landed?.kind !== 'device' || landed.provider !== 'idc' || !landed.extra?.start_url) return
+  rememberCompanySignIn(landed.extra.start_url, landed.extra.region ?? '', { confirmed: true })
+}
 
 /** True when this page is itself served from a loopback address — the only case
  *  in which a portal redirect to `http://localhost:<port>` reaches the gateway. */
@@ -189,6 +209,14 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
       pickedProfile.current = undefined
       setSession({ kind: 'device', provider, extra, ...s })
     },
+    // AWS refused this portal: a remembered copy of it would fill the next form
+    // with the same refused URL, ahead of the gateway's default.
+    onError: (err, { provider, extra }) => {
+      if (provider !== 'idc' || !extra?.start_url) return
+      const code = apiErrorCode(err)
+      if (code === 'start_url_or_region_rejected') forgetCompanySignIn(extra.start_url, extra.region ?? '')
+      else if (code === 'invalid_start_url' && refusalReason(err) === 'aws_rejected') forgetCompanySignIn(extra.start_url)
+    },
   })
 
   const beginLoopback = useMutation({
@@ -279,10 +307,15 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
   }, [queryClient])
 
+  // Read by the authorized effect: the session is dropped in that same effect.
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+
   const authorized = pollQuery.data?.status === 'authorized'
   const authorizedCode = pollQuery.data?.code
   useEffect(() => {
     if (!authorized) return
+    rememberLandedCompanySignIn(sessionRef.current)
     // A Switch account landed: open relay Crew windows ran as the old account,
     // so close them now rather than at their next renewal.
     if (reauthRef.current) void closeRelayCrews()

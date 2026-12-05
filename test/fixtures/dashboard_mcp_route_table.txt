@@ -333,6 +333,9 @@ HEAD /api/artifacts/{slug}/asset api_artifact_asset
 GET /api/artifacts/{slug}/asset api_artifact_asset
 HEAD /api/artifacts/{slug}/docx api_artifact_docx
 GET /api/artifacts/{slug}/docx api_artifact_docx
+POST /api/artifacts/{slug}/assets api_canvas_asset_upload
+HEAD /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
+GET /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
 PATCH /api/artifacts/{slug} api_artifact_update
 DELETE /api/artifacts/{slug} api_artifact_delete
 POST /api/artifacts/{slug}/settle api_artifact_settle_blank

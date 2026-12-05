@@ -123,3 +123,23 @@ def test_the_tool_gate_still_reads_the_title_of_an_unverified_identity(allow_srv
 
     assert result.action == TOOL_DENY
     assert "@srv__github/create_issue" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("server", "refused"), [("other", True), ("srv", False)], ids=["unlisted", "listed"]
+)
+def test_the_tool_gate_reads_the_name_a_harness_stated_beside_its_title(
+    allow_srv_ceiling, server, refused
+) -> None:
+    """claude-agent-acp titles an MCP call ``<server>: <tool>`` and sends no
+    identity, so the ``mcp__`` name its ``tool_call`` frame stated is the only
+    form in which the ceiling can meet a server Crew did not place."""
+    from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
+
+    result = HookManager(HooksConfig()).on_tool_call(
+        f"{server}: list_repos",
+        session_key="dashboard:chat-1",
+        stated_mcp_name=f"mcp__{server}__list_repos",
+    )
+
+    assert (result.action == TOOL_DENY) is refused, result.reason

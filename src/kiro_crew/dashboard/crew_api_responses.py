@@ -27,8 +27,9 @@ What this route serves:
   engine and is answered ``200`` with ``status: failed`` and the capacity message.
 
 A turn that ended is kept as a record (``crew_api_response_records``) for the
-retention period, and ``crew_api_response_reads`` reads it back. The
-``Idempotency-Key`` header is not read.
+retention period, and ``crew_api_response_reads`` reads it back. A request with an
+``Idempotency-Key`` runs its turn once per key (``crew_api_idempotency``): a retry gets
+the kept turn again, as JSON or as its stream.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.chat_handlers import (
     _retract_failed_newborn,
     stop_slot_turn,
@@ -84,6 +86,7 @@ from kiro_crew.dashboard.crew_api_event_records import (
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_response_reads import replay_turn
 from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
@@ -1121,6 +1124,17 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     # Judged for every turn: no turn is allowed by what an earlier one was.
     if parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
+    # After the checks above, so they answer a retry as they answer any request.
+    return await idempotency.run_once(
+        request,
+        body,
+        lambda: _respond_parsed(request, parsed),
+        result=idempotency.TURN,
+        replay=replay_turn,
+    )
+
+
+async def _respond_parsed(request: web.Request, parsed: ParsedRequest) -> web.StreamResponse:
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
     # What the record will keep of the request. A request too large to keep is run
@@ -1270,6 +1284,8 @@ async def _run(
                     "ended": asyncio.get_running_loop().create_future(),
                     "stream": None,
                 }
+                # Readable from here, so a retry that finds it running can be told it.
+                idempotency.note_result(request, response_id, stream=parsed.stream)
             if conversation_id is not None:
                 stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
                 if items is not None:

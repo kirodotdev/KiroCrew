@@ -103,6 +103,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
     "/v1/crew/artifacts/{artifact_id}": "crew_api.artifacts.resolve",
     "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
+    # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
+    "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -124,6 +126,8 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("PATCH", "/v1/crew/artifacts/{artifact_id}"),
         ("DELETE", "/v1/crew/artifacts/{artifact_id}"),
         ("GET", "/v1/crew/artifacts/{artifact_id}/versions"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
+        ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
     }
 )
 

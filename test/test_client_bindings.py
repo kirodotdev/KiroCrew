@@ -317,6 +317,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_unanswered_steering_id_set": ("annotation", False, "", ""),
     "_unanswered_steering_ids": ("function", False, "6e67e49bb5fd", "client_turn_control"),
     "_unasked_call_attribution": ("function", False, "556f55260dba", "client_class"),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
     "_unclassified_tool_call": ("function", False, "2dfacffa6279", "client_permissions"),
     "_uses_advertised_model_selection": ("property", False, "a6632a57e602", "client_class"),
     "_verify_session_mode": ("function", False, "4d0ed6879afd", "client_class"),
@@ -621,7 +622,7 @@ _DEEPSEEK_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_tool_call_ids_repeat_in_turn": ("data", False, "", ""),
 }
 
-#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hook it fills, bound from the
+#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hooks it fills, bound from the
 #: MiMo Code owner.
 _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_refuse_harness_default_model": (
@@ -630,6 +631,7 @@ _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_mimocode_session",
     ),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
 }
 
 #: Class-level annotations the split adds: fields first set by a member an owner defines,

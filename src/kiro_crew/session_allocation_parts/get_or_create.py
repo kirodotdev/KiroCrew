@@ -152,6 +152,17 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
             note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
 
 
+def _start_is_ending(entry: SpeculativeStart) -> bool:
+    """Whether the eager start *entry* announces has been cancelled or has finished.
+
+    Read off the task that runs it. A newer slot signal cancels the start it
+    replaces, which then spends its unwind killing what it spawned, so a claim
+    waiting on it would wait out that unwind and then find no session.
+    """
+    task = entry[4]
+    return task is not None and (task.done() or task.cancelling() > 0)
+
+
 def _bot_chat_mount_key(provider: Any) -> str | None:
     """The session key of *provider* when it is a Bot chat with app servers recorded."""
     key = getattr(getattr(provider, "_client", None), "_session_key", None)
@@ -497,7 +508,22 @@ async def get_or_create(
                 # join it (``_get_or_create_impl``) instead of spawning a
                 # second process for the key. The reservation token says
                 # whether it is past its spawn door yet.
+                #
+                # A newer eager start takes over the announcement of one whose
+                # task was cancelled, as an agent switch or a project pick
+                # cancels the start it replaces. The cancelled start is
+                # unwinding, and its cleanup deletes only its own entry, so
+                # left in place that entry would hide this start from every
+                # claim until the unwind ends, and a message sent meanwhile
+                # would cold-start a second process for the key. Its joiners
+                # are woken now: they come back through this door and find
+                # this start's announcement, or the session it registered.
                 starts = self.state.speculative_starts
+                if speculative and reserved_key not in self._sessions:
+                    superseded = starts.get(reserved_key)
+                    if superseded is not None and _start_is_ending(superseded):
+                        superseded[0].set()
+                        del starts[reserved_key]
                 if (
                     speculative
                     and reserved_key not in starts

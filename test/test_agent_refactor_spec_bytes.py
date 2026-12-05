@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent, agent_state, crewmate_prompts

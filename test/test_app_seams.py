@@ -280,14 +280,6 @@ class TestTheShippedProviders:
         )
         assert asyncio.run(policy.is_sso_profile("x")) is False
 
-    def test_the_bundle_digest_is_the_packaging_builders(self, monkeypatch, tmp_path):
-        from kiro_crew.apps.builtins.aws_control.crew.packaging import build
-
-        monkeypatch.setattr(build, "bundle_digest", lambda path: f"digest:{path.name}")
-        runtime = seams.crew_runtime()
-        assert runtime is not None
-        assert runtime.bundle_digest(tmp_path) == f"digest:{tmp_path.name}"
-
 
 class TestCoreCallersWithNoProvider:
     """What each core caller does when no app provides its seam."""

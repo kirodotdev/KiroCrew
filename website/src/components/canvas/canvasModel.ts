@@ -18,8 +18,12 @@ import { fromJsonCanvas, toJsonCanvas } from './jsonCanvas'
 export const CANVAS_KIND = 'kirocrew-canvas'
 export const CANVAS_SCHEMA = 1
 
-/** A `section` is a FigJam section: a titled container that carries what sits in it. */
-export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section'
+/**
+ * A `section` is a FigJam section: a titled container that carries what sits in it.
+ * An `image` is a picture stored beside the canvas (`file`), resized only with its
+ * aspect ratio kept.
+ */
+export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section' | 'image'
 export type Swatch =
   | 'black' | 'dark' | 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'magenta' | 'white'
   | 'silver' | 'smoke' | 'rose' | 'peach' | 'cream' | 'mint' | 'ice' | 'sky' | 'lavender' | 'blush'
@@ -40,7 +44,7 @@ export const DEFAULT_TEXT_SIZE = TEXT_SIZES.medium
 export const defaultFontSize = (kind: ShapeKind): number => (kind === 'text' ? DEFAULT_TEXT_SIZE : TEXT_SIZES.small)
 /** A stored text size, clamped and kept only when it differs from the kind's default. */
 export function fontSizeOf(kind: ShapeKind, v: unknown): { fontSize?: number } {
-  if (kind === 'section' || typeof v !== 'number' || !Number.isFinite(v)) return {}
+  if (kind === 'section' || kind === 'image' || typeof v !== 'number' || !Number.isFinite(v)) return {}
   const px = Math.round(Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, v)))
   return px === defaultFontSize(kind) ? {} : { fontSize: px }
 }
@@ -83,6 +87,10 @@ export interface Shape {
   strike?: boolean
   /** How the text lines up; unset is the kind's own default (see `defaultAlign`). */
   align?: TextAlign
+  /** An image only: where its file is, relative to the canvas. Never rewritten when the file is missing. */
+  file?: string
+  /** An image only: its text description. */
+  alt?: string
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */
@@ -90,7 +98,7 @@ export const defaultAlign = (kind: ShapeKind): TextAlign => (kind === 'rect' || 
 
 /** A stored alignment, kept only when it differs from the kind's default. */
 export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
-  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' ? { align: v } : {}
+  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' && kind !== 'image' ? { align: v } : {}
 }
 
 /** A text box's colour fields to spread onto a shape: only those valid and not the default. */
@@ -241,6 +249,7 @@ export const DEFAULT_SIZE: Record<ShapeKind, { w: number; h: number }> = {
   diamond: { w: 170, h: 150 },
   text: { w: 220, h: 40 },
   section: { w: 300, h: 360 },
+  image: { w: 320, h: 200 },
 }
 
 export const emptyCanvas = (): Canvas => ({ kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes: [], connectors: [] })

@@ -656,14 +656,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "cron_turn": (
         (
-            "_cron_run_sequence",
-            "async method",
-            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
-        ),
-        (
             "_cron_run_single",
             "async method",
             "(self, job: 'CronJob', cap: '_CronCapture', *, retry: 'Callable[[CronJob], Awaitable[str | None]]') -> 'str | None'",
+        ),
+    ),
+    "cron_turn_sequence": (
+        (
+            "_cron_run_sequence",
+            "async method",
+            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
         ),
     ),
     "cron_delivery": (
@@ -1324,7 +1326,9 @@ def test_a_fresh_facade_import_loads_every_owner(tmp_path: Path) -> None:
 #: it, so each set is exact; a set changes in the commit that points the token's
 #: guards at its new home (``slack-gateway.md``, Composition).
 _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
-    "persist_token_record": frozenset({"cron_turn", "gateway", "heartbeat_turns"}),
+    "persist_token_record": frozenset(
+        {"cron_turn", "cron_turn_sequence", "gateway", "heartbeat_turns"}
+    ),
     ".read_messages": frozenset({"nudge_wiring"}),
     "begin_turn": frozenset({"nudge_channel_fire"}),
     "os._exit": frozenset({"exit_path"}),
@@ -1342,7 +1346,14 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     "clear_marker": frozenset({"exit_path"}),
     "init_socket_mode": frozenset({"service_boot"}),
     "build_message": frozenset(
-        {"cron_fire", "cron_turn", "heartbeat_turns", "nudge_channel_fire", "subagent_injection"}
+        {
+            "cron_fire",
+            "cron_turn",
+            "cron_turn_sequence",
+            "heartbeat_turns",
+            "nudge_channel_fire",
+            "subagent_injection",
+        }
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),

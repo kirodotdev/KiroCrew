@@ -690,10 +690,11 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.50.1 and 1.52.0, driven live with no provider configured, answer
-        # ``session/new`` with -32603 and ``Failed to resolve provider:
-        # Configuration value not found: GOOSE_PROVIDER``. No session opens, so no
-        # retry can help until ``goose configure`` has run.
+        # goose 1.61.1, driven live with no provider configured, answers
+        # ``session/new`` with -32603 and ``Failed to resolve provider and model:
+        # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
+        # ``Failed to resolve provider:``). No session opens, so no retry can help
+        # until ``goose configure`` has run.
         signed_out_signature="Failed to resolve provider",
     ),
     AgentAuthDeclaration(

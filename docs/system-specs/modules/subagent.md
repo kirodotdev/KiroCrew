@@ -195,6 +195,7 @@ below, and every function the family defines runs on that module's globals.
 | `subagent_parts/terminal_surface.py` | Terminal reports: the finalize claim and the report's await, the slot release, forced reaps and session kills, the tombstone writer, panel-dismissal settling, the injection-failure notice, the wave and batch digest |
 | `subagent_parts/run_surface.py` | The run loop glue: `_run`, `_run_inner`, the stop-recovery and dependency yields, shared-session recognition and the sharing plan, the provider seam, run lookups, the queue-depth and pending-work queries, the off-loop state and result writers |
 | `subagent_parts/cancellation_surface.py` | Cancellation: the one intentional-cancel chokepoint, queued-run stops, cancel recovery, the parent-end teardown wrappers and their fence |
+| `subagent_restart_resume.py` | The record of the runs a restart cut, the next start's take of it, the per-conversation resume cap, and the resume the orphan reconciliation tries before its notice |
 | `subagent_manager/` | The coordinators `SubagentManager` delegates to (`OrphanStallMonitor`, `TerminalCoordinator`, `SpawnAdmissionCoordinator`, `ContinuationCoordinator`, `WaveDigestCoordinator`, `RunEventCoordinator`, `CancellationCoordinator`) |
 
 **One namespace, two rebinding passes.** The shared `kiro_crew._facade_compose.compose`
@@ -1374,7 +1375,8 @@ exception: a conductor's own workers. For a caller that holds a work-ledger boar
 `caller_worker_rows` adds a `workers` list, one row per open item on that board
 whose worker's binding file names that board and item (`read_binding`), keyed by the
 caller's own `item_id` and carrying `rss_mb`, `procs`, `test_mb` (the largest
-test-runner tree, from one `/proc` child map on Linux, else `null`), `turn`
+test-runner tree, on Linux from one `/proc` child map that the call reads once
+for all its rows, else `null`), `turn`
 (`busy`/`idle`) and `volume_free_pct` of the worker's working directory. A session
 bound to another board is never listed, a remote item is skipped, and a shared
 runtime withholds `procs` and `test_mb` as above
@@ -1868,7 +1870,10 @@ can only answer in text; a bare name in front of a model read like any other
 child, and a file job sent to one was lost. The mark is advisory: the agent stays
 spawnable by name, and the gate is unchanged. Both rosters list the user-level folder only (`list_agents()` with no project dir); a
 row of another scope (an edition's catalog row) is left unmarked, because the
-resolver judges only specs in that folder.
+resolver judges only specs in that folder. The judgement reads those specs from
+the `agent_discovery.parsed_agent_specs` snapshot, revalidated by the folder
+signature `list_agents` uses, so a `tools/list` built again while no spec changed
+opens no spec file.
 
 ### Parent agent spec denies (KAS runs)
 
@@ -3738,7 +3743,7 @@ The pre-cap decision carries TWO independent bounds, ownership and VISIBILITY, a
 
 A terminal outcome, once recorded on disk, is not erased by a later tombstone write that carries none. `write_tombstone` REPLACES the file and only its `**extra` can supply `outcome`, so a caller with no opinion about the outcome — a delivery acknowledgement is the ordinary one — would otherwise drop what an earlier write recorded, and `classify_persisted_ending` would fall back to deriving an outcome from `cause`, where `delivered` derives `completed`. A user stop reaped and then acknowledged would read as a success. The carry-forward lives at the single write rather than in each call site's argument list.
 
-`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` therefore reports `elapsed` to the EARLIER of the tombstone's `died` and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to the tombstone. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished.
+`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` therefore reports `elapsed` to the EARLIER of the tombstone's `died` and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to the tombstone. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished. `_panel_record` reads `tombstone.json` once and hands that reading to `classify_persisted_ending`, so a record's `died`, retention window and outcome come from one version of the file and a poll opens it once per run folder.
 
 That carry-forward adds a disk READ to a function that already wrote, so it sharpens an obligation the write already carried: `write_tombstone` is synchronous and must not run on the gateway's event loop. The invariant is REACHABILITY, not enclosure — a sync helper called from a coroutine still runs on the loop — so every path that takes this disk READ crosses an offload. Five of them do so explicitly: `mark_delivered` on the delivery path and on a leaked process's acknowledged delivery, the two `gateway_restart` writes in orphan reconciliation and orphan notification, and the digest-hold settlement, which is itself a coroutine for this reason and whose re-entry guard still holds because the id swap precedes every await. The settlement carries a SECOND obligation the others do not, and it follows from that same swap: the held deliveries are detached from `info` irrevocably, so the batch is handed to ONE `settle_delivered_batch` worker operation rather than awaited per delivery. A per-delivery await makes every one after the first a cancellation point, `CancelledError` is not an `Exception` and so escapes the per-delivery guard, and nothing re-arms the deliveries already taken off `info` — each one then keeps no `delivered` tombstone, which is the marker restart reconciliation uses to EXCLUDE a folder, so it replays as a duplicate completion. Handed over whole, the worker finishes the batch whether or not its waiter is still waiting. The batch takes the `SubagentDelivery` records rather than bare ids because the tombstone carries the run's terminal usage: settling by id alone would write a `delivered` tombstone with no `elapsed` or `credits`, so a held wave member would show no usage in the panel while its siblings carry theirs. That batch writes through the `mark_delivered` the MANAGER resolved, passed in as `writer`: the manager's modules take their names from the facade, the facade is the single point anything substituting the write replaces, and a batch reaching past it would be the one delivery path ignoring the substitution. The drained queue offloads with its own `await asyncio.to_thread(mark_delivered, agent_id, elapsed=…, credits=…)`, the same pattern; it stays per delivery because its deliveries come from its caller rather than from detached state, and because each one must first await its own teardown gate on the loop. Note the namespace: a manager method whose name ends in `_impl` executes with the FACADE's globals, so inside one the module's own private alias is not defined and the offload must name `asyncio`. The remaining `write_tombstone` callers pass an explicit `outcome`, take no read, and keep their existing behaviour — which means they still write synchronously on the loop. That is scoped deliberately, not claimed as covered: such coroutine call sites remain in `subagent_manager/run_lifecycle.py`, `run_turn.py`, `cancellation.py` and `terminal.py`, the structural test's `WRITERS`/`MODULES` sets do not reach them, and offloading them is separate work.
 
@@ -3869,6 +3874,18 @@ per-sub-agent completion note. Dashboard chat only.
   says the output is not a finished result. The dispatch is never refused and
   its reply carries no note: whether a task needs writes is not decidable from
   its prose, and the narration arrives in the completion, not the dispatch.
+- **A watchdog-ended turn** retains `end_turn` and the completed outcome for
+  compatibility. The completion's `stale_idle_secs` is carried on `SubagentInfo`;
+  `stale_turn_end_note` formats `run_record.STALE_TURN_END_NOTE`.
+  The lone completion and each wave member warn how many seconds the run stopped
+  producing output, that the watchdog ended the turn, and that unfinished files
+  or steps require artifact verification. `GET /api/spawn/{id}` carries the note
+  as `stale_turn_end`; `spawn_sub_agents` and `spawn_status` preserve it outside
+  the result's truncation. The run records `stale_idle_secs` in `state.json`
+  in the same write as `result_complete`, so after a gateway restart the
+  rebuilt completion notice and `GET /api/spawn/{id}` carry the same warning.
+  Other completions carry no such warning. No retry is
+  started, since earlier tool calls may already have taken effect.
 - **A leaked final tool call** — a run can end on a normal `end_turn` with its
   last tool call written into its text instead of run. The run reads the text
   streamed after its last tool call (a `tool_call` frame or the run's own
@@ -5066,8 +5083,8 @@ when the parent's own call already returned every member it carries:
   - a cron run's own task holds the permit (`SessionManager.turn_holder` is in
     `_cron_runs_holding`, which `_cron_callback` fills from before the run's
     first acquire to its end): the session and the key are left to that run's
-    finalizer (`cron_turn.py`), which resets the session once nothing is
-    pending and retires the key;
+    finalizer (`cron_turn.py`, or `cron_turn_sequence.py` for a step), which
+    resets the session once nothing is pending and retires the key;
   - any other turn holds it, on a tab that shows the job or a person's own: that
     turn keeps the session, left to the idle sweep, and the key is retired;
   - a reset that raises leaves the key registered, so the reaper can still
@@ -5382,6 +5399,52 @@ the hint the parent re-spawns from scratch and pays for the same tool calls twic
 **Orphan delivery is wired** (not a stub): the gateway registers `on_orphan_notify` (session injection — rides the parent slot's batched pending-failures drain) and `on_orphan_dm` (fallback). The DM fallback collects every undelivered orphan across the reconciliation scan and sends ONE digest message (`"N subagent(s)…"`) — never N pings; a lone orphan keeps the plain per-agent message. The sweep starts with the reaper, before the dashboard has restored the tabs those notices go to, so the gateway builds its manager with `hold_orphan_notices=True`: the sweep ends every orphan's process at once, then holds the notices until `release_orphan_notices()`. `run()` decides in a `finally` after the dashboard (or API-only server) start. A started dashboard releases them once `DashboardState.startup_tabs_rebuilt` is set, from a tracked background task so the boot never waits. `finish_slot_list_rebuild()` sets that event and nothing clears it, so a waiter that arrives later still sees it. Its two callers are `channel_slot_reconciler`, after its first complete pass, and `_restore_dashboard_sessions` when no reconciler started (channel surfacing off), where the event is already set when `run()` reads it and the release is immediate. A complete pass has published every tab it surfaced (`_sync_dashboard_slots`, before the pass returns), so a channel conversation's rebuilt tab is in the slot table and `has_dashboard_surface` finds it when the notices go out. The API-only server, whose state restores no tabs, and a failed start release at once, so the sweep can still send the owner DM digest. The hold is bounded by `_ORPHAN_NOTICE_HOLD_SECS` (300s), which also covers a reconciler whose passes never complete; a hold that runs out sends the notices by the same rules, the digest DM included, and a sweep cancelled while it holds writes no tombstone, so the next start announces those runs. A manager built without the hold sends them at once. Pinned by `test_subagent_boot_orphan_announcement.py` and `test_slack_gateway_run.py::TestOrphanNoticeRelease` (`test_a_channel_parents_notice_waits_for_its_rebuilt_tab` drives the real reconciler).
 
 **A notice queued for the parent agent owes its tombstone to the drain.** `slot._pending_subagent_failures` lives only in memory, so a run whose notice waits there keeps no tombstone that would exclude it from the next start's reconciliation. `on_orphan_notify` receives the record the notice owes as a `SubagentDelivery` (`tombstone`: the boot fields, outcome included; `orphan_carried_fields` bounds them where they are built, `last_tool` to 80 characters and `pid` and `turns` to integers, because the ledger's entry cap bounds how many records it holds and not how large each is), notes it on the slot's delivery ledger under the queued text and returns `ORPHAN_NOTICE_OWED`; the reconciliation scan then neither sends the owner DM nor writes a tombstone for that run. A completed run whose injection was given up (`_report_undelivered`) skips `mark_delivered` in the run loop, and the `subagent_injection_failed` handler notes its debt the same way. The parent's next turn settles the drained notices' debts through `settle_drained_subagent_notices`, whichever surface it starts on. A turn in the tab takes the queue where it builds its prompt (the `_pending_subagent_failures` drain in `_turn_build_prompt`, `dashboard/chat_turn/prompt_assembly.py`) and settles them only once the model has consumed that prompt (`_consumed_reported`, read in `_turn_settle_debts`). A tab turn that ends without its consumption reported (the provider died, the turn errored or was stopped, or a first empty response took its consumption back) puts the notices back at the front of the queue with their debt still owed; a verbatim replay of that prompt already carries their text, so the drain does not prepend them again and the replay settles them. A turn started in a channel conversation's own thread builds with a `tab_notices` list it owns (`ChannelTurns`, the Slack handler and transport turns, Telegram's turn engine): `build_message` puts the tab's queued notices ahead of the user's text, read through the dashboard's `tab_notices_for_session` (`queue_drain.read_tab_notices`), and they stay queued until the turn's own settle (`turn_bracket.rollback_skill_bodies(..., tab_notices=<that list>)`) reports it landed, which takes them off the queue and writes their debts. A turn that did not land leaves them queued and owed, and a rebuild of the same turn (a compaction replay) reads them again. Only those engines pass a list, and each settles only the call its own build put there, so no turn settles notices its prompt did not carry. The one settle no prompt carried is a queued conversation discard that lands: it takes the tab's notices and settles them, because they were for the conversation it dropped (`chat_turn.session_reset._consume_pending_reset`; [session.md](session.md), the `reset_conversation` consumer). `settle_queued_delivery` writes a carried record in place of the `delivered` mark, so a cut-off or failed orphan is not relabelled completed. A restart before the debt is settled leaves the folder to the next start, which announces the run once. Pinned by `test_subagent_undelivered_notice_restart.py`.
+
+**A run a restart cut off continues on its own, by the rules chats resume by**
+(`subagent_restart_resume.py`). `record_running_slots` (see
+[learn-cron-dashboard](learn-cron-dashboard.md), "A stop records the chats it cuts")
+also writes the runs it cuts to `<data home>/resume-subagents-after-restart.json`
+(`{"ids", "kind": "restart"|"stop", "build"}`): started (`_exec_started` set), not
+done, not stopped, with a parent, persistent memory mode. Two runs are left out
+because continuing them would run work twice: one whose parent chat the same
+record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
+never returned), and one with a live child of its own (the child is not kept across
+the restart, and the run's conversation cannot find it). A stop that finds no run
+leaves an earlier record alone. The next start's `_reconcile_orphans` takes the
+record once (`take_for_boot`: read, then deleted), and resumes from it only what the
+chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
+stop's only when this start runs another build. A crash writes no record. After the
+notice hold is released, each recorded orphan goes to `resume_and_settle` before
+its notice. `resume_orphan` refuses a run whose result is whole, one that ended
+before the stop and is owed its report (`tombstone.cleared.json`, the shutdown
+drain's mark), one whose parent is not in `dashboard_surfaced_keys()` (a restored
+tab; a nested run's parent is `subagent:<id>`), on a shared crew that
+enforces admission (no request to admit the resumed run under), whose conversation
+is not resumable by `session_files_resumable`, or whose conversation was resumed
+`MAX_AUTOMATIC_RESUMES` (2) times in the last day
+(`<data home>/subagent-restart-resumes.json`, written BEFORE the dispatch, so a
+crash in between spends the attempt). A refused or failed resume gets the notice
+above, hint included. `resume_orphan` passes the cut run's positive `max_turns` to
+`continue_conversation_async`. If a restart cut off a continuation, it resumes the
+owner's conversation with the cut run's own launch settings (`_settings_from`):
+model, reasoning effort, agent, context groups, delegation, backend, depth,
+silence, memory identity and working folder all come from the cut run's record,
+and the owner names only the conversation to load and the resume cap. The `spawn_continue` path loads the session with every turn and tool result it had,
+so a finished tool call is not replayed, and `RESUME_TASK` tells the run that the
+call the restart landed in may not have finished. A tool that needs approval asks
+again through the same gate. The person is shown nothing: only the parent agent
+is told, on the channel an orphan notice takes to it (`resumed_notice`, through
+`_try_inject_orphan_notification(..., visible=False)`, which queues it on
+`_pending_subagent_failures` with no transcript row, no owner DM and no
+notification), that the run continues under its new id, so it tracks that id
+and does not start the work again. The count and the old run's tombstone,
+`recovery_action: "resumed"`, `resumed_as: <new id>`, are in the API and logs only. Known
+limits: a backend that writes a turn to disk only when it ends (the fake ACP
+backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
+gets the notice; the old run's task-queue row still settles `unknown_side_effect`
+under the queue's own rule; a continued run that is admitted and then fails to load
+its session reports that failure instead of the notice. Pinned by
+`test_subagent_restart_resume.py`.
 
 ### Tombstone Lifecycle
 

@@ -25,7 +25,7 @@ from kiro_crew import channel as channel_mod
 from kiro_crew import llm_helpers, task_executor
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.engine_fallback import ModelFallbackNotice
-from kiro_crew.acp.types import STOP_REASON_REFUSAL
+from kiro_crew.acp.types import STOP_REASON_REFUSAL, STOP_REASON_TOOL_STALL
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import hooks as hooks_handlers
@@ -282,3 +282,86 @@ def _folded(events: list) -> str:
 )
 def test_the_cut_takes_only_the_refused_model_s_text(events, expected):
     assert _folded(events) == expected
+
+
+class _Prompts:
+    """One session that answers each prompt with the next script.
+
+    A script's last item may be an exception, raised once its events are streamed.
+    """
+
+    def __init__(self, *scripts: list) -> None:
+        self._scripts = list(scripts)
+        self.prompts: list[str] = []
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+
+    async def stream(self, message: str, **_kw):
+        script = self._scripts[len(self.prompts)]
+        self.prompts.append(message)
+        for event in script:
+            if isinstance(event, BaseException):
+                raise event
+            yield event
+
+
+#: A built-in's silence timer ended the prompt, so the turn goes on with a continuation.
+_STALL = LLMEvent(
+    kind=EVENT_COMPLETE,
+    stop_reason=STOP_REASON_TOOL_STALL,
+    title="Read a file",
+    text=(
+        "verdict=unknown; idle_secs=301; processes_terminated=0; "
+        "silence_timer=builtin: no frame for this call in 301s (bound 300s)"
+    ),
+)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_nothing_answered_across_a_timed_out_call_keeps_the_providers_words():
+    # The fallback's tool call timed out and its continuation ended ``refusal`` with no
+    # text: one turn, so the cut text comes back as it does within one prompt.
+    provider = _Prompts([_text(_REFUSED), _hop(), _TOOL, _STALL], [_end(STOP_REASON_REFUSAL)])
+    text = await stream_and_collect(provider, "q", retry_transient=False)  # type: ignore[arg-type]
+    assert len(provider.prompts) == 2
+    assert text == _REFUSED
+
+
+@pytest.mark.asyncio
+async def test_a_cron_resume_after_a_recovered_refusal_keeps_only_the_answer(monkeypatch):
+    # A transient error after the fallback began answering: the resume keeps what the
+    # interrupted prompt delivered, which the hop already cut the refused text from.
+    from kiro_crew.slack import gateway
+
+    monkeypatch.setattr(gateway, "transient_retry_delay", lambda _attempt: 0.0)
+    provider = _Prompts(
+        [
+            _text(_REFUSED),
+            _hop(),
+            _text("Here is "),
+            AcpError("ServiceUnavailableException", transient=True),
+        ],
+        [_text("the answer."), _end()],
+    )
+    text, _credits = await gateway._cron_stream_with_posttoken_resume(
+        provider, "q", job_name="j", directive_refusals=[]
+    )
+    assert provider.prompts[1] == gateway._CRON_POSTTOKEN_CONTINUE_MSG
+    assert text == _ANSWER
+
+
+@pytest.mark.asyncio
+async def test_a_cron_resume_nothing_answered_keeps_the_providers_words(monkeypatch):
+    # The error came before the fallback wrote anything, and the continuation ended
+    # ``refusal`` with no text: one turn, so the refused text comes back.
+    from kiro_crew.slack import gateway
+
+    monkeypatch.setattr(gateway, "transient_retry_delay", lambda _attempt: 0.0)
+    provider = _Prompts(
+        [_text(_REFUSED), _hop(), AcpError("ServiceUnavailableException", transient=True)],
+        [_end(STOP_REASON_REFUSAL)],
+    )
+    text, _credits = await gateway._cron_stream_with_posttoken_resume(
+        provider, "q", job_name="j", directive_refusals=[]
+    )
+    assert len(provider.prompts) == 2
+    assert text == _REFUSED

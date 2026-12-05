@@ -24,7 +24,7 @@ import logging
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
-from kiro_crew import cron_inflight
+from kiro_crew import cron_inflight, feature_days
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import (
@@ -133,6 +133,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # counts. ``script`` and ``command`` cost no tokens; ``agent`` does.
         kind = job_kind(job)
         seams.emit_counter(CRON_FIRES, {"kind": kind, "trigger": trigger})
+        feature_days.record_feature("schedule_run")
         # Apply jitter to spread execution unless strict_schedule is set or manual
         jitter = self._compute_jitter(job) if trigger != "manual" else 0
         claim.jitter = jitter

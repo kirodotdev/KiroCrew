@@ -480,6 +480,26 @@ def test_malformed_registry_key_raises_loudly():
     )
     with pytest.raises(ValueError):
         SD._split_dotted(bad.dotted_key)
+    for malformed in ("", ".field", "section.", "memory..mode", "memory.index."):
+        with pytest.raises(ValueError):
+            SD._split_dotted(malformed)
+
+
+def test_a_key_splits_into_its_sections_and_field():
+    assert SD._split_dotted("agent.subagent_timeout_secs") == (
+        ("agent",),
+        "subagent_timeout_secs",
+    )
+    assert SD._split_dotted("memory.index.mode") == (("memory", "index"), "mode")
+
+
+def test_a_nested_key_is_read_and_removed_at_its_own_depth():
+    data = {"memory": {"index": {"mode": "off", "backend": "local"}, "mode": "x"}}
+    assert SD.stored_value_or_none(data, "memory.index.mode") == "off"
+    assert SD.stored_value_or_none({"memory": {"index": "off"}}, "memory.index.mode") is None
+    assert SD.stored_value_or_none({}, "memory.index.mode") is None
+    assert SD.drop_drifted_keys(data, ["memory.index.mode"]) == ["memory.index.mode"]
+    assert data == {"memory": {"index": {"backend": "local"}, "mode": "x"}}
 
 
 def test_drift_summary_names_value_default_and_release():
@@ -632,8 +652,11 @@ def test_every_registered_key_ends_at_the_live_default():
         newest[entry.dotted_key] = entry
 
     for dotted, entry in newest.items():
-        section, field = dotted.split(".")
-        live = getattr(getattr(KiroCrewConfig(), section), field)
+        *sections, field = dotted.split(".")
+        owner: object = KiroCrewConfig()
+        for name in sections:
+            owner = getattr(owner, name)
+        live = getattr(owner, field)
         if dotted == "agent.sandbox_allow_unsandboxed_exec":
             # An undeclared key resolves through the platform, not the dataclass;
             # test_the_windows_exec_row_ends_at_the_windows_default pins that end.
@@ -644,8 +667,8 @@ def test_every_registered_key_ends_at_the_live_default():
             f"new entry for the later change instead of leaving this one stale"
         )
         assert any(
-            f.name == field for f in dc_fields(getattr(KiroCrewConfig(), section))
-        ), f"{dotted}: no such field on the {section} config"
+            f.name == field for f in dc_fields(owner)
+        ), f"{dotted}: no such field on the {'.'.join(sections)} config"
 
 
 def test_the_windows_exec_row_ends_at_the_windows_default(monkeypatch):
@@ -1041,6 +1064,10 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # Windows only: a pre-0.6.0 save wrote false on every host, and under KAS
         # it refuses every Windows spawn; no build asked a Windows owner for it.
         "agent.sandbox_allow_unsandboxed_exec",
+        # Only in a file a pre-0.16 build wrote: "off" was the default those builds
+        # materialized, and holding it makes every recall read the whole store; an
+        # off a 0.16+ build wrote or an acknowledged one is kept.
+        "memory.index.mode",
     }
     # The other side as an exact set too, so an appended row has to be placed on
     # one side by name. Each of these keeps its old value because that value is a
@@ -1089,7 +1116,9 @@ def test_the_spec_table_lists_every_registered_row():
     text = spec.read_text(encoding="utf-8")
     start = text.index("### Auto-adoption, and the line it does not cross")
     section = text[start : text.index("\n## ", start)]
-    rows = re.findall(r"^\| `([a-z_]+\.[a-z_]+)` \| [^|]+ \| (adopts|reports) \|", section, re.M)
+    rows = re.findall(
+        r"^\| `([a-z_]+(?:\.[a-z_]+)+)` \| [^|]+ \| (adopts|reports) \|", section, re.M
+    )
     table = {key: mode == "adopts" for key, mode in rows}
     assert len(rows) == len(table), "a key is listed twice in the spec table"
     assert table == {e.dotted_key: e.auto_adopt for e in SD.SUPERSEDED_DEFAULTS}
