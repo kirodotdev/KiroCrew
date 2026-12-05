@@ -45,8 +45,14 @@ _NAME_KEY = re.compile(
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Characters a path, an email address or an identifier puts around a login
 # ("/srv/rkim", "rkim@", "rkim.py", "j_rkim"); a name inside one is not a name.
-_TOKEN_BEFORE = r"(?<![/@\\.-])(?<![A-Za-z0-9]_)"
-_TOKEN_AFTER = r"(?![/@\\-])(?!_[A-Za-z0-9])(?!\.\w)"
+_TOKEN_BEFORE = r"(?<![/@\\.-])(?<![^\W_]_)"
+_TOKEN_AFTER = r"(?![/@\\-])(?!_[^\W_])(?!\.\w)"
+# Scripts written without spaces between words (kana, CJK ideographs, Hangul): a
+# name in one of them sits right next to other letters of its script.
+_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
+_SPACED_LETTER = re.compile(rf"(?![{_UNSPACED}])[^\W_]")
+_BOUNDARY_BEFORE = rf"(?:(?<=[{_UNSPACED}])|(?<![^\W_]))"
+_BOUNDARY_AFTER = rf"(?:(?=[{_UNSPACED}])|(?![^\W_]))"
 
 
 def is_name_key(key: object) -> bool:
@@ -95,10 +101,10 @@ def person_wrote(value: object, messages: list[dict]) -> bool:
     name = _normal(str(value).strip()) if isinstance(value, (str, int, float)) else ""
     if not name:
         return False
-    # A word boundary only where the name has a Latin letter or digit at that end: a
-    # CJK name sits between CJK characters, which are word characters too.
-    before = r"(?<![A-Za-z0-9])" if re.match(r"[A-Za-z0-9]", name) else ""
-    after = r"(?![A-Za-z0-9])" if re.search(r"[A-Za-z0-9]$", name) else ""
+    # A word boundary, in any script, where the name ends in a letter or digit of a
+    # script that spaces its words; a CJK name sits between CJK characters.
+    before = _BOUNDARY_BEFORE if _SPACED_LETTER.match(name[0]) else ""
+    after = _BOUNDARY_AFTER if _SPACED_LETTER.match(name[-1]) else ""
     found = re.compile(_TOKEN_BEFORE + before + re.escape(name) + after + _TOKEN_AFTER, re.I)
     return any(_from_the_person(m) and found.search(_text(m) or "") for m in messages)
 
