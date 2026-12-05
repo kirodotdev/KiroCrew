@@ -614,6 +614,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
         _model_file_stamp,
         _model_file_stamp_unaliased,
     )
+    from kiro_crew.embeddings_prefix import install_query_prefix_cache
 
     nice = request.get("nice")
     if isinstance(nice, int) and nice > 0 and hasattr(os, "nice"):
@@ -636,6 +637,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
     llm = llama_cls(**kwargs)
     _install_metadata_kv_clear(llm)
     _install_bounded_decode(llm)
+    install_query_prefix_cache(llm)
     if expected is not None:
         try:
             unchanged = list(_model_file_stamp(path) or ()) == list(expected)
