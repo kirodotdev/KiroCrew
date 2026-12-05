@@ -186,20 +186,10 @@ async def api_hooks_create(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": "invalid_hook"}, status=400)
 
     from kiro_crew.dashboard.handlers.request_hook import REQ_CARD_HOOK_CREATE
+    from kiro_crew.hook_scope import FolderMoved
 
-    if request.get(REQ_CARD_HOOK_CREATE) is True:
-        from kiro_crew.hook_scope import normalize_folder
-
-        folder = str(validated.get("scope_folder") or "")
-        if folder and await asyncio.to_thread(normalize_folder, folder) != folder:
-            # The folder now resolves elsewhere than the card showed: store nothing.
-            return web.json_response(
-                {
-                    "error": "the folder on the card now resolves to another path",
-                    "code": "folder_moved",
-                },
-                status=409,
-            )
+    card_press = request.get(REQ_CARD_HOOK_CREATE) is True
+    if card_press:
         bot = str(validated.get("scope_bot") or "")
         if bot and not await asyncio.to_thread(_bot_configured, bot):
             # The bot the card offered was deleted while it waited: a hook scoped to it
@@ -209,9 +199,16 @@ async def api_hooks_create(request: web.Request) -> web.Response:
                 status=409,
             )
     try:
-        hook = await _mutate_hook_store(store.create, validated)
+        # On a card press the store checks the folder still resolves to itself and
+        # saves that checked value, so no second resolution can widen the scope.
+        hook = await _mutate_hook_store(
+            functools.partial(store.create, confirmed_folder=card_press), validated
+        )
     except _StoreUnavailable:
         return _store_unavailable_response()
+    except FolderMoved as exc:
+        # The folder now resolves elsewhere than the card showed: nothing was stored.
+        return web.json_response({"error": str(exc), "code": "folder_moved"}, status=409)
     except ValueError as exc:
         # store.create enforces the same invariants as store.update via the
         # shared validator, so it can raise ValueError. The HOOK_CREATE_SCHEMA

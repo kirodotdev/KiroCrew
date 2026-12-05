@@ -56,7 +56,7 @@ class _Refusing:
 class _Invalid:
     """A store whose invariants refuse what the request schema let through."""
 
-    def create(self, _data: dict) -> None:
+    def create(self, _data: dict, **_kw: object) -> None:
         raise ValueError("a hook needs a command or skills")
 
     def update(self, _hook_id: str, _data: dict) -> None:

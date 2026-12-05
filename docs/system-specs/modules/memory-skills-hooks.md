@@ -9457,9 +9457,12 @@ reason that fails it back to the agent before a card is raised. No word list dec
 "first person": a reason may be in any language. A hook a person creates from a `hook.create` card is stored in
 `hooks.json` like any other: the card's apply step posts to the Hooks create route, which on that admitted
 step (`request_hook.REQ_CARD_HOOK_CREATE`, set by `_arm_card_undo_cron_guard`) also
-refuses a folder that now resolves elsewhere than the card showed, or a bot deleted
-since. The card offers no Undo (`change_card_catalog_plans.offers_no_undo`): the Hooks
-tab edits, switches off and deletes the hook.
+refuses a bot deleted since, and a folder that now resolves elsewhere than the card
+showed. The folder check runs in the store, where it resolves the folder
+(`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
+and the value that passed is the value saved: no second resolution after the handler's
+waits can widen the scope to another tree. The card offers no Undo
+(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
 
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`

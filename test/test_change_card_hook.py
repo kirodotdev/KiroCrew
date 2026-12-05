@@ -20,11 +20,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from guide_route_helpers import in_dashboard_turn
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import hook_scope
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import hooks_scripts, request_hook
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.hooks import ScriptHookStore
+from kiro_crew.testing.links import make_dir_link
 
 KIND = "hook.create"
 SLOT = "chat-1"
@@ -190,8 +192,8 @@ async def _fake_auth(request: web.Request, handler):
     return await handler(request)
 
 
-def _run(state: _State, fn, monkeypatch):
-    monkeypatch.setattr(request_hook, "_offered_scope", lambda sk: ("m-1", REPO))
+def _run(state: _State, fn, monkeypatch, folder: str = REPO):
+    monkeypatch.setattr(request_hook, "_offered_scope", lambda sk: ("m-1", folder))
     monkeypatch.setattr(request_hook, "_bot_label", lambda member_id: "Ray Bot")
 
     async def main():
@@ -300,6 +302,61 @@ def test_a_card_for_a_bot_deleted_while_it_waited_creates_nothing(tmp_path, monk
         assert state._hook_store.list_all() == []
 
     _run(state, go, monkeypatch)
+
+
+def test_a_folder_swapped_for_a_link_during_the_bot_check_creates_nothing(tmp_path, monkeypatch):
+    """The store checks the folder where it resolves it, after the handler's last
+    wait, so a link swapped in while the bot check runs cannot save the other tree."""
+    project, other = tmp_path / "work" / "project", tmp_path / "work" / "other"
+    project.mkdir(parents=True)
+    other.mkdir()
+    folder = os.path.realpath(project)
+    state = _State(tmp_path)
+
+    def swap_then_configured(member_id: str) -> bool:
+        project.rmdir()
+        make_dir_link(project, other)
+        return True
+
+    monkeypatch.setattr(hooks_scripts, "_bot_configured", swap_then_configured)
+
+    async def go(c):
+        r = await c.post("/api/cards/agent/request-hook", json=ASK, headers=AGENT)
+        card = await r.json()
+        r = await c.post(
+            f"/api/cards/{card['id']}/preview",
+            json={
+                "params": {**card["params"], "scope_bot": "m-1", "scope_folder": folder},
+                "revision": card["revision"],
+            },
+            headers={"X-Test-Auth": "owner"},
+        )
+        assert r.status == 200, await r.text()
+        r = await c.get(f"/api/cards/agent/status?card_id={card['id']}", headers=AGENT)
+        live = await r.json()
+        step = live["plan"]["apply"][0]
+        assert (step["body"]["scope_bot"], step["body"]["scope_folder"]) == ("m-1", folder)
+        r = await c.post(step["path"], json=step["body"], headers=_step(live))
+        assert r.status == 409, await r.text()
+        assert (await r.json())["code"] == "folder_moved"
+        assert state._hook_store.list_all() == []
+
+    _run(state, go, monkeypatch, folder=folder)
+
+
+def test_a_confirmed_folder_is_saved_as_checked_and_a_moved_one_raises(tmp_path):
+    store = ScriptHookStore(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    folder = os.path.realpath(real)
+    body = {"name": "n", "event": "PreToolUse", "command": GUARD, "scope_folder": folder}
+    assert store.create(body, confirmed_folder=True).scope_folder == folder
+    spelled = os.path.join(folder, "..", "real")  # resolves to *folder*, is not it
+    with pytest.raises(hook_scope.FolderMoved):
+        store.create({**body, "scope_folder": spelled}, confirmed_folder=True)
+    assert len(store.list_all()) == 1
+    # Without the flag the store still resolves what it is given.
+    assert store.create({**body, "scope_folder": spelled}).scope_folder == folder
 
 
 @pytest.mark.parametrize(
