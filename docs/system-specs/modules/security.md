@@ -1905,7 +1905,50 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   `in` or a branch's `;;`, opens a pattern, not a subshell), heredoc bodies read past and
   a newline right after `|` read as the pipe it continues. Whether a cut pipeline feeds
   `xargs` is read off its normalized words by the rebuild (`x''args` is `xargs`); one
-  that feeds none adds no frame. The walk
+  that feeds none adds no frame. The rebuild (`_xargs_reconstructed_command`) is the
+  command `xargs` runs with the piped words appended after everything that follows
+  `xargs`. When a pipe follows the `xargs` command, the walk reads a second rebuild
+  beside it (`_xargs_pipe_rebuild`): the command `xargs` runs ends at the next pipe of
+  its pipeline, so the words go there and the rest of the pipeline follows them
+  (`echo <verb> | xargs <name> | cat` is `<name> <verb> | cat`). The second rebuild is
+  one more frame and never replaces the first, so it can only add a refusal. It is made
+  from the first `xargs` word after the first pipe that runs a command. A word runs
+  when it stands where a program does: first in its command, or behind the `VAR=x`
+  words and the wrappers that `argv_rules._program_index` steps over (`sudo xargs`,
+  `env A=1 xargs`; the `_WRAPPERS` table). Any other `xargs` word is an argument of
+  some program (`grep -e xargs`, `sudo grep xargs`, `man xargs`) and gets no second
+  rebuild, so that line keeps the answer the first rebuild gives it; so does an
+  `xargs` behind a word the table does not list. A word that runs with a pipe right
+  after it (`xargs | xargs <name>`) has no command and is passed over. Each command
+  is resolved once, on its own words, and the next pipe is a table lookup, so the
+  second rebuild is linear in the token count however many `xargs` words a command
+  holds. A redirect word that ends in `&` (`>&`, `<&`)
+  is not the background operator and ends no command. Only the
+  walk makes it: `_nested_shell_payloads` returns the first rebuild alone. Each frame
+  carries which rebuilds it takes (the first, the second, or both), and a rebuild goes
+  on its own way: the first rebuild's frame takes its first only, as a walk without the
+  second rebuild does, and
+  the second rebuild's frame takes its second, or its first where it has no second. A
+  payload found under a rebuild takes that rebuild's way, and a second rebuild's frame
+  reads no substitution bodies, because its words are its parent's words moved. So a
+  chain of `n` `xargs` stages is `2n + 1` frames, not every mix of the two rebuilds, and
+  pipelines nested in `$( )` cost a constant factor over the first rebuild alone;
+  `TestTheWalkStaysSmall` counts both. A text reached both ways is walked with both. Only a pipe
+  of `xargs`' own pipeline ends its command: when a list separator (`;`, a newline,
+  `&&`, `&`) stands before the next pipe, that pipe belongs to a later command and the
+  line has no second rebuild; a pipeline cut out of a list gets both of its own. The
+  second rebuild can be a frame in one reading of a typed line and none in the other: a
+  variable that holds an option word is a word as written and no word once its value is
+  filled in (`FLAGS=-la; ls $FLAGS | xargs -I{} echo {} | head`). The git/tar floor,
+  which pairs its written and lowered readings frame for frame and refuses a line whose
+  readings do not line up, therefore pairs them on the walk without the second rebuild
+  (`_shell_payload_walk(..., pipe_rebuilds=False)`, the same frames in the same order
+  as a walk that never makes it) and reads the frames only the second rebuild adds
+  after the paired ones, lowered. Like the
+  first rebuild, the second hands on a producer's words whatever the producer prints
+  and whatever `xargs`' own options say (`-I{}` with no `{}` in the command,
+  `--arg-file`), so such a line gets the answer it has without the pipe after the
+  `xargs` command. The walk
   adds each cut pipeline's xargs
   rebuild as a frame of its own, made at the pipeline's own first pipe from the words its
   first command hands on as the line's own rebuild chain carries them
