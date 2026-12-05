@@ -302,6 +302,8 @@ Priority (highest wins): **per-spawn `max_turns`** → **config `agent.subagent_
 
 A value of `0` means "not set" and falls through to the next level. Implemented as `SubagentManager._effective_turn_limit()`, shared by the enforcement path in `_run_inner()` and the timeout/reap error strings (`_timeout_context()`).
 
+Before the limit, the run warns the model once (`limit_bail.warn_near_turn_limit`). With the request for its own tool call after which at most three remain (`TURN_LIMIT_WARN_CALLS`; the first call when the limit is 3 or less) still unanswered, it steers a host notice into the running turn. The notice names the limit and the calls left, and asks the model to write its final result now. The steer goes through `deny_notice.steer_notice_into_refused_turn`, so only a harness whose steer reaches the running turn gets it (`supports_refusal_steer`: kiro and KAS), bounded and best effort. The model reads it at its next inference inside the same prompt, so it adds no prompt and changes nothing about the limit's ending (step 8 of the run flow). A child escalation never carries the notice.
+
 The larger tool-call budget does not disable the three-hour default execution
 deadline, reaper, cancellation or provider stall handling. A missing config key
 automatically uses 1000 when the updated build loads. Every valid stored budget,
