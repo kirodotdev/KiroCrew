@@ -17670,6 +17670,8 @@
         "session_card_agent_name_desc": "关闭后不再显示代理名称；这一行其余内容放得下时，会移到标题旁边",
         "session_preview_lines": "会话卡片的预览行数",
         "session_preview_lines_desc": "最新消息预览在被截断前可占用的行数",
+        "new_chat_tab_active": "切换到新聊天标签页",
+        "new_chat_tab_active_desc": "{{mod}}+点击“新建”会在新标签页中打开聊天并切换到该标签页，{{mod}}+Shift+点击则在后台打开",
         "content_width": "内容宽度",
         "content_width_phone_desc": "在桌面布局中生效。",
         "context": "上下文",

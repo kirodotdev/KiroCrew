@@ -17670,6 +17670,8 @@
         "session_card_agent_name_desc": "オフにするとエージェント名が消え、その行の残りが収まる場合はタイトルの横に移ります",
         "session_preview_lines": "セッションカードのプレビュー行数",
         "session_preview_lines_desc": "最新メッセージのプレビューが切り詰められるまでに使える行数",
+        "new_chat_tab_active": "新しいチャットタブに切り替える",
+        "new_chat_tab_active_desc": "「新規」を{{mod}}+クリックするとチャットが新しいタブで開いてそのタブに切り替わり、{{mod}}+Shift+クリックするとバックグラウンドで開きます",
         "content_width": "コンテンツ幅",
         "content_width_phone_desc": "デスクトップレイアウトで適用されます。",
         "context": "コンテキスト",

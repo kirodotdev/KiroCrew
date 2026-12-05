@@ -1478,6 +1478,12 @@
       "guidable": true
     },
     {
+      "id": "chat.switch-to-new-chat-tabs",
+      "label": "Switch to New Chat Tabs",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.switch-to-new-chat-tabs"
+    },
+    {
       "id": "chat.tail-only-fork",
       "label": "Tail-only Fork",
       "tab": "chat",
