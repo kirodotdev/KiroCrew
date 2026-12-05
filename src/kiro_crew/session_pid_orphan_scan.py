@@ -158,7 +158,7 @@ _GATEWAY_MARKERS = (
 # shell can produce identical cmdlines), so matching them requires the
 # ``KIROCREW_SPAWNED`` environ marker as positive identity — the public fork's
 # only fingerprint-less launcher is the public ``@playwright/mcp`` server, which
-# runs as ``npx @playwright/mcp`` -> node (see ``mcp_playwright_proxy``): neither
+# runs as ``npx @playwright/mcp`` -> node: neither
 # its argv0 (``npx``/``node``) nor its args mention Kiro Crew, so a grandchild
 # escaping the probe/session tree evades the cmdline-fingerprint sweep entirely.
 _MARKED_MCP_LAUNCHER_MARKERS = (

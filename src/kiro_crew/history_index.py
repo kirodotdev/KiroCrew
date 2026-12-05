@@ -515,7 +515,7 @@ class SessionSearchIndex:
         able to tell which source its text came from.
 
         The raw texts are stored compressed and unindexed, in chunks of whole
-        messages (see :meth:`message_texts`): they exist only so snippet building
+        messages (see :meth:`iter_raw_texts`): they exist only so snippet building
         stops re-reading and re-parsing the JSONL, and chunking lets a snippet
         decompress the one chunk holding its match instead of the whole session.
 
