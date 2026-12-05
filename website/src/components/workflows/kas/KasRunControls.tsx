@@ -1,0 +1,252 @@
+/**
+ * A run's controls as one group: when the run offers two or fewer they are all
+ * buttons, else the first (the primary) is a button and the rest sit under one
+ * "More actions" menu, so a row never holds more than two controls, the menu's
+ * trigger counted (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`;
+ * `splitRow`). Which controls exist, and in which order, is `runControlIds` in
+ * `kasModel.ts`. Stop, Delete and Run again are confirmed
+ * first, and an open Stop confirm is withdrawn once the run can no longer stop.
+ *
+ * The hook hands back the group and the last failed control's message
+ * separately, so each surface places the failure where its layout has room.
+ */
+import type { ReactNode } from 'react'
+import { Loader2, MessageSquare, MoreHorizontal, Pause, Play, PlugZap, RotateCcw, RotateCw, Square, Trash2, type LucideIcon } from 'lucide-react'
+
+import type { KasRunRow } from '../../../api/client'
+import { Btn, IconButton } from '../../../components/ui'
+import { useConfirm } from '../../../components/ConfirmDialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
+import { i18nT } from '../../../i18n/t'
+import { canStop, runControlIds, runTitle, splitRow, type KasRunControlId } from './kasModel'
+import { useWithdrawStaleStop } from './KasRunBits'
+import { useKasParityActions, useKasRunActions } from './useKasWorkflows'
+
+/** How a surface draws the group. */
+export interface KasRunControlsOptions {
+  /** `icon`: small icon buttons, for a list row or a card header, with Stop
+   *  still in words; `labeled`: buttons with text. */
+  look?: 'icon' | 'labeled'
+  /** Opens the run's chat; given only where the surface is not that chat, and
+   *  it turns on Respond in chat and Open chat. */
+  onOpenChat?: (slotKey: string) => void
+  /** Retry failed steps and Run again. On by default. */
+  recovery?: boolean
+  /** Delete, on a finished run. */
+  withDelete?: boolean
+  /** Stop only: the switch is off and the router still holds the run. */
+  stopOnly?: boolean
+}
+
+/** The group, and the message of the last control that failed (null when none did). */
+export interface KasRunControls {
+  controls: ReactNode
+  failure: string | null
+}
+
+interface ControlSpec {
+  label: string
+  Icon: LucideIcon
+  run: () => void
+  primary?: boolean
+  danger?: boolean
+  title?: string
+}
+
+function errorText(error: unknown): string | null {
+  if (!error) return null
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Stop on every surface: a plain button in the widget's text colour at rest,
+ *  red only under the pointer, so a live run does not pull the eye to the
+ *  control that ends it. Laid over `Btn`'s plain look. */
+const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
+
+export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
+  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false } = options
+  const { control, reconnect } = useKasRunActions()
+  const { retry, restart } = useKasParityActions()
+  const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
+  const stopAsk = useWithdrawStaleStop(canStop(row), withdraw)
+  const title = runTitle(row)
+  const workflowId = row.workflowId
+  const busy =
+    (control.isPending && control.variables?.workflowId === workflowId) ||
+    (retry.isPending && retry.variables?.workflowId === workflowId) ||
+    (restart.isPending && restart.variables?.workflowId === workflowId)
+  const act = (action: 'pause' | 'resume' | 'cancel' | 'delete') => control.mutate({ workflowId, action })
+
+  const stop = async () => {
+    stopAsk.current = true
+    let ok = false
+    try {
+      ok = await confirm({
+        title: i18nT('apps.workflows.kas.stop_title'),
+        body: (
+          <>
+            <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+            <p className="m-0">{i18nT('apps.workflows.kas.stop_body_warn')}</p>
+          </>
+        ),
+        confirmLabel: i18nT('apps.workflows.kas.stop_run'),
+      })
+    } finally {
+      stopAsk.current = false
+    }
+    // Gap 25: a run that ended while the dialog was open withdrew it (a "no"),
+    // so a yes here was given to a run that could still be stopped.
+    if (ok) act('cancel')
+  }
+  const remove = async () => {
+    const ok = await confirm({
+      title: i18nT('apps.workflows.kas.delete_title'),
+      body: (
+        <>
+          <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+          <p className="m-0">{i18nT('apps.workflows.kas.delete_body')}</p>
+        </>
+      ),
+      confirmLabel: i18nT('apps.workflows.kas.delete_run'),
+    })
+    if (ok) act('delete')
+  }
+  const again = async () => {
+    const ok = await confirm({
+      title: i18nT('apps.workflows.kas.run_again_title'),
+      body: (
+        <>
+          <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+          <p className="m-0">{i18nT('apps.workflows.kas.run_again_body')}</p>
+        </>
+      ),
+      confirmLabel: i18nT('apps.workflows.kas.run_again'),
+    })
+    if (ok) restart.mutate({ workflowId })
+  }
+
+  const ids = runControlIds(row, { chatLinks: !!onOpenChat, recovery, remove: withDelete, stopOnly })
+  const slotKey = row.slotKey
+  const specs: Partial<Record<KasRunControlId, ControlSpec>> = {
+    pause: { label: i18nT('apps.workflows.kas.pause'), Icon: Pause, run: () => act('pause') },
+    resume: { label: i18nT('apps.workflows.kas.resume'), Icon: Play, run: () => act('resume'), primary: true },
+    respond: {
+      label: i18nT('apps.workflows.kas.respond_in_chat'),
+      Icon: MessageSquare,
+      run: () => slotKey && onOpenChat?.(slotKey),
+      primary: true,
+    },
+    reconnect: {
+      label: i18nT('apps.workflows.kas.reconnect'),
+      Icon: PlugZap,
+      run: () => slotKey && reconnect.mutate(slotKey),
+      title: i18nT('apps.workflows.kas.reconnect_hint'),
+    },
+    // "Stop run" names what ends, and is the confirm's own button text too.
+    stop: { label: i18nT('apps.workflows.kas.stop_run'), Icon: Square, run: () => void stop() },
+    retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => retry.mutate({ workflowId }) },
+    restart: { label: i18nT('apps.workflows.kas.run_again'), Icon: RotateCw, run: () => void again() },
+    'open-chat': {
+      label: i18nT('apps.workflows.kas.open_chat'),
+      Icon: MessageSquare,
+      run: () => slotKey && onOpenChat?.(slotKey),
+    },
+    delete: { label: i18nT('apps.workflows.kas.delete'), Icon: Trash2, run: () => void remove(), danger: true },
+  }
+  // A control is off while one of this run's controls is in flight; Reconnect
+  // follows its own request, Respond in chat and Open chat never wait.
+  const disabledFor = (id: KasRunControlId) =>
+    id === 'reconnect' ? reconnect.isPending : id === 'respond' || id === 'open-chat' ? !slotKey : busy
+
+  const button = (id: KasRunControlId) => {
+    if (id === 'pausing') {
+      // Inert, where the Pause just pressed sat, so it does not simply vanish.
+      return look === 'icon' ? (
+        <span key={id} role="img" className="p-[4px] text-muted inline-flex" aria-label={i18nT('apps.workflows.kas.pausing')} title={i18nT('apps.workflows.kas.pausing')}>
+          <Pause size={13} aria-hidden="true" />
+        </span>
+      ) : (
+        <Btn key={id} disabled aria-busy="true">
+          <Loader2 className="lucide-inline animate-spin" /> {i18nT('apps.workflows.kas.pausing')}
+        </Btn>
+      )
+    }
+    const spec = specs[id]
+    if (!spec) return null
+    if (look === 'icon' && id === 'stop') {
+      // Stop carries its word even among icons: a bare square read as "make
+      // bigger" to a first-time reader, and it ends the run.
+      return (
+        <Btn key={id} onClick={spec.run} disabled={disabledFor(id)} className={`px-1.5 py-0.5 gap-1 text-[11.5px] ${QUIET_STOP}`} data-control={id}>
+          <spec.Icon className="lucide-inline" aria-hidden="true" /> {spec.label}
+        </Btn>
+      )
+    }
+    if (look === 'icon') {
+      return (
+        <IconButton
+          key={id}
+          variant={spec.danger ? 'danger' : spec.primary ? 'accent' : 'default'}
+          aria-label={spec.label}
+          title={spec.title}
+          onClick={spec.run}
+          disabled={disabledFor(id)}
+          data-control={id}
+        >
+          <spec.Icon size={13} aria-hidden="true" />
+        </IconButton>
+      )
+    }
+    return (
+      <Btn key={id} primary={spec.primary} danger={spec.danger} title={spec.title} onClick={spec.run} disabled={disabledFor(id)} className={id === 'stop' ? QUIET_STOP : undefined} data-control={id}>
+        <spec.Icon className="lucide-inline" aria-hidden="true" /> {spec.label}
+      </Btn>
+    )
+  }
+
+  const split = splitRow(ids)
+  const shown = split.shown
+  const more = split.more.filter(id => id !== 'pausing')
+  const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
+  const menu =
+    more.length > 0 ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          {look === 'icon' ? (
+            <IconButton aria-label={moreLabel} data-testid="kas-run-more">
+              <MoreHorizontal size={13} aria-hidden="true" />
+            </IconButton>
+          ) : (
+            <Btn className="!px-1.5" aria-label={moreLabel} title={moreLabel} data-testid="kas-run-more">
+              <MoreHorizontal size={14} aria-hidden="true" />
+            </Btn>
+          )}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {more.map(id => {
+            const spec = specs[id]
+            if (!spec) return null
+            return (
+              <DropdownMenuItem key={id} onSelect={spec.run} disabled={disabledFor(id)} title={spec.title} data-control={id}>
+                <spec.Icon size={13} className={`shrink-0 ${spec.danger ? 'text-danger' : 'text-muted'}`} aria-hidden="true" />
+                <span>{spec.label}</span>
+              </DropdownMenuItem>
+            )
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ) : null
+
+  const failure = errorText(control.error ?? reconnect.error ?? retry.error ?? restart.error)
+  const controls =
+    ids.length > 0 ? (
+      <span className={`inline-flex items-center shrink-0 ${look === 'icon' ? 'gap-0.5' : 'gap-1.5'}`} data-testid="kas-run-controls">
+        {shown.map(button)}
+        {menu}
+        {confirmDialog}
+      </span>
+    ) : (
+      confirmDialog
+    )
+  return { controls, failure }
+}

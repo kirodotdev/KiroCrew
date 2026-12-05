@@ -2237,7 +2237,8 @@ backend, plus the core Runs list), reached from core only through its
 Kiro Agent's own workflow engine (`agent.kas_workflows`) is core for the same
 reason: `website/src/components/workflows/kas/` holds its run model, query
 hooks, launch helper and rewind guard, which call `/api/workflows/kas/*` and the
-chat routes and never the app's backend.
+chat routes and never the app's backend, and the views drawn on them, which the
+chat, the session sidebar, Customize and the Projects page render.
 
 `/examples` serves the scripts in [`examples/workflows/`](examples/workflows/),
 which `server.py::_examples_dir()` locates by walking up from the module toward the
