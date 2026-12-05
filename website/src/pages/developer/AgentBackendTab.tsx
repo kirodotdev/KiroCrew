@@ -31,6 +31,7 @@ import { harnessList, stable } from '../../components/agentHarness/harnessList'
 import { HarnessPickerList } from '../../components/agentHarness/HarnessPickerList'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
+import { classifyPlatform } from '../../hooks/useGatewayPlatform'
 import type { CrewmateHarnessReadout } from '../../api/client'
 
 /** The config field the switch owns. Also the schema path the options are gated on. */
@@ -579,7 +580,9 @@ export function AgentBackendTab() {
   const {
     probe, buildExcluded, offered, rows, notInstalled, needsRestart, cannotUse,
     nameOf, sandboxRefusalLine, status,
-  } = harnessList({ backends: probeQ.data?.backends, selectable, current })
+  } = harnessList({
+    backends: probeQ.data?.backends, selectable, current, gatewayPlatform: classifyPlatform(prereqQ.data?.platform),
+  })
 
 
   /**
