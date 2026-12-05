@@ -10,6 +10,8 @@
  */
 import { useId, useState } from 'react'
 import { SettingsField } from '../../components/settings'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 
@@ -61,11 +63,30 @@ export function PromptInstructionsEditor({
     setDraft(text)
     setEdited(true)
   }
+  // Ask before a tab switch or navigation drops the draft. The guard must
+  // answer at once and the themed dialog cannot, so it refuses while the dialog
+  // asks; Discard puts the box back to the saved text, which lets the next
+  // click through. The second argument arms the browser Back guard.
+  const { confirm, confirmDialog } = useConfirm()
+  const dirty = edited && stored !== value
+  useSidePanelLeaveGuard(() => {
+    if (!dirty) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard) return
+      setDraft(shown)
+      setEdited(false)
+    })
+    return false
+  }, dirty)
   // A failed save keeps `edited`, so the draft stays the box's until it is saved.
   const save = () => onSave(stored).then(() => setEdited(false), () => {})
 
   return (
     <SettingsField label={label} hint={hint} configKey={configKey} controlId={controlId}>
+      {confirmDialog}
       <textarea
         id={controlId}
         value={draft}

@@ -1,5 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PromptInstructionsEditor, type PromptInstructionsEditorProps } from './PromptInstructionsEditor'
+
+const leaveGuard = vi.hoisted(() => vi.fn())
+vi.mock('../../components/SidePanelLayout', () => ({ useSidePanelLeaveGuard: leaveGuard }))
 
 const DEFAULT_TEXT = '## Rules\n1. Keep the intent.'
 const FRAMING = 'FIXED FRAMING\n\n'
@@ -121,5 +124,35 @@ describe('PromptInstructionsEditor', () => {
     expect(preview().textContent).toBe(FRAMING + DEFAULT_TEXT)
     fireEvent.change(box, { target: { value: 'One short paragraph.' } })
     expect(preview().textContent).toBe(FRAMING + 'One short paragraph.')
+  })
+
+  describe('leave guard', () => {
+    const staked = () => leaveGuard.mock.calls.at(-1)?.[1]
+
+    it('is not at stake while untouched', () => {
+      renderEditor('Custom rules.')
+      expect(staked()).toBe(false)
+      expect(leaveGuard.mock.calls.at(-1)?.[0]()).toBe(true)
+    })
+
+    it('is at stake after typing, and Discard restores the saved text', async () => {
+      const { box } = renderEditor('Custom rules.')
+      fireEvent.change(box, { target: { value: 'Typed draft.' } })
+      expect(staked()).toBe(true)
+      let allowed = true
+      act(() => { allowed = leaveGuard.mock.calls.at(-1)?.[0]() })
+      expect(allowed).toBe(false)
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+      await waitFor(() => expect(box.value).toBe('Custom rules.'))
+      expect(staked()).toBe(false)
+    })
+
+    it('is no longer at stake once the save succeeds', async () => {
+      const { box, rerender } = renderEditor('Custom rules.')
+      fireEvent.change(box, { target: { value: 'Typed draft.' } })
+      await act(async () => { fireEvent.click(saveButton()) })
+      rerender('Typed draft.')
+      expect(staked()).toBe(false)
+    })
   })
 })
