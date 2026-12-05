@@ -1216,7 +1216,8 @@ def _script_outside_crons(spec: str, mc: Path) -> bool:
     Inside is decided by file identity as well as by spelling, so on a
     case-insensitive file system a ``Crons/`` spelling is inside too.
     """
-    from kiro_crew.cron_script_paths import _data_home_spec, _split_script_spec
+    # Through the facade, so a patch of it reaches this caller too.
+    from kiro_crew.cron_script import _data_home_spec, _split_script_spec
 
     try:
         module = os.path.expanduser(_data_home_spec(_split_script_spec(spec)[0]))
