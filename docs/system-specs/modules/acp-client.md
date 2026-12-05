@@ -1326,9 +1326,12 @@ Claude and Antigravity launches need additional detail here:
   `ANTIGRAVITY_HARNESS_PATH` the helper; otherwise Crew resolves them through
   mise, PATH and the sibling directory, treating the pair as one install. The
   server is pinned to the verified `1.4.4` release: the handshake refuses any other
-  version. The refusal text and the backend card's install command both carry
-  `ANTIGRAVITY_INSTALL_HINT`, which says that Kiro Crew verifies `1.4.4` only and
-  refuses other versions; the card's sign-in caveat (`sign_in_remedy` in
+  version. The refusal text carries `ANTIGRAVITY_INSTALL_HINT`, which says that
+  Kiro Crew verifies `1.4.4` only and refuses other versions. The backend card
+  carries `antigravity_install_hint()` instead: this host's archive URL plus the
+  same version rule (the generic hint on a host no archive matches), sent as
+  `install_instructions` text, never as a copyable `install_command`, since a
+  download and an unpack is no one-line command. The card's sign-in caveat (`sign_in_remedy` in
   `agent_sdk/host_auth.py`) says it too, so an installed card shows it. The child always receives the resolved helper in
   `ANTIGRAVITY_HARNESS_PATH`. Crew writes
   `mode=default` before the first prompt and refuses `auto_edit` or `yolo`. The
