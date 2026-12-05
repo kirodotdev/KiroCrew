@@ -1,0 +1,144 @@
+/**
+ * The app detail page's settings only the owner changes: one card per ceiling file the app
+ * declares (`ownerCeilings` in `app.json`), with a plain form control per declared field.
+ * The app reads the file and cannot change it; its own page shows the values and links
+ * here, to `/apps/detail/<name>#owner-ceilings` ({@link OWNER_CEILINGS_ANCHOR}).
+ *
+ * Owner only, the read too: `GET /api/apps/{name}/owner-ceilings` and
+ * `PUT /api/apps/{name}/owner-ceilings/{file}` refuse every other caller, the app's own
+ * token included, so a session the owner gate refuses sees nothing here. A file the
+ * gateway cannot read, a damaged one, one holding values this form cannot show, and one
+ * core does not serve for the app each show why, with no form: a save there would replace
+ * what nobody could see.
+ */
+import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../api/client'
+import type { AppOwnerCeiling, AppOwnerCeilings } from '../api/client/apps'
+import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { Btn, Card, CardTitle } from '../components/ui'
+import ErrorNotice from '../components/ErrorNotice'
+import { i18nT } from '../i18n/t'
+import { CeilingField, toForm, toWire, type CeilingFormValue } from './appDetailOwnerCeilingFields'
+
+/** The fragment an app's page links to; the page scrolls here once the ceilings load. */
+export const OWNER_CEILINGS_ANCHOR = 'owner-ceilings'
+
+const STATE_TEXT: Record<string, () => string> = {
+  unreadable: () => i18nT('pages.appDetailPage.owner_ceilings_state_unreadable'),
+  corrupt: () => i18nT('pages.appDetailPage.owner_ceilings_state_corrupt'),
+  outside_shape: () => i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape'),
+  refused: () => i18nT('pages.appDetailPage.owner_ceilings_state_refused'),
+}
+
+function formOf(ceiling: AppOwnerCeiling): Record<string, CeilingFormValue> {
+  const values = ceiling.values ?? {}
+  return Object.fromEntries(ceiling.fields.map(f => [f.key, toForm(f, values[f.key])]))
+}
+
+function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
+  appName: string
+  ceiling: AppOwnerCeiling
+  onSaved: (next: AppOwnerCeiling) => void
+  onStale: () => void
+}) {
+  const [draft, setDraft] = useState(() => formOf(ceiling))
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+  // A new revision (a save here, or the page reading a change made elsewhere) replaces the form.
+  useEffect(() => { setDraft(formOf(ceiling)); setDirty(false) }, [ceiling])
+  const editable = ceiling.state === 'ok' || ceiling.state === 'absent'
+  const save = async () => {
+    setSaving(true)
+    setSaved(false)
+    setError('')
+    const values: Record<string, unknown> = {}
+    for (const f of ceiling.fields) {
+      const value = toWire(f, draft[f.key])
+      if (value !== undefined) values[f.key] = value
+    }
+    try {
+      onSaved(await api.setAppOwnerCeiling(appName, ceiling.file, values, ceiling.revision))
+      setSaved(true)
+    } catch (e) {
+      if (apiErrorCode(e) === 'owner_ceiling_changed') {
+        setError(i18nT('pages.appDetailPage.owner_ceilings_changed'))
+        onStale()
+      } else {
+        setError(i18nT('pages.appDetailPage.owner_ceilings_save_failed', { error: e instanceof Error ? e.message : String(e) }))
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Card data-testid="app-owner-ceiling">
+      <CardTitle>{ceiling.title}</CardTitle>
+      {ceiling.description && <div className="mt-1 text-[13px] text-text">{ceiling.description}</div>}
+      <div className="mt-1 text-[12px] text-muted">{i18nT('pages.appDetailPage.owner_ceilings_hint')}</div>
+      {!editable ? (
+        <ErrorNotice message={STATE_TEXT[ceiling.state]?.() ?? ceiling.state} variant="inline" askAgent />
+      ) : (
+        <>
+          <div className="mt-3 grid gap-3">
+            {ceiling.fields.map(f => (
+              <CeilingField
+                key={f.key}
+                field={f}
+                value={draft[f.key]}
+                id={`owner-ceiling-${appName}-${ceiling.file}-${f.key}`}
+                disabled={saving}
+                onChange={next => { setDraft(d => ({ ...d, [f.key]: next })); setDirty(true); setSaved(false) }}
+              />
+            ))}
+          </div>
+          {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
+          {error && <ErrorNotice message={error} variant="inline" />}
+          <div className="mt-3 flex items-center gap-2">
+            <Btn primary onClick={() => void save()} disabled={saving || !dirty} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
+            {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
+          </div>
+        </>
+      )}
+    </Card>
+  )
+}
+
+export default function AppDetailOwnerCeilings({ appName, declared }: { appName: string; declared: unknown }) {
+  const enabled = Array.isArray(declared) && declared.length > 0
+  const queryClient = useQueryClient()
+  const key = ['apps', appName, 'owner-ceilings']
+  const query = useQuery<AppOwnerCeilings>({ queryKey: key, queryFn: () => api.getAppOwnerCeilings(appName), enabled })
+  const { hash } = useLocation()
+  const anchor = useRef<HTMLDivElement>(null)
+  const loaded = Boolean(query.data)
+  useEffect(() => {
+    if (loaded && hash === `#${OWNER_CEILINGS_ANCHOR}`) anchor.current?.scrollIntoView?.({ block: 'start' })
+  }, [loaded, hash])
+  if (!enabled) return null
+  if (query.isError) {
+    // A session the owner gate refuses is not a failure to show: these are the owner's.
+    if (isPermissionRefusal(query.error)) return null
+    const message = query.error instanceof Error ? query.error.message : String(query.error)
+    return (
+      <Card data-testid="app-owner-ceilings-error">
+        <CardTitle>{i18nT('pages.appDetailPage.owner_ceilings_title')}</CardTitle>
+        <ErrorNotice message={message} variant="inline" askAgent />
+      </Card>
+    )
+  }
+  const ceilings = query.data?.ceilings ?? []
+  if (ceilings.length === 0) return null
+  const replace = (next: AppOwnerCeiling) =>
+    queryClient.setQueryData<AppOwnerCeilings>(key, old => ({ ceilings: (old?.ceilings ?? []).map(c => (c.file === next.file ? next : c)) }))
+  return (
+    <div id={OWNER_CEILINGS_ANCHOR} ref={anchor} className="grid gap-3 scroll-mt-4" data-testid="app-owner-ceilings">
+      {ceilings.map(c => (
+        <OwnerCeilingCard key={c.file} appName={appName} ceiling={c} onSaved={replace} onStale={() => void query.refetch()} />
+      ))}
+    </div>
+  )
+}

@@ -347,6 +347,14 @@ both routing directions until that write lands; every turn mirrored into the thr
 the app's grant and governance again. It adds no backend SDK name: a refusal is
 ``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
 ``channel_agent_mismatch`` and ``link_limit``.
+
+Level 59 adds the manifest's ``ownerCeilings``: an app names the data-home file that
+holds a setting only the owner may change, and the fields it holds, and the owner edits
+them on the app's page in core through the owner-only
+``/api/apps/<name>/owner-ceilings`` routes. The app reads its own file and gets no way to
+write it; core serves only a first-party app's file that is already on core's floor over
+the agent, and every save and every refusal leaves a Security Event Log row. It adds no
+backend SDK name and no context seam.
 """
 
-APP_SDK_LEVEL = 58
+APP_SDK_LEVEL = 59

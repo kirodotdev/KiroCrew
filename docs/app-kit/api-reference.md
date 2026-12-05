@@ -4036,7 +4036,9 @@ pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
 `--expect-checkout` on `pod down`, and level 57 adds
 [`ctx.checkout_start_reservation`](#live-target-routes), and level 58 adds Slack's
-`link_thread`;
+`link_thread`, and level 59 adds the manifest's
+[`ownerCeilings`](manifest-reference.md#owner-ceilings), a setting only the owner changes
+on your app's page;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

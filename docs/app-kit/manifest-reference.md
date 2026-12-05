@@ -94,7 +94,7 @@ The signature covers `name`, `version`, `signer` and `permissions`, plus each of
 these groups when it is non-empty: `notifications`, `crons`, `contributes`,
 `setup`, `mcpServers`, `backend`, `ui`, `agents`, `skills`, `sops`,
 `dependencies`, `platform`, `publishProvider`, `config_keys`, `credentialMasks`,
-`agentReadOnlyDirs`, `desktop` and `agentTools`. An empty group is left
+`agentReadOnlyDirs`, `ownerCeilings`, `desktop` and `agentTools`. An empty group is left
 out of the signed bytes. `displayName`, `description` and `author` are display text
 and are not signed.
 
@@ -2435,6 +2435,63 @@ own backend still writes it, and so does any in-gateway code your app runs.
 - Hosts at App Kit seam level 7 or later honour the field; read `ctx.sdk_level` and
   treat a lower level as "nothing fences the directories".
 
+## Owner ceilings
+
+### `ownerCeilings`: Settings Only the Owner Changes
+
+A setting that is your app's ceiling over its own agents (how much it may do on its own,
+and on what) must not be one an agent can raise, and your app's agents drive your app, so
+your app does not write it either. Declare the file that holds it and the fields in it,
+and the owner edits them on your app's page in Kiro Crew
+(`/apps/detail/<name>#owner-ceilings`); your app reads the file and links there:
+
+```json
+{
+  "ownerCeilings": [
+    {
+      "file": "my_app_policy.json",
+      "title": "What My App may do on its own",
+      "fields": [
+        {
+          "key": "mode",
+          "label": "Most it may do",
+          "type": "choice",
+          "choices": [
+            { "value": "observe", "label": "Only watch" },
+            { "value": "act", "label": "Act on its own" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `file` is one `.json` name at the data home's root that starts with your app's name,
+  `-` as `_`, then `_`. Kiro Crew serves it only for a built-in it ships or a former
+  built-in in its adoption pin table, and only when the file is already one agents can
+  neither read nor write through their tools and every sandbox hides or mounts read-only;
+  any other file is shown as refused and never read or written. A file the sandbox treats
+  as a credential is refused too.
+- At most 4 ceilings, each with a `title`, an optional `description` and 1 to 16
+  `fields`. A field has a `key`, a `label`, a `type`, an optional `help` line and an
+  optional `required` flag:
+  - `choice`: one of `choices` (1 to 32 `{value, label}`), shown as radio buttons;
+  - `choices`: any of `choices`, stored as a list, shown as checkboxes;
+  - `text`: one line, at most `maxLength` characters (256 by default, at most 1,024);
+  - `pairs`: name and value rows, stored as an object, at most `maxItems` (20 by
+    default, at most 100);
+  - `list`: rows of up to 8 `fields` of the four types above, at most `maxItems`.
+- An empty `choice`, `choices`, `text` or `pairs` is stored as its key being absent, and
+  a `list` with no rows as `[]`. A file holding any other empty value, an undeclared key
+  inside a `list` row, or a value that does not fit its field is shown as one the page
+  cannot edit. A save keeps every key you did not declare as it is.
+- A save sends the revision the page read, and a file that changed in between is not
+  overwritten. Every save and every refusal is in the Security Event Log.
+- Your app reads the file at `ctx.data_home / <file>` from in-process hooks
+  (`backend.hooks`). A spawned backend runs in the sandbox, which hides the file from it.
+- Hosts at App Kit seam level 59 or later honour the field.
+
 ## Notification channels
 
 ```json
@@ -2941,6 +2998,8 @@ before it runs your command, which is the same silent failure:
   directory (see [Credential masks](#credential-masks))
 - `agentReadOnlyDirs` must be an array of at most 32 paths relative to the app's data
   directory (see [Agent read-only directories](#agent-read-only-directories))
+- `ownerCeilings` must be an array of 1 to 4 ceilings in the grammar of
+  [Owner ceilings](#owner-ceilings); any error refuses the manifest
 - Each cron entry must have a `name`, must specify either `every` or `cron_expr`,
   and at least one of `agent`, `agent_sequence`, `message`, `command` or `script`;
   `command` and `script` are mutually exclusive

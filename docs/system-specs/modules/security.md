@@ -578,6 +578,20 @@ published; the backend SDK offers a spawned backend the read alone. The record n
 app with a kebab-case app name and a dotted suffix, so it never reads as the bare-name
 enable marker beside it.
 
+A first-party app's owner-only ceiling on this floor is written for the owner by
+`PUT /api/apps/{name}/owner-ceilings/{file}` (`apps/owner_ceilings.py`, App Kit seam level
+59, [app-kit-platform](app-kit-platform.md) section 59), which the app's manifest points at
+the file with `ownerCeilings`; the app itself is given no writer, and a built-in's own
+settings route writes its file only while its wheel copy ships. The route serves a file
+only when the file is already in
+`_CREW_SECRET_LEAVES` and HIDDEN or READONLY, is named for that app, belongs to a built-in
+or a pinned former built-in, and is not a credential the hard-link pass refuses; it reads
+these tables and changes none of them, so the file keeps its disposition, its tool-gate
+rows and its staged publish. The read and the write are owner-only (an app token and an
+internal caller are refused), fail closed on any state the page cannot show, keep every
+undeclared key, refuse a stale revision, and write a fail-closed Security Event Log row
+before each publish.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical
