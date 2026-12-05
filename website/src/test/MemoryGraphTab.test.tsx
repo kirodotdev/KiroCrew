@@ -681,6 +681,37 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryEditApply).toHaveBeenCalledExactlyOnceWith('member-a', 'reread-preview')
   })
 
+  it('asks the search again after an edit, so a memory that no longer matches goes dark', async () => {
+    const changed = { ...RECORD, text: 'Updated lesson', revision: 'r2' }
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'search-preview', expires_at: '2026-12-31T12:00:00Z',
+      matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: RECORD, after: changed, operation: 'set' }],
+      preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    vi.mocked(api.memoryEditApply).mockResolvedValue({ changed_count: 1 } as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'whole' } })
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const panel = await screen.findByTestId('memory-record-detail')
+    // The edit takes the searched word out of the memory.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [], total: 0 } as never)
+    const asked = vi.mocked(api.memoryGraphSearch).mock.calls.length
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: changed.text } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Apply changes (1)', exact: true }))
+    await waitFor(() => expect(vi.mocked(api.memoryGraphSearch).mock.calls.length).toBeGreaterThan(asked))
+    expect(vi.mocked(api.memoryGraphSearch).mock.calls.at(-1)?.[1]).toBe('whole')
+    await waitFor(() => expect(screen.getByTestId('memory-graph-lit').textContent).toBe('0 found'))
+    // Only the edited dot's own row is read again, not the whole picture.
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
+  })
+
   it('offers the agent hand-off when reading a tapped memory fails', async () => {
     vi.mocked(api.memoryRecords).mockRejectedValue(Object.assign(new Error('Memory read refused'), { status: 403 }))
     renderTab()

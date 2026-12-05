@@ -175,6 +175,22 @@ describe('useRefreshScheduler', () => {
     expect(keepPicturesOf).toHaveBeenCalledWith('alice')
   })
 
+  it('asks who is signed in again on a back-off even when there is no refresh cookie', async () => {
+    vi.mocked(keepPicturesOf).mockClear()
+    const nowSec = Math.floor(Date.now() / 1000)
+    // A session with no refresh cookie: the first ask fails at the network.
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
+      ? status(401, { error: 'no_refresh_cookie' })
+      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
+    renderProbe()
+    await advance(0)
+    expect(keepPicturesOf).not.toHaveBeenCalled()
+    // The back-off asks /api/auth/me itself; a refresh would only answer no_refresh_cookie.
+    await advance(60 * 1000 + 1000)
+    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
+  })
+
   it('TR-F-07: cleanup clears pending timer on unmount', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))

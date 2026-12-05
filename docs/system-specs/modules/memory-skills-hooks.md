@@ -2918,10 +2918,10 @@ The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
 group above a vertical +/− group, with a gap between them. A failed node, search or box read shows an error with Retry, never
 an empty result, and Refresh reads the overview, the nodes in view and the search
-again. The detail panel's shared refresh after an edit, forget, restore or proposal
-resolution uses that same reload: it clears cached nodes and pending selections,
-drops old replies and refetches the visible tiles even when the layout revision
-has not changed. A successful overview refetch after a Memories-tab write also
+again. A change made in the detail panel reads no whole picture: a forget takes
+the dot out at once, and any other change reads the memory's own row again at its
+place (`rereadDot`) and asks the search again, so a memory that no longer matches
+goes dark. A successful overview refetch after a Memories-tab write also
 clears cached nodes and reads the visible tiles again, including when React Query
 reuses an identical overview. It keeps the camera; layout changes still invalidate
 box selections. Search runs on the server (up to 50,000 matches) and lights

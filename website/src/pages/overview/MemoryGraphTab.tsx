@@ -1462,7 +1462,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const openRef = useRef(openNode)
   openRef.current = openNode
   /** A memory edited in the detail: its one row is read again at its place for
-   *  its new title and links; nothing else of the graph is read. */
+   *  its new title and links. The picture is not read again; the search, which
+   *  the edit may no longer match, is asked again where it is opened. */
   const rereadDot = useCallback((id: string) => {
     const p = picRef.current.picture
     const at = p ? p.ids.indexOf(id) : -1
@@ -1565,7 +1566,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>}
       {/* One mount per open (keyed by the memory), so every open reads that memory again. */}
       {opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
-        onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => rereadDot(opened.id)} />}
+        onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => { rereadDot(opened.id); setReloads(n => n + 1) }} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}
         {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">

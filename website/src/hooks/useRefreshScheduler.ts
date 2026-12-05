@@ -241,6 +241,17 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       document.addEventListener('visibilitychange', onVisible)
       return
     }
+    // Who is signed in is not known (the last /api/auth/me failed or named
+    // nobody): ask it again, whatever a refresh would answer. Its own 401 path
+    // refreshes; an answer that still names nobody backs off again (unless that
+    // path already did), so this never gives up.
+    const known = (): boolean => !!queryClient.getQueryData<AuthMeResponse | null>(['auth-me'])?.user_id
+    if (!known()) {
+      void queryClient.invalidateQueries({ queryKey: ['auth-me'] }).then(() => {
+        if (!stoppedRef.current && timerRef.current === null && !known()) applyBackoff()
+      })
+      return
+    }
     // Mutation handles success (invalidate auth-me → reschedule) and
     // failure (chain_revoked / backoff) via its own onSuccess/onError.
     refreshMutation.mutate()
