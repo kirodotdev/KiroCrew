@@ -436,29 +436,37 @@ def _site(tmp_path: Path, monkeypatch):
     return src
 
 
-class TestDoDeployRefusals:
-    # Every test below hands `_do_deploy` a real filesystem path as local_dir.
-    # That field is charset-validated against
-    #     _LOCAL_DIR_RE = ^[A-Za-z0-9 _\-./~]+$
-    # which admits POSIX path characters only. A native Windows absolute path
-    # (``C:\Users\runneradmin\...``) contains ':' and '\', so validation refuses
-    # it with "invalid local_dir: local_dir: invalid format" BEFORE any of the
-    # branches these tests target is reached -- the refusal short-circuits, and
-    # a test aimed at, say, the ttl_hours range then sees the local_dir error
-    # instead of its own.
-    #
-    # That is a PRODUCT defect, not a test artefact: deploy cannot accept any
-    # local directory on Windows. Widening a charset allowlist that guards a
-    # path flowing into an `aws s3 sync` subprocess is a security-relevant
-    # change and does not belong in a tests-only change, so it is reported
-    # rather than fixed here. These tests are POSIX-only until it is fixed;
-    # they will start covering Windows for free once the pattern accepts
-    # native paths.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\Users\\u\\workspace\\site",
+        "D:/work/site",
+        "\\\\server\\share\\site",
+        "/home/u/workspace/c++-site/public",
+        "/home/u/workspace/my site (1)/public",
+        "/home/u/workspace/caf\u00e9/public",
+        "/home/u/workspace/@scope/site",
+    ],
+    ids=[
+        "windows-drive",
+        "windows-drive-forward-slash",
+        "windows-unc",
+        "plus",
+        "space-and-parentheses",
+        "non-ascii",
+        "at-sign",
+    ],
+)
+def test_the_local_dir_charset_admits_every_real_folder_path(path):
+    from kiro_crew.validation import ValidationError, validate_field
 
+    try:
+        assert validate_field(path, handlers._LOCAL_DIR_SPEC) == path
+    except ValidationError as refusal:
+        pytest.fail(f"local_dir {path!r} refused: {refusal}")
+
+
+class TestDoDeployRefusals:
     @pytest.mark.asyncio
     async def test_missing_site_id(self):
         handlers._save_config("p", "us-west-2")
@@ -504,11 +512,54 @@ class TestDoDeployRefusals:
         assert status == 500 and payload["error"] == "artifact store unavailable"
 
     @pytest.mark.asyncio
-    async def test_invalid_local_dir_charset(self):
+    @pytest.mark.parametrize(
+        # sanitize_string drops every other control character before the charset
+        # runs; these three are the ones it keeps, so the charset must refuse them.
+        "control",
+        ["\t", "\n", "\r"],
+        ids=["tab", "newline", "carriage-return"],
+    )
+    async def test_invalid_local_dir_charset(self, control):
         handlers._save_config("p", "us-west-2")
         status, payload = await handlers._do_deploy(
-            {"site_id": "s", "local_dir": "/tmp/$(whoami)"})
+            {"site_id": "s", "local_dir": f"/tmp/a{control}b"})
         assert status == 400 and "invalid local_dir" in payload["error"]
+
+    @pytest.mark.asyncio
+    async def test_shell_syntax_in_local_dir_is_read_as_a_folder_name(self, tmp_path: Path):
+        # Nothing runs local_dir through a shell, so `$(whoami)` is part of a
+        # folder name: the deploy looks for that folder and reports it missing.
+        handlers._save_config("p", "us-west-2")
+        missing = str(tmp_path / "$(whoami)")
+        status, payload = await handlers._do_deploy({"site_id": "s", "local_dir": missing})
+        assert status == 400 and payload["error"] == f"local_dir not found: {missing}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name", ["c++-site", "site (1)", "my site", "@scope", "caf\u00e9", "a;b", "$(whoami)"]
+    )
+    async def test_a_real_folder_name_passes_the_charset(self, tmp_path: Path, monkeypatch, name):
+        handlers._save_config("p", "us-west-2")
+        site = tmp_path / name
+        site.mkdir()
+        (site / "index.html").write_text("<h1>hi</h1>", encoding="utf-8", newline="\n")
+        monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [tmp_path])
+        status, payload = await handlers._do_deploy({"site_id": "s", "local_dir": str(site)})
+        assert status == 200 and payload["requires_confirm"] is True, payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["c++", "site (1)", "caf\u00e9"])
+    async def test_traversal_through_a_newly_admitted_name_is_still_refused(
+        self, tmp_path: Path, monkeypatch, name
+    ):
+        handlers._save_config("p", "us-west-2")
+        root = tmp_path / "only"
+        (root / name).mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+        monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [root])
+        status, payload = await handlers._do_deploy(
+            {"site_id": "s", "local_dir": os.path.join(str(root), name, "..", "..", "outside")})
+        assert status == 400 and "must resolve within" in payload["error"]
 
     @pytest.mark.asyncio
     async def test_relative_local_dir(self):
@@ -731,15 +782,6 @@ class TestDoDeployRefusals:
 
 
 class TestDoDeployManifestFailure:
-    # POSIX-only for the same reason as TestDoDeployRefusals: these tests pass a
-    # real filesystem path as local_dir, and deploy's _LOCAL_DIR_RE admits only
-    # POSIX path characters, so a native Windows path is refused before the
-    # manifest branch under test is reached. Product defect, reported not fixed.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
-
     """The TTL manifest is the reaper's only input -- a failed write must not
     leave a finite-TTL deploy live and reported as successful."""
 
@@ -1615,16 +1657,6 @@ class TestTeardown:
 
 
 class TestPending:
-    # POSIX-only for the same reason as TestDoDeployRefusals: these tests pass a
-    # real filesystem path as local_dir, and deploy's _LOCAL_DIR_RE admits only
-    # POSIX path characters, so a native Windows path is refused before the
-    # pending-deploy branch under test is reached. Product defect, reported not
-    # fixed.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
-
     @pytest.mark.asyncio
     async def test_list_redacts_entries(self):
         from kiro_crew.deploy.pending import add_pending

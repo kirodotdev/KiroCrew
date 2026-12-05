@@ -272,10 +272,8 @@ async def _do_deploy(
         else:
             # A webapp root is resolved SERVER-side from the artifact's own
             # metadata and already confined to an allow-listed root, so it skips
-            # _LOCAL_DIR_SPEC's charset: that pattern is there to sanitize
-            # caller-supplied text, and applying it to a resolved project path
-            # would refuse a legitimate directory name containing '+' or
-            # non-ASCII characters. Every filesystem check below — normalization,
+            # _LOCAL_DIR_SPEC's charset, which is there for caller-supplied text.
+            # Every filesystem check below — normalization,
             # absoluteness, containment, the sensitive-path walk, the staging
             # snapshot and the scan — still runs on it unchanged.
             if webapp_root is not None:
