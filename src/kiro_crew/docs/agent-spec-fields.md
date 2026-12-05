@@ -130,7 +130,14 @@ Four cases, and the difference between them is the whole answer:
   `fallbackAction: "deny"` allowlist, a granted tool beside `deniedCommands` or
   write `deniedPaths`, a `web_fetch.blocked` entry KAS cannot carry as a host
   deny, or its own `preToolUse` hooks, which Crew's gate applies
-  only to the agent a chat runs; an agent that declares a Kiro Crew server (such
+  only to the agent a chat runs (an agent with `preToolUse` hooks is carried
+  when its file and the chat's own agent file are both in `~/.kiro/agents/`,
+  not a project's `.kiro/agents/`, and the chat's own agent file has each of
+  them as the same entry, with the
+  same matcher, command, timeout and output cap, in the same order, and the
+  agent has no other kind of hook: the chat then runs them on its calls too;
+  see [Subagents](subagents.md#an-agent-that-cant-be-used-from-this-chat));
+  an agent that declares a Kiro Crew server (such
   as `kirocrew-core`) the chat's own agent does not load; an agent that sets up a
   pooled MCP server (one the MCP gateway shares) differently from the chat's own
   agent, or that the chat's own agent does not declare, since every agent in the

@@ -843,6 +843,7 @@ def test_a_native_subagent_target_follows_the_sessions_cron_rule(monkeypatch, ke
         parent_servers=frozenset(),
         parent_declared={},
         session_hooks=(),
+        cover=[],
         forward_ssh_auth_sock=False,
     )
     assert seen == [expected]
