@@ -8830,7 +8830,11 @@ level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
 level 49 adds the checkout pin and build state to `pod status --json` and the service unit
 and home to each `pod ls --json` row (§40).
 level 51 adds `harden_bucket` on `ctx.aws_cli`, the gateway's own fixed hardening of a
-bucket the app just created (§51).
+bucket the app just created (§51);
+level 52 adds the dashboard SDK's Escape stack: `useEscapeLayer`,
+`useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, re-exported from
+`website/src/hooks/` so an app's layer joins the host's one module-level stack
+(`appEscapeStack.test.tsx`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one

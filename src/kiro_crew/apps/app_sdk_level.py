@@ -297,6 +297,10 @@ itself (versioning on, then the deploy engine's public access block, ownership
 controls, default encryption and the drive's tags), each step audited and the first
 that fails stopping the run and naming itself. The four bucket-hardening puts stay off
 the ``permissions.awsCli`` table.
+
+Level 52 adds the dashboard SDK's Escape stack (``useEscapeLayer``,
+``useEscapeLayerAfterHandlers``, ``ESCAPE_PRIORITY``); the backend gains nothing at
+that level.
 """
 
-APP_SDK_LEVEL = 51
+APP_SDK_LEVEL = 52

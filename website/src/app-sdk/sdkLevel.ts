@@ -184,5 +184,9 @@
  * Level 51 adds `harden_bucket` on the backend's `ctx.aws_cli`: the host locks down a
  * bucket the app just created, with steps and settings of its own; the dashboard gains
  * nothing at that level.
+ *
+ * Level 52 adds the dashboard's Escape stack: `useEscapeLayer`,
+ * `useEscapeLayerAfterHandlers` and `ESCAPE_PRIORITY`, the host's own hooks, so
+ * an app's layer is asked in one order with the dashboard's layers.
  */
-export const APP_SDK_LEVEL = 51
+export const APP_SDK_LEVEL = 52
