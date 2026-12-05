@@ -84,6 +84,7 @@ from kiro_crew.apps.manager_tree import (
     preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.apps.manifest_sections import unknown_permissions_notice
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.loop_lock import LoopBoundLock
@@ -620,12 +621,14 @@ def install_app(
     from kiro_crew.apps.builtin_shadow import shadowed_builtin_notice
 
     shadow_notice = shadowed_builtin_notice(name, meta)
+    permissions_notice = unknown_permissions_notice(manifest.permissions)
     return AppResult(
         ok=True,
         name=name,
         message=f"installed {name} v{manifest.version}"
         + startup_notice
-        + (f"; {shadow_notice}" if shadow_notice else ""),
+        + (f"; {shadow_notice}" if shadow_notice else "")
+        + (f"; {permissions_notice}" if permissions_notice else ""),
         notice=("session_approval_reconsent" if manifest.permissions.sessionApproval else ""),
     )
 
@@ -1153,6 +1156,10 @@ def update_app(
         if prior_startup_text is not None and not manifest.ui.startup
         else ""
     )
+    permissions_notice = unknown_permissions_notice(manifest.permissions)
+    if permissions_notice:
+        # Carried on every update message below, which each end with this notice.
+        startup_notice = f"; {permissions_notice}{startup_notice}"
     if session_control_widening is not None:
         sel().log_api_access(
             caller="app_update",

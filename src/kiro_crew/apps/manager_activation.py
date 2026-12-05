@@ -39,6 +39,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import _check_path_safety
+from kiro_crew.apps.manifest_sections import unknown_permissions_notice
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
 from kiro_crew.sel import sel
@@ -332,10 +333,14 @@ def enable_app(
         return _owner_enable_unrecorded(name)
 
     logger.info("Enabled app %s", name)
+    enabled_manifest = get_app_manifest(name)
+    permissions_notice = (
+        unknown_permissions_notice(enabled_manifest.permissions) if enabled_manifest else ""
+    )
     return AppResult(
         ok=True,
         name=name,
-        message=f"enabled {name}",
+        message=f"enabled {name}" + (f"; {permissions_notice}" if permissions_notice else ""),
     )
 
 

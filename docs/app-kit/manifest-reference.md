@@ -2226,6 +2226,13 @@ packages at all.
 | `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)); an entry off the table fails validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
 
+A `permissions` key not in this table grants nothing. It is not refused, so a
+manifest written for a newer host still installs, but `kirocrew app install`,
+`kirocrew app update` and `kirocrew app enable` print
+`ignored unknown manifest keys, which grant nothing:` and each such key,
+so a guessed key such as `permissions.chat` does not pass for the grant it meant
+(chat control is `permissions.sessionApproval`).
+
 #### `permissions.spawn` — Background Agents
 
 Unlike the advisory fields above, this one **gates a real capability**: `ctx.spawn`
