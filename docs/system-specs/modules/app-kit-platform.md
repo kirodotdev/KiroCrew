@@ -16027,8 +16027,9 @@ kiro-cli), and `owner_only` from `require_owner_dashboard_request` for any other
 The owner gate is the one every owner setting uses, so a Shared Crew teammate it admits
 is admitted here too, as on the built-in's own settings route.
 
-**The read** fails closed. The file is opened without following a link at its name
-(`platform_compat.open_file_no_reparse`) and must be a regular file with one name, under
+**The read** fails closed. The file is opened without following a link at its name and
+without blocking (`platform_compat.open_file_no_reparse(..., nonblocking=True)`, so a FIFO
+at the name is refused rather than waited on) and must be a regular file with one name, under
 256 KiB. Its `revision` is a SHA-256 over the declaration and the file's bytes (or their
 absence), so a save is refused when either changed since the page read it: a form opened
 before an app update that declares one more field would otherwise save without that field
@@ -16072,7 +16073,8 @@ buttons for a `choice` (with "Not set" unless required), checkboxes for `choices
 box, name and value rows, and rows of those for a `list`; never raw JSON; Save stays in
 view at the bottom of a long form. A state other than `ok` or `absent` shows why and no
 form: it names the file (and, out of shape, the value) and says the file is fixed by hand,
-with no agent hand-off, because no agent can reach the file; a stale save says so and
+since no agent can reach it, with the agent hand-off that explains the failure; a stale
+save says so and
 reads the file again; name and value rows that cannot become one object as entered (two
 rows with one name, a value with no name) stop the save with a hint beside Save (not an error: nothing
 failed) instead of dropping a row; text goes to the gateway as entered, so the gateway is
@@ -16090,7 +16092,9 @@ for every process; an app that needs that must ask for a read seam.
 
 **Residuals, unchanged by this seam.** A HIDDEN file leaf absent when a sandbox started is
 not masked in that sandbox, so a first save that creates the file is visible to sessions
-already running until they start again, as it was when the built-in wrote it. The file's
+already running until they start again, and a file such a session creates at the name first
+reads as the ceiling (for the app as for this page, which shows it), as it was when the
+built-in wrote it. The file's
 disposition, its tool-gate rows and its staging are the ones it had.
 
 **Seam level.** `ownerCeilings` is level 59, and `scripts/adoption_pin.py` counts a

@@ -100,11 +100,10 @@ describe('AppDetailOwnerCeilings', () => {
     api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ state: 'outside_shape', values: undefined, error: 'file.mode holds an empty value' })] })
     render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
     const card = await screen.findByTestId('app-owner-ceiling')
-    // It names the file and the value, and offers no agent hand-off: the agent cannot reach the file.
+    // It names the file and the value, and says the file is fixed by hand.
     expect(within(card).getByText(i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', {
       file: 'tunes_policy.json', detail: 'file.mode holds an empty value',
     }))).toBeInTheDocument()
-    expect(within(card).queryByRole('button', { name: /agent/i })).toBeNull()
     expect(within(card).queryByRole('radio')).toBeNull()
     expect(within(card).queryByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') })).toBeNull()
   })
