@@ -484,6 +484,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
         ),
+        extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
             "extraction_pool_size",
