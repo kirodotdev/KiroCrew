@@ -5,8 +5,8 @@ import { useMutation } from '@tanstack/react-query'
 
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { setPendingInput } from '../../store/chatSlice'
-import { keepInComposer } from '../../utils/composerRestore'
-import { loadDrafts, mergeIntoDraft } from '../../utils/chatDrafts'
+import { joinDraft, keepInComposer } from '../../utils/composerRestore'
+import { loadDrafts } from '../../utils/chatDrafts'
 import { createChatForView, reportCreateFailure, showCreatedChat } from '../../lib/createdChatView'
 import { useMayLeaveForNavigation, useIsCurrentUrl, useAskingNavigate } from '../NavigationLeaveGuard'
 
@@ -120,12 +120,15 @@ export function usePaletteActions(): PaletteActions {
   })
 
   // Joins the token to what the composer already holds (or the chat's stored
-  // draft); a `pendingInput` seed would replace the unsent text. When the browser
-  // refuses the draft write, the seed carries the unsent text with the token.
+  // draft); a `pendingInput` seed would replace the unsent text. `@prompt` and
+  // `@knowledge` work only at the start of a message, so they go in front of the
+  // draft; `$skill` works anywhere and goes after it. When the browser refuses
+  // the draft write, the seed carries the unsent text with the token.
   const insertToken = useCallback((token: string) => {
     const slot = store.getState().chat.activeSlot
     if (!slot) { dispatch(setPendingInput(token)); return }
-    if (keepInComposer(slot, token) === 'lost') dispatch(setPendingInput(mergeIntoDraft(loadDrafts()[slot], token)))
+    const place = token.startsWith('@') ? 'first' : 'after'
+    if (keepInComposer(slot, token, place) === 'lost') dispatch(setPendingInput(joinDraft(place, loadDrafts()[slot], token)))
   }, [dispatch, store])
 
   const newSessionWithToken = useCallback((token: string) => {

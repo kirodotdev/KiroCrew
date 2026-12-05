@@ -14,6 +14,7 @@ import { installSoftNavigate, __resetNavSeamForTests } from '../utils/errorRepor
 import { __resetSteerTakeBacksForTests } from '../hooks/useSteerRetract'
 import { __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { usePaletteActions } from '../components/commandPalette/paletteActions'
+import { api } from '../api/client'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -39,6 +40,7 @@ vi.mock('../api/client', () => ({
     setSlotColor: vi.fn().mockResolvedValue({ ok: true }),
     setSlotFolder: vi.fn().mockResolvedValue({ ok: true }),
     chatSlotProject: vi.fn().mockResolvedValue({ ok: true }),
+    knowledgeSearch: vi.fn().mockResolvedValue({ query: 'Notes', results: [], total_tokens: 0, max_tokens: 0 }),
   },
   SEARCH_MIN_CHARS: 2,
 }))
@@ -108,6 +110,7 @@ async function renderPage(store: ReturnType<typeof makeStore>, token: string) {
 const input = () => screen.getByLabelText('Message input') as HTMLTextAreaElement
 const storedDrafts = () => JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}') as Record<string, string>
 const press = async () => { await act(async () => { fireEvent.click(screen.getByText('palette insert')) }) }
+const send = async () => { await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) }) }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -164,6 +167,29 @@ describe('command palette insert into the open chat', { timeout: 15_000 }, () =>
     act(() => { store.dispatch(setActiveSlot('slot-a')) })
     expect(input().value).toBe('draft A')
     await waitFor(() => expect(storedDrafts()['slot-a']).toBe('draft A'), { timeout: 5_000 })
+  })
+
+  it('puts a prompt in front of the typed text, so the sent message still starts with it', async () => {
+    const store = makeStore('slot-a', ['slot-a'])
+    await renderPage(store, '@my-prompt')
+    fireEvent.change(input(), { target: { value: 'summarize this' } })
+    await press()
+    await waitFor(() => expect(input().value).toBe('@my-prompt\n\nsummarize this'), { timeout: 5_000 })
+    await send()
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+    expect(vi.mocked(api.sendChat).mock.calls[0][0]).toBe('@my-prompt\n\nsummarize this')
+  })
+
+  it('puts a knowledge row in front of the typed text, searches its title and keeps the text', async () => {
+    const store = makeStore('slot-a', ['slot-a'])
+    await renderPage(store, '@knowledge Notes')
+    fireEvent.change(input(), { target: { value: 'summarize this\nand that' } })
+    await press()
+    await waitFor(() => expect(input().value).toBe('@knowledge Notes\n\nsummarize this\nand that'), { timeout: 5_000 })
+    await send()
+    await waitFor(() => expect(api.knowledgeSearch).toHaveBeenCalledWith('Notes'), { timeout: 5_000 })
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(input().value).toBe('summarize this\nand that')
   })
 
   it('inserts twice without losing the first token or the draft', async () => {

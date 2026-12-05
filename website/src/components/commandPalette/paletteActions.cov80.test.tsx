@@ -93,6 +93,21 @@ describe('insertToken', () => {
     expect(createSlot).not.toHaveBeenCalled()
   })
 
+  it('puts a prompt or knowledge token in front of the stored draft', () => {
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'zzq-slot-1': 'typed before' }))
+    const { result } = harness('zzq-slot-1')
+    act(() => result.current.insertToken('@zzq-prompt'))
+    expect(JSON.parse(localStorage.getItem('mc-chat-drafts')!)['zzq-slot-1']).toBe('@zzq-prompt\n\ntyped before')
+  })
+
+  it('seeds a prompt token in front of the unsent text when the browser refuses the draft write', () => {
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'zzq-slot-1': 'typed before' }))
+    const { result, store } = harness('zzq-slot-1')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    act(() => result.current.insertToken('@zzq-prompt'))
+    expect(store.getState().chat.pendingInput).toBe('@zzq-prompt\n\ntyped before')
+  })
+
   it('seeds the token after the unsent text when the browser refuses the draft write', () => {
     localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'zzq-slot-1': 'typed before' }))
     const { result, store } = harness('zzq-slot-1')
