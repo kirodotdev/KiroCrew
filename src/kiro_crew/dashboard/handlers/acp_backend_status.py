@@ -98,7 +98,9 @@ from typing import Any, Dict, List
 
 from aiohttp import web
 
+from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
+from kiro_crew.env import extend_process_path
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -434,6 +436,19 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
         )
+
+    # Windows: a harness installed after this gateway started is on the PATH saved
+    # in the registry, not on the one this process copied at start. Its new folders
+    # are appended (``env_windows_path``) before the clear, so the re-probe and the
+    # next spawn search them. The read is offloaded; the ``os.environ`` write is not.
+    saved_path = await asyncio.to_thread(env_windows_path.persisted_path_additions)
+    if saved_path is None:
+        logger.warning(
+            "Check again could not read the PATH Windows saved for this user; it searches "
+            "the PATH the gateway started with. Restart Kiro Crew to pick up a new install."
+        )
+    elif saved_path:
+        extend_process_path("", prepared=saved_path)
 
     # On the loop, before the offload: the clear must not run in the worker thread.
     forget_for_recheck(backend)
