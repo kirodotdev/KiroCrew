@@ -163,6 +163,8 @@ _USER_TURN_OPERATIONS = frozenset(
         # ``request_server`` (handlers.template_server_request): a card in front of
         # the person, so only their own turn raises it -- never a patrol or a wake.
         "cards.request_server",
+        # ``propose_hook`` (handlers.request_hook): the same, for a hook card.
+        "cards.request_hook",
         # The crew-scoped session reads (``handlers_instances_crew_reads``) disclose
         # another crew's transcripts with the owner's credential, so they take the
         # user-turn bar here and add their own owner-sent arm on top of it.

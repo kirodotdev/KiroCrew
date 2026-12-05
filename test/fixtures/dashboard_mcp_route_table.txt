@@ -139,6 +139,7 @@ POST /api/cards/{card_id}/dismiss api_cards_dismiss
 POST /api/members/import api_members_import
 GET /api/members/import/{sha256}/files api_members_import_files
 POST /api/cards/agent/request-server api_cards_agent_request_server
+POST /api/cards/agent/request-hook api_cards_agent_request_hook
 POST /api/agents/detail/{name}/mcp-additions api_template_mcp_addition_add
 DELETE /api/agents/detail/{name}/mcp-additions/{server} api_template_mcp_addition_remove
 HEAD /api/chat/slots/{slot}/dashboard api_session_dashboard

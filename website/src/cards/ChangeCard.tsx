@@ -16,14 +16,14 @@ import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
-import { cardsApi, CARD_FINISHED_STATUSES, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card } from '../api/cards'
+import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
 import { cardChanges, cardTitle, FALLBACK_ICON, isToolAccessCard, scopeRepeatsTitle, specFor } from './cardRegistry'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
-import { problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
@@ -94,6 +94,13 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>(layoutHeight)
   const [running, setRunning] = useState<null | 'apply' | 'undo'>(null)
   const [problem, setProblem] = useState<CardProblem | null>(null)
+  // The failure the person closed, for this page view only: every failure reported
+  // after it shows again, even one that reads the same.
+  const [closedProblem, setClosedProblem] = useState<string | null>(null)
+  const report = useCallback((p: CardProblem) => {
+    setClosedProblem(null)
+    setProblem(p)
+  }, [])
   // The stored error the user closed (by content, since a refetch rebuilds it).
   const [dismissedError, setDismissedError] = useState('')
   const errorKey = card.error ? JSON.stringify(card.error) : ''
@@ -170,9 +177,9 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     setProblem(null)
     return cardsApi.preview(card, params)
       .then(store)
-      .catch(e => setProblem(problemFrom(e)))
+      .catch(e => report(problemFrom(e)))
       .finally(() => setPreviewing(false))
-  }, [card, store])
+  }, [card, store, report])
   // The name field's re-preview: its refusal goes back to the field, which words it.
   const previewName = useCallback((params: Record<string, unknown>) => {
     setPreviewing(true)
@@ -210,6 +217,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     acted.current = true
     setRunning(op)
     setProblem(null)
+    // A failure the server records on the card, not in this press's outcome, shows too.
+    setClosedProblem(null)
     // The typed values leave the card's state as the plan starts; only this
     // run's closure holds them until its steps are sent.
     const typed = op === 'apply' ? inputs : {}
@@ -224,13 +233,13 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           setSigninUrl(typeof url === 'string' ? safeHttpUrl(url) || null : null)
         },
       })
-      if (!outcome.ok) setProblem(problemFrom(outcome.error))
+      if (!outcome.ok) report(problemFrom(outcome.error))
       else if (outcome.card) store(outcome.card)
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
       // throws (a failed re-read of the card between polls) lands here, so the
       // press still ends on an ErrorNotice rather than silently.
-      setProblem(problemFrom(error))
+      report(problemFrom(error))
     } finally {
       setSigninUrl(null)
       setRunning(null)
@@ -244,30 +253,43 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       if (GOALS_CARD_KINDS.has(card.kind)) void queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
       // A workflow card saves into the library an open Workflows tab is listing.
       if (card.kind.startsWith('workflow.')) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+      // A hook card creates or deletes a hook an open Hooks tab is listing.
+      if (card.kind === 'hook.create') void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
     }
-  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient])
+  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report])
 
   const cancel = useCallback(() => {
     acted.current = true
     setProblem(null)
     setInputs({})
-    cardsApi.cancel(card).then(store).catch(e => setProblem(problemFrom(e)))
-  }, [card, store])
+    cardsApi.cancel(card).then(store).catch(e => report(problemFrom(e)))
+  }, [card, store, report])
 
   const dismiss = useCallback(() => {
-    cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => setProblem(problemFrom(e)))
-  }, [card, remove])
+    cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => report(problemFrom(e)))
+  }, [card, remove, report])
 
   // A refusal a fresh read resolves: a pending card is previewed again at its
   // current revision; a finished one is simply re-read.
   const recover = useCallback(() => {
     setProblem(null)
     if (card.status === 'pending' || card.status === 'failed') void preview(card.params)
-    else void reload().catch(e => setProblem(problemFrom(e)))
-  }, [card, preview, reload])
+    else void reload().catch(e => report(problemFrom(e)))
+  }, [card, preview, reload, report])
 
-  const shownProblem: CardProblem | null = problem
+  const failure: CardProblem | null = problem
     ?? (card.error && (card.status === 'failed' || card.status === 'partial' || card.status === 'applied') ? { code: card.error.code, message: card.error.message } : null)
+  const failureKey = failure ? JSON.stringify([failure.code, failure.message]) : null
+  // The kind's lead row (what the change does) reads above the warning; the rest below it.
+  const rows = cardChanges(card)
+  const leadFields = spec?.leadFields ?? []
+  const lead = leadFields.flatMap(f => rows.filter(c => c.field === f))
+  const rest = rows.filter(c => !c.field || !leadFields.includes(c.field))
+  const shownProblem: CardProblem | null = failure && failureKey !== closedProblem ? failure : null
+  // A terminal refusal (the bot or folder is gone) leaves no press to make, even
+  // once its line is closed; the line asks for a new card.
+  const terminal = isTerminalProblem(failure)
+  const offeredBot = (card.changes ?? []).find(c => c.field === 'hook_scope_offer') as (CardChange & { bot_name?: string }) | undefined
 
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
@@ -356,6 +378,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               )}
             </h3>
 
+            {lead.length > 0 && (
+              <div className="mt-2" data-testid="change-card-lead">
+                <CardChanges changes={lead} />
+              </div>
+            )}
+
             {(card.risk === 'widen' || card.risk === 'code_exec') && (
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
                 <div className="flex items-start gap-2">
@@ -394,11 +422,11 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                   card={card}
                   disabled={running !== null || card.status === 'applying' || expired}
                   preview={previewName}
-                  onProblem={setProblem}
+                  onProblem={report}
                   onHeldChange={setNameHeld}
                 />
               )}
-              <CardChanges changes={nameEditable ? cardChanges(card).filter(c => c.field !== 'name') : cardChanges(card)} />
+              <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />
               {/* Affects only when it says more than the title already does. */}
               {card.scope && !scopeRepeatsTitle(title, card.scope) && (
                 <CardRow label={i18nT('components.changeCards.scope_label')}>
@@ -430,7 +458,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               className="mt-3"
               variant="inline"
               testId="change-card-error"
-              message={shownProblem ? problemText(shownProblem) : ''}
+              message={shownProblem ? problemText(shownProblem, { botName: offeredBot?.bot_name || undefined }) : ''}
+              onDismiss={() => setClosedProblem(failureKey)}
             />
             {shownProblem && wantsRefresh(shownProblem.code) && (
               <Btn className="mt-2 min-h-11" onClick={recover} disabled={busy} data-testid="change-card-refresh">
@@ -473,7 +502,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 {i18nT('components.changeCards.dismiss')}
               </Btn>
             )}
-            {!timePassed && <Btn
+            {!timePassed && !terminal && <Btn
               onFocus={() => { applyFocused.current = true }}
               onBlur={e => { if (e.relatedTarget) applyFocused.current = false }}
               // A label naming a long server wraps inside the card, like the value chips.

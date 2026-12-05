@@ -104,6 +104,10 @@ def validate_scope(scope_bot: object, scope_folder: object) -> None:
             raise ValueError("scope_folder must be an absolute path")
 
 
+class FolderMoved(ValueError):
+    """The folder a person confirmed now resolves to another path."""
+
+
 def normalize_folder(folder: str) -> str:
     """*folder* as stored: ``~`` expanded, ``..`` and symlinks resolved."""
     if not folder:

@@ -63,6 +63,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
+    # internal secret for an attested session; it raises a card and writes nothing
+    # (handlers/request_hook.py).
+    ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).

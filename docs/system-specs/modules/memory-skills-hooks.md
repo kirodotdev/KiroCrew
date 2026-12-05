@@ -9437,6 +9437,33 @@ wedged owner frame still reads as a gate stall.
 | `script_hooks` | Running script hooks: a hook process's environment (`_hook_subprocess_env`, the one reader of `_HOOK_BASE_ENV_KEYS`), one hook's sandboxed run (`run_script_hook`) and its `ScriptHookResult`, and `ScriptHookStore`, which persists the Hooks page's hooks, validates every edit and fires the hooks an event matches; it parses `hooks.json` from its bytes (as do the strict read in `hook_dispatch`, the import sanitizer and the restore's check of a bundle's copy before it installs it), so UTF-8 with or without a byte-order mark, UTF-16 (Windows PowerShell 5.1's default) and UTF-32 all load, and bytes none of those decode are a failed load; a store whose load could not read or represent `hooks.json` reloads from disk at its next edit and, while the file still cannot be loaded, refuses every save with `WebhookStoreUnreadable` (503 at the hooks routes) rather than writing its empty in-memory list over the file; `fire` sits beside `run_script_hook`, and `test_hook_events_kas_triggers` reads its source through the object |
 | `hook_manager` | `HookManager`: the message hooks, the tool gate's two entry points (`judge`, which walks `GATE_TIERS`, and `on_tool_call`, its keyword form) under `_fail_closed_on_gate_crash`, the `hooks` config subscription and its SEL-audited approval-set diff, and the effective deny set for callers outside the gate |
 
+A `hook.create` card shows the agent's required `does` sentence as its Does row
+(`change_card_hook._does_line` checks only its shape: it refuses an empty or
+multi-sentence one, or one that only repeats the name; no word list decides "generic",
+and the name's length is not counted, so both may be in any language); the line is not part of the create body, so the hook does
+not store it. The Does row is labelled as the proposing bot's own words ("{bot} says",
+or "The bot says" when the card does not know the bot). Below it, a "When it matches"
+row (`hook_effect`) is written by the system from the hook's event, never from agent
+text: the card only offers PreToolUse, whose command may stop the call and tell the agent
+why, so the row says the hook can stop the call and that the command decides each time.
+Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
+warning, whose last sentence links to the Hooks page; a created card's result line
+carries the same link. A press refused because the card's bot was deleted (named when
+the card knows it) or its folder now resolves elsewhere is terminal: the card no longer
+renders Create, and the line asks for a new card; any other refusal keeps Create. The card's Why row is the agent's required `reason`. The tool
+asks for one full first-person sentence; `change_card_hook.reason_line` checks only its
+shape (one line, one sentence, ending punctuation, no hidden characters) and sends a
+reason that fails it back to the agent before a card is raised. No word list decides
+"first person": a reason may be in any language. A hook a person creates from a `hook.create` card is stored in
+`hooks.json` like any other: the card's apply step posts to the Hooks create route, which on that admitted
+step (`request_hook.REQ_CARD_HOOK_CREATE`, set by `_arm_card_undo_cron_guard`) also
+refuses a bot deleted since, and a folder that now resolves elsewhere than the card
+showed. The folder check runs in the store, where it resolves the folder
+(`ScriptHookStore.create(..., confirmed_folder=True)` raises `hook_scope.FolderMoved`),
+and the value that passed is the value saved: no second resolution after the handler's
+waits can widen the scope to another tree. The card offers no Undo
+(`change_card_catalog_plans.offers_no_undo`): the Hooks tab edits, switches off and deletes the hook.
+
 Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
 this package that its owners import at call time: the `scope_bot` / `scope_folder`
 fields' validation and load (an unreadable value fires nowhere), and one decision per
