@@ -4,7 +4,7 @@
  * publish panel, the artifact body beside the comments sidebar or the companion
  * chat column, the meta line, the thread popover and the activity timeline.
  */
-import { memo, useMemo, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useMemo, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
 import { AlertCircle, AlertTriangle } from 'lucide-react'
@@ -16,7 +16,8 @@ import { ArtifactChatPanel } from '../components/ArtifactChatPanel'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 // Artifact body renderers, extracted here so the chat side panel shares them.
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from '../components/ArtifactBody'
-import { PublishHub } from '../components/PublishHub'
+import { lazyRetry } from '../components/lazyRetry'
+import type { PublishHub as PublishHubType } from '../components/PublishHub'
 import ArtifactVersionCompare from '../components/ArtifactVersionCompare'
 import { COMPARE_NONE } from '../lib/artifactCompare'
 import { publishNoticeKey } from '../lib/publishHelpers'
@@ -42,6 +43,15 @@ import {
 } from '../components/codeComments'
 import type { PendingAnchor } from './useArtifactDetailPageComments'
 import type { ExternalSelectionState } from '../hooks/useSelectionComposerAnchor'
+
+// The publish panel opens from the toolbar's Publish button, so its code loads then.
+// No hand-off: the page can hold an unsaved editor buffer and an unsent comment draft.
+const PublishHub = lazyRetry<ComponentProps<typeof PublishHubType>>(() => import('../components/PublishHub').then(m => ({ default: m.PublishHub })), {
+  layout: 'block',
+  title: () => i18nT('components.publishHub.panel_load_failed'),
+  scope: 'publish-panel',
+  askAgent: false,
+})
 
 /** Line-anchored code-block comments. Code fences render in Pierre's shadow
  *  DOM, which the light-DOM selection capture and the highlight overlay's text

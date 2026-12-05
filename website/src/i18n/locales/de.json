@@ -6783,6 +6783,7 @@
       "title": "Dies erstellt eine öffentlich zugängliche Website"
     },
     "publishHub": {
+      "panel_load_failed": "Die Veröffentlichungsoptionen konnten nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "existing_link_check_failed": "Vorhandener öffentlicher Link konnte nicht geprüft werden",
       "existing_link_check_failed_hint": "Ist dieses Artefakt bereits im öffentlichen Web, aktualisiert eine Veröffentlichung von hier diese Seite möglicherweise nicht.",
       "check_again": "Erneut prüfen",

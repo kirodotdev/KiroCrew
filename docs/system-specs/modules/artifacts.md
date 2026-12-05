@@ -847,6 +847,11 @@ page, never an owner.
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
+The generic artifact page loads `PublishHub` in its own chunk the first time
+Publish opens the panel, so the dashboard's first load does not carry it. Until
+the chunk arrives the panel's place is empty; a chunk that will not load shows a
+notice there with Try Again.
+
 `PublishHub` posts to the row's declared `endpoint` and must recognize **two**
 response shapes, because two different routes answer that POST:
 
