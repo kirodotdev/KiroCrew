@@ -1045,6 +1045,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KIRO_AGENTS_DIR,
         _KIRO_MATE_AGENTS_DIR,
         _KIRO_MATE_STATE_LEAVES,
+        _KIRO_SETTINGS_INTERNAL_JSON,
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,

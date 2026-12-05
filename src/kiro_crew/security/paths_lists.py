@@ -1392,10 +1392,9 @@ _WRITE_PROTECTED_HOME_PATHS += list(_KIRO_MATE_STATE_LEAVES)
 # directly without routing through this gate, so app registration, health-check
 # promotion and that scrub keep working; only the agent's file-edit tool is refused.
 #
-# A LEAF, not the ``settings`` directory: that directory also holds
-# ``amazon-internal.json``, whose ``sandbox`` key ``sandbox.py`` reads, and fencing a
-# whole kiro-cli-owned directory on this file's account would claim a protection this
-# entry has not reasoned about.
+# A LEAF, not the ``settings`` directory: fencing a whole kiro-cli-owned directory on
+# this file's account would claim a protection this entry has not reasoned about. The
+# one other leaf there that a security decision reads has its own entry below.
 #
 # A literal, like the agents dir, to avoid a config->security import cycle, and
 # deliberately not resolved through a data-home helper:
@@ -1407,6 +1406,21 @@ _KIRO_SETTINGS_MCP_JSON = ".kiro/settings/mcp.json"
 
 
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_MCP_JSON]
+
+
+# ── kiro-cli's internal-sandbox switch (~/.kiro/settings/amazon-internal.json) ──
+# Its ``sandbox`` key decides, on macOS, whether a kiro-cli spawn runs under Kiro Crew's
+# Seatbelt profile or under kiro-cli's own sandbox (``sandbox_delegation``), so only the
+# owner changes it, from a terminal. WRITE-protection only: the gateway reads it through
+# ``hooks.safe_read_file``, which refuses a read-sensitive path. kiro-cli's in-chat
+# settings writes to it are refused inside Crew's sandbox, as its writes to the registry
+# above are. ``$HOME`` only, so it stays off ``_KIRO_CLI_WRITE_TIER_LEAVES``: kiro-cli's
+# launcher reads this copy whatever ``KIRO_HOME`` says. The OS half is
+# ``sandbox_seals._resolved_kiro_internal_settings_targets``.
+_KIRO_SETTINGS_INTERNAL_JSON = ".kiro/settings/amazon-internal.json"
+
+
+_WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_INTERNAL_JSON]
 
 
 # ── Kiro Crew's own MCP registry (<data home>/mcp.json) ──

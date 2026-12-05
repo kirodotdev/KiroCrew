@@ -202,6 +202,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
         require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
         require_unaliased_model_file _resolved_kiro_mcp_registry_targets
+        _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         """.split()),
@@ -266,6 +267,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         delegated_workspace_exposes_sealed_target _spawns_kiro_cli
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
+        _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
