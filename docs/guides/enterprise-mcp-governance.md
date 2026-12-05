@@ -449,10 +449,10 @@ for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
 From engine **0.66.117** Kiro Crew marks its
-own session-level elements that way, and only where registry mode is declared:
-`kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
-flag is read when the gateway starts). A host that does not declare it sends them
-unmarked, exactly as before. Under a registry, the administrator lists each Crew
+own session-level elements that way while it holds its loopback port, which it
+takes by itself once the engine says the profile enforces a registry (below). No
+setting is needed; a host whose profile has no registry sends them unmarked,
+exactly as before. Under a registry, the administrator lists each Crew
 server as a `streamable-http` remote on the user's loopback, with no header and
 no secret:
 
@@ -469,9 +469,15 @@ One entry per server name in the tables above (`kirocrew-cron`, `kirocrew-guide`
 `kirocrew-mate`, ... with the same path pattern). The port is fixed: the catalog
 validates `url` before it expands any `${VAR}`, so it cannot be a variable.
 
-Where registry mode is declared the gateway listens on `127.0.0.1:5470` for
-this alone (not a dashboard route), with or without the dashboard
-(`--slack-only` too); any other host never opens the port. It decides who is
+On the KAS backend this needs no setting. When the engine drops Crew's servers
+because the profile enforces a registry (`accessModeFilteredServers`), the
+gateway binds `127.0.0.1:5470`, records that this host is registry-governed (a
+marker in the data home) and runs that session's start once more with the
+servers as registry pointers; from the next gateway start on it binds the port
+at boot. `agent.mcp_registry_mode`, or the security policy's
+`mcp_registry_mode`, still binds it at boot as an explicit declaration. A host whose profile has no registry never opens the port. The
+gateway listens on `127.0.0.1:5470` for this alone (not a dashboard route),
+with or without the dashboard (`--slack-only` too). It decides who is
 calling from the TCP peer:
 
 | A request from | Answer |
@@ -484,10 +490,22 @@ calling from the TCP peer:
 
 The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
 Windows, and the owner it finds must be one of the engine pids the gateway
-recorded. To keep the one-session rule true, a gateway that holds the port
+recorded. It runs off the event loop, once per TCP connection, at most four at
+a time and three seconds each; a connection past either bound is refused. A
+recorded process is matched by its start id as well as its pid, and a pid
+whose start id cannot be read is refused, so a reused pid never inherits a
+chat's record. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
+no other program can bind 5470 beside it. To keep the one-session rule true, a gateway that holds the port
 starts every KAS chat, sub-agent, workflow step and task-run step in a process
 of its own (no runtime sharing), a new conversation in a chat restarts that
 chat's process, and the engine gets the loopback names in `NO_PROXY`.
+
+Crew's servers are marked only while this gateway holds the listener. When the
+port is taken at start (another program, or one that grabbed it during a
+restart), the gateway logs an error naming the holder's pid where it can read
+it, and every KAS session's start notice says Crew's own servers were not sent
+and which process holds the port. Nothing is marked, so no call reaches the
+holder.
 
 What this does not cover:
 

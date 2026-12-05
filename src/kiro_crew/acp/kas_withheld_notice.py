@@ -140,6 +140,19 @@ _REGISTRY_MODE_HEAD = "⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."
 
 
 def _own_registry_part(own: list[str]) -> str:
+    from kiro_crew.kas_registry_loopback import listener_refusal  # noqa: PLC0415
+
+    refusal = listener_refusal()
+    if refusal:
+        # Loud: the declared listener is not held, so Crew sent its own servers
+        # unmarked rather than hand their calls to whoever holds the port.
+        return (
+            "Kiro Crew could not take its registry loopback port 127.0.0.1:5470 (it "
+            f"{refusal}), so it did not send its own servers as registry entries and "
+            "this session runs without them:\n"
+            + "\n".join(f"• {_server_label(n)}" for n in own)
+            + "\nStop whatever holds that port, then restart Kiro Crew."
+        )
     return (
         "If your Kiro profile is registry-governed, KAS runs only servers from "
         "your admin's registry, so Crew's own servers run only once that "

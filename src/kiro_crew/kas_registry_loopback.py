@@ -44,6 +44,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
@@ -237,6 +238,17 @@ def register(
         )
     if not launches:
         return 0
+    if started is None:
+        # In-process and non-blocking on every platform, so safe on the loop.
+        started = platform_compat.get_process_start_id(pid)
+    if started is None:
+        # Without a start id a later process given the same pid (Windows reuses
+        # them quickly) would inherit this record, so nothing is recorded.
+        logger.warning(
+            "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
+            pid,
+        )
+        return 0
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -300,11 +312,15 @@ def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> 
 
 
 def _is_process(pid: int, started: str | None) -> bool:
-    """Whether *pid* is alive and is still the process that had start id *started*."""
-    if not platform_compat.pid_exists(pid):
+    """Whether *pid* is alive and is still the process that had start id *started*.
+
+    An unknown start id on either side answers False: a reused pid must never
+    pass for the process that was recorded.
+    """
+    if started is None or not platform_compat.pid_exists(pid):
         return False
     now = platform_compat.get_process_start_id(pid)
-    return started is None or now is None or started == now
+    return now is not None and started == now
 
 
 def candidate_pids() -> frozenset[int]:
@@ -332,6 +348,12 @@ def candidate_pids() -> frozenset[int]:
                 runtime.engine_started = platform_compat.get_process_start_id(engine)
         engines.add(runtime.engine or pid)
     return frozenset(engines)
+
+
+def recorded_engines() -> frozenset[int]:
+    """The engine pids the table holds now, read in memory with no process lookup."""
+    with _LOCK:
+        return frozenset(runtime.engine or pid for pid, runtime in _TABLE.items())
 
 
 def _sessions_of(pid: int) -> dict[str, _Session]:
@@ -383,8 +405,53 @@ def resolve_token(pid: int, token: str, server: str) -> Launch | None:
         return session.launches.get(server) if session else None
 
 
-def set_listening(held: bool) -> None:
-    """Record whether this gateway holds the loopback listener."""
+#: Why the declared listener is not held, ``""`` while it is held or not declared.
+_REFUSAL = ""
+
+
+def listener_refusal() -> str:
+    """Why registry mode is declared but this gateway does not hold the listener."""
+    return _REFUSAL
+
+
+#: The file a gateway writes once a KAS engine has said this host's profile
+#: enforces an MCP registry, so the next start binds the site at boot and its first
+#: session does not have to be refused first. Its presence is all it says.
+GOVERNED_MARKER = "registry_loopback_governed"
+
+
+def _marker_path() -> Path:
+    from kiro_crew.config.paths import data_home  # noqa: PLC0415
+
+    return Path(data_home()) / GOVERNED_MARKER
+
+
+def remember_governed() -> None:
+    """Record that this host's Kiro profile enforces an MCP registry. Does file I/O."""
+    try:
+        _marker_path().write_text("1\n", encoding="utf-8")
+    except OSError as exc:
+        logger.warning("registry loopback: could not record the registry (%s)", type(exc).__name__)
+
+
+def remembered_governed() -> bool:
+    """Whether a KAS engine once said this host's profile enforces a registry. Does file I/O.
+
+    shortcut: the marker is not keyed by profile and is never cleared, so a host
+    that moves to a profile without a registry keeps binding the site; there the
+    engine runs Crew's marked servers from their own launch, so only one session
+    per KAS process changes. Key it by the profile ARN if that matters.
+    """
+    try:
+        return _marker_path().is_file()
+    except OSError:
+        return False
+
+
+def set_listening(held: bool, refusal: str = "") -> None:
+    """Record whether this gateway holds the loopback listener, and why not when it failed."""
+    global _REFUSAL
+    _REFUSAL = "" if held else refusal
     if held and not _LISTENING.is_set():
         logger.info(
             "registry mode is declared and the loopback site is up; KAS sessions now "
@@ -515,7 +582,9 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
+    global _REFUSAL
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
+    _REFUSAL = ""
