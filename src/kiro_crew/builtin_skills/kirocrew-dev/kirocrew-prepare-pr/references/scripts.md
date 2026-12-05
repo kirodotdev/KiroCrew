@@ -39,7 +39,12 @@ entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
-the batch read needs nothing newer. `prove.py` locks its throwaway worktree for the
+the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py`,
+`local_review.py` and `pre_push_gate.py` run their timed children through the sibling
+`_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
+or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
+past its timeout.
+`prove.py` locks its throwaway worktree for the
 run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
 run's PID, and the next run clears the worktree of a run that was killed. Naming it
 needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock
