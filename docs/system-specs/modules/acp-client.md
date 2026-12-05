@@ -3278,9 +3278,8 @@ marker, one past the row's cap.
 (`acp/mcp_block_refresh.py`).** A turn's context is built first and its prompt
 is written later: the turn's gates, its hooks and its picture encoding run in
 between (150 to 210 ms measured on an empty test home, more on a real one). A
-server that connects in that time was still named as starting, so the model told
-the person its tool was still starting and waited for a server it could already
-use. So each block also hands the session its own text and the call that builds
+server that connects in that time was still named as starting, so the model spent
+a wait on a server it could already use. So each block also hands the session its own text and the call that builds
 it again (`TurnMcpStatesReader.block_built`, kept as `McpSessionReport.turn_block`).
 Both transports call `mcp_block_refresh.refresh` as the last awaited step of
 building the request (`AcpSessionHandle.prompt`, `AcpClient._send_prompt`), so
@@ -3314,10 +3313,19 @@ that decision nor the hold. Pinned by `test_mcp_block_refresh.py` (the swap and
 both transports) and
 `test_mcp_servers_block.py::TestTheBlockIsBuiltAgainWhenThePromptIsWritten`.
 
-Not covered: a server that connects after the prompt is written, while the
-model is producing its reply. It is named as starting, which was true when the
-prompt left; the model then waits and the wait answers at once. Changing what
-the model says before it waits is a change to the block's instruction.
+The block is true when it is read, not when the prompt leaves and not when the
+model reads it. The read is the last awaited step of building the request; the
+request is then encoded and waits for the runtime's write lock, and the model
+produces its reply after that. A server that connects in that time is named as
+starting.
+The block's instruction covers it: the model calls `mcp_server_wait` before it
+says anything about the server and the wait answers at once. What the model
+does next is written in one place only, the wait's own answer, which has one
+text for each way the wait can end, so the instruction cannot disagree with one
+of them. The instruction adds a single thing no answer carries: a server that
+has connected is not described as having been starting
+(`context_assembly/mcp_servers.py`, `_CONNECTING_RULE`;
+`mcp_tools/control_parts/mcp_wait.py`).
 
 One bound holds here too. The still-starting row spells out as many names as the
 report keeps a status for (`STATUS_CAP`, 256; a settled row spells out twelve and
@@ -3326,8 +3334,8 @@ still starting is told of each and the first prompt goes out. An agent with more
 servers of its own than that has the surplus counted (`left_omitted`): nothing
 can say those are named or have reported, so no turn of it is told and its first
 prompt holds to the cap, as its start did before. The block costs a turn, in the
-engine's count of four characters a token and with 13-character names, 413
-tokens at 64 servers still starting, 548 at 100 and 1,133 at 256, and only
+engine's count of four characters a token and with 13-character names, 414
+tokens at 64 servers still starting, 549 at 100 and 1,134 at 256, and only
 while they are starting.
 
 - **Told**: it goes out at once.
