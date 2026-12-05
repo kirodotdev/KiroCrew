@@ -18,6 +18,7 @@ from telegram_helpers import FakeClient, _dispatcher
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.telegram.client import TelegramClient
 from kiro_crew.telegram.transport import TelegramInboundMessage, TelegramTransport
+from kiro_crew.testing.wait import finished
 
 _CHAT = -100999
 _ROUTE = ("forum", f"{_CHAT}:4")
@@ -57,7 +58,7 @@ def _topic(activation: str = "mention"):
 
 
 def _send(d, message: TelegramInboundMessage) -> None:
-    asyncio.run(asyncio.wait_for(d.handle_message(message), 10))
+    asyncio.run(finished(d.handle_message(message), "the dispatcher's handling of the message"))
 
 
 @pytest.mark.parametrize("activation", ["mention", "always"])
@@ -159,7 +160,7 @@ def test_the_message_carries_only_a_mention_at_the_start(entities: list, expecte
         allowed_forum_chat_ids=[_CHAT],
         dispatch=_dispatch,
     )
-    asyncio.run(asyncio.wait_for(transport.receive(inbound), 10))
+    asyncio.run(finished(transport.receive(inbound), "the transport's receive of the envelope"))
     assert [
         (getattr(m, "leading_mention", None), getattr(m, "mentions", None)) for m in dispatched
     ] == [(expected, ("kirocrewbot",))]
