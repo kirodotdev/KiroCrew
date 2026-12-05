@@ -9,6 +9,7 @@ rule of its own.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from dataclasses import dataclass, field
@@ -515,3 +516,83 @@ def test_an_acp_client_names_the_same_session_on_post_as_on_pre(monkeypatch):
     event = SimpleNamespace(tool_call_id="t1", tool_output="done")
     asyncio.run(client_tool_events._maybe_fire_post_tool_hooks(client, event))
     assert seen and seen[0]["session_key"] == "app:sage-1"
+
+
+class TestTheBotLookupReusesTheConfig:
+    """Once a scoped hook exists every tool call names its caller's bot. The config is
+    rebuilt for that only when its files change; the session's records are read each time."""
+
+    @pytest.fixture
+    def home(self, monkeypatch, tmp_path):
+        from kiro_crew import execution_context
+        from kiro_crew.config import load_memo, paths
+
+        home = tmp_path / "data-home"
+        home.mkdir()
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        monkeypatch.setattr(paths, "_resolved_home", None, raising=False)
+        monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", set())
+        monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_MEMBERS", {})
+        records: dict[str, str] = {}
+        monkeypatch.setattr(
+            execution_context,
+            "read_session_execution",
+            lambda sk, **_k: SimpleNamespace(member_id=records[sk]) if sk in records else None,
+        )
+        load_memo.forget()
+        yield SimpleNamespace(path=home, records=records)
+        load_memo.forget()
+
+    @staticmethod
+    def _write_bots(home: Path, **bots: str) -> None:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        agents = {name: {"member_id": member_id} for name, member_id in bots.items()}
+        staged = home / "config.json.tmp"
+        staged.write_text(json.dumps({"agents": agents}))
+        staged.replace(home / "config.json")
+        # The first load may write normalized fields back, which is a change to the
+        # file; from then on the file is what the lookup sees on every fire.
+        KiroCrewConfig.load()
+        KiroCrewConfig.load()
+
+    @staticmethod
+    def _count_rebuilds(monkeypatch) -> list[int]:
+        """Count full config rebuilds, leaving the real ``load`` bound (the memo only
+        answers for the real loader; a replaced one is called every time)."""
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        rebuilds: list[int] = []
+        real = KiroCrewConfig._load_resolved.__func__
+
+        def counting(cls):
+            rebuilds.append(1)
+            return real(cls)
+
+        monkeypatch.setattr(KiroCrewConfig, "_load_resolved", classmethod(counting))
+        return rebuilds
+
+    def test_an_unchanged_config_is_rebuilt_once_and_an_edit_is_seen(self, home, monkeypatch):
+        self._write_bots(home.path, ray=_BOT_ID)
+        member_sessions.note_crewmate_worker_session(_WORKER, _BOT_ID)
+        hook = _hook(scope_bot=_BOT_ID)
+        rebuilds = self._count_rebuilds(monkeypatch)
+        assert [hook_scope.hook_in_scope(hook, session_key=_WORKER) for _ in range(5)] == [True] * 5
+        assert len(rebuilds) == 1
+        # The bot now has another id: the next fire rebuilds the config and misses.
+        self._write_bots(home.path, ray=_OTHER_ID)
+        rebuilds.clear()
+        assert not hook_scope.hook_in_scope(hook, session_key=_WORKER)
+        assert len(rebuilds) == 1
+
+    def test_a_record_written_after_the_first_lookup_is_still_seen(self, home, monkeypatch):
+        self._write_bots(home.path, ray=_BOT_ID)
+        hook = _hook(scope_bot=_BOT_ID)
+        rebuilds = self._count_rebuilds(monkeypatch)
+        assert not hook_scope.hook_in_scope(hook, session_key=_DELEGATE)
+        assert not hook_scope.hook_in_scope(hook, session_key=_WORKER)
+        home.records[_DELEGATE] = _BOT_ID
+        member_sessions.note_crewmate_worker_session(_WORKER, _BOT_ID)
+        assert hook_scope.hook_in_scope(hook, session_key=_DELEGATE)
+        assert hook_scope.hook_in_scope(hook, session_key=_WORKER)
+        assert len(rebuilds) == 1
