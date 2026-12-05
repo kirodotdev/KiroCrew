@@ -296,7 +296,9 @@ def _check_text(value: Any, cap: int, where: str) -> str:
     return value
 
 
-def _check_value(field: dict[str, Any], value: Any, where: str) -> Any:
+def _check_value(
+    field: dict[str, Any], value: Any, where: str, enforce_required: bool = True
+) -> Any:
     """*value* normalized for *field*, never empty; raises :class:`ValuesRefused`."""
     kind = field["type"]
     if kind == FIELD_CHOICE:
@@ -331,7 +333,9 @@ def _check_value(field: dict[str, Any], value: Any, where: str) -> Any:
         raise ValuesRefused(f"{where} must hold at most {field['maxItems']} rows")
     rows: list[dict[str, Any]] = []
     for index, row in enumerate(value):
-        checked = check_values(field["fields"], row, where=f"{where}[{index}]")
+        checked = check_values(
+            field["fields"], row, where=f"{where}[{index}]", enforce_required=enforce_required
+        )
         if not checked:
             raise ValuesRefused(f"{where}[{index}] is an empty row")
         rows.append(checked)
@@ -339,14 +343,20 @@ def _check_value(field: dict[str, Any], value: Any, where: str) -> Any:
 
 
 def check_values(
-    fields: list[dict[str, Any]], values: Any, *, where: str = "values"
+    fields: list[dict[str, Any]],
+    values: Any,
+    *,
+    where: str = "values",
+    enforce_required: bool = True,
 ) -> dict[str, Any]:
     """*values* checked against *fields*: only declared keys, each value of its field's type.
 
     Returns the value set as it is stored: text trimmed, and every empty ``choice``,
     ``choices``, ``text`` or ``pairs`` left out (a ``list`` with no rows stays ``[]``).
     Raises :class:`ValuesRefused` for an undeclared key, a value of the wrong type or
-    over its cap, a choice that is not listed, and a required field left empty.
+    over its cap, a choice that is not listed, and, unless *enforce_required* is false, a
+    required field left empty. ``required`` binds what the owner saves; a stored file
+    without it is still shown, so the owner can fill it in.
     """
     if not isinstance(values, dict):
         raise ValuesRefused(f"{where} must be an object")
@@ -358,16 +368,20 @@ def check_values(
     for key, field in declared.items():
         value = values.get(key)
         if field["type"] == FIELD_LIST:
-            rows: list[Any] = [] if value is None else _check_value(field, value, f"{where}.{key}")
-            if field["required"] and not rows:
+            rows: list[Any] = (
+                []
+                if value is None
+                else _check_value(field, value, f"{where}.{key}", enforce_required)
+            )
+            if enforce_required and field["required"] and not rows:
                 raise ValuesRefused(f"{where}.{key} needs at least one row")
             if value is not None:
                 checked[key] = rows
             continue
         if not _empty(value):
-            value = _check_value(field, value, f"{where}.{key}")
+            value = _check_value(field, value, f"{where}.{key}", enforce_required)
         if _empty(value):
-            if field["required"]:
+            if enforce_required and field["required"]:
                 raise ValuesRefused(f"{where}.{key} is required")
             continue
         checked[key] = value
@@ -384,13 +398,14 @@ def stored_values(fields: list[dict[str, Any]], document: dict[str, Any]) -> dic
     never writes one, and an app may read it differently from an absent key. And a value
     :func:`check_values` would store differently refuses (a text, a pair name or a pair
     value with spaces around it): saving an unrelated field would otherwise rewrite it,
-    and an app that compares it exactly would then match what it did not before. Every
-    key the fields do not declare is ignored here; the writer keeps them in the file as
-    they are.
+    and an app that compares it exactly would then match what it did not before. Looser
+    on one: a required field the file lacks is not refused, because the file may already
+    hold the app's other values and only this page can set the field. Every key the
+    fields do not declare is ignored here; the writer keeps them in the file as they are.
     """
     present = {f["key"]: document[f["key"]] for f in fields if f["key"] in document}
     _refuse_stored_empties(fields, present, "file")
-    checked = check_values(fields, present, where="file")
+    checked = check_values(fields, present, where="file", enforce_required=False)
     for key, value in present.items():
         if checked.get(key) != value:
             raise ValuesRefused(f"file.{key} holds a value this page would save differently")
