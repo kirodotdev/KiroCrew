@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { relayPaneOpened } from '../store/instancesSlice'
-import { setGatewayConnected } from '../utils/errorReport'
+import {
+  __resetErrorJournalForTests,
+  __resetNavSeamForTests,
+  attachReport,
+  consumeChatHandoff,
+  installSoftNavigate,
+  recordError,
+  setGatewayConnected,
+} from '../utils/errorReport'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstanceTabBar, {
@@ -578,6 +586,28 @@ describe('InstanceTabBar', () => {
     // No `break-all`: the span's own `overflow-wrap: anywhere` breaks the unbreakable
     // token AND prefers word boundaries, so prose does not get cut mid-word.
     expect(msg.className).not.toMatch(/break-all/)
+  })
+
+  it("hands the agent the list read's own report, not the newest one with the same text", async () => {
+    // A proxy answers every request it gives up on with one body, so a message
+    // match would name whichever request timed out last.
+    __resetErrorJournalForTests()
+    __resetNavSeamForTests()
+    sessionStorage.clear()
+    installSoftNavigate(() => {})
+    onTestFinished(() => { __resetNavSeamForTests(); __resetErrorJournalForTests(); sessionStorage.clear() })
+    const text = 'The gateway took too long to answer (HTTP 524)'
+    const own = recordError({ source: 'api', message: text, status: 524, endpoint: '/api/instances' })
+    recordError({ source: 'api', message: text, status: 524, endpoint: '/api/system' })
+    vi.mocked(api.listInstances).mockRejectedValue(attachReport(new Error(text), own))
+    const u = userEvent.setup()
+    renderWithProviders(<InstanceTabBar />)
+
+    const notice = await screen.findByTestId('instance-tab-bar-list-error')
+    await u.click(within(notice).getByRole('button', { name: /Ask the agent/i }))
+    const prompt = consumeChatHandoff()
+    expect(prompt).toContain('/api/instances')
+    expect(prompt).not.toContain('/api/system')
   })
 
   it("stays quiet when the relay answers that the Crew's host is offline", async () => {

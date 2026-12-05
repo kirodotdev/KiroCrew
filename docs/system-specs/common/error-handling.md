@@ -169,6 +169,18 @@ keeps the draft dirty until the page unmounts, so a second ask was a second live
 confirm — one whose "keep my draft" cancelled a hand-off the first ask had
 already accepted. An ungated caller still asks through the navigator.
 
+A notice that renders a caught request error passes
+`report={reportForError(error)}`: the transport pins each failure's report to its
+rejection (`attachReport`), and `findReport`'s message match is only the fallback
+for a rejection nothing pinned. A proxy answers every request it gives up on with
+one body, so a message match names whichever request failed last. The crew
+switcher's list-failure notice and Settings' remote crews list notice both pin.
+
+A proxy timeout (HTTP 504 or 524) whose body carries no JSON `error`/`detail`/
+`message` field reads "The gateway took too long to answer (HTTP <status>)"
+(`friendlyErrText`); the proxy's own text stays on `ApiError.body` and in the
+report's `detail`. A gateway JSON message on such a status still wins.
+
 A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
