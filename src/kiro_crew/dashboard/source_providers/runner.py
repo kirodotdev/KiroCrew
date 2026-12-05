@@ -235,6 +235,24 @@ def _provider_setup_message(executable: str, override_name: str, last_error: str
     )
 
 
+def _provider_needed_message(executable: str, feature: str) -> str:
+    """Short guidance for an optional view that only a missing gh/glab blocks."""
+    provider = "GitHub" if executable == "gh" else "GitLab"
+    if sys.platform == "win32":
+        install = f"winget install --id {_PROVIDER_WINGET_ID[executable]}"
+    elif sys.platform == "darwin":
+        install = f"brew install {executable}"
+    else:
+        install = f"sudo apt install {executable}  # or your distro's package manager"
+    return (
+        f"Showing {feature} needs the {provider} CLI ({executable}). "
+        "Install it and sign in, then click Retry:\n"
+        "\n"
+        f"  {install}\n"
+        f"  {executable} auth login"
+    )
+
+
 def _resolve_provider_executable(executable: str) -> str:
     """Resolve gh/glab: explicit override, well-known install dirs, then PATH."""
     if executable not in _PROVIDER_EXECUTABLE_CANDIDATES:
