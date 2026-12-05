@@ -8853,7 +8853,9 @@ level 54 adds `ctx.sealed_record`, the app's one record in the sealed `host-exec
 folder, with the backend SDK's `read_sealed_record` and `SealedRecordUnreadable` (§40);
 level 55 adds the backend SDK's pull-and-build reads: `locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured` (§40);
-level 56 adds `--expect-checkout` on `pod down` (§40).
+level 56 adds `--expect-checkout` on `pod down` (§40);
+level 57 adds `ctx.checkout_start_reservation`, an in-process start held against removal
+leases (§52).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55, and level 48 has one name, so an app that needs one
@@ -14698,6 +14700,7 @@ target check: the target is always the gateway's own to judge.
 | `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in `teammate_access.GATEWAY_CUTOVER_PATHS`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
 | `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified}`, paths and no secret |
 | `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
+| `ctx.checkout_start_reservation(path)` (level 57, in-process) | an app holding `=/api/gateway/live-target/removal-lease` | Hold a checkout against removal leases while a start from it runs in the gateway |
 
 The app-token routes ask `apps/core_route_grants.app_holds_exact_entry`: the app's live
 manifest declares the exact entry, the app is enabled, its sealed owner-enable marker
@@ -14818,6 +14821,38 @@ built-in's owner-only route it replaces. The removal lease delays a cutover at m
 it lapses 30 seconds after its last renewal, its holder's token renews and releases it,
 and the gateway holds at most 32.
 
+**A start in the gateway holds its checkout against removals** (level 57). A removal runs in
+an app's spawned backend under a lease; a start that runs from the same checkout in the
+gateway's own process, such as an in-process route bringing up a preview instance, must not
+begin while a removal holds the checkout, and no removal may begin while it runs. Both sides
+meet in the gateway's memory: `leases._POD_STARTS`, which `cutover.acquire_removal_lease`
+reads, beside `_REMOVAL_LEASES`. `apps/checkout_start_sdk.held_checkout_start(path)` is the
+core spelling of the hold, reading both registries through `leases` at call time (it sits
+outside the `gateway_cutover` package, whose every module Dev Fleet's wheel copy mirrors as
+an owner of its `live` facade): it yields `False` and records nothing while `_lease_names(path)`
+(a lease live or inside its grace barrier) holds, and otherwise records the start under
+`_worktree_key(path)` until the block exits, however it exits, with the check and the
+record one synchronous step and no await between them, on the loop that serves the lease
+routes. An in-process app reaches it as `async with ctx.checkout_start_reservation(path) as
+reserved:` (`apps/checkout_start_sdk.py`), granted by the lease route's own grant:
+`app_holds_exact_entry(<app>, "/api/gateway/live-target/removal-lease")`, read off the loop
+before the reservation, fresh on every call, any failure holding nothing. Without it the
+block gets `False` and nothing is recorded. *path* is checked as the lease route checks its
+field (a non-empty `str` without NUL bytes, at most 4,096 characters; `TypeError` or
+`ValueError` otherwise). Every call writes one row, operation `<app>.checkout_start_reservation`,
+source `app_sdk`, resources the path as the app gave it (a local checkout path, as the
+local-internal-caller rows name a request path): `denied` with error `the approved
+permissions.api entry '=/api/gateway/live-target/removal-lease' is required`, `refused`
+while a lease names the checkout, `granted` otherwise. Like a lease it only delays the other
+side, a removal here, and only while the block runs, so the entry that already lets an app
+delay a cutover gains no new reach. It has no backend SDK name: the registry is the
+gateway's memory, and a spawned backend's own starts and removals already exclude each other
+under its own lock. There is no in-process pointer read either: the pointer route answers an
+app token, and an in-process start needs only the reservation. Dev Fleet's wheel copy keeps
+its own `live.pod_start_reservation` until the copy is deleted. Pinned by
+`test/test_app_checkout_start_reservation.py`; `scripts/adoption_pin.py` counts
+`ctx.checkout_start_reservation` at level 57 (`_CONTEXT_SEAMS`).
+
 **Audited.** Every refusal writes a security event log row: the owner gate's own
 denial (`gateway.live_target.cutover`, `non_owner_block`) for the cutover, and
 `gateway.live_target.read` or `gateway.live_target.removal_lease` with outcome `denied`
@@ -14851,6 +14886,7 @@ the target check answered from the fleet's discovery stubs
 Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
 `apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
+`apps/checkout_start_sdk.py` and `apps/context.py` (`ctx.checkout_start_reservation`),
 `apps/builtins/dev_fleet/` (the copy's client of the routes).
 
 ## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
