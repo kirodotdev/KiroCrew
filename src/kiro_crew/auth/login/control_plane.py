@@ -200,6 +200,7 @@ async def list_available_profiles(
     region: str,
     session: aiohttp.ClientSession,
     viewer_cps_url: str = "",
+    token_type: str = "",
 ) -> ProfileListing:
     """Return every Kiro profile the caller can use, deduped by ARN in first-seen order.
 
@@ -223,12 +224,17 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next.
+
+    *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
+    External IdP token).
     """
     errors: list[ControlPlaneError] = []
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
-            listing = await _list_profiles_at(viewer_cps_url, access_token, session)
+            listing = await _list_profiles_at(
+                viewer_cps_url, access_token, session, token_type=token_type
+            )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
@@ -243,7 +249,9 @@ async def list_available_profiles(
         if url.rstrip("/") == viewer_cps_url.rstrip("/"):
             continue  # already asked above
         try:
-            listing = await _list_profiles_at(url, access_token, session, listed=bool(found))
+            listing = await _list_profiles_at(
+                url, access_token, session, listed=bool(found), token_type=token_type
+            )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
             errors.append(err)
@@ -283,7 +291,12 @@ def _failure_detail(err: Exception) -> object:
 
 
 async def _list_profiles_at(
-    url: str, access_token: str, session: aiohttp.ClientSession, *, listed: bool = False
+    url: str,
+    access_token: str,
+    session: aiohttp.ClientSession,
+    *,
+    listed: bool = False,
+    token_type: str = "",
 ) -> ProfileListing:
     """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
 
@@ -293,7 +306,7 @@ async def _list_profiles_at(
     host (*listed*); after that it is logged and ends this host's listing with the
     profiles already read.
     """
-    headers = cps_headers(_TARGET, access_token)
+    headers = cps_headers(_TARGET, access_token, token_type=token_type)
     seen_tokens: set[str] = set()
     next_token: str | None = None
     profiles: list[KiroProfile] = []
