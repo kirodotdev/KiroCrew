@@ -15474,7 +15474,9 @@
       "waiting_to_start_hint": "この実行はまだ開始していません。繰り返しジョブは、すべてのジョブが同時に開始しないよう、予定時刻の後のランダムな時刻に開始します。",
       "cancel_waiting_run": "開始前にこの実行をキャンセル",
       "waiting_to_start": "待機中",
-      "starts_by": "{{time}}までに開始"
+      "starts_by": "{{time}}までに開始",
+      "one_shot_last_ran": "最終実行は {{time}}。もう一度実行するか、削除してください",
+      "one_shot_missed_while_paused": "一時停止中に実行時刻が過ぎました。今すぐ実行するか、削除してください"
     },
     "servicesTab": {
       "channels": "チャットプラットフォーム",

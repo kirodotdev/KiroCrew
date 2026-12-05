@@ -16324,7 +16324,9 @@
       "waiting_to_start_hint": "Esta execução ainda não começou. Um job recorrente começa em um momento aleatório depois do horário agendado, para que os jobs não comecem todos ao mesmo tempo.",
       "cancel_waiting_run": "Cancelar esta execução antes que ela comece",
       "waiting_to_start": "Aguardando",
-      "starts_by": "Começa até {{time}}"
+      "starts_by": "Começa até {{time}}",
+      "one_shot_last_ran": "Última execução às {{time}}. Execute de novo ou exclua",
+      "one_shot_missed_while_paused": "Perdeu o horário enquanto estava pausado. Execute agora ou exclua"
     },
     "servicesTab": {
       "channels": "Plataformas de chat",

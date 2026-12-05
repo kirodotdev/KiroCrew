@@ -16324,7 +16324,9 @@
       "waiting_to_start_hint": "Cette exécution n’a pas encore commencé. Une tâche récurrente démarre à un moment aléatoire après son heure planifiée, afin que les tâches ne démarrent pas toutes en même temps.",
       "cancel_waiting_run": "Annuler cette exécution avant son démarrage",
       "waiting_to_start": "En attente",
-      "starts_by": "Démarrage au plus tard à {{time}}"
+      "starts_by": "Démarrage au plus tard à {{time}}",
+      "one_shot_last_ran": "Dernière exécution à {{time}}. Relance-la ou supprime-la",
+      "one_shot_missed_while_paused": "Son heure est passée pendant la pause. Exécute-la maintenant ou supprime-la"
     },
     "servicesTab": {
       "channels": "Plateformes de chat",
