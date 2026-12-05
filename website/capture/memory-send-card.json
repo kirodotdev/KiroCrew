@@ -223,62 +223,6 @@
     "title": "Send 5 memories to alice",
     "risk": "normal",
     "widen": false,
-    "changes": [
-      {
-        "field": "memory_change",
-        "index": 0,
-        "memory_kind": "fact",
-        "action": "send",
-        "label": "How CI runs on this project",
-        "before": "CI runs one job per test shard",
-        "included": true
-      },
-      {
-        "field": "memory_change",
-        "index": 1,
-        "memory_kind": "episode",
-        "action": "send",
-        "label": "The CI move and its one trap",
-        "before": "Moved the nightly build to a new CI service; the cache key had to change.",
-        "included": false
-      },
-      {
-        "field": "memory_change",
-        "index": 2,
-        "memory_kind": "fact",
-        "action": "send",
-        "label": "",
-        "before": "PostgreSQL 16 on the staging server",
-        "included": true
-      },
-      {
-        "field": "memory_change",
-        "index": 3,
-        "memory_kind": "episode",
-        "action": "send",
-        "label": "A scheduling mistake worth knowing",
-        "before": "The invoice export failed on the last day of the month because the report job and the nightly backup both locked the same table. Moving the export one hour later fixed it, but the real cause was the backup holding its lock for the whole ru\u2026",
-        "included": true
-      },
-      {
-        "field": "memory_change",
-        "index": 4,
-        "memory_kind": "directive",
-        "action": "send",
-        "label": "A pitfall from the billing project",
-        "before": "Give each test its own data folder before it writes \u2014 NOT: share one folder between tests",
-        "included": true
-      },
-      {
-        "field": "memory_change",
-        "index": 5,
-        "memory_kind": "directive",
-        "action": "send",
-        "label": "A pitfall from the billing project",
-        "before": "Run the database migration before the deploy",
-        "included": true
-      }
-    ],
     "scope": {
       "members": [
         "alice"

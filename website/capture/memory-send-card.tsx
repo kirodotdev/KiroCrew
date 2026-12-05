@@ -35,8 +35,15 @@ document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-li
 // The record's times come from the test clock that built it; a fresh card was
 // proposed a minute ago and has most of its day left.
 const now = Date.now()
+const all = records.all as unknown as Card
+// The unticked record keeps its own title, params and plan; its rows are the full
+// card's rows with each skipped index unticked, as the gateway's preview builds them.
+const unticked = records.unticked as unknown as Card
+const skip = new Set<number>(((unticked.params as { skip?: number[] }).skip) ?? [])
 const card: Card = {
-  ...(records as unknown as Record<string, Card>)[scene === 'unticked' ? 'unticked' : 'all'],
+  ...(scene === 'unticked'
+    ? { ...unticked, changes: all.changes.map(row => ({ ...row, included: !skip.has(row.index ?? -1) })) }
+    : all),
   created_at: now - 60_000,
   expires_at: now + 22 * 3600_000 + 30 * 60_000,
 }
