@@ -1118,6 +1118,14 @@ class ChannelTurns:
                     # bound or built for: a message with nothing left to send ends
                     # here, having changed nothing about the conversation.
                     prompt = await prepare(provider, text)
+                    if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
+                        # A Stop while ``prepare`` awaited (a download can take a
+                        # minute) has no provider turn to cancel yet.
+                        await renderer.dispatch(
+                            OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                        )
+                        verdict = Verdict.ABANDONED
+                        return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
@@ -1756,6 +1764,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         minimal_context=turn.minimal_context,
         deny_all_tools=turn.deny_all_tools,
         directive_consumer=turn.directive_consumer,
+        prepare=turn.prepare,
         bind=turn.bind_provider,
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,
