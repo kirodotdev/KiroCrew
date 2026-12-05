@@ -35,6 +35,13 @@ from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
 
+#: What a read of a stopped run says beside the output it kept, in the completion
+#: event's words (``slack/gateway_runtime/subagent_report.py``). A stop leaves
+#: ``error`` unset on purpose, so without it the partial output reads as a result.
+STOPPED_RUN_NOTE = (
+    "Stopped before completing. Do NOT treat this as a finished result or retry it unprompted."
+)
+
 
 def _queued_why(record: Mapping[str, Any]) -> str:
     """Why a queued spawn waits, redacted (:func:`queued_wait_text`)."""
@@ -87,7 +94,10 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             # ("Check spawn_list", in ``mcp_tools.spawn``) -- it reads as work in progress when
             # the truth is that a human has not approved it yet.
             if a.get("done"):
-                status = "done"
+                # A stopped run is done, but its output is not a finished result.
+                # An error still wins, as in spawn_status and spawn_sub_agents.
+                stopped = a.get("stopped") is True and not a.get("error")
+                status = "stopped" if stopped else "done"
             elif a.get("awaiting_approval"):
                 status = "awaiting-approval"
             else:
@@ -300,6 +310,8 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         reason, _ = redact_exfiltration_urls(str(d["error"]))
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
+    elif d.get("done") is True and d.get("stopped") is True:
+        out = f"[STOPPED · {STOPPED_RUN_NOTE}]\n{out}"
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)

@@ -22,6 +22,7 @@ from test_gateway_subagent_wiring import _Done, harness, make_info
 
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
+from kiro_crew.mcp_tools.spawn_parts.listing import STOPPED_RUN_NOTE
 from kiro_crew.slack import gateway as gw_mod
 
 
@@ -74,6 +75,8 @@ async def test_a_stop_by_the_parent_names_its_origin(done: _Done) -> None:
     ((args, _kw),) = done.notices()
     assert args[1] == "Subagent `a1` stopped"
     assert "Stopped (parent ended) before completing." in args[2]
+    # The read tools say the same of a stopped run (spawn_status, spawn_sub_agents).
+    assert STOPPED_RUN_NOTE.removeprefix("Stopped ") in args[2]
     assert "Partial output:\nhalf done" in args[2]
     assert "Stopped by the user" not in args[2]
 
