@@ -276,6 +276,9 @@ async def continue_slot_turn(
             raise SlotContinueRefusal("slot is running", "slot_running")
         if slot._stopping or slot._stop_state != "idle":
             raise SlotContinueRefusal("a stop is in progress", "slot_stopping")
+        from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
+
+        put_back = slot._last_turn_auth_required and next(iter(slot._queue), {}).get(PUT_BACK_KEY)
         if slot.queue_depth:
             # Three cases for the dashboard Resume button (allow_restored_queue=True):
             #
@@ -297,7 +300,7 @@ async def continue_slot_turn(
             #    second-Resume press (no separate case 3 needed).
             #
             # 2. Interrupted + ALL entries restored: allow; insert recovery at
-            #    position 0.
+            #    position 0. Or a sign-in put-back heads it: Resume sends that.
             #
             # When allow_restored_queue is False (agent-tool callers:
             # session_retry, session_continue): any queue is refused, matching
@@ -306,7 +309,7 @@ async def continue_slot_turn(
             if (
                 not allow_restored_queue
                 or not _is_interrupted(slot)
-                or (slot._queue and not all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
+                or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
             ):
                 raise SlotContinueRefusal("queued messages pending", "slot_queue_pending")
         if any(not f.done() for f in slot._approval_futures.values()):
@@ -438,15 +441,16 @@ async def continue_slot_turn(
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
-            slot.queue_insert(
-                0,
-                resume,
-                kind=SYNTHETIC_RECOVERY_KIND,
-                payload=resume_payload,
-                meta=_resume_meta,
-                directive_user_origin=directive_user_origin and not _card_meta,
-                directive_channel_origin=directive_channel_origin,
-            )
+            if not put_back:
+                slot.queue_insert(
+                    0,
+                    resume,
+                    kind=SYNTHETIC_RECOVERY_KIND,
+                    payload=resume_payload,
+                    meta=_resume_meta,
+                    directive_user_origin=directive_user_origin and not _card_meta,
+                    directive_channel_origin=directive_channel_origin,
+                )
 
     # The queue entry is already committed; audit failure must not strand it.
     try:

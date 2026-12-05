@@ -85,7 +85,10 @@ def _prompt_hooks_ran(turn) -> bool:
     person's message whose first attempt died before its fire (a cold start or a
     session claim that failed) has neither, so its re-send is their first fire.
     """
-    if turn._prompt_hooks_fired:
+    if turn._prompt_hooks_fired or any(
+        (e.get("meta") or {}).get(PROMPT_HOOKS_RAN_META) is True
+        for e in getattr(turn, "_queued_entries", ())
+    ):
         return True
     row = turn._current_message
     meta = row.get("meta") if isinstance(row, dict) else None

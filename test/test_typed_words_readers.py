@@ -62,6 +62,7 @@ class Reader(NamedTuple):
 
 
 _EVERY_USE_GATED = "every use sits under the mark check, so a turn marked injected skips it"
+_PUT_BACK = "carries the flag to a sign-in put-back, whose entry keeps the turn's mark"
 
 READERS: dict[str, Reader] = {
     "src/kiro_crew/acp/prompt_blocks.py::_user_spans": Reader(
@@ -93,9 +94,9 @@ READERS: dict[str, Reader] = {
         "passes False: a regenerate re-sends a stored row and hands nothing over",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_run_chat": Reader(
-        {"_message_is_typed": 1, "note_user_message": 1, "user_typed_message": 1},
+        {"_message_is_typed": 3, "note_user_message": 1, "user_typed_message": 1},
         3,
-        _EVERY_USE_GATED,
+        "the sign-in hand-over is gated; the other two hand the flag to the turn",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_sent_text_names_a_picture": Reader(
         {"SOURCE_USER": 1},
@@ -145,6 +146,18 @@ READERS: dict[str, Reader] = {
         {"_jev_route_text": 1},
         0,
         "records the ask before the runner's prepends; its readers are listed here",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/recovery.py::_requeue_auth_retry": Reader(
+        {"_message_is_typed": 1}, 0, _PUT_BACK
+    ),
+    "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
+        {"_message_is_typed": 2}, 0, _PUT_BACK
+    ),
+    "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
+        {"_message_is_typed": 2}, 0, _PUT_BACK
+    ),
+    "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
+        {"_message_is_typed": 1}, 0, _PUT_BACK
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_unsent_resend": Reader(
         {"_prompt_typed_in_dashboard": 1},

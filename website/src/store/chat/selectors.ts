@@ -231,6 +231,8 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
   if (slotIsRemoteBound(dashSlot)) return false
   const msgs = other ? selectSlotMessages(state, other) : c.messages
   if (!msgs.length) return false
+  // As `continue_slot_turn`: a sign-in put-back at the queue head lets Resume past the whole queue.
+  const putBackHead = msgs.find(m => m.role === 'queued')?.meta?.withdrawable === true
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     // A pending queued message means the backend is about to run the thread on
@@ -242,14 +244,14 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
     // messages and ignores queued rows (they are in CONTINUE_SCAN_SKIP
     // for that scan), so the two functions stay in sync.
     if (m.role === 'queued') {
-      // Only a restored queue entry (loaded from disk, meta.restored===true) is
+      // Only a restored entry (meta.restored), or any entry behind a put-back head, is
       // safe to skip — the runner never auto-drains restored entries on boot, so
       // Resume would not double-fire. A live entry (no restored flag, including a
       // synthetic recovery entry inserted by the first Resume press) returns false
       // here, matching the backend's case 1b refusal in continue_slot_turn.
       // selectTurnInterrupted guards the non-interrupted case: a restored entry
       // on a settled (user→assistant) slot must not expose Resume either.
-      if ((m.meta as { restored?: boolean } | undefined)?.restored && selectTurnInterrupted(state, key)) continue
+      if ((m.meta?.restored === true || putBackHead) && selectTurnInterrupted(state, key)) continue
       return false
     }
     // A heartbeat prompt delivered to an unused chat is the only request there,

@@ -789,6 +789,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
                     _sound_automation=turn._sound_automation,
+                    _current_message=turn._current_replay_message,
+                    _message_is_typed=turn._message_is_typed,
+                    _queued_entries=turn._queued_entries,
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(
