@@ -191,8 +191,8 @@ def test_close_deletes_the_capture_only_after_a_tail_read_of_it_ends(tmp_path, m
             self._path.unlink(missing_ok=missing_ok)
 
     lock = _WatchedLock()
-    monkeypatch.setattr(cron_script_mcp, "_pem_state_before", held_scan)
-    monkeypatch.setattr(cron_script_mcp, "Path", WindowsPath)
+    monkeypatch.setattr(cron_script, "_pem_state_before", held_scan)
+    monkeypatch.setattr(cron_script, "Path", WindowsPath)
     monkeypatch.setattr(McpToolClient, "_capture_lock", lock, raising=False)
     errors: list[Exception] = []
 
