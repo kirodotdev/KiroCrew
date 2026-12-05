@@ -4566,8 +4566,9 @@ first reading for the life of the server process.
 An agent engine starts every MCP server of a session when the session starts, and
 holds the first prompt until each has answered `initialize` and `tools/list`.
 Whatever a server imports before those two answers is paid on every session
-start, once per server. So `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide` and
-`kirocrew-mate` answer both before they import the code that runs their tools.
+start, once per server. So `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`,
+`kirocrew-mate` and `kirocrew-work` answer both before they import the code that runs
+their tools.
 There is one listing path, for every launch mode:
 
 - **One builder per answer.** `mcp_shared_listing.initialize_result` builds the

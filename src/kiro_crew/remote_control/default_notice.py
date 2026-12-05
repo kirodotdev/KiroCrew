@@ -4,7 +4,8 @@ A Crew whose ``tunnel.relay_enabled`` is unset hosts on a personal sign-in, a te
 key or a workload identity (:mod:`kiro_crew.remote_control.hosting`), with no ``on`` from
 anyone. The first time such a Crew connects to the relay, :func:`announce` writes
 one gateway log line and one ``system.agent`` bell note that say who can now reach
-it and how to turn it off, then records that it did in
+it and how to turn it off (a personal Crew's says only its owner's Kiro account
+can, and what it reaches), then records that it did in
 ``<data home>/remote-control-notice.json``. A later connect, a restart, or a note the
 owner deleted shows nothing again: the record, not the bell, is what keeps it to
 once. A Crew that hosts because someone ran ``on`` never gets it.
@@ -35,6 +36,12 @@ TEXT = (
     "Remote Control is on by default for this Crew's personal sign-in, team key or "
     "workload identity. People the Kiro relay lets open this Crew can now reach it. "
     "To turn it off: kirocrew remote-control off"
+)
+#: A personal Crew's text: the relay admits its owner and nobody else.
+PERSONAL_TEXT = (
+    "Remote Control is on by default. Only your own Kiro account can reach this Crew, "
+    "from your other devices. It can reach your chats and settings. To turn it off: "
+    "kirocrew remote-control off, or Turn off in Settings → Remote Crew"
 )
 
 
@@ -74,16 +81,19 @@ def _due() -> bool:
     return setting.by_default() and not _shown()
 
 
-async def announce(state: Any) -> bool:
+async def announce(state: Any, *, personal: bool = False) -> bool:
     """Log and ring the note if it is due, then record it. True when it was shown.
 
     Called once by the Remote Control guard, the first time the relay connects.
-    Never raises: a notice must not stop the relay.
+    *personal* is whether the relay started as a personal Crew, read from the
+    config it started with: a later edit does not change who the running relay
+    admits. Never raises: a notice must not stop the relay.
     """
+    text = PERSONAL_TEXT if personal else TEXT
     try:
         if not await asyncio.to_thread(_due):
             return False
-        logger.warning("%s. %s", TITLE, TEXT)
+        logger.warning("%s. %s", TITLE, text)
         bus = getattr(state, "notification_bus", None)
         if bus is not None:
             from kiro_crew.notifications.bus import NotificationPayload
@@ -94,7 +104,7 @@ async def announce(state: Any) -> bool:
                     channel=CHANNEL,
                     priority="default",
                     title=TITLE,
-                    body=TEXT,
+                    body=text,
                     key=KEY,
                 )
             )

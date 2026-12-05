@@ -1650,7 +1650,8 @@
       "frame_blocked_refresh": "{{origin}} couldn't be shown because this page loaded before it was allowed. If you just enabled or approved this app, refresh the page.",
       "frame_needs_approval": "{{origin}} is waiting for your approval. Approve it on the app's details page to show it here.",
       "not_installed": "{{name}} isn't installed",
-      "open_app_details": "Open app details"
+      "open_app_details": "Open app details",
+      "startup_approval_changed": "This app's files changed since its startup module was approved, or that approval can't be verified. Run {{approve}} to approve the current code, or {{revoke}} to withdraw the approval, then reload the page."
     },
     "approvalCard": {
       "approval_no_longer_pending": "This approval expired, was already decided, or was replaced by a newer request — the agent is no longer waiting on it.",
@@ -3099,7 +3100,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI now runs on Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI now runs on Kiro Agent, so new sessions already use it. Open Agent Harness to save Kiro Agent as your setting.",
         "bots_follow_settings_harness_title": "Bots now use {{harness}}",
-        "bots_follow_settings_harness_body": "Bots now use the agent picked in Settings → Agent Harness ({{harness}}), not Kiro Agent, unless a bot has its own agent set. A bot's next message starts a new conversation. To keep a bot on Kiro Agent, set Agent harness in its Profile → Settings on the Bots page."
+        "bots_follow_settings_harness_body": "Bots now use the agent picked in Settings → Agent Harness ({{harness}}), not Kiro Agent, unless a bot has its own agent set. A bot's next message starts a new conversation. To keep a bot on Kiro Agent, set Agent harness in its Profile → Settings on the Bots page.",
+        "terminal_exited_title": "Terminal exited abnormally",
+        "terminal_exited_code_body": "The shell exited with code {{code}}.",
+        "terminal_exited_signal_body": "The shell was killed by {{signal}}.",
+        "terminal_exited_signal_number_body": "The shell was killed by signal {{signal}}."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -10327,11 +10332,11 @@
         "strict": "Strict",
         "sandbox_off": "Off",
         "sandbox_unenforced": "Not enforced",
-        "sandbox_unavailable": "Unavailable",
+        "sandbox_unavailable": "Refused",
         "sandbox_off_note": "Turning it on hides your Docker, GPG, gcloud and Azure logins from agents. Open chats restart on their next message.",
         "sandbox_unenforced_note": "The setting is on, but this host can't build the sandbox, so agents run without it.",
         "sandbox_refused_note": "This host can't build the sandbox, so agents that need it can't start.",
-        "sandbox_raised_note": "Raised above your setting by policy.",
+        "sandbox_raised_note": "Raised above your setting by your organization's security policy.",
         "sandbox_guide_link": "Sandbox guide",
         "rules_read_the_command_line_not_the_program_body": "These rules only read the command line itself. A command tucked inside a program that the line runs is never read, so it is not matched. A pattern here adds friction to a direct command line; the OS-level sandbox is the layer that fences the action off.",
         "turn_off_every_rule": "Turn off every built-in denied-command rule at once. Independent defense-in-depth controls (sensitive paths, IMDS, git-publish) stay enforced.",

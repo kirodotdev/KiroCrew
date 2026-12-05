@@ -114,6 +114,20 @@ def _without_model_args(paths: set[str]) -> set[str]:
     return {p for p in paths if p.rsplit(".", 1)[-1] not in MODEL_AUTHORED_ARGS}
 
 
+#: Permission-request keys the bundle engine (0.66.119 and later) sends and the relay
+#: capture's older engine does not: the ask's id, kind and requester, and the consent
+#: scopes. The gate reads none of them, so they are left out of the shape comparison.
+ENGINE_VERSION_PERMISSION_KEYS = frozenset(
+    {
+        "_meta.kiro.askId",
+        "_meta.kiro.askKind",
+        "_meta.kiro.consent.scopes",
+        "_meta.kiro.requester",
+        "_meta.kiro.requester.sessionId",
+    }
+)
+
+
 # ── provenance ──────────────────────────────────────────────────────────────
 
 
@@ -141,10 +155,13 @@ def test_both_captures_exercise_the_same_engine_tool() -> None:
 def test_the_permission_request_has_the_same_shape_on_both_routes() -> None:
     relay = _permission(_frames(RELAY))
     bundle = _permission(_frames(BUNDLE))
-    assert _key_paths(relay) == _key_paths(bundle)
+    assert _key_paths(relay) == _key_paths(bundle) - ENGINE_VERSION_PERMISSION_KEYS
     # The engine-written identity block the gate trusts: same keys, same tool.
-    assert set(relay["_meta"]["kiro"]) == set(bundle["_meta"]["kiro"])
-    assert set(relay["_meta"]["kiro"]["consent"]) == set(bundle["_meta"]["kiro"]["consent"])
+    newer = {p.split(".")[2] for p in ENGINE_VERSION_PERMISSION_KEYS if p.count(".") == 2}
+    assert set(relay["_meta"]["kiro"]) == set(bundle["_meta"]["kiro"]) - newer
+    assert set(relay["_meta"]["kiro"]["consent"]) == set(bundle["_meta"]["kiro"]["consent"]) - {
+        "scopes"
+    }
     assert bundle["_meta"]["kiro"]["consent"]["capability"] == "shell"
     assert bundle["_meta"]["kiro"]["consent"]["askType"] == "implicit"
     # The command the gate judges is stated twice and the two agree, as on the relay.

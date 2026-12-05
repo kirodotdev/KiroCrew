@@ -4211,6 +4211,7 @@
       "open_app_details": "Ouvrir les détails de l’application",
       "reload_page": "Recharger la page",
       "retry": "Réessayer",
+      "startup_approval_changed": "Les fichiers de cette application ont changé depuis l’approbation de son module de démarrage, ou cette approbation ne peut pas être vérifiée. Exécute {{approve}} pour approuver le code actuel, ou {{revoke}} pour retirer l’approbation, puis recharge la page.",
       "this_app_is_disabled": "Cette application est désactivée",
       "this_app_provides_agents_and_skills_but_no_visua": "Cette application fournit des agents et des compétences, mais aucune interface visuelle.\n            Utilisez ses agents depuis le chat."
     },
@@ -6669,7 +6670,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI tourne désormais sur Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage.",
         "bots_follow_settings_harness_title": "Les Bots utilisent désormais {{harness}}",
-        "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots."
+        "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots.",
+        "terminal_exited_title": "Le terminal s’est arrêté anormalement",
+        "terminal_exited_code_body": "Le shell s’est arrêté avec le code {{code}}.",
+        "terminal_exited_signal_body": "Le shell a été arrêté par {{signal}}.",
+        "terminal_exited_signal_number_body": "Le shell a été arrêté par le signal {{signal}}."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -20011,9 +20016,9 @@
         "sandbox_guide_link": "Guide du bac à sable",
         "sandbox_off": "Désactivé",
         "sandbox_off_note": "L’activer cache aux agents tes identifiants Docker, GPG, gcloud et Azure. Les chats ouverts redémarrent à leur prochain message.",
-        "sandbox_raised_note": "Relevé au-dessus de ton réglage par la politique.",
+        "sandbox_raised_note": "Relevé au-dessus de ton réglage par la politique de sécurité de ton organisation.",
         "sandbox_refused_note": "Cet hôte ne peut pas créer le bac à sable, donc les agents qui en ont besoin ne peuvent pas démarrer.",
-        "sandbox_unavailable": "Indisponible",
+        "sandbox_unavailable": "Refusé",
         "sandbox_unenforced": "Non appliqué",
         "sandbox_unenforced_note": "Le réglage est activé, mais cet hôte ne peut pas créer le bac à sable, donc les agents s’exécutent sans lui.",
         "search_rules_placeholder": "Rechercher des règles, motifs, catégories…",
@@ -21144,6 +21149,7 @@
         "not_connected": "Le contrôle à distance est activé, mais il n'est pas connecté. Si le contrôle à distance a été activé ou configuré depuis le dernier démarrage de {{productName}}, redémarre {{productName}}. Si la tuile Tunnel de Vue d'ensemble affiche une erreur, cette erreur en indique la raison. Si le contrôle à distance utilise la connexion Kiro de cette Crew et que ce n'est pas une connexion valide avec le SSO de ton entreprise, connecte-toi avec le SSO de ton entreprise dans Paramètres → Compte Kiro.",
         "connecting": "Le contrôle à distance est activé et en cours de connexion. Il se connecte tout seul, inutile de redémarrer.",
         "restart_needed": "Le contrôle à distance est activé et se connecte au redémarrage de {{productName}}. Redémarre-le ci-dessous, ou exécute <command/> dans un terminal de la machine qui exécute {{productName}}.",
+        "cannot_host_yet": "Le contrôle à distance attend une connexion avec le SSO de ton entreprise qui autorise l'accès à distance (Paramètres → Compte Kiro). D'ici là, rien ne peut rejoindre cette Crew.",
         "locked": "Le contrôle à distance est géré par cette version et ne peut pas être activé ici.",
         "turn_off": "Désactiver",
         "turning_off": "Désactivation…",

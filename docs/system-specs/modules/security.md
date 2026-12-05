@@ -566,6 +566,18 @@ OS sandbox and pre-created so the seal holds on a fresh home (`_CREW_READONLY_LE
 branch and an inode identity, no secret, so a foreign child keeps reading it
 (`_CREW_CHILD_READABLE_LEAVES`). Every writer is the gateway's own cleanup.
 
+The `host-exec-grants/` directory also holds each app's sealed record,
+`<app>.record.json` (`apps/sealed_record_sdk.py`, App Kit seam level 54,
+[app-kit-platform](app-kit-platform.md) section 40): a JSON object an app's own decision
+rests on, such as the checkouts its owner registered before the app runs code from them
+outside the sandbox. The record takes the directory's disposition unchanged: read-only in
+every sandbox mode, the app backend's own spawn included, pre-created and no-follow, and
+readable by a foreign child. Its one writer is the gateway, through the in-process
+`ctx.sealed_record`, with a fail-closed Security Event Log row before each record is
+published; the backend SDK offers a spawned backend the read alone. The record names its
+app with a kebab-case app name and a dotted suffix, so it never reads as the bare-name
+enable marker beside it.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical
@@ -6841,12 +6853,23 @@ each probe; self-managed calls carry an explicit empty `GITLAB_TOKEN` scrub
 sentinel through environment construction so the shared minimal-environment
 builder cannot reintroduce the ambient token. GitHub, GitLab,
 and Azure execute only validated absolute `gh`/`glab`/`az` binaries with minimal
-provider-scoped environments. GitLab and Azure monitor probes always require the
-protected canonical system-owned policy because their child processes receive
-provider credentials; an agent-replaceable same-user Homebrew or user-local binary
-cannot receive those credentials. GitHub retains its established same-user resolver,
-and operators can opt every shared provider CLI into protected resolution with
-`KIROCREW_PROVIDER_BIN_STRICT=1`. The shared CLI transport
+provider-scoped environments. Which binary every monitor (GitHub pull request and
+workflow run, GitLab, Azure DevOps) may run is one decision,
+`monitoring.provider_cli.monitors_require_system_cli`, for the three CLIs the
+[decision](../../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-glab-or-az-by-default.md)
+names (`_RELAXABLE_MONITOR_CLIS`); every other monitor CLI keeps the protected policy.
+For `gh`, `glab` and `az`, off, the default, it is the
+same-user rule the dashboard's provider surfaces use, so a user-owned install such
+as a link in a package manager's bin directory works. On, it is the protected
+canonical system-owned policy: root-owned, symlink-free and unwritable by this
+account through every parent. The owner turns it on with the config key
+`monitoring.require_system_cli` (`kirocrew config set`; a hand edit of `config.json`
+waits for review; read-only on the Advanced page), and `KIROCREW_PROVIDER_BIN_STRICT=1` turns it on together with every other shared
+provider CLI; a config that cannot be read in full answers on. The residual risk of
+the default is recorded in [security-deep-dive](../../architecture/security-deep-dive.md):
+a same-user write to the resolved binary hands it the monitor's provider credentials.
+The remote session's git login lending keeps the protected policy unconditionally
+(`remote_session/git_gateway.py`). The shared CLI transport
 strips ambient SSH and
 language-runtime injection variables (including Python, virtualenv, Conda, and
 Node search paths), replaces inherited `PATH` with the platform's trusted system

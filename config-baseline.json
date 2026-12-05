@@ -7190,7 +7190,8 @@
       "defaultValue": {
         "max_runtime_secs": 604800,
         "prefer_structured_arming": false,
-        "budget_notice_pct": 0
+        "budget_notice_pct": 0,
+        "require_system_cli": false
       }
     },
     {
@@ -7234,6 +7235,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "monitoring.require_system_cli",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Monitors run only system-installed gh, glab and az",
+      "help": "Which gh, glab and az the pull request and workflow-run monitors may run with the owner's sign-in. Off, the default: the copy the gateway user could run in a terminal, under the rule Issue Radar and the pull request sidebar use, so a user-owned install (Homebrew, a package manager's own bin directory) works. On: only a copy owned by root, unwritable by this account through every parent, at a path with no symbolic links. Set it with kirocrew config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns it on. Read on every probe, so no restart is needed.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "browser",

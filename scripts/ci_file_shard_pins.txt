@@ -1484,7 +1484,6 @@
 6 test/test_browser_session_contexts.py
 4 test/test_browser_sign_in_guard.py
 2 test/test_browser_sign_in_page_request.py
-5 test/test_browser_sign_in_redirect_chain.py
 7 test/test_browser_tabs_close_with_chat.py
 2 test/test_browser_turn_replay.py
 7 test/test_browser_upload_many.py

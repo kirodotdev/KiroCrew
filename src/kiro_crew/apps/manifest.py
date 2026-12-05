@@ -280,7 +280,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #: Enumerated from the core registrations of that namespace, which are the only place
 #: this list can be derived from:
 #:
-#: * ``apps/routes.py`` ``setup_routes`` -- ``manifest``, ``config``, and the lifecycle
+#: * ``apps/routes.py`` ``register_app_routes`` -- ``manifest``, ``config``, and the lifecycle
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``

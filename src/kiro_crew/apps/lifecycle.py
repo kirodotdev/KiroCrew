@@ -532,7 +532,7 @@ class LifecycleDispatcher:
             granted = manifest_declares_routes(manifest)
             cache_http_app_grant(name, granted)
         else:
-            # Shutdown and an event hook (:meth:`dispatch_event`) reuse the answer the
+            # Shutdown and an event hook (:meth:`start_event`) reuse the answer the
             # running load recorded, so they see the handle its startup saw.
             cached = cached_http_app_grant(name)
             granted = manifest_declares_routes(manifest) if cached is None else cached

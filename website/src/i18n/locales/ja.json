@@ -3953,6 +3953,7 @@
       "open_app_details": "アプリの詳細を開く",
       "reload_page": "ページを再読み込み",
       "retry": "再試行",
+      "startup_approval_changed": "スタートアップモジュールの承認後にこのアプリのファイルが変更されたか、その承認を確認できません。{{approve}} を実行して現在のコードを承認するか、{{revoke}} を実行して承認を取り消してから、ページを再読み込みしてください。",
       "this_app_is_disabled": "このアプリは無効です",
       "this_app_provides_agents_and_skills_but_no_visua": "このアプリはエージェントとスキルを提供しますが、ビジュアルインターフェースはありません。チャットからそのエージェントを使用します。"
     },
@@ -6381,7 +6382,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI は Kiro Agent で動くようになりました",
         "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。",
         "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
-        "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。"
+        "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。",
+        "terminal_exited_title": "ターミナルが異常終了しました",
+        "terminal_exited_code_body": "シェルが終了コード {{code}} で終了しました。",
+        "terminal_exited_signal_body": "シェルが {{signal}} によって強制終了されました。",
+        "terminal_exited_signal_number_body": "シェルがシグナル {{signal}} によって強制終了されました。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
@@ -18998,9 +19003,9 @@
         "sandbox_guide_link": "サンドボックスガイド",
         "sandbox_off": "オフ",
         "sandbox_off_note": "オンにすると、エージェントは Docker、GPG、gcloud、Azure のログインを読めなくなります。開いているチャットは次のメッセージで再起動します。",
-        "sandbox_raised_note": "ポリシーにより、設定より高いレベルになっています。",
+        "sandbox_raised_note": "組織のセキュリティポリシーにより、設定より高いレベルになっています。",
         "sandbox_refused_note": "このホストではサンドボックスを作れないため、それを必要とするエージェントは開始できません。",
-        "sandbox_unavailable": "利用不可",
+        "sandbox_unavailable": "拒否",
         "sandbox_unenforced": "未適用",
         "sandbox_unenforced_note": "設定はオンですが、このホストではサンドボックスを作れないため、エージェントはサンドボックスなしで動きます。",
         "search_rules_placeholder": "ルール、パターン、カテゴリを検索…",
@@ -20122,6 +20127,7 @@
         "not_connected": "リモートコントロールはオンですが、接続されていません。{{productName}} の前回の起動後にリモートコントロールをオンにしたり設定したりした場合は、{{productName}} を再起動してください。「概要」の「トンネル」タイルにエラーが表示されている場合は、そのエラーに理由が示されています。リモートコントロールがこの Crew の Kiro サインインを使っていて、それが有効な会社の SSO サインインでない場合は、「設定 → Kiro アカウント」で会社の SSO でサインインしてください。",
         "connecting": "リモートコントロールはオンで、接続中です。自動で接続されるので、再起動は不要です。",
         "restart_needed": "リモートコントロールはオンで、{{productName}} を再起動すると接続されます。下のボタンで再起動するか、{{productName}} が実行されているマシンのターミナルで <command/> を実行してください。",
+        "cannot_host_yet": "リモートコントロールは、リモートアクセスが許可された会社の SSO サインインを待っています（設定 → Kiro アカウント）。それまで、この Crew にはどこからもアクセスできません。",
         "locked": "リモートコントロールはこのビルドで管理されているため、ここではオンにできません。",
         "turn_off": "オフにする",
         "turning_off": "オフにしています…",
