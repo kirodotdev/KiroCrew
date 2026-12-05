@@ -16112,6 +16112,7 @@
         "search_nodes": "Knoten suchen…",
         "load_failed": "Erinnerungsgraph konnte nicht geladen werden",
         "load_failed_unknown": "Das Lesen ist ohne Angabe eines Grundes fehlgeschlagen.",
+        "build_failed": "Der Graph konnte nicht erstellt werden. In etwa einer Minute wird es erneut versucht.",
         "retry": "Erneut versuchen",
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. Die Suche und der Tab „Erinnerungen“ funktionieren weiter.",
         "fit_view": "Ganz anzeigen",

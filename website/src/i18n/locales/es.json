@@ -16531,6 +16531,7 @@
         "search_nodes": "Buscar nodos…",
         "load_failed": "No se pudo cargar el grafo de memoria",
         "load_failed_unknown": "La lectura falló sin indicar el motivo.",
+        "build_failed": "No se pudo construir el grafo. Se volverá a intentar en aproximadamente un minuto.",
         "retry": "Reintentar",
         "canvas_unavailable": "Este navegador no puede dibujar el gráfico. La búsqueda y la pestaña Recuerdos siguen funcionando.",
         "fit_view": "Ajustar a la vista",

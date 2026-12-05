@@ -16531,6 +16531,7 @@
         "search_nodes": "Rechercher des nœuds…",
         "load_failed": "Impossible de charger le graphe de mémoire",
         "load_failed_unknown": "La lecture a échoué sans raison indiquée.",
+        "build_failed": "Impossible de construire le graphe. Une nouvelle tentative aura lieu dans une minute environ.",
         "retry": "Réessayer",
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La recherche et l’onglet Souvenirs fonctionnent toujours.",
         "fit_view": "Tout afficher",

@@ -64,6 +64,7 @@ from kiro_crew.memory_graph_files import (
     BUILDING_SUFFIX,
     GRAPH_LAYOUT_FILE,
     STATUS_BUILDING,
+    STATUS_FAILED,
     STATUS_READY,
     building_name,
 )
@@ -76,6 +77,14 @@ logger = logging.getLogger(__name__)
 
 #: Seconds before a failed build is tried again.
 BUILD_RETRY_SECS = 60.0
+
+
+def _retry_clock() -> float:
+    """The clock the retry wait is timed on (tests replace it, or the module's
+    ``time``)."""
+    return time.monotonic()
+
+
 #: Most builds the background pass starts per gateway process; a store past it
 #: is built at its first open.
 BACKGROUND_BUILD_CAP = 8
@@ -255,8 +264,9 @@ class StoreGraph:
     # --- the one entry point ---------------------------------------------
 
     def refresh(self, tier: Any, now: datetime | None = None, force: bool = False) -> str:
-        """Bring the layout up to date; return :data:`STATUS_READY` or
-        :data:`STATUS_BUILDING`. Blocking: call it from a worker thread.
+        """Bring the layout up to date; return :data:`STATUS_READY`,
+        :data:`STATUS_BUILDING`, or :data:`STATUS_FAILED` when there is no
+        layout and the last build failed. Blocking: call it from a worker thread.
 
         *force* reconciles whatever the store's stamps say, at most once every
         :data:`FORCED_RECONCILE_SECS`; a request inside that window gets the
@@ -271,9 +281,13 @@ class StoreGraph:
             building = self._build is not None and not self._finish_build(tier, now)
             stamp = _files_stamp(self.db_path)
             if not building and self._needs_rebuild(stamp):
-                if not (self._failed_at and time.monotonic() - self._failed_at < BUILD_RETRY_SECS):
+                if not (self._failed_at and _retry_clock() - self._failed_at < BUILD_RETRY_SECS):
                     self._start_build()
             if self.sidecar.meta() is None:
+                # A failed build waits out BUILD_RETRY_SECS with nothing running:
+                # say so, rather than "building" for a build that is not there.
+                if self._build is None and self._failed_at:
+                    return STATUS_FAILED
                 return STATUS_BUILDING
             # The usual check: the store's file stamp, then its revision counter
             # (the stamp can hold still across a commit in the same mtime tick
@@ -492,7 +506,7 @@ class StoreGraph:
             self._stamp = stamp
         else:
             logger.warning("memory graph build for store %s exited %s", self.name, rc)
-            self._failed_at = time.monotonic()
+            self._failed_at = _retry_clock()
             _remove_output(build.out)
         return True
 
