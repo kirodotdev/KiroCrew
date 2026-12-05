@@ -9,6 +9,7 @@ switch is off, because their operations are not in the read-only-when-held set.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -222,6 +223,71 @@ async def test_delete_refuses_a_listed_file_behind_a_symlinked_kiro(kas, tmp_pat
         assert (await resp.json())["code"] == "recipe_path_escape"
     assert victim.exists(), "nothing outside the project was removed"
     assert ("workflow.kas.recipe_delete", "allowed") not in kas.audits
+
+
+# ── Path checks run off the event loop ──
+
+
+def _on_a_running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+async def test_every_route_that_names_a_project_checks_its_paths_off_the_event_loop(
+    kas, tmp_path, monkeypatch
+):
+    # Given: a project with one listed recipe file, and path checks that note where they run
+    recipe_file = tmp_path / ".kiro" / "workflows" / "r.workflow.json"
+    recipe_file.parent.mkdir(parents=True)
+    recipe_file.write_text(json.dumps({"name": "r", "steps": []}))
+    kas.reader.answers[wire.METHOD_LIST_RECIPES] = {
+        "recipes": [{"name": "r", "source": str(recipe_file)}]
+    }
+    seen: list[tuple[str, bool]] = []
+    project_dir, global_root = kas_handlers._project_dir, kas_handlers._global_workflows_root
+
+    def noted_project_dir(*args, **kwargs):
+        seen.append(("project", _on_a_running_loop()))
+        return project_dir(*args, **kwargs)
+
+    def noted_global_root():
+        seen.append(("global root", _on_a_running_loop()))
+        return global_root()
+
+    monkeypatch.setattr(kas_handlers, "_project_dir", noted_project_dir)
+    monkeypatch.setattr(kas_handlers, "_global_workflows_root", noted_global_root)
+    cwd = {"cwd": str(tmp_path)}
+
+    # When: each route that names a project or a recipe directory is called
+    async with TestClient(TestServer(_app())) as client:
+        statuses = [
+            (await client.get("/api/workflows/kas/recipes", params=cwd)).status,
+            (await client.get("/api/workflows/kas/runs", params=cwd)).status,
+            (
+                await client.get(
+                    "/api/workflows/kas/recipes/detail", params={**cwd, "source": str(recipe_file)}
+                )
+            ).status,
+            (
+                await client.post(
+                    "/api/workflows/kas/recipes", json={**cwd, "name": "new", "scope": "workspace"}
+                )
+            ).status,
+            (
+                await client.delete(
+                    "/api/workflows/kas/recipes", params={**cwd, "source": str(recipe_file)}
+                )
+            ).status,
+        ]
+
+    # Then: each answered, and every check ran on a worker thread
+    assert statuses == [200, 200, 200, 201, 200]
+    assert [what for what, _on_loop in seen].count("project") == 5
+    assert ("global root", False) in seen
+    assert not any(on_loop for _what, on_loop in seen)
 
 
 # ── Gap 5 inheritance: the new routes refuse while the switch is off ──
