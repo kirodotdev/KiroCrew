@@ -941,6 +941,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   useEffect(() => {
     // One store at a time: another store's kept tiles go as soon as this tab mounts.
     if (keptTiles && keptTiles.store !== storeRef.current) keptTiles = null
+    // The cache is one object for the tab's life: the one the cleanup keeps.
+    const cache = cacheRef.current
     if (firstCache) {
       if (layoutRef.current === undefined) {
         // The overview was dropped while the tab was away: the kept tiles stay drawn and
@@ -951,7 +953,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       } else if (sameBuild(firstCache.layout, layoutRef.current)) cacheRef.current.markStale()
       else cacheRef.current.clear()
     }
-    return () => { keptTiles = { store: storeRef.current, cache: cacheRef.current, layout: layoutRef.current } }
+    return () => { keptTiles = { store: storeRef.current, cache, layout: layoutRef.current } }
   }, [firstCache])
   // A successful overview refresh can change node text or membership without
   // moving the layout. React Query may share an identical overview object.
