@@ -13,10 +13,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
-import { KAS_QUERY_PREFIX, kasRecipesKey, useKasRecipes, useKasState } from './useKasWorkflows'
+import { kasRecipesKey, useKasRecipes, useKasState } from './useKasWorkflows'
 
+/** One recipe's steps, kept under its project's list key: the steps and the
+ *  list are read from the same files, so every read of the list again (a
+ *  `recipes_changed` push, Refresh, a socket open) reads the open steps too. */
 export const kasRecipeDetailKey = (cwd: string, source: string) =>
-  [...KAS_QUERY_PREFIX, 'recipeDetail', cwd, source] as const
+  [...kasRecipesKey(cwd), 'detail', source] as const
 
 export interface KasRecipesResult {
   recipes: KasRecipe[]
@@ -67,8 +70,9 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
 /**
  * One recipe's steps (prompt text + agent), for the detail view (gap 27). A
  * bundled or YAML recipe answers `definitionAvailable: false` with no steps.
- * Read once and cached per (project, source); only requested for a launchable
- * recipe, since a sourceless one has nothing to read.
+ * Cached per (project, source) and read again with the project's list
+ * (`kasRecipeDetailKey`); only requested for a launchable recipe, since a
+ * sourceless one has nothing to read.
  */
 export function useKasRecipeDetail(cwd: string, source: string | null, enabled: boolean) {
   return useQuery({
@@ -80,11 +84,13 @@ export function useKasRecipeDetail(cwd: string, source: string | null, enabled: 
   })
 }
 
-/** Create / delete recipe files, each re-reading the list on success. */
+/** Create / delete recipe files, each re-reading the list on success. Only the
+ *  list (`exact`): a deleted recipe's open steps would be asked for again from
+ *  a file that is gone. */
 export function useKasRecipeMutations(cwd: string) {
   const queryClient = useQueryClient()
   const invalidate = () => {
-    if (cwd) void queryClient.invalidateQueries({ queryKey: kasRecipesKey(cwd) })
+    if (cwd) void queryClient.invalidateQueries({ queryKey: kasRecipesKey(cwd), exact: true })
   }
   const create = useMutation({
     mutationFn: ({ name, scope }: { name: string; scope: 'workspace' | 'global' }) =>

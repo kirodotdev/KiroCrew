@@ -682,7 +682,9 @@ Query's default structural sharing, never by the revision, which each gateway
 process starts at 0: after a restart a read at an equal number still brings the
 new process's runs and approvals. A recipe list is read again when the state's
 `recipesRevision` moves and on every socket open, because that count also starts
-at 0 in each gateway process.
+at 0 in each gateway process. The steps of a recipe open beside the list are kept
+under the list's key and read again with it, since both come from the same files;
+a recipe delete reads the list alone, so the deleted file's steps are not asked for.
 
 A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
 first line with text as plain text, and the status it shows is the step's own

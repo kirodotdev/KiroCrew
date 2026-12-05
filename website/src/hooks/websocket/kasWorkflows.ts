@@ -16,7 +16,7 @@
  *
  *  A frame sent while this tab's socket was down is not replayed, so each
  *  socket open re-reads the state, every step transcript and every recipe list
- *  too. A query that
+ *  (with the recipe steps kept under it) too. A query that
  *  is not mounted, or that is disabled because the gateway does not run KAS
  *  workflows, is only marked stale: no request goes out for it. */
 import type { QueryClient } from '@tanstack/react-query'
