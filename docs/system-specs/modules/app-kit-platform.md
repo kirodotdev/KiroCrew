@@ -3543,14 +3543,23 @@ the one-time import first, so the import's lock is the only lock needed.
   loses access on upgrade and a later write to `app.json` is held back like any
   widening. An explicit-only family (`point_grants.explicit_only_grant_families()`)
   takes nothing in that freeze: no owner was shown it before approved sets existed,
-  so it waits on the app page's "Approve new permissions". A register with no
+  so it waits for the owner's approval on the app page. A register with no
   manifest yet stores `{"awaitingManifest": true}`: nothing is approved until the
   owner's registration route sends the first manifest, which approves what it
   declares; a manifest written into the app's folder meanwhile approves nothing.
 - **Approval.** The detail page lists the held-back entries under "API access"
   and "WebSocket events" (the Permissions card's labels) with a plain-words line
-  for each group, and tags them "not approved" on the Permissions card. Its
-  "Approve new permissions" button posts `/enable` with `grantsConsent:
+  for each group, and tags them "not approved" on the Permissions card. When
+  only the families an install leaves to the owner wait (Bot scopes, `browserSites`,
+  `browser`, `kiroOperations`, `browserRecipes`, `agentTools`) and none of the entries
+  they declare is approved, the page words it as a first approval (`stagedGrantsOf`'s
+  `firstApproval`; the agent tools an install card listed, approved at install, count
+  only while another tool waits): "asks for these permissions" and "Approve these
+  permissions", with no "This version" and no "the permissions you already approved"
+  line. When only Kiro operations wait and none of them is approved (`firstKiroApproval`),
+  it reads "asks to call these Kiro operations as you" and "Approve these Kiro
+  operations" instead. In both cases the notice of an app that is off asks to "approve
+  these permissions" with no "new"; anything else keeps the update wording. The approve button posts `/enable` with `grantsConsent:
   {"api": [...], "events": [...]}` naming the entries the owner was shown
   (owner-gated; any other value approves nothing). `enable_app` adds only those
   entries, and only while the live manifest still declares them, to the file;
@@ -3558,8 +3567,8 @@ the one-time import first, so the import's lock is the only lock needed.
   `grants_approved` / `partial`). It refuses with `grants_manifest_unreadable`,
   changing nothing, while the manifest cannot be read. The button is offered
   only while the app is enabled, because the enable route would also switch a
-  disabled app on; a disabled app is told to turn it on, then approve the new
-  entries there. `get_app` and `list_apps` rows carry the set as
+  disabled app on; a disabled app is told to turn it on, then approve the
+  held-back entries there. `get_app` and `list_apps` rows carry the set as
   `approvedGrants`, read from that file: the install record does not qualify it.
   The approved event set is part of `hook_signature`, so
   approving events reloads the app's hooks and rebuilds its event bus; the API

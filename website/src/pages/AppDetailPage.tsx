@@ -112,7 +112,7 @@ export default function AppDetailPage() {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
@@ -1137,11 +1137,11 @@ export default function AppDetailPage() {
             <div className="text-text text-sm flex-1 min-w-0 grid gap-2">
               <span>
                 {app.enabled
-                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
+                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval ? 'pages.appDetailPage.grants_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
                   : reconsentInGrantsBox ? reconsentMsg
-                  : i18nT('pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
+                  : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && (
+              {app.enabled && !firstKiroApproval && !firstApproval && (
                 <span className="text-[13px] text-text">{i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>
               )}
               {stagedApi.length > 0 && (
@@ -1243,7 +1243,7 @@ export default function AppDetailPage() {
               {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
-              <BrowserVerbsStaged staged={stagedBrowser} /><AgentToolsStaged staged={stagedAgentTools} />
+              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} />
               {app.enabled && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} name={appDisplayName(app)} />}
             </div>
             {/* Approval is offered only on a running app: on a disabled one the
@@ -1292,7 +1292,7 @@ export default function AppDetailPage() {
               }}
               disabled={actionBusy}
             >
-              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : 'pages.appDetailPage.approve_new_permissions')}
+              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : 'pages.appDetailPage.approve_new_permissions')}
             </Btn>
             )}
           </div>

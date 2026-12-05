@@ -138,7 +138,9 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   (`/apps/detail/<name>`), also for an app already installed: a permission the install
   did not approve, or one an update added, such as a Kiro operation the app calls with
   your Kiro sign-in. The app runs without it until you approve it there, while the app
-  is enabled, with **Approve these Kiro operations** or **Approve new permissions**.
+  is enabled, with **Approve these Kiro operations**, **Approve these permissions**
+  (when only permissions an install leaves off wait and none of them is approved yet, as
+  after an install) or **Approve new permissions**.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
