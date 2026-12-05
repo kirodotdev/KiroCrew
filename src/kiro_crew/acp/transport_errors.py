@@ -191,6 +191,10 @@ class AcpError(Exception):
         # inspect the flag instead of importing another ACP exception across
         # their architecture boundary.
         self.context_overflow: bool = False
+        # Structural subtype for a request the model service could not parse
+        # (``malformed_request_errors``): like an overflow, only a fresh
+        # conversation seeded from the transcript's text gets past it.
+        self.malformed_request: bool = False
         # Whether this error happened while STARTING a session rather than on a
         # prompt or another request. The twin of
         # ``AcpRequestTimeout.session_start_failed`` on the runtime path: the two
@@ -1891,10 +1895,13 @@ def _raise_acp_error(
     )
     _image_format_unsupported = bool(_RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field))
     _image_dimension_wedge = is_many_image_dimension(raw_data_field)
+    err.malformed_request = bool(
+        _RE_MALFORMED_REQUEST.search(raw_data_field)
+        or is_adapter_invalid_json_body(raw_message_field)
+    )
     if (
         _context_overflow
-        or _RE_MALFORMED_REQUEST.search(raw_data_field)
-        or is_adapter_invalid_json_body(raw_message_field)
+        or err.malformed_request
         or _image_format_unsupported
         or _image_dimension_wedge
         or _RE_OVERSIZED_REQUEST.search(raw_data_field)

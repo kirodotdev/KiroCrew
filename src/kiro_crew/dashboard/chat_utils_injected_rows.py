@@ -384,7 +384,8 @@ SESSION_START_FAILED_KIND = "session_start_failed"
 #: the fix that ends it: a fresh native conversation on the same slot
 #: (``reset-conversation``), which Crew seeds from the transcript's TEXT -- the
 #: replay strips image references, so the pictures that usually fill the
-#: window are not carried over.
+#: window are not carried over. A request the model service could not parse
+#: (the ``malformed_request`` tag) takes this kind too: its fix is the same.
 CONTEXT_OVERFLOW_KIND = "context_overflow"
 
 #: Row-level kind for the terminal `error` row the provider's MANY-IMAGE PIXEL

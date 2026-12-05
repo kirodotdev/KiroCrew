@@ -274,7 +274,8 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``) and a context overflow
     (``context_overflow``, whose fix is a fresh conversation, not a retry on
-    any model). The entitlement verdict wins
+    any model; a request the model service could not parse, ``malformed_request``,
+    shares its row kind for the same fix). The entitlement verdict wins
     when it is set, because its fix (pick a served model) is the one the prose
     describes; the other two are exclusive at raise time. A fifth,
     ``image_dimension_wedge``, is set from the raw frame when an image already in
@@ -354,7 +355,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
-    if getattr(exc, "context_overflow", False) is True:
+    # A request the model service could not parse takes the overflow's card: the
+    # same history is refused on every retry and by ``/compact``, and the card's
+    # fresh session, seeded from the transcript's text, is the way past it.
+    if (
+        getattr(exc, "context_overflow", False) is True
+        or getattr(exc, "malformed_request", False) is True
+    ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
         return {"kind": SESSION_START_FAILED_KIND}

@@ -5314,7 +5314,9 @@ whose transport behaviour this module owns.
   `message` and is matched at its START (`is_adapter_invalid_json_body`). It is
   terminal in `_is_transient_raw_error`, tagged `structural_terminal` (not
   `context_overflow`: nothing is too large), classified `malformed_request` by
-  `classify_provider_error`, and worded to start a fresh session.
+  `classify_provider_error`, and worded to start a fresh session. It and
+  kiro-cli's `Improperly formed request` both carry `malformed_request=True`,
+  which the dashboard reads to offer the overflow card's fresh session.
 - `AcpPromptBusy` — a prompt is already in progress on the session, classified via `_PROMPT_BUSY_RE` from kiro-cli's "already in progress" text or goose's "session already has active run" (its -32602 answer to a `session/prompt` sent while its own run is live), and raised at prompt-dispatch sites. `slack/handler_runtime/turn.py` catches it and auto-resets the wedged session (`sessions.reset`) before recording the failure, so the next message cold-starts cleanly.
 
 ### KAS model-gateway errors
