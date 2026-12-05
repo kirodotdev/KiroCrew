@@ -8,9 +8,11 @@ The pools the loop submits to are covered here: the default executor that
 ``configure_default_executor`` installs (``asyncio.to_thread``), ``spawn_executor()``,
 which builds every child the gateway loop starts, every pool
 ``kiro_crew.executors`` builds (``run_in_executor``), the task store's writer
-(``TaskStore.run``), which ``open_default_store`` starts off the loop, and the
+(``TaskStore.run``), which ``open_default_store`` starts off the loop, the
 notification log's and member event log's single writers, which a loop-side
-notification delivery and member row submit to.
+notification delivery and member row submit to, and the two thread pools inside the
+path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
+pipe reads use.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -35,8 +37,9 @@ from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew import taskq
 from kiro_crew.dashboard.state_parts import notification_log
+from kiro_crew.subprocess_pool import executor as subprocess_pool
 from kiro_crew.taskq.store import TaskStore
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 #: A lost-run bound only: the tests release what they hold themselves, and a hold
 #: still in place at this bound means the code under test waited for it.
@@ -264,3 +267,47 @@ def test_a_gateway_loop_spawn_runs_while_another_thread_holds_the_pool_lock() ->
         returncode, timed_out = runner.run(body())
     assert not timed_out, "the loop waited for another thread's worker start"
     assert returncode == 3
+
+
+# The pool's reaper starts a real child at once; the spawn tests keep them serial.
+@pytest.mark.xdist_group(name="spawn_off_loop")
+@pytest.mark.asyncio
+async def test_a_resolver_pool_submit_runs_while_another_thread_holds_the_pool_lock() -> None:
+    """The app-rows listing and the in-process fallback submit to the path resolver's pool."""
+    pool: subprocess_pool.SubprocessPoolExecutor | None = None
+    loop = asyncio.get_running_loop()
+    try:
+        with _held_pool_lock() as held:
+            # Built on the loop thread; the first call submits to the new pool, the
+            # second to a running one.
+            pool = subprocess_pool.SubprocessPoolExecutor(workers=1)
+            for call in ("first", "second"):
+                worker = await finished(
+                    loop.run_in_executor(pool, threading.current_thread), f"the {call} submit"
+                )
+                assert worker.name.startswith("mc-subproc-inline")
+        assert not held.timed_out, "the loop waited for another thread's worker start"
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False)
+
+
+# The pool's reaper starts a real child at once; the spawn tests keep them serial.
+@pytest.mark.xdist_group(name="spawn_off_loop")
+@pytest.mark.asyncio
+async def test_a_resolver_read_off_select_runs_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Where ``select`` cannot watch a pipe (Windows), a bounded request reads on a pool."""
+    monkeypatch.setattr(subprocess_pool, "_CAN_SELECT_PIPES", False)
+    pool = subprocess_pool.SubprocessPoolExecutor(workers=1)
+    try:
+        with _held_pool_lock() as held:
+            # The resolver's call, on the loop thread, with its deadline; the second
+            # call reads on a running reader.
+            for _call in ("first", "second"):
+                spellings = pool.realpath_spellings(str(tmp_path), timeout=default_timeout())
+                assert str(tmp_path.resolve()) in spellings
+        assert not held.timed_out, "the loop waited for another thread's worker start"
+    finally:
+        pool.shutdown(wait=False)

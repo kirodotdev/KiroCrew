@@ -226,6 +226,35 @@ describe('KasRunDetail', () => {
     expect(api.kasStepTranscript).not.toHaveBeenCalledWith('wf-1', 'fix', 'loop/fix')
   })
 
+  it("keeps a reply drafted for one run's step with that run: the same step of another run opens with an empty box", async () => {
+    // Given: two runs whose Review step, at the same path, waits for a reply, both read once
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    const waiting = (workflowId: string) =>
+      kasRow({
+        workflowId,
+        nodes: kasRow().nodes.map(n => ({
+          ...n,
+          children: n.children.map(c => (c.id === 'review' ? { ...c, status: 'paused', actions: ['reply' as const] } : c)),
+        })),
+      })
+    const detail = (row: ReturnType<typeof kasRow>) => (
+      <KasRunDetail row={row} approvals={[]} slotKey="chat-abc" selectedNodeId={undefined} onSelectStep={() => {}} onBack={() => {}} />
+    )
+    const { rerender } = renderWithProviders(detail(waiting('wf-2')))
+    await screen.findByLabelText('Reply to this step')
+    rerender(detail(waiting('wf-1')))
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'review', 'loop/review'))
+    fireEvent.change(await screen.findByLabelText('Reply to this step'), { target: { value: 'for the first run' } })
+    // When: the same view switches to the second run, as the chat's run list does
+    rerender(detail(waiting('wf-2')))
+    // Then: the second run's box is empty, and Send posts nothing to it
+    const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
+    expect(box.value).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('names the parent chat in the breadcrumb, from the store', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const store = createTestStore()

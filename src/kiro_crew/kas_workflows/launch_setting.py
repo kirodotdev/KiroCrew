@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from kiro_crew.loop_lock import LoopBoundLock
+
 logger = logging.getLogger(__name__)
 
 #: The option's id, and the ``configId`` a write names when the option carries it.
@@ -69,6 +71,10 @@ _VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 #: Each chat's own pick, by chat id (insertion-ordered, bounded).
 _CHAT_PICKS: dict[str, str] = {}
+
+#: Held by :func:`record_pick` across the file write and the update of
+#: :data:`_CHAT_PICKS`, so two picks made at once are kept in the order they arrived.
+_PICK_LOCK = LoopBoundLock()
 
 
 def valid_value(value: object) -> TypeGuard[str]:
@@ -202,21 +208,18 @@ def _save_remembered(value: str) -> None:
 async def record_pick(session_key: str, value: str) -> None:
     """Keep the person's pick *value*: for *session_key*'s chat, and for every new chat.
 
-    The write route's alone. The chat's pick is set before the file write and put
-    back when that write fails, which raises the ``OSError``.
+    The write route's alone. Picks are kept one at a time, in the order they arrive:
+    the file is written first and the chat's pick is set only once that write
+    succeeded, so the later successful pick is the one kept in both places. A failed
+    write raises the ``OSError`` and changes nothing.
     """
     key = _chat_key(session_key)
-    previous = _CHAT_PICKS.pop(key, None)
-    _CHAT_PICKS[key] = value
-    while len(_CHAT_PICKS) > MAX_CHAT_PICKS:
-        _CHAT_PICKS.pop(next(iter(_CHAT_PICKS)))
-    try:
+    async with _PICK_LOCK:
         await asyncio.to_thread(_save_remembered, value)
-    except OSError:
         _CHAT_PICKS.pop(key, None)
-        if previous is not None:
-            _CHAT_PICKS[key] = previous
-        raise
+        _CHAT_PICKS[key] = value
+        while len(_CHAT_PICKS) > MAX_CHAT_PICKS:
+            _CHAT_PICKS.pop(next(iter(_CHAT_PICKS)))
 
 
 async def pick_for(session_key: str) -> str | None:

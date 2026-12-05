@@ -1,14 +1,14 @@
 /**
- * A run's controls as one group: the first two the run offers are buttons and
- * the rest sit under one "More actions" menu, so a row never holds more than
- * two peer buttons (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). Which
- * controls exist, and in which order they take the two places, is
- * `runControlIds` in `kasModel.ts`; a row with a button of its own gives the
- * group fewer places, and can keep some controls in the menu only
- * (`buttons`, `menuOnly`); a surface can add Open run after them
- * (`onOpenRun`). Stop, Delete and Run again are confirmed first,
- * from a button or a menu item alike, and an open Stop confirm is withdrawn
- * once the run can no longer stop.
+ * A run's controls as one group: when they all fit the row they are all
+ * buttons, else the first (the primary) is a button and the rest sit under one
+ * "More actions" menu, so a row never holds more than two controls, the menu's
+ * trigger counted (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`;
+ * `splitRow`). Which controls exist, and in which order, is `runControlIds` in
+ * `kasModel.ts`; a row with a button of its own gives the group fewer places,
+ * and can keep some controls in the menu only (`buttons`, `menuOnly`); a
+ * surface can add Open run after them (`onOpenRun`). Stop, Delete and Run again
+ * are confirmed first, from a button or a menu item alike, and an open Stop
+ * confirm is withdrawn once the run can no longer stop.
  *
  * The hook hands back the group and the last failed control's message
  * separately, so each surface places the failure where its layout has room.
@@ -39,8 +39,8 @@ export interface KasRunControlsOptions {
   withDelete?: boolean
   /** Stop only: the switch is off and the router still holds the run. */
   stopOnly?: boolean
-  /** How many controls are buttons before the rest go under the menu;
-   *  `ROW_BUTTONS` by default. */
+  /** How many controls fit the row as buttons when none goes under the menu;
+   *  `ROW_BUTTONS` by default. When one does, only the first is a button. */
   buttons?: number
   /** Controls that are never buttons, only menu items. */
   menuOnly?: readonly KasRunControlId[]
@@ -220,7 +220,11 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     )
   }
 
-  const shown = ids.filter(id => !menuOnly.includes(id)).slice(0, buttons)
+  // `splitRow`'s rule over the places this surface gives the group: all are
+  // buttons when they fit and none is menu-only, else the first that is not
+  // menu-only is the one button beside the menu.
+  const buttonable = ids.filter(id => !menuOnly.includes(id))
+  const shown = buttonable.length === ids.length && ids.length <= buttons ? ids : buttonable.slice(0, 1)
   const more = ids.filter(id => !shown.includes(id) && id !== 'pausing')
   const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
   const menu =

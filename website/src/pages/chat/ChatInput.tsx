@@ -41,8 +41,12 @@ import { errMessage } from '../../utils/thunkError'
  *  A second `/fork` from a session whose fork is still being made reads the
  *  same way: the first is still running, so the command stays, unreported. */
 export type SlashInterceptResult =
-  | { intercepted: true; failed?: boolean; error?: string; stage?: 'open' | 'turn' | 'agent' | 'fork'; unconfirmed?: boolean }
+  | { intercepted: true; failed?: boolean; error?: string; stage?: SlashStage; unconfirmed?: boolean }
   | { intercepted: false }
+
+/** Which command refused, for the title of the notice above the composer
+ *  (`slashRefusal`): a /side open or turn, /agent, /fork, or /workflow-run. */
+export type SlashStage = 'open' | 'turn' | 'agent' | 'fork' | 'workflow'
 
 /** Caller hooks for commands whose no-slot behaviour lives in the caller. */
 export interface SlashInterceptOptions {
@@ -176,8 +180,7 @@ export async function interceptSlashCommand(
   const kasCmd = kasWorkflowsOnNow() ? parseKasWorkflowCommand(trimmed) : null
   if (kasCmd !== null) {
     // The chat's project is where its recipes live and where a launched run
-    // runs; read it from the store (the slot carries it). No project ⇒
-    // resolveRecipe returns null ⇒ `/workflow-run` opens the launch form.
+    // runs; read it from the store (the slot carries it).
     const project = slot
       ? (dispatch((_d, getState) => getState().dashboard.slots.find(s => s.key === slot)?.project) ?? '')
       : ''
@@ -192,10 +195,11 @@ export async function interceptSlashCommand(
           },
           control: (workflowId, action) => api.kasRunControl(workflowId, action),
           resolveRecipe: async nameOrSource => {
-            if (!project) return null
+            if (!project) return { problem: 'no-project' }
             const { recipes } = await api.kasRecipes(project)
             const matches = recipes.filter(r => r.name === nameOrSource || r.source === nameOrSource)
-            return matches.length === 1 ? matches[0] : null
+            if (matches.length === 1) return { recipe: matches[0] }
+            return { problem: matches.length === 0 ? 'none' : 'several' }
           },
           launch: (recipe, inputs) => launchKasWorkflow(kasLaunchSteps(dispatch), { recipe, project, inputs }),
           openWorkflows: () => dispatch(openActivityToTab('workflows')),
@@ -204,13 +208,18 @@ export async function interceptSlashCommand(
           noSlot: i18nT('pages.chat.chatInput.kas_cmd_no_slot'),
           noRun: i18nT('pages.chat.chatInput.kas_cmd_no_run'),
           ambiguous: i18nT('pages.chat.chatInput.kas_cmd_ambiguous'),
+          noName: i18nT('apps.workflows.kas.choose_recipe'),
+          noProject: i18nT('apps.workflows.kas.project_required'),
+          noRecipe: name => i18nT('pages.chat.chatInput.kas_cmd_no_recipe', { name }),
+          severalRecipes: name => i18nT('pages.chat.chatInput.kas_cmd_several_recipes', { name }),
+          inputsRequired: i18nT('apps.workflows.kas.inputs_required'),
         },
       )
-      return result.failed
-        ? { intercepted: true, failed: true, error: result.error, stage: 'turn' }
-        : { intercepted: true }
+      // A /workflow-run refusal is titled as a run that did not start.
+      const stage = kasCmd.verb === 'run' ? 'workflow' : 'turn'
+      return result.failed ? { intercepted: true, failed: true, error: result.error, stage } : { intercepted: true }
     } catch (e: unknown) {
-      return { intercepted: true, failed: true, error: failureMessage(e), stage: 'turn' }
+      return { intercepted: true, failed: true, error: failureMessage(e), stage: kasCmd.verb === 'run' ? 'workflow' : 'turn' }
     }
   }
   const agent = agentSwitchTarget(trimmed)

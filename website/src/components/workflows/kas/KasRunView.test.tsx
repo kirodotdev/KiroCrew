@@ -38,12 +38,13 @@ const button = (name: RegExp) => screen.getByRole('button', { name })
 const noButton = (name: RegExp) => expect(screen.queryByRole('button', { name })).toBeNull()
 
 describe('KasRunCard — controls', () => {
-  it('a running run offers Pause and Stop, no Delete, and lists its steps in the shared tree', () => {
+  it('a running run offers Pause and Stop, no Delete, and lists its steps in the shared tree', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
     expect(button(/^pause$/i)).toBeEnabled()
-    expect(button(/^stop run$/i)).toBeEnabled()
     noButton(/^resume$/i)
-    noButton(/^delete$/i)
+    fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(await screen.findByRole('menuitem', { name: /^stop run$/i })).not.toHaveAttribute('data-disabled')
+    expect(screen.queryByRole('menuitem', { name: /^delete$/i })).toBeNull()
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('Step 1/3')
     // The shared, openable step tree (gap 23) replaces the old inert list.
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
@@ -51,17 +52,41 @@ describe('KasRunCard — controls', () => {
     expect(steps.some(t => t?.includes('Review'))).toBe(true)
   })
 
-  it('a failed run shows two buttons and puts Open chat and Delete under More actions', async () => {
+  it('a failed run shows Retry failed steps beside More actions, which holds the rest', async () => {
     // Given: a failed run that offers Retry, Run again, Open chat and Delete
     renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
     // When: the person reads the header, then opens More actions
     const group = screen.getByTestId('kas-run-controls')
     const buttons = within(group).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
     fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    // Then: Retry and Run again are the two buttons, and the menu holds the rest
-    expect(buttons).toEqual(['Retry failed steps', 'Run again', 'More actions for Nightly review'])
+    // Then: the row holds two controls, Retry and the menu's trigger, and the menu holds the rest
+    expect(buttons).toEqual(['Retry failed steps', 'More actions for Nightly review'])
     const items = (await screen.findAllByRole('menuitem')).map(i => i.textContent)
-    expect(items).toEqual(['Open chat', 'Delete'])
+    expect(items).toEqual(['Run again', 'Open chat', 'Delete'])
+  })
+
+  it('a running run outside its chat shows Pause beside More actions, which holds Stop run and Open chat', async () => {
+    // Given: a running run's card outside its chat, which offers Pause, Stop and Open chat
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
+    // When: the person reads the header, then opens More actions
+    const group = screen.getByTestId('kas-run-controls')
+    const buttons = within(group).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
+    fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    // Then: the row holds Pause and the menu's trigger, and the menu holds Stop run and Open chat
+    expect(buttons).toEqual(['Pause', 'More actions for Review and fix'])
+    const items = (await screen.findAllByRole('menuitem')).map(i => i.textContent)
+    expect(items).toEqual(['Stop run', 'Open chat'])
+  })
+
+  it('a running run inside its chat keeps Pause and Stop run as its two buttons, with no menu', () => {
+    // Given: a running run's card inside its own chat, which offers Pause and Stop
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} inChat />)
+    // When: the person reads the header
+    const group = screen.getByTestId('kas-run-controls')
+    const buttons = within(group).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
+    // Then: both fit the row as buttons
+    expect(buttons).toEqual(['Pause', 'Stop run'])
+    noButton(/more actions/i)
   })
 
   it('Pause sends pause for this run', async () => {
@@ -104,10 +129,16 @@ describe('KasRunCard — controls', () => {
   })
 })
 
+/** Stop run, from the More actions menu of a running run's card outside its chat. */
+const pickStop = async () => {
+  fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: /^stop run$/i }))
+}
+
 describe('KasRunCard — Stop is always confirmed', () => {
   it('cancelling the confirm sends nothing', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
-    fireEvent.click(button(/^stop run$/i))
+    await pickStop()
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -116,7 +147,7 @@ describe('KasRunCard — Stop is always confirmed', () => {
 
   it('confirming sends cancel for this run', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
-    fireEvent.click(button(/^stop run$/i))
+    await pickStop()
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /stop run/i }))
     await waitFor(() => expect(control).toHaveBeenCalledWith('wf-1', 'cancel'))
@@ -124,18 +155,20 @@ describe('KasRunCard — Stop is always confirmed', () => {
 })
 
 describe('KasRunCard — approvals', () => {
-  it('renders the command and one button per option; rejects answer like any other', async () => {
+  it('renders the command, its first allow as the one button and the rest under More answers; rejects answer like any other', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
     const card = screen.getByTestId('kas-approval')
     expect(within(card).getByText('npm test -- --run').tagName).toBe('CODE')
     const options = within(card).getAllByRole('button')
-    expect(options.map(b => b.textContent)).toEqual(['Allow once', 'Reject', ''])
-    expect(options[1]).toHaveAttribute('data-option-kind', 'reject_once')
-    fireEvent.click(options[1])
+    expect(options.map(b => b.textContent)).toEqual(['Allow once', ''])
+    fireEvent.pointerDown(within(card).getByRole('button', { name: /more answers/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const reject = await screen.findByRole('menuitem', { name: /^reject$/i })
+    expect(reject).toHaveAttribute('data-option-kind', 'reject_once')
+    fireEvent.click(reject)
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-reject'))
   })
 
-  it('an approval with three options shows two buttons and answers the third from More answers', async () => {
+  it('an approval with three options shows one button and answers another from More answers', async () => {
     // Given: an approval offering Allow once, Always allow and Reject
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
     const card = screen.getByTestId('kas-approval')

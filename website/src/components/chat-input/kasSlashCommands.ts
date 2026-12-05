@@ -67,6 +67,25 @@ export function isKasWorkflowCommand(raw: string): boolean {
   return KAS_CMD_RE.test(raw.trim())
 }
 
+/** What `/workflow-run` found for the name it was given in the chat's project:
+ *  the one recipe of that name or source, or why there is none to launch. */
+export type KasRecipeLookup = { recipe: KasRecipe } | { problem: 'no-project' | 'none' | 'several' }
+
+/** The localized reasons a command is refused with, passed in so this module
+ *  carries no i18n dependency. */
+export interface KasWorkflowCommandReasons {
+  noSlot: string
+  noRun: string
+  ambiguous: string
+  /** `/workflow-run` with no workflow named. */
+  noName: string
+  noProject: string
+  noRecipe: (name: string) => string
+  severalRecipes: (name: string) => string
+  /** A declared input the command did not fill. */
+  inputsRequired: string
+}
+
 /** The effects the executor needs, injected so it is testable. */
 export interface KasWorkflowCommandCtx {
   slot: string | null
@@ -74,13 +93,11 @@ export interface KasWorkflowCommandCtx {
   listRuns: () => Promise<readonly KasRunRow[]>
   control: (workflowId: string, action: KasRunAction) => Promise<unknown>
   /** Resolve the recipe the user named (by display name or opaque source) for
-   *  this chat's project. Null when there is no project, no match, or several
-   *  matches — the caller then opens the launch form. */
-  resolveRecipe: (nameOrSource: string) => Promise<KasRecipe | null>
+   *  this chat's project. */
+  resolveRecipe: (nameOrSource: string) => Promise<KasRecipeLookup>
   /** Launch a resolved recipe with its inputs (the `launchKasWorkflow` flow). */
   launch: (recipe: KasRecipe, inputs: Record<string, string>) => Promise<unknown>
-  /** Bring the Workflows view on screen — `/workflow-status`, and the launch
-   *  form fallback for a `/workflow-run` that cannot launch as typed. */
+  /** Bring the Workflows view on screen, for `/workflow-status`. */
   openWorkflows: () => void
 }
 
@@ -110,37 +127,39 @@ export function resolveRunTarget(
 }
 
 /** Run a parsed KAS workflow command. Returns a plain result the caller maps
- *  onto its own intercept type. Localized reasons are passed in so this module
- *  carries no i18n dependency (and the tests assert on the keys the caller
- *  hands it). */
+ *  onto its own intercept type. */
 export async function runKasWorkflowCommand(
   cmd: KasWorkflowCommand,
   ctx: KasWorkflowCommandCtx,
-  reasons: { noSlot: string; noRun: string; ambiguous: string },
+  reasons: KasWorkflowCommandReasons,
 ): Promise<KasWorkflowCommandResult> {
   if (cmd.verb === 'status') {
     ctx.openWorkflows()
     return {}
   }
   if (cmd.verb === 'run') {
-    // Launch the named recipe with the typed inputs. Fall back to the launch
-    // form only when we cannot launch AS TYPED: no such recipe (or ambiguous /
-    // no project), an invalid recipe, or a declared input the command did not
-    // supply — the IDE treats every declared input as required, so a blank one
-    // sends the user to the form rather than starting an under-specified run.
-    const recipe = await ctx.resolveRecipe(cmd.recipe)
-    if (!recipe || recipe.validationError) {
-      ctx.openWorkflows()
-      return {}
+    // Launch the named recipe with the typed inputs, or say why it cannot
+    // launch as typed, so the composer keeps the command for another try. The
+    // IDE treats every declared input as required, so a blank one refuses the
+    // command rather than starting an under-specified run.
+    if (!cmd.recipe) return { failed: true, error: reasons.noName }
+    const found = await ctx.resolveRecipe(cmd.recipe)
+    if ('problem' in found) {
+      const error =
+        found.problem === 'no-project'
+          ? reasons.noProject
+          : found.problem === 'several'
+            ? reasons.severalRecipes(cmd.recipe)
+            : reasons.noRecipe(cmd.recipe)
+      return { failed: true, error }
     }
+    const { recipe } = found
+    if (recipe.validationError) return { failed: true, error: recipe.validationError }
     const missing = recipe.inputs.some(input => {
       const value = cmd.inputs[input.name]
       return value === undefined || value.trim() === ''
     })
-    if (missing) {
-      ctx.openWorkflows()
-      return {}
-    }
+    if (missing) return { failed: true, error: reasons.inputsRequired }
     await ctx.launch(recipe, cmd.inputs)
     return {}
   }

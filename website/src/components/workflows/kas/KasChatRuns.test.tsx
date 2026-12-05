@@ -166,6 +166,19 @@ describe('KasChatRuns — list', () => {
     expect(await screen.findByTestId('kas-run-detail')).toBeInTheDocument()
   })
 
+  it("says the runs could not be read when the chat's run history read fails, instead of listing none", async () => {
+    // Given: Kiro Workflows on, a live state with none of the chat's runs, and the chat's run history read refused
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockRejectedValue(new Error('Kiro Agent is not running'))
+    // When: the chat's Workflows tab draws
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    // Then: the notice names the failure above the Crew content
+    expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+    expect(screen.getByText('Kiro Agent is not running')).toBeInTheDocument()
+    expect(screen.getByTestId('crew')).toHaveTextContent('crew-alone')
+  })
+
   it('leaves the Crew content alone off a KAS backend', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'crew', backend: '' })
     const state = vi.spyOn(api, 'kasState')

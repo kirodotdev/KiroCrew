@@ -87,7 +87,9 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
 
   it('run card: the open Stop dialog closes when the run ends', async () => {
     const { rerender } = renderWithProviders(<KasRunCard row={running()} approvals={[]} />)
-    fireEvent.click(stopButton())
+    // Outside its chat the card's one button is Pause, and Stop run sits under More actions.
+    fireEvent.pointerDown(screen.getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('apps.workflows.kas.stop_run') }))
     expect(confirmStop()).not.toBeNull()
     rerender(<KasRunCard row={finished()} approvals={[]} />)
     await waitFor(() => expect(confirmStop()).toBeNull())

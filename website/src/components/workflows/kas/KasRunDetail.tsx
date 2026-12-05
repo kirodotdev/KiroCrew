@@ -218,7 +218,9 @@ export function KasRunDetail({
       <KasPanelDivider panelRef={panelRef} cardRef={cardRef} height={cardHeight} onHeight={setCardHeight} />
       <div className="flex-1 min-h-0 flex flex-col min-w-0" data-testid="kas-step-pane">
         <KasStepChat
-          key={stepPath ?? ''}
+          // Keyed by run as well as step: the list reuses this view across runs,
+          // and a reply drafted for one run's step never reaches another run's.
+          key={`${row.workflowId}:${stepPath ?? ''}`}
           workflowId={row.workflowId}
           nodeId={stepId}
           path={stepPath}

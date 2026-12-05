@@ -188,7 +188,10 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   agent cannot rewrite it. A live pick is remembered only when the agent's
   read-back is the picked value; when the file write then fails, the session runs
   the pick but neither the chat's earlier pick nor the new-chat value changes. A
-  value the agent reports or restores is never written.
+  value the agent reports or restores is never written. Picks are kept one at a
+  time, in the order they arrive (`_PICK_LOCK`): the file is written first and the
+  chat's pick changes only after that write succeeded, so a pick whose write fails
+  never undoes a later one, and two picks reach the file in the order they came.
 - The value new chats start on is one file per gateway, not per person: on a
   shared crew every teammate who passes the owner gate writes it, so the last pick
   made by anyone is where every person's next new chat starts. Per-person storage
@@ -224,7 +227,7 @@ Every run has a visible parent, the chat it belongs to:
   launch is a new chat's first turn, the project pick before it armed a deferred
   session reset; that reset spends itself with no teardown because the session
   already runs in the chat's project, so the run is not stopped at the turn's end
-  (learn-cron-dashboard.md, "Project switch during a response").
+  (session.md, "Session Resume (SessionMap)").
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -922,11 +925,18 @@ Stop only.
   (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`) and offers them in its
   slash menu. The intercept reads the engine probe's last answer
   (`kasWorkflowsOnNow`); off, or before the probe has answered, a typed command
-  goes to the model as it does without the feature.
+  goes to the model as it does without the feature. `/workflow-run <name>
+  key=value…` launches the one workflow of the chat's project whose name or
+  source is `<name>`; when it cannot launch as typed (no name, no project, no
+  workflow or several of that name, an invalid workflow, an input left out, a
+  launch that fails) the command stays in the composer under the notice
+  "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`).
 
-A row draws at most two of a run's controls, or of an approval's answers, as
-buttons, in the order `runControlIds` and `approvalButtonOptions` give
-(`kasModel.ts`); the rest sit under one menu. A run has one Stop, at the top
+A row holds at most two controls, its menu's trigger counted as one (`splitRow`
+in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
+approval's answers are all buttons when there are two or fewer; otherwise the
+first of them, for an approval its first allow (`approvalButtonOptions`), is the
+row's one button and the rest sit under its menu. A run has one Stop, at the top
 right of its inline card and of its run view, and the dock draws one per run
 row; the inline card's header holds the first of the run's controls as its one
 button and More actions with the rest and Open run (`buttons` and `onOpenRun`

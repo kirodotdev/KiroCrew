@@ -530,15 +530,17 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # The gateway checkouts' git control files are guarded the same way: sealed files
     # in the person's own folder, whose parents no exception is checked against.
     git_control = resolved_git_control_layout()
+    # Shared by every walk below, so one plan build reads an entry their paths share once.
+    links: dict[str, str | bool] = {}
     project_parents = tuple(
         entry
         for target in project_targets
-        for entry in (os.path.dirname(target), *_resolution_entries(target))
+        for entry in (os.path.dirname(target), *_resolution_entries(target, links))
         if os.path.lexists(entry)
     ) + tuple(
         entry
         for name in git_control.names
-        for entry in (os.path.dirname(name), *_resolution_entries(name))
+        for entry in (os.path.dirname(name), *_resolution_entries(name, links))
         if os.path.lexists(entry)
     )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
@@ -558,7 +560,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             *relocated_crew_readonly,
             *install_root_targets,
         )
-        for entry in (os.path.dirname(os.path.normpath(target)), *_resolution_entries(target))
+        for entry in (
+            os.path.dirname(os.path.normpath(target)),
+            *_resolution_entries(target, links),
+        )
     )
     # Renaming a parent of a hidden crew-home leaf carries the leaf out from under its mask:
     # on Seatbelt the mask is a path rule, so the renamed tree is readable at once, and on
@@ -699,7 +704,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
                 _renameable_ancestor_guards(
                     (
                         os.path.dirname(probe.lexical),
-                        *_resolution_entries(probe.lexical),
+                        *_resolution_entries(probe.lexical, links),
                     ),
                     uid,
                 ),

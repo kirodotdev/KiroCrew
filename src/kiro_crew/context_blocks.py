@@ -20,7 +20,7 @@ the point of the breakdown — an exact unit beats an approximate one.
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Final, NamedTuple
 
 # Label for the user's own text, and for the remainder we could not attribute.
 USER_LABEL: Final = "your_message"
@@ -268,7 +268,31 @@ def split_blocks(
         raise ValueError("UTF-8 attribution requires an authoritative user_span")
     if not prompt:
         return {}
+    scan = _scan_markers(
+        prompt, user_chars=user_chars, user_offset=user_offset, user_span=user_span
+    )
+    return _attribute(prompt, scan, utf8_bytes=utf8_bytes)
 
+
+class _MarkerScan(NamedTuple):
+    """Where a prompt's blocks open and end, and where the user's text sits in it."""
+
+    hits: list[tuple[int, str]]
+    ends: list[int]
+    user_start: int
+    user_end: int
+    user_chars: int
+
+
+def _scan_markers(
+    prompt: str, *, user_chars: int, user_offset: int, user_span: tuple[int, int] | None
+) -> _MarkerScan:
+    """Find every block's opener and end in *prompt*, and the user's span, for :func:`_attribute`.
+
+    This is the part of :func:`split_blocks` that reads the whole prompt. Nothing
+    here depends on the unit, so one scan sizes the blocks in both characters and
+    UTF-8 bytes.
+    """
     hits: list[tuple[int, str]] = [
         (match.start(), str(match.lastgroup)) for match in _LINE_OPENERS.finditer(prompt)
     ]
@@ -310,6 +334,51 @@ def split_blocks(
 
     if user_start >= 0:
         hits = [(pos, label) for pos, label in hits if not (user_start <= pos < user_end)]
+    ends = [
+        _block_end(
+            prompt, start, label, hits[index + 1][0] if index + 1 < len(hits) else len(prompt)
+        )
+        for index, (start, label) in enumerate(hits)
+    ]
+    return _MarkerScan(hits, ends, user_start, user_end, user_chars)
+
+
+def _block_end(prompt: str, start: int, label: str, next_start: int) -> int:
+    """Where the block opening at *start* ends, given that the next one opens at *next_start*.
+
+    A block owns up to its own closer when it has one IN RANGE, otherwise up to the
+    next block. Bounding the search by ``next_start`` keeps a wrapper (whose nested
+    blocks open before it closes) ending at the next block.
+    """
+    end = next_start
+    closer = _CLOSERS.get(label)
+    if closer is not None:
+        # The LAST match before the next opener, not the first. A block's
+        # content can quote its own closer — a custom agent prompt that
+        # documents the envelope it is injected into embeds
+        # `[END AGENT SYSTEM PROMPT]` verbatim — and first-match would end the
+        # block at that quotation, booking the rest of its real body as
+        # `unclassified`. Last-match is right by construction: nothing of the
+        # block follows its real closer, so any earlier occurrence in range is
+        # content. Bounded by `next_start`, so this still cannot reach past the
+        # next block.
+        closed = None
+        for match in closer.finditer(prompt, start, next_start):
+            closed = match
+        if closed is not None:
+            end = closed.end()
+            # The blank line a block emits right after its own closer is that
+            # block's separator, not unattributed text. Keeping it here is what
+            # makes the remainder a real gap instead of a two-character crumb
+            # of `unclassified` after every single closed block.
+            while end < next_start and prompt[end] in " \t\r\n":
+                end += 1
+    return end
+
+
+def _attribute(prompt: str, scan: _MarkerScan, *, utf8_bytes: bool) -> dict[str, int]:
+    """Size each block *scan* found in *prompt*, in characters or in UTF-8 bytes."""
+    hits, ends, user_start, user_end, user_chars = scan
 
     # Keep marker/span coordinates in characters in both modes. Only the
     # measured extents change; native serialization is outside this boundary.
@@ -346,32 +415,7 @@ def split_blocks(
         out[UNCLASSIFIED_LABEL] -= user_taken
     for index, (start, label) in enumerate(hits):
         next_start = hits[index + 1][0] if index + 1 < len(hits) else len(prompt)
-        # A block owns up to its own closer when it has one IN RANGE, otherwise up
-        # to the next block. Bounding the search by ``next_start`` keeps a wrapper
-        # (whose nested blocks open before it closes) ending at the next block.
-        end = next_start
-        closer = _CLOSERS.get(label)
-        if closer is not None:
-            # The LAST match before the next opener, not the first. A block's
-            # content can quote its own closer — a custom agent prompt that
-            # documents the envelope it is injected into embeds
-            # `[END AGENT SYSTEM PROMPT]` verbatim — and first-match would end the
-            # block at that quotation, booking the rest of its real body as
-            # `unclassified`. Last-match is right by construction: nothing of the
-            # block follows its real closer, so any earlier occurrence in range is
-            # content. Bounded by `next_start`, so this still cannot reach past the
-            # next block.
-            closed = None
-            for match in closer.finditer(prompt, start, next_start):
-                closed = match
-            if closed is not None:
-                end = closed.end()
-                # The blank line a block emits right after its own closer is that
-                # block's separator, not unattributed text. Keeping it here is what
-                # makes the remainder a real gap instead of a two-character crumb
-                # of `unclassified` after every single closed block.
-                while end < next_start and prompt[end] in " \t\r\n":
-                    end += 1
+        end = ends[index]
         seg = size(start, end)
         if user_start >= 0:
             left, right = max(start, user_start), min(end, user_end)
@@ -443,8 +487,13 @@ def measure_prompt(prompt: str, *, user_span: tuple[int, int], lifecycle: str) -
     minimal), not how long the provider retains a block. No bodies are recorded.
     Native prompts/history/resources and external MCP serialization are unknown.
     """
-    chars = split_blocks(prompt, user_span=user_span)
-    byte_counts = split_blocks(prompt, user_span=user_span, utf8_bytes=True)
+    chars: dict[str, int] = {}
+    byte_counts: dict[str, int] = {}
+    if prompt:
+        # One scan for both units: the hits and the user's span do not depend on it.
+        scan = _scan_markers(prompt, user_chars=0, user_offset=0, user_span=user_span)
+        chars = _attribute(prompt, scan, utf8_bytes=False)
+        byte_counts = _attribute(prompt, scan, utf8_bytes=True)
     return {
         "boundary": "crew_assembly",
         "lifecycle": lifecycle,
