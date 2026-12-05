@@ -12,15 +12,14 @@ import {
   TAB_GAP,
   TAB_MAX_WIDTH,
   TAB_MIN_WIDTH,
-  TAB_STATUS_COLOR,
   freezeAfterPointerClose,
   moveSessionTab,
   tabStatus,
-  tabStatusPulses,
   truncateTabTitle,
   type TabFreeze,
   type TabStatus,
 } from '../lib/sessionTabs'
+import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { offlineProps } from '../utils/offline'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -404,7 +403,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
       : hoverTitle
     menuRows.push({
       id: key,
-      glyph: <span aria-hidden="true" className="block w-1.5 h-1.5 rounded-full" style={{ background: TAB_STATUS_COLOR[status] }} />,
+      glyph: sessionTabMenuGlyph(status),
       title,
       secondary: statusWord || undefined,
       tooltip,
@@ -472,9 +471,10 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
         <span
           aria-hidden="true"
           data-testid={`session-tab-status-${status}`}
-          className={`shrink-0 w-1.5 h-1.5 rounded-full ${tabStatusPulses(status) ? 'animate-pulse' : ''}`}
-          style={{ background: TAB_STATUS_COLOR[status] }}
-        />
+          className="shrink-0 inline-flex items-center justify-center"
+        >
+          {sessionTabStatusMark(status)}
+        </span>
         {/* flex-1 pins the close button to the tab's right edge, so it
             sits at the same offset in every tab. */}
         <span className="flex-1 min-w-0 truncate whitespace-nowrap">{truncateTabTitle(title)}</span>
