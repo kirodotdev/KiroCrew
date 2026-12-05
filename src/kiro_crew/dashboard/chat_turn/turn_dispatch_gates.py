@@ -615,12 +615,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and not _slash_withholds_mirror
         and not slack_mirror_is_paused(state, session_key)
     ):
-        _mirror_thread, _mirror_chan = state.sessions.get_slack_link(session_key)
-        if _mirror_thread and turn._slack_link_verdicts.get(
-            (_mirror_thread, _mirror_chan or ""), True
+        _slack_link_now = state.sessions.get_slack_link(session_key)
+        if _slack_link_now[0] and turn._slack_link_verdicts.get(
+            (str(_slack_link_now[0]), str(_slack_link_now[1] or "")), True
         ):
             # Withheld here, it is withheld for every leg below, as a disconnect is.
-            _mirror_thread, _mirror_chan = None, None
+            _slack_link_now = (None, None)
+        _mirror_thread, _mirror_chan = _slack_link_now
         turn._mirror_chan = _mirror_chan
         turn._mirror_thread = _mirror_thread
         _mirror_post_ts = code_channel_post_thread(_mirror_chan, _mirror_thread)
