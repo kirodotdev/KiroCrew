@@ -50,6 +50,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_headers,
 )
 from kiro_crew.mcp_gateway.rewriter import records_dir
+from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.session import process_shutdown_requested
 from kiro_crew.user_json import loads_mcp_config
@@ -250,6 +251,22 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
         if state:
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            # ``probe_all`` reports a server it held back as ``outdated`` with no
+            # error (so a probe that never ran moves no count), and an aged cache
+            # entry reads the same. The store's last failure is the latest reading
+            # of that server, so the row shows it, the same row a probe that fails
+            # gives. This runs after ``_record_probe_verdicts``, so a skipped probe
+            # is never counted. An ``outdated`` row carrying its own error
+            # (a refused probe) keeps it. A stored ``timeout`` reads as ``error``,
+            # the status every failed probe reports and the table renders.
+            if (
+                state["failing"]
+                and row.get("status") == "outdated"
+                and not row.get("error")
+                and state.get("lastStatus") in mcp_quarantine.FAILING_STATUSES
+            ):
+                row["status"] = "error"
+                row["error"] = redact(str(state.get("lastError") or ""))
 
 
 def _annotate_agent_drops(rows: list[dict[str, Any]]) -> None:
@@ -698,8 +715,6 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
         err = d.get("error")
         if err:
-            from kiro_crew.security import redact
-
             err = redact(err)
             d["error"] = err
         result.append(d)
