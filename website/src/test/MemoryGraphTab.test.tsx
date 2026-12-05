@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '../api/apiError'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -741,7 +742,7 @@ describe('the memory graph over every memory', () => {
     const solid = alphaOf(g, 'bb')
     const [r, gr, b] = g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined }), { timeout: 3000 })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }), { timeout: 3000 })
     await waitFor(() => expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA))
     // The best hit is brightest; the weaker one still stands out from the dimmed.
     expect(alphaOf(g, 'bb')).toBeGreaterThanOrEqual(solid)
@@ -784,7 +785,7 @@ describe('the memory graph over every memory', () => {
     const clock = cameraClock()
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     await clock.frame(SEARCH_DEBOUNCE_MS)
-    expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined })
+    expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' })
     expect(alphaOf(g, 'aa')).toBeCloseTo(solid)
     await clock.frame(MOTION_MS / 2)
     expect(alphaOf(g, 'aa')).toBeCloseTo(solid + (DIM_ALPHA - solid) * 0.875)
@@ -1135,12 +1136,36 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByText(i18next.t('memoryPage.copy_existing', { n: '3' }))).toBeVisible()
   })
 
-  it('carries the lit search through the box count and Memories hand-off', async () => {
+  it('copies a box over a meaning search as the ids lit by meaning, not by its words', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', meaning: true, matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 0.8 }], total: 1 } as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
+    const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
+    fireEvent.pointerDown(within(status).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await within(await screen.findByRole('menu')).findByRole('menuitem', { name: /juniper/ }))
+    // The server resolves the box by meaning, as the count did: the same lit ids.
+    await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalledWith('member-a', 'member-juniper', expect.any(String), '', {
+      selection: { query: { q: 'zebra', kind: 'all', filters: { box: bbox.join(','), box_layout: 'L1' }, meaning: true }, exclude: [] },
+    }))
+  })
+
+  it.each(['words', 'meaning'] as const)('carries the lit %s search through the box count and Memories hand-off', async mode => {
     motion.reduced = true
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 1 } as never)
     const jump = renderTab()
     const g = await drawn()
+    if (mode === 'meaning') fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
     const canvas = screen.getByTestId('memory-graph-canvas')
@@ -1150,12 +1175,35 @@ describe('the memory graph over every memory', () => {
     // The box's own chip, not the search's "found" chip.
     const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
     const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
-    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra')
+    // The count is of what the canvas lights: the same words in the same mode.
+    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra', mode)
     fireEvent.click(within(status).getByRole('button', { name: 'Show in Memories' }))
-    expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra' })
+    expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
     expect(screen.queryByText(/selected/)).toBeNull()
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+  })
+
+  it('drops a box selection when the search switches between words and meaning', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const jump = renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    // The words count is still out when the mode changes: neither it nor the box survives.
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 5 }) })
+    expect(screen.queryByText(/selected/)).toBeNull()
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    expect(jump).not.toHaveBeenCalled()
   })
 
   it('drops a pending box count when search words change', async () => {
@@ -1365,6 +1413,68 @@ describe('the memory graph over every memory', () => {
     expect(alphaOf(g, 'aa')).toBe(solid)
     fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2))
+  })
+
+  it('searches by meaning with the Memories list switch, lit by score, and counts what the list counts', async () => {
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', meaning: true, matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 0.8 }, { id: 'cc', x: 0, y: 40, cluster: 0, score: 0.5 }], total: 2 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    expect(screen.getByRole('radio', { name: /Meaning/ }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('searchbox').getAttribute('placeholder')).toBe('Describe a topic')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'meaning' }), { timeout: 3000 })
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
+    await waitFor(() => expect(alphaOf(g, 'cc')).toBeLessThan(alphaOf(g, 'bb')))
+    // Back to words searches the same box again by words.
+    fireEvent.click(screen.getByRole('radio', { name: /Words/ }))
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenLastCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }))
+  })
+
+  it('says search by meaning is not available, as the list does, and offers words instead', async () => {
+    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
+    renderTab()
+    await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Search by words' }))
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenLastCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-meaning-unavailable')).toBeNull())
+    expect(screen.getByRole('radio', { name: /Words/ }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('closes the meaning notice from its own close button, leaving the mode as it was', async () => {
+    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
+    renderTab()
+    await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    fireEvent.click(within(notice).getByRole('button', { name: i18next.t('components.errorNotice.dismiss') }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-meaning-unavailable')).toBeNull())
+    expect(screen.getByRole('radio', { name: /Meaning/ }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('a box drawn while meaning is not ready shows the meaning notice, not a failed read', async () => {
+    const notReady = () => new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' }))
+    vi.mocked(api.memoryGraphSearch).mockRejectedValue(notReady())
+    vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(notReady())
+    renderTab()
+    await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    expect(screen.getByTestId('memory-graph-meaning-unavailable')).toBeTruthy()
+    expect(screen.queryByText(/selected/)).toBeNull()
   })
 
   it('reports a failed box count and counts it again on Retry', async () => {
