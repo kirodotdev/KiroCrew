@@ -6,7 +6,7 @@ monitor a gated loop is armed with from that answer. The arm, the retarget, the 
 the post-poll rebinding check and the terminal revalidation all ask these, so the
 monitor and the judge's collector cannot come to disagree about what is watched. The
 reading helpers (:func:`_pr_observation_of`, :func:`_pr_facts_digest`,
-:func:`_pr_facts_as_last_settled`) and the bounds on the judged baseline sit beside
+:func:`_pr_progress_digest`, :func:`_pr_facts_as_last_settled`) and the bounds on the judged baseline sit beside
 them because the gate and the loader share them.
 """
 
@@ -103,6 +103,47 @@ def _pr_facts_digest(facts: Mapping[str, Any]) -> str:
         logger.debug("AutoNudge: could not digest a pull-request reading", exc_info=True)
         return ""
     return hashlib.sha256(rendered.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+#: Check buckets a CI run moves rows through without anything for the owner to do: a
+#: check starting, passing, or being superseded. The failed and unknown buckets stay in
+#: the progress digest, so a check newly red or unreadable is still a change.
+_PR_CHECK_PROGRESS_BUCKETS = ("pending", "passed", "superseded")
+
+#: Row counts that grow as a run registers more checks. Dropped with the progress
+#: buckets; ``checks_complete`` stays, so a board read short is still a change.
+_PR_CHECK_PROGRESS_COUNTS = ("checks_declared", "checks_read")
+
+
+def _pr_progress_digest(facts: Mapping[str, Any]) -> str:
+    """The digest of *facts* with check PROGRESS removed, or ``""`` when no check is pending.
+
+    Two readings with the same progress digest differ at most by checks starting,
+    passing or being superseded: the head, state, mergeability, review decision,
+    remarks, failed and unknown checks are all unchanged. That holds as "nothing to
+    act on yet" only while a check is still pending, so a board with none pending has
+    no progress digest, and the last pending check finishing is compared in full.
+    """
+    checks = facts.get("checks")
+    if not isinstance(checks, Mapping) or not checks.get("pending"):
+        return ""
+    progress = {key: value for key, value in facts.items() if key not in _PR_CHECK_PROGRESS_COUNTS}
+    progress["checks"] = {
+        key: value for key, value in checks.items() if key not in _PR_CHECK_PROGRESS_BUCKETS
+    }
+    return _pr_facts_digest(progress)
+
+
+def _pr_checks_only_progressed(facts: Mapping[str, Any], baseline: object) -> bool:
+    """Whether *facts* differs from the judged *baseline* only by check progress.
+
+    ``False`` whenever the baseline holds no progress digest, so a comparison that
+    cannot be made spends the turn. Wholeness is the caller's to require.
+    """
+    if not isinstance(baseline, Mapping):
+        return False
+    digest = _pr_progress_digest(_pr_facts_as_last_settled(facts, baseline)[0])
+    return bool(digest) and digest == baseline.get("progress")
 
 
 def _pr_facts_as_last_settled(

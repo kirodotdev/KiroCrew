@@ -7597,8 +7597,10 @@ objective routes directly to a finite legacy loop instead of asking the
 structured tool to represent an evidence scope it cannot enforce. The fallback
 recipe arms that loop gated with `judge: false`. Its gated reading carries the pull
 request's comments and reviews by body digest beside its checks, head and
-mergeability, so an unchanged pull request costs no turn, any change wakes the loop
-once, and the quiet floor still delivers a turn for what the reading cannot see.
+mergeability, so an unchanged pull request costs no turn, nor do checks starting,
+passing or being superseded while another check is still pending (judge-less loops
+only: `autonudge_service.subject._pr_progress_digest`); any other change wakes the
+loop once, and the quiet floor still delivers a turn for what the reading cannot see.
 It names no bounds, so it takes the gated default: no cycle cap and the
 `monitoring.max_runtime_secs` ceiling as its runtime, and it ends itself from live
 state with one final report, then `monitor_stop`.

@@ -159,7 +159,7 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
+    """The stored pull-request baseline: fixed-width digests, capped ids, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
     keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
@@ -173,6 +173,9 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
     digest = raw.get("digest")
     if isinstance(digest, str) and digest.strip():
         out["digest"] = digest.strip()[:_JUDGE_PR_SEEN_DIGEST_CHARS]
+    progress = raw.get("progress")
+    if isinstance(progress, str) and progress.strip():
+        out["progress"] = progress.strip()[:_JUDGE_PR_SEEN_DIGEST_CHARS]
     ids: list[str] = []
     stored_ids = raw.get("remarks")
     for ident in stored_ids if isinstance(stored_ids, list) else []:
