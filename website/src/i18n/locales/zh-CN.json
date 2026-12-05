@@ -8427,6 +8427,7 @@
       "terminal_exits": "重启会继续盯同一个 PR。清除已停止的监控会永久删除它，这个会话才能去盯别的东西。",
       "restart_skips_also_wake": "重启不会盯上面列出的其他 PR。",
       "clear_monitor_question": "要永久删除这个监控吗？",
+      "provider_setup_hint": "{{productName}} 在这台电脑上找不到或无法运行命令行工具 {{tool}}，或者不信任它找到的那个副本。请安装它或检查它的安装位置，用 {{command}} 登录，然后再重启监控。",
       "also_wakes_on": "还会因这些 PR 唤醒",
       "also_wake_states": {
         "open": "等待中",
