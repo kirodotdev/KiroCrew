@@ -7,7 +7,7 @@
  * the async request / transaction-complete shape the module relies on.
  */
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -241,7 +241,8 @@ const OVERVIEW = { status: 'ready', layout: 'B1.0', revision: 'R1', clusters: [{
 
 /** `undefined`: /api/auth/me has not answered; `null`: it answered naming nobody (a 5xx). */
 function wrapper(user: string | null | undefined) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // Kept as the refresh scheduler keeps it in the app (gcTime Infinity): the graph's read adds no observer.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
   if (user !== undefined) client.setQueryData(['auth-me'], user ? { user_id: user } : null)
   return ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 }
@@ -286,6 +287,25 @@ describe('the picture hook', () => {
     await waitFor(() => expect(result.current.looking).toBe(false))
     expect(result.current.picture).toBeNull()
     expect(result.current.waiting).toBe(true)
+  })
+
+  it("reads who is signed in without taking over the scheduler's /api/auth/me read", async () => {
+    await savePicture(picture('u1', 's', { savedAt: 5000 }))
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(new Promise(() => {}) as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const askMe = vi.fn(async () => ({ user_id: 'u1' }))
+    const Wrap = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    // The scheduler's read mounts first, as it does in the app; the graph's comes after.
+    const { result } = renderHook(() => {
+      useQuery({ queryKey: ['auth-me'], queryFn: askMe, staleTime: Infinity })
+      return useGraphPicture('s', { now: () => 5000 })
+    }, { wrapper: Wrap })
+    // The person the scheduler's read names reaches the graph.
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    // An invalidation (after a refresh) still runs the scheduler's own read.
+    await act(async () => { await client.invalidateQueries({ queryKey: ['auth-me'] }) })
+    expect(askMe).toHaveBeenCalledTimes(2)
+    expect(client.getQueryState(['auth-me'])?.status).toBe('success')
   })
 
   it('starts one read on refresh, a second press while it runs starts none, and swaps it in whole', async () => {

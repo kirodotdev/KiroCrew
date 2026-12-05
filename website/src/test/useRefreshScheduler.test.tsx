@@ -191,6 +191,22 @@ describe('useRefreshScheduler', () => {
     expect(keepPicturesOf).toHaveBeenCalledWith('alice')
   })
 
+  it('asks who is signed in again after an answer whose body was cut off', async () => {
+    vi.mocked(keepPicturesOf).mockClear()
+    const nowSec = Math.floor(Date.now() / 1000)
+    // The first answer is a 200 whose body is not JSON (a cut-off read).
+    fetchMock.mockResolvedValueOnce(new Response('{"user_id": "al', { status: 200 }))
+    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh'
+      ? status(401, { error: 'no_refresh_cookie' })
+      : okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
+    renderProbe()
+    await advance(0)
+    expect(keepPicturesOf).not.toHaveBeenCalled()
+    // The back-off asks again and names the person.
+    await advance(60 * 1000 + 1000)
+    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
+  })
+
   it('TR-F-07: cleanup clears pending timer on unmount', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))

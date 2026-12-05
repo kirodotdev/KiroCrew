@@ -43,6 +43,12 @@ import { refreshOnce } from '../api/refreshOnce'
 import { withBase } from '@/lib/basePath'
 import { dropAllPictures, keepPicturesOf } from '../pages/overview/memoryGraph/pictureStore'
 
+// A body cut off mid-read answers as an unreachable gateway does: null, so the
+// backoff asks again instead of the query failing and never being asked again.
+async function readMe(resp: Response): Promise<AuthMeResponse | null> {
+  try { return (await resp.json()) as AuthMeResponse } catch { return null }
+}
+
 // Refresh `LEAD_MS` before the access cookie's session_exp.
 const LEAD_MS = 60 * 60 * 1000  // 1 hour
 
@@ -181,13 +187,13 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
         // Cookies rotated; retry /api/auth/me ONCE.
         let retry: Response
         try { retry = await fetch('/api/auth/me', { credentials: 'include' }) } catch { return null }
-        if (retry.ok) return retry.json() as Promise<AuthMeResponse>
+        if (retry.ok) return readMe(retry)
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn(`[refresh] re-auth retry still unauthenticated (${retry.status})`)
         return null
       }
       if (!resp.ok) return null
-      return resp.json() as Promise<AuthMeResponse>
+      return readMe(resp)
     },
     retry: false,
     // staleTime longer than typical access TTL (20h) so routine renders

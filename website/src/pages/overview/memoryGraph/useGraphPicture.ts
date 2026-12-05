@@ -9,8 +9,8 @@
  * titles read for views (memory only), and the one read in flight. The picture
  * itself is also kept in the browser's store (`pictureStore.ts`) for a reload.
  */
-import { skipToken, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useReducer } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useReducer, useSyncExternalStore } from 'react'
 import { api } from '../../../api/client'
 import type { GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import {
@@ -95,8 +95,15 @@ export function __startTimedForTests(store: string, user: string): void {
  *  nothing and starts no read. A sign-out for good drops the records in the
  *  scheduler (`dropAllPictures`), and a different person here (`forUser`). */
 function useSignedInUser(): string | undefined {
-  const me = useQuery<{ user_id?: string } | null>({ queryKey: ['auth-me'], queryFn: skipToken, enabled: false })
-  return me.data?.user_id || undefined
+  // Read from the query cache, with no observer of its own: an observer here would
+  // set the shared ['auth-me'] query's options, and the refresh scheduler's
+  // queryFn, which every invalidation reads, would be lost.
+  const client = useQueryClient()
+  const subscribe = useCallback((changed: () => void) => client.getQueryCache().subscribe(e => {
+    if (e.query.queryKey[0] === 'auth-me') changed()
+  }), [client])
+  const read = () => client.getQueryData<{ user_id?: string } | null>(['auth-me'])?.user_id || undefined
+  return useSyncExternalStore(subscribe, read, read)
 }
 
 function forUser(user: string): void {
