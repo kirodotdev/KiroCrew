@@ -6,8 +6,6 @@
  * ticked row cannot be unticked: declining the card is how to change nothing.
  */
 
-/** The send list's bottom fade, as tall as the avatar library's scroll-edge fade. */
-const FADE_PX = 24
 /** The checkbox column the fade leaves untouched, so a box the person can still
  *  tick is never dimmed: the row's 8px gap plus its 16px box, with room. */
 const BOX_COLUMN_PX = 32
@@ -16,7 +14,9 @@ const BOX_COLUMN_PX = 32
  *  to its bottom edge while more is below, except over the checkbox column. */
 function bottomFade(more: boolean): CSSProperties | undefined {
   if (!more) return undefined
-  const image = `linear-gradient(#000, #000), linear-gradient(to bottom, #000 calc(100% - ${FADE_PX}px), transparent)`
+  // The fade is 24px tall, as tall as the avatar library's scroll-edge fade. One
+  // whole literal, so the copy gate reads it as a CSS value, not words.
+  const image = 'linear-gradient(#000, #000), linear-gradient(to bottom, #000 calc(100% - 24px), transparent)'
   const size = `${BOX_COLUMN_PX}px 100%, 100% 100%`
   return { maskImage: image, WebkitMaskImage: image, maskSize: size, WebkitMaskSize: size, maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat' }
 }
