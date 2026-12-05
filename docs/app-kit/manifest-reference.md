@@ -354,7 +354,7 @@ refused.
 | `agent` | string | Agent template to run. Required for a job that runs a model turn (one with no `command`, `script` or multi-step `agent_sequence`, whose steps must each name an agent instead): name an agent other than `kirocrew` (the template a job with no agent runs on); the app's own agents, declared under `agents`, are the ones to name. A job that names none would run on the owner's default agent with all of the owner's tools, so it is not registered, and the gateway log names it. Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
 | `agent_sequence` | string[] | Ordered agents to run |
 | `command` | string | Shell command executed without a model call; mutually exclusive with `script`. A present non-string value is rejected rather than treated as absent |
-| `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file, and is stored as an absolute path; re-enable the app after its bundle moves |
+| `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file (manifest validation refuses any other shape), and is stored as an absolute path; re-enable the app after its bundle moves |
 | `env` | object | String environment variables passed to the job: its agent session, or a script or command child (for script and command jobs, process-behavior names such as `HOME`, `PATH`, `BASH_ENV`, `LD_*`, `PYTHON*` and `KIROCREW*`, and every name `agent.env` refuses as a code channel (`SHELLOPTS`, `PS4`, `GIT_*`, `*_COMMAND`, `*EDITOR`, `*PAGER`, `*OPTIONS`), are dropped, and a script with a secret grant gets none) |
 | `persistent_session` | boolean | Default `true`; retain one agent session across runs |
 | `silent` | boolean | Default `false`; suppress automatic result delivery |
@@ -2943,7 +2943,8 @@ before it runs your command, which is the same silent failure:
   directory (see [Agent read-only directories](#agent-read-only-directories))
 - Each cron entry must have a `name`, must specify either `every` or `cron_expr`,
   and at least one of `agent`, `agent_sequence`, `message`, `command` or `script`;
-  `command` and `script` are mutually exclusive
+  `command` and `script` are mutually exclusive. A `script` must be
+  `path.py:function` (a `.py` file and a Python name), so a shell script (a `.sh` file) is refused at install and update; run it through `command`
 - A non-empty `crons` requires `"cron": true` under `permissions`. Install,
   update and self-registration refuse the manifest otherwise; an app already
   installed keeps loading and firing its crons until its next update
