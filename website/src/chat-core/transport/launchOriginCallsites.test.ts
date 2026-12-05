@@ -40,7 +40,6 @@ const PINNED: Record<string, Counts> = {
   'src/app-sdk/hostSessions.ts': { launch: 1, person: 0, reason: '`send` posts text no person typed into a listed session' },
   'src/app-sdk/useChatSession.ts': { launch: 1, person: 0, reason: 'the seed of the session the hook creates, which no person typed' },
   'src/apps/auto-improvement/lib/agentSession.ts': { launch: 1, person: 0, reason: 'the seed one click on a finding, PR or ruler sends' },
-  'src/apps/issue-radar/lib/agentSession.ts': { launch: 1, person: 0, reason: 'the seed Investigate and Review send' },
   'src/apps/mochi/panel/panelBridge.ts': { launch: 0, person: 1, reason: 'the panel’s composer: the person types and presses Send' },
   'src/chat-core/transport/sendTurn.ts': { launch: 1, person: 2, reason: 'the default dashboard wire: a send with `launchOrigin` takes the branch that forwards it, and the other two serve sends that carry none' },
   'src/components/crew/MateWorkerQuestions.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a worker’s question' },
