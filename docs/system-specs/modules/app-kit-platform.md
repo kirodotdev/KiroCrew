@@ -16076,8 +16076,8 @@ form: it names the file (and, out of shape, the value) and says the file is fixe
 since no agent can reach it, with the agent hand-off that explains the failure; a stale
 save says so and
 reads the file again; name and value rows that cannot become one object as entered (two
-rows with one name, a value with no name) stop the save with a hint beside Save (not an error: nothing
-failed) instead of dropping a row; text goes to the gateway as entered, so the gateway is
+rows with one name, a value with no name) are worked out as the owner types and turn Save off, with a
+hint beside it (not an error: nothing failed), instead of dropping a row; text goes to the gateway as entered, so the gateway is
 the one place that trims and a value shown unchanged is saved back byte for byte; a
 draft is rebuilt in the same render that a new declaration arrives, so no control renders
 against a value of another shape; a session the owner gate refuses sees nothing. An

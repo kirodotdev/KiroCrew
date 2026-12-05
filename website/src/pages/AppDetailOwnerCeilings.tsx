@@ -33,6 +33,21 @@ const STATE_TEXT: Record<string, (c: AppOwnerCeiling) => string> = {
   refused: () => i18nT('pages.appDetailPage.owner_ceilings_state_refused'),
 }
 
+/** The stored values the form would send, or the problem that stops it from sending. */
+function wireOf(ceiling: AppOwnerCeiling, draft: Record<string, CeilingFormValue>): { values: Record<string, unknown>; problem: string } {
+  const values: Record<string, unknown> = {}
+  try {
+    for (const f of ceiling.fields) {
+      const value = toWire(f, draft[f.key])
+      if (value !== undefined) values[f.key] = value
+    }
+  } catch (e) {
+    if (!(e instanceof CeilingFormProblem)) throw e
+    return { values: {}, problem: e.message }
+  }
+  return { values, problem: '' }
+}
+
 function formOf(ceiling: AppOwnerCeiling): Record<string, CeilingFormValue> {
   const values = ceiling.values ?? {}
   return Object.fromEntries(ceiling.fields.map(f => [f.key, toForm(f, values[f.key])]))
@@ -49,8 +64,6 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
-  // What to change before the form can be sent: a hint about this form, not a failure.
-  const [hint, setHint] = useState('')
   // A new revision or declaration (a save here, the page reading a change made elsewhere,
   // an app update) replaces the form in this same render, so no control ever renders
   // against a draft made for other fields.
@@ -61,21 +74,13 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
     setDirty(false)
   }
   const editable = ceiling.state === 'ok' || ceiling.state === 'absent'
+  // Worked out as the owner types: while the form cannot be sent as entered (a repeated
+  // name, a value with no name), Save is off and the hint beside it says why.
+  const { values, problem } = wireOf(ceiling, draft)
   const save = async () => {
+    if (problem) return
     setSaved(false)
     setError('')
-    setHint('')
-    const values: Record<string, unknown> = {}
-    try {
-      for (const f of ceiling.fields) {
-        const value = toWire(f, draft[f.key])
-        if (value !== undefined) values[f.key] = value
-      }
-    } catch (e) {
-      if (!(e instanceof CeilingFormProblem)) throw e
-      setHint(e.message)
-      return
-    }
     setSaving(true)
     try {
       onSaved(await api.setAppOwnerCeiling(appName, ceiling.file, values, ceiling.revision))
@@ -110,16 +115,16 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
                 value={draft[f.key]}
                 id={`owner-ceiling-${appName}-${ceiling.file}-${f.key}`}
                 disabled={saving}
-                onChange={next => { setDraft(d => ({ ...d, [f.key]: next })); setDirty(true); setSaved(false); setHint('') }}
+                onChange={next => { setDraft(d => ({ ...d, [f.key]: next })); setDirty(true); setSaved(false) }}
               />
             ))}
           </div>
           {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
           {error && <ErrorNotice message={error} variant="inline" />}
-          {hint && <div className="mt-2 text-[12px] text-warn" data-testid="owner-ceiling-hint">{hint}</div>}
           {/* Sticky, so Save stays in view at the bottom of a long form. */}
           <div className="sticky bottom-0 z-10 mt-3 flex items-center gap-2 bg-card py-2">
-            <Btn primary onClick={() => void save()} disabled={saving || !dirty} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
+            <Btn primary onClick={() => void save()} disabled={saving || !dirty || Boolean(problem)} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
+            {problem && <span className="text-[12px] text-warn" data-testid="owner-ceiling-hint">{problem}</span>}
             {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
           </div>
         </>
