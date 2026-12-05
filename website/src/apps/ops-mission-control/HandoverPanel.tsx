@@ -331,17 +331,20 @@ export default function HandoverPanel() {
               {i18nT('apps.opsMissionControl.handoverPanel.derived_from_configuration_only_no_source_has_be')}
             </p>
           ) : !cachedSignals.all_sources_healthy ? (
-            <p className="text-[13px] text-warn mt-2 flex items-start gap-1.5">
-              <AlertTriangle className="lucide-inline" />
-              <span>
-                {notAnswering.size > 0
+            // Read-only panel with no draft input, so the agent hand-off loses nothing.
+            <ErrorNotice
+              variant="inline"
+              impact="partial"
+              className="mt-2"
+              message={
+                notAnswering.size > 0
                   ? i18nT('apps.opsMissionControl.handoverPanel.sources_did_not_answer_the_last_poll', {
                       sources: [...notAnswering].join(', '),
                     })
-                  : i18nT('apps.opsMissionControl.handoverPanel.at_least_one_source_did_not_answer_the_last_poll')}{' '}
-                {i18nT('apps.opsMissionControl.handoverPanel.until_that_is_fixed_a_quiet_board_is_not_evidenc')}
-              </span>
-            </p>
+                  : i18nT('apps.opsMissionControl.handoverPanel.at_least_one_source_did_not_answer_the_last_poll')
+              }
+              askAgent
+            />
           ) : (
             <p className="text-[13px] text-ok mt-2">
               {i18nT('apps.opsMissionControl.handoverPanel.every_configured_source_answered_the_last_poll')}

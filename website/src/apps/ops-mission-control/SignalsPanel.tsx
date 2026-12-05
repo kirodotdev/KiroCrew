@@ -208,17 +208,20 @@ export default function SignalsPanel() {
               </span>
             </p>
           ) : (
-            <p className="text-[13px] text-warn mb-3 flex items-start gap-1.5">
-              <AlertTriangle className="lucide-inline" />
-              <span>
-                {unhealthySources.length > 0
+            // Read-only panel with no draft input, so the agent hand-off loses nothing.
+            <ErrorNotice
+              variant="inline"
+              impact="partial"
+              className="mb-3"
+              message={
+                unhealthySources.length > 0
                   ? i18nT('apps.opsMissionControl.signalsPanel.sources_did_not_answer_this_poll', {
                       sources: unhealthySources.join(', '),
                     })
-                  : i18nT('apps.opsMissionControl.signalsPanel.at_least_one_source_did_not_answer_this_poll')}{' '}
-                {i18nT('apps.opsMissionControl.signalsPanel.while_that_is_true_absence_of_a_signal_does_not')}
-              </span>
-            </p>
+                  : i18nT('apps.opsMissionControl.signalsPanel.at_least_one_source_did_not_answer_this_poll')
+              }
+              askAgent
+            />
           )
         ) : null}
 
