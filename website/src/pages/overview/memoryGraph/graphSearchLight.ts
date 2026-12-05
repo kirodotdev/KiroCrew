@@ -40,6 +40,10 @@ export function rankDelay(rank: number, n: number): number {
  * server's order). Glow is relative to this set, so the best is always brightest.
  * With reduced motion everything has already landed: *start* is far in the past.
  */
+/** Whether two answers hold the same matches, in the same order, with the same scores. */
+export const sameMatches = (a: readonly LitMatch[] | null, b: readonly LitMatch[]) =>
+  !!a && a.length === b.length && a.every((m, i) => m.id === b[i].id && m.score === b[i].score)
+
 export function planSearch(matches: readonly LitMatch[], start: number, dimFrom: number): SearchPlan {
   const ranked = matches.map((m, i) => ({ m, i })).sort((a, b) => b.m.score - a.m.score || a.i - b.i).map(r => r.m)
   let lo = Infinity, hi = -Infinity

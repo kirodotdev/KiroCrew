@@ -2949,7 +2949,7 @@ brighter once; every other dot dims to 0.1 opacity and turns 80% grey over the s
 1,120 ms. Links between two hits grow 3× stronger and the rest dim over that beat,
 only the topics holding hits keep their names, each with its hit count
 (`topic · 12`), a chip says how many are lit (`12 found`), and the camera fits the
-lit set. A new search starts from how dim the graph already is; clearing (the search
+lit set. The same answer again (the same matches and scores in the same order, as a re-run after a placement brings) keeps the lights as they are (`sameMatches`). A new search starts from how dim the graph already is; clearing (the search
 box is a search field: its clear button and Escape empty it) returns every dot over
 380 ms; recall lights nothing while a search is lit. Under reduced motion, or with
 the tab hidden, the end state shows at once. A search that answers before the
