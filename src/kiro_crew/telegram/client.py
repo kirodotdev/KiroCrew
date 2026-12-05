@@ -640,6 +640,9 @@ class TelegramInbound:
     #: handle inside a URL is not a mention and a text scan cannot tell.
     #: ``has_entities`` distinguishes "no mentions" from "never parsed".
     mentions: tuple[str, ...] = ()
+    #: The handle of the ``mention`` entity at offset 0, in the same form, or ``""``.
+    #: The command parse drops a leading ``@ThisBot`` only when it is this mention.
+    leading_mention: str = ""
     #: Whether the update carried an entity list at all. A synthesized message
     #: (an album merge, a button press) has none, and the gate must not read an
     #: absent list as "nobody was mentioned".
@@ -1510,6 +1513,9 @@ class TelegramClient:
         # Mentions come from the RAW text: `_flatten_text_links` appends a
         # formatted link's target, which would shift every later offset.
         mentions = _mention_handles(raw_text, entities)
+        leading = _mention_handles(
+            raw_text, [e for e in entities if isinstance(e, dict) and e.get("offset") == 0]
+        )
         text = _flatten_text_links(raw_text, entities)
         # ``or {}`` as well as a default: ``message.chat`` / ``message.from`` can
         # arrive as JSON ``null`` (``from`` is absent on a channel post and some
@@ -1559,6 +1565,7 @@ class TelegramClient:
             reply_context=TelegramClient._reply_context_payload(msg),
             attachments=attachments,
             mentions=mentions,
+            leading_mention=leading[0] if leading else "",
             has_entities=bool(entities),
         )
 

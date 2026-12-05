@@ -82,6 +82,9 @@ class TelegramInboundMessage(InboundMessage):
     # "this message was synthesized and never had entities".
     mentions: tuple[str, ...] = ()
     has_entities: bool = False
+    # The handle of the ``mention`` entity at the start of the text, or "": the
+    # command parse drops a leading ``@ThisBot`` only when it is this mention.
+    leading_mention: str = ""
     # The replied-to message's quoted content as plain text (or ""), held SEPARATE
     # from ``text`` so it never reaches the mention-activation gate. The turn path
     # folds it into the agent-facing text — screened, audited and fenced — after
@@ -670,6 +673,7 @@ class TelegramTransport(MessagingTransport):
             reply_to_message_id=inbound.reply_to_message_id,
             attachments=list(inbound.attachments),
             mentions=inbound.mentions,
+            leading_mention=inbound.leading_mention,
             has_entities=inbound.has_entities,
             reply_context=inbound.reply_context,
         )

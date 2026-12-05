@@ -590,6 +590,20 @@ class TelegramDispatcher:
         ):
             return
         text = msg.text
+        if interpret_commands and not msg.attachments:
+            # "@ThisBot /stop" is a command. Imported here, like the names below,
+            # so the facade's pinned name surface does not grow.
+            from kiro_crew.telegram.commands import command_after_leading_mention
+
+            text = command_after_leading_mention(
+                text,
+                self.bot_username,
+                leading_mention=(
+                    getattr(msg, "leading_mention", "")
+                    if getattr(msg, "has_entities", False)
+                    else None
+                ),
+            )
 
         # Per-message mid-turn override: "/queue …" / "/steer …" let the user
         # choose how THIS message is handled if it lands while a turn is running

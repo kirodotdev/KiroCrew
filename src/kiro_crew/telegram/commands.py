@@ -163,6 +163,41 @@ def parse_command(text: str, bot_username: str = "") -> str | None:
     return None
 
 
+def command_after_leading_mention(
+    text: str, bot_username: str = "", *, leading_mention: str | None = None
+) -> str:
+    """*text* without a leading ``@ThisBot`` when what follows is a command.
+
+    In a forum Topic served in ``mention`` mode the typed handle is how a person
+    addresses the bot, so ``@ThisBot /stop`` is the natural way to stop a reply.
+    Webex strips the bot's leading mention before its parse and WeCom reads one
+    leading ``@name`` token; this is the same step. Only this bot's own handle, only
+    one leading token, and only when the rest is a command or a mid-turn directive
+    (a bare ``/queue`` included, so it still gets its usage reply): any other
+    message is returned as written, mention included.
+
+    *leading_mention* is the handle of the ``mention`` entity Telegram put at the
+    start of the text (``""`` for none), or ``None`` when the message carried no
+    entity list. With entities, the leading token must BE that mention, which a
+    handle in a code span is not; without them the token itself decides, as the
+    forum gate's own fallback does.
+    """
+    handle = bot_username.strip().lstrip("@").lower()
+    parts = text.split(None, 1)
+    if not handle or len(parts) != 2 or parts[0].lower() != f"@{handle}":
+        return text
+    if leading_mention is not None and leading_mention != handle:
+        return text
+    rest = parts[1].strip()
+    if (
+        parse_command(rest, bot_username) is None
+        and parse_mid_turn_override(rest, bot_username)[0] is None
+        and not is_bare_mid_turn_override(rest, bot_username)
+    ):
+        return text
+    return rest
+
+
 def parse_command_argument(text: str) -> str:
     """Return the text following a command token (``""`` when there is none)."""
     parts = text.strip().split(None, 1)
