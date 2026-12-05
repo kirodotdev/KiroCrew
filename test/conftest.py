@@ -431,6 +431,7 @@ from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for py
     _forget_crew_log_tracing_caches,
 )
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_abilities_skill_catalog,
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )

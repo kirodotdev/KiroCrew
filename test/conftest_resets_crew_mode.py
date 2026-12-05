@@ -45,3 +45,17 @@ def _fresh_capability_reads(_floor_monkeypatch):
     if module is not None:
         # ``raising=False``: prove.py runs these tests against the base's module too.
         _floor_monkeypatch.setattr(module, "_in_flight", {}, raising=False)
+
+
+@per_test_guard
+def _fresh_abilities_skill_catalog(_floor_monkeypatch):
+    """Every test starts with no Abilities skill catalog cached.
+
+    ``agent_capabilities._CATALOG_CACHE`` keeps one walked catalog per project for
+    the process, so one test's skill tree would answer a later test's Abilities
+    read for the same project path.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.handlers.agent_capabilities")
+    if module is not None:
+        # ``raising=False``: prove.py runs these tests against the base's module too.
+        _floor_monkeypatch.setattr(module, "_CATALOG_CACHE", {}, raising=False)

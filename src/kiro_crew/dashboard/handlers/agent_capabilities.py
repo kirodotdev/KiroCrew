@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Collection
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -17,9 +19,11 @@ from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_age
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
 from kiro_crew.dashboard.handlers._shared import (
-    enumerate_skill_catalog,
+    SkillCatalogSnapshot,
+    _skill_key_roots,
     require_owner_dashboard_request,
     skill_uri_for_key,
+    walk_skill_catalog,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
@@ -28,14 +32,54 @@ logger = logging.getLogger(__name__)
 
 _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 
+_CatalogEntry = tuple[list[tuple[str, Path]], SkillCatalogSnapshot, dict[str, str]]
+
+_CATALOG_LOCK = threading.Lock()
+# Per project: the skill roots it walked, the walk, and the rendered mapping.
+_CATALOG_CACHE: dict[str, _CatalogEntry] = {}
+
+
+def _still_fresh(entry: _CatalogEntry | None, roots: list[tuple[str, Path]]) -> bool:
+    # A different root list (``skills.extra_paths`` edited) is a miss: ``changed()``
+    # only stats directories the earlier walk read, so it cannot see a new root.
+    return entry is not None and entry[0] == roots and not entry[1].changed()
+
 
 def _catalog(project: str) -> dict[str, str]:
     # The catalog's project is the member's cwd, not an unrelated open chat.
     view = cast(
         DashboardState, SimpleNamespace(_slots={"member": SimpleNamespace(project=project)})
     )
-    catalog = enumerate_skill_catalog(view, "member")
-    return {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    roots = _skill_key_roots(view, "member")
+    # Catalog validation and walking can outlive a request. Hold the lock only
+    # while reading or publishing cache state so filesystem I/O cannot poison later reads.
+    while True:
+        with _CATALOG_LOCK:
+            cached = _CATALOG_CACHE.get(project)
+        if cached is None:
+            break
+        fresh = _still_fresh(cached, roots)
+        with _CATALOG_LOCK:
+            if _CATALOG_CACHE.get(project) is not cached:
+                continue
+            if fresh:
+                return dict(cached[2])
+            break
+
+    snapshot = walk_skill_catalog(view, "member")
+    catalog = snapshot.entries
+    rendered = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    while True:
+        with _CATALOG_LOCK:
+            current = _CATALOG_CACHE.get(project)
+        current_fresh = _still_fresh(current, roots)
+        with _CATALOG_LOCK:
+            if _CATALOG_CACHE.get(project) is not current:
+                continue
+            if current is not None and current_fresh:
+                return dict(current[2])
+            _CATALOG_CACHE[project] = (roots, snapshot, rendered)
+            return dict(rendered)
 
 
 def _connections() -> dict[str, dict]:
