@@ -615,6 +615,20 @@ describe('the way back once a guide ends', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat?slot=slot-A'))
   })
 
+  it.each([['complete', 'finished_completed'], ['cancel', 'finished_cancelled']] as const)(
+    '%s of a link guide: the result shows with no way back, since no chat opened it',
+    async (how, finishedKey) => {
+      await endOwnedGuide('guide-link:tab-1', how)
+      await waitFor(() => expect(screen.getByTestId('guide-pill').textContent).toContain(L(finishedKey)))
+      expect(screen.queryByTestId('guide-back')).toBeNull()
+    },
+  )
+
+  it('names no way back for a link guide slot, whatever the roster says', () => {
+    expect(guideReturnFor('guide-link:tab-1', undefined, true)).toBeNull()
+    expect(guideReturnFor('guide-link:tab-1', [{ ...pilotRow, slot_key: 'guide-link:tab-1' }], false)).toBeNull()
+  })
+
   it('shows no way back while the user is already on that mate\'s chat', async () => {
     setViewedThreadSlot('slot-pilot')
     await endOwnedGuide('slot-pilot', 'complete', '/members?member=pilot')
