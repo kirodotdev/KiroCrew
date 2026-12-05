@@ -134,3 +134,21 @@ async def test_two_bounces_racing_for_the_same_second_sign_in_ask_once() -> None
     release.set()
     await asyncio.wait_for(asyncio.gather(first, second), _HANG)
     assert [url for _t, _o, url, _c in provider.asked] == [PROXY, OWN]
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_whose_re_open_meets_the_sites_own_sign_in_is_re_opened_again() -> None:
+    # An idle tab: the proxy's sign-in runs out, the guard renews it and re-opens the
+    # page, and that re-open is sent to the site's own sign-in inside the window. A
+    # second, other sign-in answers the re-open, yet it is bounded per window: it is
+    # signed and the page is opened again, not left to the agent.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard._signed[("C1", "app.example.com")] = 0.0  # a renewal between ops
+    await guard.on_event(TAB, SID, _redirect(PROXY))
+    assert TAB in guard._reopening
+    await guard.on_event(TAB, SID, _redirect(OWN))
+    assert [url for _t, _o, url, _c in provider.asked] == [PROXY, OWN]
+    assert [p["url"] for p in relay.methods("Page.navigate")] == [PAGE, PAGE]
+    last = guard.take(TAB)[-1]
+    assert (last["outcome"], last["reason"], last["round"]) == ("signed_in", None, 2)

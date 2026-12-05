@@ -128,6 +128,26 @@ async def test_a_signed_navigate_whose_re_open_bounces_again_re_runs_on_the_brow
 
 
 @pytest.mark.asyncio
+async def test_a_reopen_sent_back_to_sign_in_inside_the_window_still_falls_back() -> None:
+    # A renewal signs and re-opens the page; the site sends that re-open back to sign
+    # in inside the window (``still_redirected``). It answers the guard's own re-open,
+    # yet it is a native outcome: the page is opened once more and its next bounce
+    # goes on to the sign-in host with the browser's own session.
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard._signed[("C1", "app.example.com")] = 0.0  # a renewal between ops
+    await guard.on_event(TAB, SID, _redirect())
+    assert _navigated(relay) == [PAGE] and TAB in guard._reopening
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(provider.asked) == 1 and _navigated(relay) == [PAGE, PAGE]
+    assert guard.take(TAB)[-1]["reason"] == "still_redirected"
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(provider.asked) == 1 and relay.methods("Fetch.continueRequest") == [
+        {"requestId": "R1"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_new_fallback_drops_the_fallbacks_whose_window_ended() -> None:
     relay, provider = Relay(), Provider({"ok": False, "reason": "refused"})
     guard = _guard(relay, provider)

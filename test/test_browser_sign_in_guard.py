@@ -6,6 +6,7 @@ the op runner. No browser, no network, no sleeps.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -1093,6 +1094,76 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
     await guard.on_event(TAB, SID, _redirect())
     last = guard.take(TAB)[-1]
     assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
+    # A re-open that never loaded is not waiting for an answer.
+    assert TAB not in guard._reopening
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_whose_reply_times_out_still_waits_for_its_answer() -> None:
+    class Slow(Relay):
+        async def send(self, method: str, params: Any = None, session_id: Any = None) -> Any:
+            got = await super().send(method, params, session_id)
+            if method == "Page.navigate":
+                raise asyncio.TimeoutError  # the relay gave up; Chromium did not
+            return got
+
+    relay, provider = Slow(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard.take(TAB)[-1]["reason"] == "nav_failed" and TAB in guard._reopening
+    # The re-open loads late and is sent back to sign in past the window: its answer.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(relay.methods("Page.navigate")) == 1
+    last = guard.take(TAB)[-1]
+    assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moves", [True, False])
+async def test_an_op_that_moves_the_page_ends_the_wait_for_a_reopens_answer(moves: bool) -> None:
+    class Slow(Relay):
+        async def send(self, method: str, params: Any = None, session_id: Any = None) -> Any:
+            got = await super().send(method, params, session_id)
+            if method == "Page.navigate":
+                raise asyncio.TimeoutError
+            return got
+
+    relay, provider = Slow(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())
+    assert TAB in guard._reopening
+    # A click or back starts on the tab; a read-only op does not move it.
+    guard.note_caller(TAB, "dashboard:chat-1", moves=moves)
+    assert (TAB in guard._reopening) is not moves
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    # The op's bounce is renewed and its page re-opened; the re-open's answer is not.
+    assert len(relay.methods("Page.navigate")) == (2 if moves else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_sent_back_to_sign_in_after_the_window_is_not_reopened_again() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())  # a renewal: signed and re-opened
+    assert relay.methods("Page.navigate") == [{"url": PAGE}]
+    # The site answers that re-open by sending it to sign in, after the window.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(provider.asked) == 2 and relay.methods("Page.navigate") == [{"url": PAGE}]
+    last = guard.take(TAB)[-1]
+    assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
+    # A later bounce no re-open caused (the page's own script) is renewed and re-opened.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(relay.methods("Page.navigate")) == 2
 
 
 @pytest.mark.asyncio

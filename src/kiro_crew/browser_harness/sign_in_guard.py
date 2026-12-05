@@ -497,8 +497,11 @@ class SignInGuard:
             # gets only its URL, so it could never send what the form carries.
             and not _posted_to_sign_in_host(event)
         ):
-            # Taken now, before any await: an op that starts meanwhile is a move.
-            bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
+            # Taken now, before any await: an op that starts meanwhile is a move. A
+            # bounce while the guard re-opens the page is that re-open's answer.
+            answers_reopen = target_id in self._reopening
+            self._reopening.discard(target_id)
+            bounce = (self._ops.get(target_id, 0), target_id in self._navigating, answers_reopen)
             task = asyncio.ensure_future(
                 self._sign(target_id, session_id, event, sign_in_url, bounce)
             )
@@ -694,6 +697,9 @@ class SignInGuard:
         *moves* it (not a read-only one) takes it to."""
         if moves:
             self._ops[target_id] = self._ops.get(target_id, 0) + 1
+            # The op's page supersedes a re-open the guard still waits on: a bounce
+            # from here on is the op's, not that re-open's answer.
+            self._reopening.discard(target_id)
         if gate is not None:
             self._gates[target_id] = gate
             # Passes are the old gate's: the new one judges again (a revoked site).
@@ -757,7 +763,7 @@ class SignInGuard:
         session_id: str,
         event: Mapping[str, Any],
         sign_in_url: str,
-        bounce: tuple[int, bool],
+        bounce: tuple[int, bool, bool],
     ) -> None:
         try:
             info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
@@ -770,7 +776,7 @@ class SignInGuard:
         page_url = str((event.get("request") or {}).get("url") if response else tab.get("url"))
         origin = origin_of(page_url)
         key = (context, host_of(origin))
-        ops_at_bounce, during = bounce
+        ops_at_bounce, during, answers_reopen = bounce
         self._pass_gate(target_id, str(tab.get("url")))  # the page the tab shows
         if not (
             self._gate_allows(target_id, page_url)
@@ -877,6 +883,13 @@ class SignInGuard:
             # by itself: the post is not sent again.
             if signed:
                 outcome["reason"] = "resubmit"
+        elif reopen and answers_reopen and signed and not outcome.get("round"):
+            # The guard's own re-open was sent back to sign in and this sign opened a
+            # new window: re-opening again would repeat that every window for as long
+            # as the tab stays open. The page is the agent's to open. A second, other
+            # sign-in inside the window (``round``) and a native outcome keep their
+            # re-open below: each is bounded per window.
+            outcome["reason"] = "nav_failed"
         elif reopen and self.active:
             try:
                 # The page itself when the caller's gate allows it; else the same-origin
@@ -898,7 +911,12 @@ class SignInGuard:
                 went = await self.relay.send("Page.navigate", {"url": url}, session_id)
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
-            except Exception:  # noqa: BLE001 - the cookies stand; the page is the agent's
+            except Exception as exc:  # noqa: BLE001 - the cookies stand; the page is the agent's
+                # A re-open that never loaded has no answer to wait for. One whose reply
+                # only timed out may still load and be sent back: its mark stays, and its
+                # answer or its landing clears it.
+                if not isinstance(exc, asyncio.TimeoutError):
+                    self._reopening.discard(target_id)
                 if signed:
                     outcome["reason"] = "nav_failed"
         if landing:
