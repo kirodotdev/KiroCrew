@@ -524,6 +524,39 @@ describe('the memory graph reads its memories again only when the store changed'
     expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
   })
 
+  it('drops an old filter\'s tiles once the last needed tile lands after a Retry', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(3000), revision: 'R1' } as never)
+    const reads = vi.mocked(api.memoryGraphNodes)
+    reads.mockImplementation(async (_s, _box, o) => ({ status: 'ready', layout: 'L1', nodes: o?.kinds ? [NODES[0]] : NODES, cursor: null }) as never)
+    renderTab()
+    const g = await drawn()
+    await zoomIn(g, 4)
+    // The Facts filter leaves its own tiles cached when All is picked again.
+    fireEvent.click(screen.getByRole('radio', { name: /Facts/ }))
+    await waitFor(() => expect(reads.mock.calls.some(c => c[2]?.kinds?.[0] === 'fact')).toBe(true), LAZY_INIT)
+    await drawn(1)
+    fireEvent.click(screen.getByRole('radio', { name: /^All/ }))
+    await drawn()
+    // "aa" is forgotten elsewhere. On Refresh the view's tile fails while the other is out.
+    const gone = NODES.slice(1)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let failed = false
+    reads.mockClear().mockImplementation(async (_s, box) => {
+      if (box[0] === -30 && box[1] === -30) await held
+      else if (box[0] === 0 && box[1] === 0 && !failed) { failed = true; throw new Error('offline') }
+      return { status: 'ready', layout: 'L1', nodes: gone, cursor: null } as never
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.refresh') }))
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull(), LAZY_INIT)
+    // The last needed tile lands after both passes ended: the old Facts tiles go with it.
+    await act(async () => { release() })
+    await drawn(gone.length)
+  })
+
   it('reads the nodes again on Refresh at an unchanged revision', async () => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), revision: 'R1' } as never)
     renderTab()
