@@ -823,9 +823,8 @@ While the read is failing no push read is sent at all: change signals and
 connects are dropped rather than held, so a stream of frames cannot hit a
 failing endpoint every 250 ms, and the poll's next good read carries the change.
 
-Hosts that pass it: `AppHost` (with the app's approved events). Others (`IncidentChat`,
-whose slot is unowned; session controls; the vendored iframe SDK) pass none
-and poll.
+Hosts that pass it: `AppHost` (with the app's approved events). Others (session
+controls; the vendored iframe SDK) pass none and poll.
 
 A host learns that a read landed through `onRead({ at, running })`
 (`ChatEmbed`): once per read that lands, push or poll, keyed on
@@ -8385,17 +8384,17 @@ call through the real handler and registry.
 
 Ops Mission Control's `ops_mission_control_api` is on the seam too: its `app.json` declares it with the core tool's name, title, description,
 arguments and enums, plus `maxLength` 512 for `query` and 32,768 for `body_json` (the
-bounds the core schema held) and `maxResultChars` 60,000 (the core tool's cap). The
-built-in mounts its other routes on the gateway router, so `backend.hooks.routes`
-(`backend/agent_tool_hook.py`) registers `POST /agent-tools` alone with the route
-registry, behind the app's enable gate. That route (`backend/http_routes/agent_tool.py`)
-holds what the declaration's schema subset cannot say: the exact (method, path)
-allowlist of the SOP routes, a query only on GET and only of value-position characters,
+bounds the core schema held) and `maxResultChars` 60,000 (the core tool's cap). The app
+ships no wheel copy: its pin row froze the block from the copy the release deleted
+(`deletedCopy.agentTools`, § 33), which is the listing's ceiling and stays in the deny
+universe. Its `backend.hooks.routes` registers `POST /agent-tools` with its other routes,
+which a disable takes down. That route, in the app's repository, holds what the
+declaration's schema subset cannot say: the exact (method, path) allowlist of the SOP routes, a query only on GET and only of value-position characters,
 a body only on POST and only a JSON object, the decoded body sanitized and then
 redacted before a handler reads it, and the hold of `POST /rotation/arm` for a caller
 whose forwarded `X-Session-Key` is a channel agent's (`channel:...`), refused with 403
 `channel_agent_refused` and audited. An allowed call is answered by the handler the
-app's own route serves, behind the same enable gate. The core holds
+app's own route serves. The core holds
 no row for the tool: no descriptor, handler or `apps`-domain entry, no validation
 schema or allowlist in `validation_parts`, no internal-secret admission of the routes
 it reaches (`dashboard/server_internal_paths.py`), and no per-operation channel deny
@@ -8407,13 +8406,13 @@ deny refused is refused here
 (`test/test_identity_topology.py::test_the_lenient_resolver_names_every_key_the_strict_one_names`). What differs is text and the audit row: a refusal comes
 back as the route's JSON body, not the core tool's `Error:` line; the cut is the seam's
 `… truncated (N chars total).` without the core's narrowing hint; and the hold writes
-the app's `log_api_access` row (`agent_tool`, `denied`) where the core wrote a
+the app's audit row (`agent_tool`, `denied`) where the core wrote a
 `rejected_blocked_tool` tool-invocation row. `mcp_tools.DOMAIN_MODULES` has no hand-written
 `apps` domain, and `core_named_apps` reads no tool table, only the webhook source
 constants and `_BUILTIN_SERVICE_APPS`. The app's webhook source is declared in its
 manifest too (§42), so E10 does not refuse `ops-mission-control`. The tool's title row
-stays. `src/kiro_crew/apps/builtins/ops_mission_control/tests/test_agent_api_tool.py`
-pins the declaration, the route and the gateway's own path to it.
+stays, so its chat label and a remote session's `@kirocrew-core` grant still name it. The
+app's repository pins the declaration and the route.
 
 Writers: `apps/manifest_agent_tools.py`, `apps/manifest.py`, `apps/discovery.py`,
 `apps/app_agent_tools.py`, `mcp_tools/app_tools.py`, `mcp_tools/__init__.py`,
@@ -10006,7 +10005,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth and Issue Radar the sixteenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth and Ops Mission Control the seventeenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
@@ -10064,7 +10063,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's, Research Lab's and Crew Companion's rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's, Research Lab's, Crew Companion's and Ops Mission Control's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -11649,10 +11648,11 @@ a directory the app creates later is in that session's view until it ends. For t
 reason a backend replaces the files inside a declared directory, never the directory: one
 it removes and creates again is in the view of every session that started before.
 
-**Built-ins.** Notes (`md-notebook`) declares its `state/` directory; it ships no wheel copy, so its pin row's frozen `credentialMasks` keeps that mask in the built-in leg (§ 33, row 9). Ops Mission Control's provider tokens live at the
-data-home root, outside its data directory, so they keep their core rows until the
-store moves under `apps/ops-mission-control/data/` (#32681; see `ops-mission-control.md`,
-"Repository boundary").
+**Built-ins.** Notes (`md-notebook`) declares its `state/` directory; it ships no wheel copy, so its pin row's frozen `credentialMasks` keeps that mask in the built-in leg (§ 33, row 9). Ops Mission Control ships no wheel copy
+either; its repository tree declares `secrets/` and keeps its provider tokens there. The
+data-home-root `ops_mission_control_secrets.json` its built-in wrote is outside its data
+directory, so that name keeps its core rows (HIDDEN, [security](security.md)): the app reads
+it once to carry the tokens in, and a restored backup can bring it back.
 
 **Seam level.** The masks are level 3 (level 4 adds §30.1's tool keys, level 5
 `ctx.app_token` and `ctx.gateway_origin`, level 6 §18h's issue list, level 7 §39's
@@ -13607,11 +13607,13 @@ security policy at all), the
 detail page's permissions card shows it (`WebhookSourceBox`), and `kirocrew app install`
 prints it (`format_permissions_summary`).
 
-**Built-ins.** Ops Mission Control's wheel copy declares the key and asks
-`app_source_refusal("ops-mission-control")`, the id it was governed under before, so every
-existing policy still names it. No core constant names that id, so adoption's E10 does not
-refuse the app (`builtin_adoption_checks.core_named_apps` reads only the `SOURCE_*`
-constants, which are `CORE_SOURCES`).
+**Built-ins.** Ops Mission Control ships no wheel copy: its repository tree declares the
+key and asks `ctx.webhook_source`, so its ingress is governed under its own name,
+`ops-mission-control`, the id it was governed under as a built-in, and every existing policy
+still names it. Its pin row's frozen `deletedCopy` carries the key in `permissions`. No core
+constant names that id, so adoption's E10 does not refuse the app
+(`builtin_adoption_checks.core_named_apps` reads only the `SOURCE_*` constants, which are
+`CORE_SOURCES`).
 
 **Seam level.** 7, shared with §35's spanning windows, §39, §40 and §41 (driver decision of
 2026-11-13 on #26967), so an app feature-detects `ctx.webhook_source` rather than reading
@@ -13620,14 +13622,12 @@ the level alone; an older host has no attribute and ignores the key.
 Writers: `webhook_sources.py`, `apps/webhook_source_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/permissions.py`, `apps/app_sdk_level.py`,
 `website/src/app-sdk/sdkLevel.ts`, `platform/governance_parts/catalog.py`,
-`apps/builtins/ops_mission_control/app.json`,
-`apps/builtins/ops_mission_control/backend/providers/webhook.py`,
 `website/src/components/appstore/TrustAppModal.tsx`, `website/src/pages/AppDetailGrantBoxes.tsx`,
 `website/src/pages/AppDetailPage.tsx`, `website/src/components/appstore/trustGrants.ts`. Tests:
 `test/test_app_webhook_source.py`, `test/test_builtin_adoption_release.py`
 (`test_an_app_keyed_webhook_source_names_no_app_in_core`),
-`apps/builtins/ops_mission_control/tests/test_webhook_governance.py`,
-`website/src/test/TrustAppModalWebhookSource.test.tsx`.
+`website/src/test/TrustAppModalWebhookSource.test.tsx`; the Ops Mission Control repository
+pins its own ingress.
 
 ## 43. An app can serve Crew's memory (seam level 8)
 
@@ -15583,9 +15583,8 @@ owner gives after an update works with no restart.
 (`official_catalog._DISCLOSED_PERMISSIONS`), and the CLI's install summary prints a
 `Slack:` line (`permissions.format_permissions_summary`). An adopted former built-in may
 declare it only where the wheel copy it replaces does (E9,
-`builtin_adoption_checks.widening_refusal`), so the wheel copy that needs it declares it
-(Ops Mission Control's), and the frozen `deletedCopy` carries it with the copy's
-`permissions`.
+`builtin_adoption_checks.widening_refusal`): Ops Mission Control's pin row carries it in
+its frozen `deletedCopy` `permissions`, so its repository tree may declare it.
 
 **A configured channel only.** Every post, edit and thread link names a channel that is a
 key of the gateway's `slack.channels` (`KiroCrewConfig.slack_channels`), the per-channel

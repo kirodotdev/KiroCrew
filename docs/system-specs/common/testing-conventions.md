@@ -501,11 +501,11 @@ Three forms satisfy the rule, and the tree has a worked example of each.
   through `coordinator.recovered`, so the parked state is one the test reads rather than
   one it must catch.
 - **Observe at the seam, so the state cannot become visible unobserved.**
-  `ops_mission_control/tests/test_policy_store.py::TestConcurrentWritesCannotRestoreAStaleCeiling::test_the_two_halves_of_the_ceiling_commit_together`
-  wraps the publish primitive and asserts every state `set_ceiling` publishes is
-  coherent. Because `atomic_write` publishes by rename, a published state is the only
-  thing an unsynchronised reader can ever see, so this proves the property for every
-  schedule instead of sampling schedules -- and needs no concurrency at all.
+  `test/test_acp_seed_provenance.py::TestProvenanceRecord::test_the_publish_happens_under_the_record_lock`
+  wraps the publish primitive and asserts every publish `record` makes happens under
+  the record lock. Because `atomic_write` publishes by rename, a published state is the
+  only thing an unsynchronised reader can ever see, so this proves the property for
+  every schedule instead of sampling schedules -- and needs no concurrency at all.
 - **Wait for a handshake the production path raises, then act.** The two cancellation
   cases above.
 
@@ -2168,7 +2168,7 @@ measures, never above.
   home, which the teardown floor then reports against the test (#43833, one CI run in
   ~40k tests; forced every run with a thread listing in a loop). In a
   `unittest.TestCase`, the same pin is `pytest.MonkeyPatch()` with its `undo` in
-  `addCleanup` (`test_agent_api_tool._pin_home`); it restores with one write.
+  `addCleanup`; it restores with one write.
   When you see a per-test directory appear with no test writing it, list the threads
   first: `threading.enumerate()` names the lazy resolver, the filesystem never will.
 
