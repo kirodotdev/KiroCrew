@@ -51,7 +51,7 @@ describe('shared chat keyboard viewport', () => {
     vi.useRealTimers()
   })
   const frame = () => act(() => vi.advanceTimersToNextFrame())
-  function mount() {
+  function mount(focusNow = true) {
     const outer = document.createElement('div')
     const inner = document.createElement('div')
     const field = document.createElement('textarea')
@@ -65,8 +65,10 @@ describe('shared chat keyboard viewport', () => {
     const slot = { current: outer }
     const pane = { current: inner }
     const view = renderHook(() => useKeyboardChatViewport(slot, pane))
-    act(() => field.focus())
-    frame()
+    if (focusNow) {
+      act(() => field.focus())
+      frame()
+    }
     return { ...view, outer, inner, field, resize: (h: number, w = width) => {
       naturalHeight = h
       width = w
@@ -156,6 +158,19 @@ describe('shared chat keyboard viewport', () => {
     expect(view.inner.style.height).toBe('332px')
     view.resize(617)
     expect(view.inner.style.height).toBe('617px')
+  })
+
+  it('adds no keyboard gap when the device rotates before the first focus', () => {
+    motion.reduced = true
+    const view = mount(false)
+    viewport.width = 844
+    viewport.height = 350
+    view.resize(308, 844)
+    act(() => view.field.focus())
+    frame()
+    expect(view.inner.style.height).toBe('308px')
+    viewportHeight(200)
+    expect(view.inner.style.height).toBe('138px')
   })
 
   it('cancels motion after a viewport width change reaches the layout and releases height on unmount', () => {
