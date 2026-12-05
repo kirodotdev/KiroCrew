@@ -8,8 +8,11 @@ Two costs a switch on an unused chat paid before its first reply:
   tried a ``session/load`` of a session with no turn in it, which the load
   refuses, before starting fresh. ``reset(forget_unused_start=True)`` drops that
   pointer, and only for a session still holding its fresh first-turn observation.
-  The prewarm cap's eviction (``remove_if_unclaimed``) and a queued reset consumed
-  before a turn (``_consume_pending_reset``) make the same decision.
+  ``remove`` (the eager start's own teardown of a session whose bindings changed
+  mid-handshake, among others), the prewarm cap's eviction
+  (``remove_if_unclaimed``) and a queued reset consumed before a turn
+  (``_consume_pending_reset``) drop it the same way: kept, Pi and KAS accept that
+  load, and the first turn is built as a resumed one without the agent prompt.
 * A KAS process spawned for a tool-less agent has MCP switched off, so no server
   can report; the post-``set_mode`` drain still held for a first report until its
   ceiling. It now passes no ceiling for such a process.
@@ -23,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from chat_runner_coverage_helpers import _slot, _state
 
+from kiro_crew import session_lifecycle
 from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -103,18 +107,56 @@ async def test_a_declined_reset_keeps_the_pointer() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("first_turn", "sid_after"),
+    ("first_turn", "kept"),
+    [
+        (FirstTurnState.FRESH, None),
+        (FirstTurnState.NOTHING_ARMED, "sid-of-the-start"),
+        (FirstTurnState.RESUMED, "sid-of-the-start"),
+    ],
+    ids=["an-unused-start", "a-turn-claimed-it", "a-resumed-conversation"],
+)
+async def test_a_removal_keeps_a_pointer_only_to_a_conversation(
+    first_turn: FirstTurnState, kept: str | None
+) -> None:
+    manager = _manager_with(first_turn)
+
+    await manager.remove(_KEY)
+
+    assert _KEY not in manager._sessions
+    assert _stored_sid(manager) == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_turn", "kept"),
     [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
     ids=["an-unused-start", "a-resumed-conversation"],
 )
-async def test_the_prewarm_cap_eviction_forgets_only_an_unused_start(
-    first_turn: FirstTurnState, sid_after: str | None
+async def test_an_unclaimed_removal_keeps_a_pointer_only_to_a_conversation(
+    first_turn: FirstTurnState, kept: str | None
 ) -> None:
     manager = _manager_with(first_turn)
 
     assert await manager.remove_if_unclaimed(_KEY) is True
 
-    assert _stored_sid(manager) == sid_after
+    assert _stored_sid(manager) == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["remove", "remove_if_unclaimed"])
+async def test_a_removal_never_clears_a_successors_pointer(monkeypatch, verb: str) -> None:
+    manager = _manager_with(FirstTurnState.FRESH)
+
+    async def _successor_maps_its_sid(*_args: Any, **_kwargs: Any) -> bool:
+        # A successor publishing its own sid during the teardown's first await.
+        manager._session_map.set(_KEY, "sid-of-the-successor")
+        return False
+
+    monkeypatch.setattr(session_lifecycle, "record_session_ended", _successor_maps_its_sid)
+
+    await getattr(manager, verb)(_KEY)
+
+    assert _stored_sid(manager) == "sid-of-the-successor"
 
 
 @pytest.mark.asyncio

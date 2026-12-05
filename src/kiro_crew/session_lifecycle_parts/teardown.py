@@ -544,7 +544,11 @@ def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested:
 
 
 async def remove(self: SessionLifecycleService, key: str) -> None:
-    """Shut down a session while preserving its session-map entry."""
+    """Shut down a session while preserving its session-map entry.
+
+    The entry keeps its resume sid unless the session was a fresh start no turn
+    ever prompted (``FirstTurnState.FRESH``), whose native session holds nothing.
+    """
     owner = self._owner
     requested_key = key
     key = owner._fold_key(key)
@@ -567,6 +571,13 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
         # let that release unlock the next session registered under the key.
         self._release_turn_ceiling(key, requested_key)
         if session is not None:
+            # A session still holding ``FirstTurnState.FRESH`` was never prompted,
+            # so its sid names an empty native session: kept, the next turn loads
+            # it, which Pi and KAS accept, and is built as a resumed one without
+            # the agent prompt. Dropped in the pop's lock hold, before any await,
+            # so no successor's sid can be cleared, as ``remove_if_unclaimed`` does.
+            if session.first_turn is self._deps.constants().first_turn_fresh:
+                owner._session_map.clear_sid(key)
             # Before the await below, in the same lock hold as the pop: see reset.
             self.retire_turn_permit(key, session)
             # Same tick as the pop: see reset for why recording after the
@@ -659,7 +670,16 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
                     return False
             committed = True
             del owner._sessions[key]
-            drop_sid = session.first_turn is constants.first_turn_fresh
+            # An unclaimed FRESH prefetch holds no turn, so its sid goes with it,
+            # as ``reset(forget_unused_start=True)`` drops it: kept, the next turn
+            # loads that empty session, which Pi and KAS accept, and is built as a
+            # resumed one without the agent prompt. A resumed prefetch keeps the
+            # conversation it loaded. Cleared HERE, in the pop's lock hold and
+            # before any await, so no successor can have mapped its own sid under
+            # the key yet. On the loop the clear is in memory, and the map's
+            # deferred flush writes it off the loop.
+            if session.first_turn is constants.first_turn_fresh:
+                owner._session_map.clear_sid(key)
             # Select the runs this key owns in the SAME lock hold as the pop: every
             # await below is a window a cold start can register a successor under
             # this key in, and a selection made after one would name the
