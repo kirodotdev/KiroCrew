@@ -156,6 +156,19 @@ describe('useRefreshScheduler', () => {
     expect(fetchMock.mock.calls.length).toBe(callsAfter)
   })
 
+  it('asks who is signed in again after the gateway could not be reached', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))
+    renderProbe()
+    await advance(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // The first answer was a network failure: it is asked again after the backoff.
+    await advance(2000)
+    expect(fetchMock.mock.calls.filter(c => c[0] === '/api/auth/me')).toHaveLength(2)
+    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
+  })
+
   it('TR-F-07: cleanup clears pending timer on unmount', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))

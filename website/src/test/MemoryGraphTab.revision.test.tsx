@@ -209,6 +209,24 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
   })
 
+  it('draws what a later read brings after an empty picture took the canvas away, not the old dots', async () => {
+    renderTab()
+    const g = await drawn()
+    // Every memory was forgotten elsewhere: the Refresh brings an empty picture and the canvas goes.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(0), clusters: [], totals: {} } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await screen.findByText(i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj'), {}, LAZY_INIT)
+    expect(g.positions.length).toBeGreaterThan(0)
+    // New memories, and a Refresh: the new canvas draws them alone.
+    const fresh = [node('dd', 'fact', 10, 10), node('ee', 'lesson', -10, -10)]
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(2), totals: { fact: 1, lesson: 1 } } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: fresh, cursor: null } as never)
+    fireEvent.click(await screen.findByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(cosmos.instances).toHaveLength(2), LAZY_INIT)
+    await waitFor(() => expect([...graph().positions].sort()).toEqual(fresh.flatMap(n => [n.x, n.y]).sort()), LAZY_INIT)
+  })
+
   it('keeps the drawn picture and says so when a background read fails, and Retry reads it again', async () => {
     renderTab()
     const g = await drawn()

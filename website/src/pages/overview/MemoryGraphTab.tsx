@@ -966,7 +966,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     drawnPicture.current = pic.picture
     // The first picture is drawn by the canvas's mount.
-    if (was === undefined || !cosmosRef.current) return
+    if (was === undefined) return
+    // No canvas (an empty picture took it away): nothing to draw now, but what was
+    // read for the old picture goes, so a canvas made for a later one reads afresh.
+    if (!cosmosRef.current) { fetchGen.current++; cacheRef.current.clear(); return }
     // A selection over a swap: on another build the box means other memories and
     // goes; on the same build every memory in it stays where it was, so the box
     // is counted again at the new layout (the hand-off names the exact layout).

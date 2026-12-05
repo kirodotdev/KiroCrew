@@ -418,6 +418,8 @@ describe('the picture hook', () => {
     await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
     await waitFor(() => expect(result.current.refreshing).toBe(false))
     expect(result.current.picture?.ids).toEqual([B])
+    // Its topic's name, from the overview that read took before the forget, stays away too.
+    expect(result.current.overview?.clusters?.[0].label).toBeNull()
   })
 
   it("leaves a forgotten memory's topic unnamed until the next read", async () => {

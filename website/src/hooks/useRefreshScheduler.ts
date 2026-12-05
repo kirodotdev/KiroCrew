@@ -184,7 +184,11 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       if (!resp.ok) return null
       return resp.json() as Promise<AuthMeResponse>
     },
-    retry: false,
+    // A rejected fetch (the gateway not reachable for a moment) is asked again,
+    // a few times with backoff: what waits on who is signed in (the memory graph)
+    // would otherwise wait with no answer. Every answer the server gives is final above.
+    retry: (failures, error) => error instanceof TypeError && failures < 4,
+    retryDelay: failures => Math.min(30_000, 1000 * 2 ** failures),
     // staleTime longer than typical access TTL (20h) so routine renders
     // don't refetch; only invalidateQueries (after successful refresh)
     // triggers a re-fetch.

@@ -126,7 +126,14 @@ function start(key: string, store: string, user: string, now: () => number, aske
   }).then(({ picture: read, overview, details }) => {
     if (jobs.get(key) !== job) return
     let picture = read
-    for (const id of job.forgotten) picture = withoutDot(picture, id)
+    // A memory forgotten while the read ran: its dot goes, and so does its topic's
+    // name, which may carry its words (as forget does for the drawn picture).
+    const unnamed = new Set<number>()
+    for (const id of job.forgotten) {
+      const at = picture.ids.indexOf(id)
+      if (at >= 0) unnamed.add(picture.clusters[at])
+      picture = withoutDot(picture, id)
+    }
     const old = pictures.get(key)
     // Titles and links read for views stay only while nothing a node page shows
     // could differ (same build and revision) and nobody asked for a fresh read:
@@ -135,7 +142,9 @@ function start(key: string, store: string, user: string, now: () => number, aske
     const kept = same ? old.details : new Map<string, GraphNodeRow>()
     for (const row of details) kept.set(row.id, row)
     applyDetails(picture, kept.values())
-    pictures.set(key, { picture, names: namesFor(picture, overview), details: kept })
+    let names = namesFor(picture, overview)
+    if (names && unnamed.size) { names = new Map(names); for (const c of unnamed) names.delete(c) }
+    pictures.set(key, { picture, names, details: kept })
     jobs.delete(key)
     failures.delete(key)
     failedAt.delete(key)
