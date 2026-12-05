@@ -507,11 +507,11 @@ so a spec written for either tool loads here:
 ```
 
 Both shapes are held to the same bar: same command and matcher rules, same
-dedup, same per-event and total caps. Fourteen triggers are accepted, each in
+dedup, same per-event and total caps. Fifteen triggers are accepted, each in
 kiro-agent's own PascalCase, its IDE camelCase spelling, its CLI alias, or the
 Open Plugins alias `afterFileEdit` — the whole table from kiro-agent's
-`packages/kiro-agent/src/hooks/trigger-names.ts`, plus `PreCompact` and
-`PostCompact` from the pinned engine, matched without regard to case. The engine's
+`packages/kiro-agent/src/hooks/trigger-names.ts`, plus `PreCompact`,
+`PostCompact` and `SubagentStop` from the pinned engine, matched without regard to case. The engine's
 `PermissionRequest` trigger (`permissionRequest`) is not one of them: on the engine a
 hook there can allow or deny the permission request itself, and Kiro Crew keeps that
 answer in its own approval flow, so such a hook is skipped with an
@@ -520,7 +520,7 @@ names: `PreToolUse` to `preToolUse`, `PostToolUse` to `postToolUse`,
 `UserPromptSubmit` to `userPromptSubmit`, `SessionStart` to `agentSpawn`, `Stop`
 to `stop`. Only those five reach kiro-cli; a hook on `SessionEnd`, `PreTaskExec`,
 `PostTaskExec`, `PostFileCreate`, `PostFileSave`, `PostFileDelete`, `Manual`,
-`PreCompact` or `PostCompact` stays in your config and is not installed for that trigger. Autoimport is a
+`PreCompact`, `PostCompact` or `SubagentStop` stays in your config and is not installed for that trigger. Autoimport is a
 separate path: a script sitting in your hooks directory is still discovered there
 on its own, on the event that scan infers, unless a hook you switched off names
 it. An `action` of type `agent` has no
@@ -556,8 +556,8 @@ reads names the row and the hook; for any event but `preToolUse` it also says
 tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
-spec's hooks changes which one a name means. A `PreCompact` or `PostCompact`
-hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
+spec's hooks changes which one a name means. A `PreCompact`, `PostCompact` or
+`SubagentStop` hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
 fires the hooks (Kiro Agent, goose, opencode, Strands); on the kiro-cli
 backend kiro-cli runs them itself.
 
@@ -570,7 +570,8 @@ is judged by the policy and the profile together, so when both carry a `hooks`
 list, name the hook the same way in both. These keep only the number: a
 document with no `name`, whose `<Trigger>-<n>` name is positional too, a name
 that is all digits or holds `/`, `\`, `*`, `?` or `[`, a name two of the
-agent's hook documents share, and every hook in the object form, which has no
+agent's hook documents share (not counting a `PreCompact`, `PostCompact` or
+`SubagentStop` document), and every hook in the object form, which has no
 name. The list takes `fnmatch` globs: `my-agent/PreToolUse/*` lets
 every `preToolUse` hook of that agent run, including one a later update adds,
 and a glob meets these names too, so `*-guard` admits a document named
