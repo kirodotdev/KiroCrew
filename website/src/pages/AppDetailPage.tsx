@@ -65,6 +65,7 @@ import AppDetailPageLocalOnlyNotice from './AppDetailPageLocalOnlyNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
 import AppDetailBotGrants, { StagedBotScopes } from './AppDetailBotGrants'
+import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import { selectionActionGrantLabel } from '../selectionActions/selectionActionRegistry'
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
@@ -1842,7 +1843,7 @@ export default function AppDetailPage() {
             </Card>
           )}
 
-          {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} /><AppDetailBrowserSites appName={app.name} onChanged={() => void load({ keepView: true })} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={() => void load({ keepView: true })} /></>}
+          {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} /><AppDetailBrowserSites appName={app.name} onChanged={() => void load({ keepView: true })} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={() => void load({ keepView: true })} /></>}
 
           <AppDetailPageMcpServers servers={app.manifest?.mcpServers} />
 

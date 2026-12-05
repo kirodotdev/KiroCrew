@@ -69,6 +69,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
     ("POST", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.change", UNSTABLE),
+    # Owner dashboard only, the read too: 403 for an app token and an internal caller
+    # (apps/owner_ceilings_routes.py).
+    ("GET", "/api/apps/{name}/owner-ceilings"): RouteAccess("apps.owner_ceilings.read", UNSTABLE),
+    ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
+        "apps.owner_ceilings.write", UNSTABLE
+    ),
     # The app's own token only, and only an artifact that token's app created
     # (apps/own_artifacts_routes.py).
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(

@@ -210,5 +210,8 @@
  * Level 58 adds the backend's `ctx.slack.link_thread`, which links a thread the app posted
  * to a chat slot it owns so a reply there reaches that chat; a page gains nothing at that
  * level.
+ * Level 59 adds the manifest's `ownerCeilings`: the owner edits an app's declared ceiling
+ * file on the app's page in core (`/apps/detail/<name>#owner-ceilings`), and the app's own
+ * page only shows it and links there; a page gains no SDK export at that level.
  */
-export const APP_SDK_LEVEL = 58
+export const APP_SDK_LEVEL = 59
