@@ -386,12 +386,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // Below the dashboard's phone width the table's columns cannot fit, so the hooks
   // read as a stacked list instead (HooksPhoneList): no sideways scroll on a phone.
   const phone = useIsMobile()
-  const { data: hooks = [], isLoading: loading, error: hooksErr, refetch: refresh } = useQuery<Hook[]>({
+  const { data: hooks = [], isLoading: loading, error: hooksErr, errorUpdatedAt: hooksErrAt, refetch: refresh } = useQuery<Hook[]>({
     queryKey: ['hooks'],
     queryFn: () => api.hooks().then((r: { hooks?: Hook[] }) => r.hooks || []),
   })
   const error = hooksErr ? i18nT('pages.hooksPage.failed_to_load_hooks', { error: hooksErr instanceof Error ? hooksErr.message : String(hooksErr) }) : null
-  const { data: providerHooks = {}, error: providerHookErr, refetch: refetchProviderHooks } = useQuery({
+  const { data: providerHooks = {}, error: providerHookErr, errorUpdatedAt: providerHookErrAt, refetch: refetchProviderHooks } = useQuery({
     queryKey: ['provider-hooks', provider.id],
     queryFn: () => provider.fetchProviderHooks(),
     enabled: provider.capabilities.hooks,
@@ -399,7 +399,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // Configured hooks the gateway accepted but did not hand the provider. Its own
   // request, so its failure is reported beside the provider read's: a silent
   // empty list would read as "every configured hook was sent".
-  const { data: unsentHooks = [], error: unsentHookErr, refetch: refetchUnsentHooks } = useQuery({
+  const { data: unsentHooks = [], error: unsentHookErr, errorUpdatedAt: unsentHookErrAt, refetch: refetchUnsentHooks } = useQuery({
     queryKey: ['provider-hooks-unsent', provider.id],
     queryFn: () => provider.fetchUnsentProviderHooks?.() ?? Promise.resolve([]),
     enabled: provider.capabilities.hooks && !!provider.fetchUnsentProviderHooks,
@@ -413,6 +413,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     onSuccess: async () => { await Promise.all([refetchProviderHooks(), refetchUnsentHooks()]) },
     onSettled: () => { rescanClaim.current = false },
   })
+  // Failure notices and the rescan result line close for this page view only: each is
+  // stamped with the failure (or the rescan) it reports, and a new one shows again. The
+  // Retry and Rescan buttons are the page's own, so closing a notice never hides them.
+  const [closed, setClosed] = useState<Record<string, number>>({})
+  const open = (key: string, stamp: number) => closed[key] !== stamp
+  const closer = (key: string, stamp: number) => () => setClosed(c => ({ ...c, [key]: stamp }))
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   // A HookForm holds unsaved name/command/matcher text while open, and the
@@ -688,18 +694,17 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             {/* No hand-off while a HookForm is open (`creating` / `editing`) —
                 its fields are unsaved. With no form open the failures here are
                 the hooks read or an action on an already-saved hook. A failed
-                READ offers Retry and no dismiss (dismissing a query error would
-                only hide a list that is still missing); a failed action offers
-                dismiss and no Retry — so the row never holds more than two
-                controls (max-two-buttons-per-row). */}
+                READ's notice closes for this page view and Retry stays beside
+                it; a failed action's notice closes and has no Retry — so the
+                row never holds more than two controls (max-two-buttons-per-row). */}
             <ErrorNotice
-              message={error || mutError}
-              onDismiss={hooksErr ? undefined : () => { createMut.reset(); updateMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
+              message={(error && open('hooks', hooksErrAt) ? error : null) || mutError}
+              onDismiss={error && open('hooks', hooksErrAt) ? closer('hooks', hooksErrAt) : () => { createMut.reset(); updateMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
               askAgent={handoffSafe}
               className="flex-1"
               testId="hooks-error"
             />
-            {hooksErr && <Btn onClick={() => refresh()} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>}
+            {hooksErr && <Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>}
           </div>
         )}
 
@@ -973,9 +978,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className={`${phone ? `${PHONE_CONTROL} whitespace-nowrap` : ''} aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100`}>{i18nT('pages.hooksPage.rescan')}</Btn></span>
             )}
           </CardTitle>
-          {rescanMut.data === true && <p role="status" className="text-[12px] text-muted mb-3">{i18nT('pages.hooksPage.rescan_done')}</p>}
-          {rescanMut.data === false && <ErrorNotice variant="inline" message={i18nT('pages.hooksPage.rescan_not_applied')} askAgent={handoffSafe} className="mb-3" testId="rescan-not-applied" />}
-          {rescanMut.error && <ErrorNotice title={i18nT('pages.hooksPage.rescan_failed')} message={rescanMut.error.message} askAgent={handoffSafe} className="mb-3" />}
+          {rescanMut.data === true && open('rescan', rescanMut.submittedAt) && (
+            <p role="status" className="mb-3 flex items-center gap-2 text-[12px] text-muted" data-testid="rescan-done">
+              {i18nT('pages.hooksPage.rescan_done')}
+              <Btn aria-label={i18nT('app.dismiss')} title={i18nT('app.dismiss')} onClick={closer('rescan', rescanMut.submittedAt)} className={`shrink-0 justify-center border-transparent ${phone ? `${PHONE_CONTROL} w-11 !px-0` : 'px-1.5 py-0'}`}>×</Btn>
+            </p>
+          )}
+          {rescanMut.data === false && open('rescan', rescanMut.submittedAt) && <ErrorNotice variant="inline" message={i18nT('pages.hooksPage.rescan_not_applied')} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-not-applied" />}
+          {rescanMut.error && open('rescan', rescanMut.submittedAt) && <ErrorNotice title={i18nT('pages.hooksPage.rescan_failed')} message={rescanMut.error.message} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-failed" />}
           {/* The unsent-hooks read is its own request. When only it fails, the
               sent hooks below still render, so its notice sits above them rather
               than replacing the table; an empty list would read as "everything
@@ -984,11 +994,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             <div className="flex items-start gap-2 mb-3" data-testid="unsent-hooks-error">
               <ErrorNotice
                 title={i18nT('pages.hooksPage.failed_to_load_unsent')}
-                message={unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)}
+                message={open('unsent', unsentHookErrAt) ? (unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)) : null}
                 askAgent={handoffSafe}
+                onDismiss={closer('unsent', unsentHookErrAt)}
                 className="flex-1"
               />
-              <Btn onClick={() => refetchUnsentHooks()} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
+              <Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
           )}
           {providerHookErr ? (
@@ -998,11 +1009,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                   otherwise this read-only view holds nothing to lose. */}
               <ErrorNotice
                 title={i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection })}
-                message={providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)}
+                message={open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null}
                 askAgent={handoffSafe}
+                onDismiss={closer('provider', providerHookErrAt)}
                 className="flex-1"
               />
-              <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
+              <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
             // On a phone the read-only table's 700px of columns become one stacked block
