@@ -963,9 +963,12 @@ Stop only.
   `/workflow-resume` or `/workflow-cancel` that cannot control a run (no chat,
   no live run or several, a failed read of the runs, a control Kiro Agent
   refuses) stays in the composer under "Workflow request failed" with the
-  reason (stage `workflow_control`, which `/workflow-status` shares). A chat
+  reason (stage `workflow_control`, which `/workflow-status` shares). A
+  `/workflow-*` command that goes through clears a refusal notice still above
+  the composer, whether it was sent from an idle composer or during a turn,
+  so no earlier refusal stands over the command that worked. A chat
   pane (`ChatPane.tsx`, the split view and the Crew page) titles its notice
-  the same way, and an app's embedded chat, which does not run these
+  the same way and clears it at the next command, and an app's embedded chat, which does not run these
   commands, leaves them out of its `/` menu (`EMBED_HIDDEN_COMMANDS`).
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
