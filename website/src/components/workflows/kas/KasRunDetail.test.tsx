@@ -315,6 +315,56 @@ describe('KasRunDetail', () => {
     expect(card.className).toMatch(/max-h-\[50%\]/)
   })
 
+  it("ends the divider's drag when the pointer capture is lost, so a later move resizes nothing", async () => {
+    // Given: a run view 800 px tall from the steps block's top, its divider grabbed at the block's bottom edge and dragged
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 350 })
+    expect(card.style.height).toBe('250px')
+    expect(divider).toHaveAttribute('data-dragging', 'true')
+    // When: the browser takes the pointer capture away, and the pointer moves on
+    fireEvent.lostPointerCapture(divider, { pointerId: 1 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 500 })
+    // Then: the drag is over and the block keeps the height it had
+    expect(divider).not.toHaveAttribute('data-dragging')
+    expect(card.style.height).toBe('250px')
+  })
+
+  it("ends the divider's drag on a release outside it when the pointer could not be captured", async () => {
+    // Given: a browser that refuses the divider's pointer capture, and the divider grabbed and dragged
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    Object.defineProperty(divider, 'setPointerCapture', {
+      value: () => {
+        throw new DOMException('No active pointer', 'NotFoundError')
+      },
+      configurable: true,
+    })
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 350 })
+    // When: the pointer is released over another part of the page
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 360 })
+    // Then: the drag is over
+    expect(divider).not.toHaveAttribute('data-dragging')
+  })
+
   it('keeps a dragged steps block inside the room a smaller run view leaves, so the step chat keeps its least height', async () => {
     // Given: a run view 800 px tall from the steps block's top, the block dragged to its tallest (568 px), and an observer of the view's size
     const watching = new Map<Element, ResizeObserverCallback[]>()

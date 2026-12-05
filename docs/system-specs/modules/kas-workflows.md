@@ -889,7 +889,9 @@ Stop only.
   for a long run), the divider under that block resizes it (a drag, or the
   arrow keys, Home and End, from 120 px to what leaves the step chat 220 px,
   held in that range again whenever the run view changes size; a
-  double-click gives the default back; `KasPanelDivider.tsx`,
+  double-click gives the default back; the drag is the shared
+  `usePointerDrag`, so a lost pointer capture ends it, and so does a release
+  anywhere when the capture could not be taken; `KasPanelDivider.tsx`,
   `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
   composer is the panel's bottom bar, with no line above it as the main chat's
   composer has none: while it is shown, the right-docked panel card runs to the
