@@ -1221,7 +1221,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                   strokeDasharray={c.dashed ? `${CONNECTOR_STROKE * 3} ${CONNECTOR_STROKE * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
-                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} />}
+                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} />}
               </g>
             )
           })}
@@ -1311,7 +1311,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               if (Math.hypot(q.x - p.x, q.y - p.y) < 36) return null
               // Beside the label, not on it, when the label is on this segment.
               const pill = c.label && labeling !== c.id ? labelSize(c.label) : null
-              const h = pill ? clearOfLabel(p, q, toScreen(routeMidpoint(route.points)), ((flat ? pill.w : pill.h) * view.zoom) / 2 + 20) : clearOfLabel(p, q, null, 0)
+              const h = pill ? clearOfLabel(p, q, toScreen(routeMidpoint(route.points)), ((flat ? pill.w : pill.h) * view.zoom) / 2 + 20, 24) : clearOfLabel(p, q, null, 0)
               return (
                 <div key={`seg-${j}`} data-conn-seg={j} data-testid="conn-seg" className="absolute"
                   style={{

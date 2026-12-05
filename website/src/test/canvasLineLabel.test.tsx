@@ -45,6 +45,9 @@ describe('line label geometry', () => {
     expect(clearOfLabel(p, q, { x: 150, y: 0 }, 20)).toEqual({ x: 50, y: 0 })
     expect(clearOfLabel(p, q, { x: 40, y: 0 }, 20)).toEqual({ x: 60, y: 0 })
     expect(clearOfLabel(p, q, { x: 90, y: 0 }, 20)).toEqual({ x: 70, y: 0 })
+    // A long label cannot push the handle onto an end handle.
+    expect(clearOfLabel(p, q, { x: 40, y: 0 }, 80, 24)).toEqual({ x: 76, y: 0 })
+    expect(clearOfLabel(p, q, { x: 90, y: 0 }, 80, 24)).toEqual({ x: 24, y: 0 })
   })
 
   it('an empty or blank field means no label', () => {
@@ -151,6 +154,15 @@ describe('typing a line label', () => {
     const text = screen.getAllByTestId('canvas-shape')[0]
     fireEvent.doubleClick(text, at(100, 100))
     expect(screen.queryByTestId('canvas-connector-label-input')).toBeNull()
+  })
+
+  it('a press on the pill selects its line, so a double-click on the pill opens the field', () => {
+    render(<Harness initial={board('yes, always')} />)
+    const rect = screen.getByTestId('canvas-connector-label').querySelector('rect')!
+    expect(rect.style.pointerEvents).toBe('all')
+    act(() => { pressAt(rect, at(300, 100), 1000) })
+    expect(screen.getByTestId('canvas-connector-label')).toBeTruthy()
+    expect(screen.getAllByTestId('conn-seg').length).toBeGreaterThan(0)
   })
 
   it('two quick presses released in place open the field', () => {

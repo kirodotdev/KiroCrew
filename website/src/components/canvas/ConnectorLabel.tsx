@@ -52,9 +52,11 @@ export function labelSize(text: string): { w: number; h: number } {
 /**
  * Where a handle for the segment *p*–*q* goes so it does not cover a label at
  * *mid*: the segment's middle when the label is elsewhere, else *gap* along the
- * segment from the label, toward its longer end.
+ * segment from the label, toward its longer end. It stays *margin* short of both
+ * ends, so it never lands on an end handle; a label too long to leave room has the
+ * handle there anyway, since a handle that can be grabbed matters more.
  */
-export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number): Pt {
+export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number, margin = 0): Pt {
   const centre = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }
   const len = Math.hypot(q.x - p.x, q.y - p.y)
   if (!mid || len === 0) return centre
@@ -62,18 +64,21 @@ export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number): Pt {
   const off = Math.hypot(p.x + (q.x - p.x) * t - mid.x, p.y + (q.y - p.y) * t - mid.y)
   if (t < 0 || t > 1 || off > 1) return centre
   const along = t * len
-  const to = along + gap <= len || along < len / 2 ? Math.min(len, along + gap) : Math.max(0, along - gap)
+  const want = along + gap <= len || along < len / 2 ? along + gap : along - gap
+  const to = len < margin * 2 ? len / 2 : Math.min(len - margin, Math.max(margin, want))
   return { x: p.x + ((q.x - p.x) * to) / len, y: p.y + ((q.y - p.y) * to) / len }
 }
 
-export default function ConnectorLabel({ text, points, curve = false }: { text: string; points: Pt[]; curve?: boolean }) {
+export default function ConnectorLabel({ text, points, curve = false, interactive = false }: { text: string; points: Pt[]; curve?: boolean; interactive?: boolean }) {
   const at = routeMidpoint(points, curve)
   const lines = text.split('\n')
   const { w, h } = labelSize(text)
   return (
     <g data-testid="canvas-connector-label" style={{ pointerEvents: 'none' }}>
       <rect x={at.x - w / 2} y={at.y - h / 2} width={w} height={h} rx={6}
-        fill="var(--bg-elevated, #fff)" stroke="var(--border, #ddd)" strokeWidth={1} />
+        fill="var(--bg-elevated, #fff)" stroke="var(--border, #ddd)" strokeWidth={1}
+        // The pill is part of its line: a press on it selects the line, a double-click opens the field.
+        style={interactive ? { pointerEvents: 'all', cursor: 'pointer' } : undefined} />
       <text x={at.x} y={at.y - ((lines.length - 1) * LABEL_SIZE * 1.3) / 2} textAnchor="middle" dominantBaseline="central"
         fontSize={LABEL_SIZE} fill="var(--text, #222)">
         {lines.map((l, i) => <tspan key={i} x={at.x} dy={i === 0 ? 0 : LABEL_SIZE * 1.3}>{l}</tspan>)}
