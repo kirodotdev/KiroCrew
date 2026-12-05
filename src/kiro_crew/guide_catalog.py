@@ -658,7 +658,7 @@ def _plan_is_well_formed(plan: object) -> bool:
         if not isinstance(p, dict):
             return False
         pid = p.get("id")
-        if not isinstance(pid, str) or not _PLACEMENT_ID_RE.match(pid) or pid in placement_ids:
+        if not isinstance(pid, str) or not _PLACEMENT_ID_RE.fullmatch(pid) or pid in placement_ids:
             return False
         placement_ids.add(pid)
         steps = p.get("steps")
@@ -671,7 +671,7 @@ def _plan_is_well_formed(plan: object) -> bool:
             if not isinstance(st, dict) or not _step_is_well_formed(st):
                 return False
             sid = st.get("id")
-            if not isinstance(sid, str) or not _STEP_ID_RE.match(sid) or sid in step_ids:
+            if not isinstance(sid, str) or not _STEP_ID_RE.fullmatch(sid) or sid in step_ids:
                 return False
             step_ids.add(sid)
             req = st.get("requires", [])
@@ -720,9 +720,12 @@ def _step_is_well_formed(st: dict[str, Any]) -> bool:
         setting = st.get("setting_id")
         return (
             isinstance(st.get("gate"), str)
-            and bool(_ID_PART_RE.match(st["gate"]))
+            and bool(_ID_PART_RE.fullmatch(st["gate"]))
             and "location" not in st
-            and (setting is None or (isinstance(setting, str) and bool(_ID_PART_RE.match(setting))))
+            and (
+                setting is None
+                or (isinstance(setting, str) and bool(_ID_PART_RE.fullmatch(setting)))
+            )
         )
     if not isinstance(st.get("location"), str):
         return False
@@ -731,7 +734,7 @@ def _step_is_well_formed(st: dict[str, Any]) -> bool:
     return (
         kind == STEP_KIND_SELECT
         and isinstance(st.get("selection"), str)
-        and bool(_ID_PART_RE.match(st["selection"]))
+        and bool(_ID_PART_RE.fullmatch(st["selection"]))
     )
 
 
@@ -879,7 +882,7 @@ def _auto_plan_site(lid: str, plan: object) -> str | None:
     One placement (``any``), or one per page for a shared control (``auto:shared:``
     ids only), each a single pointing step at the SAME site.
     """
-    if not _AUTO_LOCATION_RE.match(lid) or not _plan_is_well_formed(plan):
+    if not _AUTO_LOCATION_RE.fullmatch(lid) or not _plan_is_well_formed(plan):
         return None
     assert isinstance(plan, dict)
     placements = plan["placements"]
@@ -893,7 +896,7 @@ def _auto_plan_site(lid: str, plan: object) -> str | None:
     if len(sites) != 1:
         return None
     (site,) = sites
-    return site if isinstance(site, str) and _AUTO_SITE_RE.match(site) else None
+    return site if isinstance(site, str) and _AUTO_SITE_RE.fullmatch(site) else None
 
 
 @_CachedOnSources
@@ -923,7 +926,7 @@ def ui_auto_tier() -> UiAutoTier:
     digest = raw.get("build_digest")
     if (
         not isinstance(digest, str)
-        or not _DIGEST_RE.match(digest)
+        or not _DIGEST_RE.fullmatch(digest)
         or raw.get("base_input_digest") != base.get("input_digest")
         or raw.get("base_build_digest") != base.get("build_digest")
         or not isinstance(raw.get("locations"), list)
@@ -985,7 +988,7 @@ def ui_build_manifest() -> UiBuildManifest:
     digest = payload.get("build_digest")
     locations = payload.get("locations")
     scopes = payload.get("reveal_scopes")
-    if not isinstance(digest, str) or not _DIGEST_RE.match(digest):
+    if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
         return empty
     if not isinstance(locations, list) or not isinstance(scopes, dict):
         return empty
@@ -1195,7 +1198,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         ):
             cautions.add(lid)
         if (
-            _FIND_LOCATION_RE.match(lid)
+            _FIND_LOCATION_RE.fullmatch(lid)
             and loc.get("kind") not in ("page", "list", "setting")
             and not loc.get("setting_id")
             and loc.get("guide_policy") != "deny"
@@ -1321,7 +1324,7 @@ def _validate_ui_find(
         _FIND_LABEL_MAX_CHARS,
         check_redaction=not packaged,
     )
-    if container and _NUMBERED_CONTAINER_RE.match(container):
+    if container and _NUMBERED_CONTAINER_RE.fullmatch(container):
         # A number names a match only in the list the person saw; the page can
         # reorder or remount before a new guide runs, so the person picks in
         # the panel, where the pick is bound to the control itself.
@@ -1334,7 +1337,7 @@ def _validate_ui_find(
         out["container"] = container
     location_id = params.get("location_id")
     if location_id is not None:
-        if not isinstance(location_id, str) or not _FIND_LOCATION_RE.match(location_id):
+        if not isinstance(location_id, str) or not _FIND_LOCATION_RE.fullmatch(location_id):
             raise GuideCatalogError("invalid_params", "ui.find: location_id must be a location id")
         if location_id not in ui_find_location_ids():
             raise GuideCatalogError(
@@ -1349,7 +1352,7 @@ def _validate_ui_find(
     # sits under the agent's own ceiling is never handed out.
     opener = params.get("opener")
     if opener is not None:
-        if not isinstance(opener, str) or not _FIND_LOCATION_RE.match(opener):
+        if not isinstance(opener, str) or not _FIND_LOCATION_RE.fullmatch(opener):
             raise GuideCatalogError("invalid_params", "ui.find: opener must be a location id")
         if (
             opener == location_id
@@ -1429,12 +1432,12 @@ def clean_find_report(raw: object) -> dict[str, Any]:
         out["role"] = role
     lid = raw.get("location_id")
     if lid is not None:
-        if not isinstance(lid, str) or not _AUTO_SITE_OR_LOCATION_RE.match(lid):
+        if not isinstance(lid, str) or not _AUTO_SITE_OR_LOCATION_RE.fullmatch(lid):
             raise GuideCatalogError("invalid_find", "find.location_id is not a location id")
         out["location_id"] = lid
     key = raw.get("label_key")
     if key is not None:
-        if not isinstance(key, str) or not _LABEL_KEY_RE.match(key):
+        if not isinstance(key, str) or not _LABEL_KEY_RE.fullmatch(key):
             raise GuideCatalogError("invalid_find", "find.label_key is not a catalog key")
         out["label_key"] = key
     return out
