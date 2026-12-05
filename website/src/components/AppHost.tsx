@@ -314,11 +314,14 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // edits confined to a chunk would stay stale. A page reload re-fetches every
   // module (the app's assets are revalidated on each load, and served no-store
   // in dev mode), guaranteeing the latest bytes across the whole graph.
+  // An automatic update (`unattended`) leaves a mounted app running: nobody asked
+  // for it, and both the reload and the notice would end what the page is doing.
+  // appBundleFreshness still records it, so the next mount loads the new files.
   useEffect(() => {
     if (suppressReload) return
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { app?: string } | undefined
-      if (detail?.app !== app.name) return
+      const detail = (e as CustomEvent).detail as { app?: string; unattended?: boolean } | undefined
+      if (detail?.app !== app.name || detail.unattended === true) return
       if (holdReloadRef.current) setReplacedWhileHeld(true)
       else window.location.reload()
     }
