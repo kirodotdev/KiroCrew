@@ -1190,6 +1190,28 @@ the key and never the value. A hand edit on a Linux host where the agent sandbox
 seals `config.json` is held as a pending change until it is applied in Settings
 → Security.
 
+### Owner-defined redaction rules
+
+`security.redaction_rules` in `config.json` masks more than credentials in text
+that goes through credential redaction (chat, saved transcripts, channel
+delivery). It is a list; the default `[]` changes nothing.
+
+```json
+{ "security": { "redaction_rules": [
+  { "type": "email" },
+  { "type": "phone" },
+  { "type": "term", "value": "Project Falcon" }
+] } }
+```
+
+`email` and `phone` are built in; `term` masks a literal, ignoring case, and is
+never read as a pattern. Each match becomes `[REDACTED: <type>]`. A phone match
+needs 7 digits, or 10 when it is a bare run of digits, so order numbers stay
+readable. A rule that is malformed or has an unknown type is ignored with one
+warning, and credential redaction runs as before. Audit-log rows and streamed
+output do not use these rules yet. The file is read again on every redaction,
+so a change applies without a restart.
+
 ### Task runner
 
 See [Task Runner](task-runner.md) for how a step is verified.
