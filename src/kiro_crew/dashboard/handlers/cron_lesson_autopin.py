@@ -39,8 +39,11 @@ def _person_in_turn(slot: Any, classify: Any, human: str) -> bool:
     """Whether a person opened *slot*'s running turn or steered a message into it.
 
     The rows after the opener are the ones admitted into this turn; a message still
-    queued for the next turn has its own role and does not count.
+    queued for the next turn has its own role and does not count, and neither does a
+    steer the person took back before the turn read it.
     """
+    from kiro_crew.dashboard.chat_delivery import is_retracted_steer_row
+
     opener = getattr(slot, "_turn_row", None)
     if opener is None:
         return False
@@ -48,7 +51,9 @@ def _person_in_turn(slot: Any, classify: Any, human: str) -> bool:
         return True
     rows = getattr(slot, "messages", None) or []
     after = next((i for i, row in enumerate(rows) if row is opener), None)
-    return after is not None and any(classify(row) == human for row in rows[after + 1 :])
+    return after is not None and any(
+        classify(row) == human and not is_retracted_steer_row(row) for row in rows[after + 1 :]
+    )
 
 
 def _stored_tier(vectors: Any, key: str) -> str:

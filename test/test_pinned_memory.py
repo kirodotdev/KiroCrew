@@ -1828,6 +1828,21 @@ class TestAutoPinDecision:
         alone = SimpleNamespace(_turn_row=nudge, messages=[earlier, nudge])
         assert not auto._person_in_turn(alone, classify_turn, TURN_HUMAN)
 
+    def test_a_steer_the_person_took_back_does_not_count(self):
+        from kiro_crew.dashboard.chat_delivery import STEER_STATE_RETRACTED
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
+        from kiro_crew.memory_origin_gate import (
+            HUMAN_TURN_META_KEY,
+            TURN_HUMAN,
+            classify_turn,
+        )
+
+        nudge = {"role": "nudge", "content": "cycle", "meta": {}}
+        meta = {HUMAN_TURN_META_KEY: True, "steer": True, "steerState": STEER_STATE_RETRACTED}
+        withdrawn = {"role": "user", "content": "", "meta": meta}
+        slot = SimpleNamespace(_turn_row=nudge, messages=[nudge, withdrawn])
+        assert not auto._person_in_turn(slot, classify_turn, TURN_HUMAN)
+
     def test_a_covered_lesson_says_the_covering_one_was_pinned(self):
         from kiro_crew.mcp_tools import learn
 
