@@ -70,6 +70,10 @@ export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose'>
 
 const BODY_HEIGHT_STYLE: React.CSSProperties = { height: '100%', minHeight: 0 }
 
+/** The full-screen toolbar's Escape rank: just under the full-screen panel's
+ *  own dialog rank, which passes it the press while the box is open. */
+const FS_TOOLBAR_ESCAPE_PRIORITY = ESCAPE_PRIORITY.dialog - 1
+
 // Non-fullscreen sidebar stacks below content (not beside it) and is
 // height-capped so content stays the primary region in the narrow panel.
 const STACKED_SIDEBAR_CLASS = 'w-full shrink-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden'
@@ -300,7 +304,11 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     // selection back) on its own, and the box need not hold focus (a touch or
     // Shift+Arrow open leaves the caret elsewhere) — the panel must not ALSO
     // close or exit full screen out from under it. Mirrors MarkdownPanel.
-    if (active.isComposerOpen()) return 'yield'
+    // Full screen, this layer ranks above the toolbar's default rank, so it
+    // passes the press on to the full-screen toolbar, which ranks just under
+    // it (FS_TOOLBAR_ESCAPE_PRIORITY) and so ahead of anything left open
+    // under the overlay.
+    if (active.isComposerOpen()) return fullscreen ? 'pass' : 'yield'
     if (fullscreen) exitFullscreen(); else requestClose()
     return 'take'
   // Full screen, the panel is a modal dialog over everything, so it ranks as
@@ -527,7 +535,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
             {faFull.sidebarOpen && faFull.sidebar}
           </div>
         </div>
-        {canAnchorComments && <SelectionToolbar containerRef={usesIframe ? fsScrollRef : fsPreviewRef} actions={selectionActions} composer={faFull.selectionComposer} externalSelection={faFull.iframeSelection} externalOnly={usesIframe} suspended={!visible} />}
+        {canAnchorComments && <SelectionToolbar containerRef={usesIframe ? fsScrollRef : fsPreviewRef} actions={selectionActions} composer={faFull.selectionComposer} externalSelection={faFull.iframeSelection} externalOnly={usesIframe} suspended={!visible} escapePriority={FS_TOOLBAR_ESCAPE_PRIORITY} />}
         {showCopyOnlyToolbar && <SelectionToolbar containerRef={fsScrollRef} actions={copyOnlyActions} suspended={!visible} />}
         {faFull.popovers}
         {showSubmitBar && (

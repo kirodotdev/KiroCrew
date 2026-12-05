@@ -1224,6 +1224,24 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     expect(panelEscape, 'the press that closed the box closes nothing else').not.toHaveBeenCalled()
   })
 
+  it('a full-screen host ranks the box above a card left under it: one Escape closes the box, not the card', async () => {
+    const cardEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={cardEscape} />)
+    const ref = { current: null as HTMLDivElement | null }
+    render(
+      <div>
+        <div ref={el => { ref.current = el }} data-testid="container">{TEXT}</div>
+        <SelectionToolbar containerRef={ref} actions={actions} composer={composer} escapePriority={ESCAPE_PRIORITY.dialog - 1} />
+      </div>,
+    )
+    await openComposer()
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    pressEscape(document.body)
+    await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    expect(composer.onClose).toHaveBeenCalledTimes(1)
+    expect(cardEscape).not.toHaveBeenCalled()
+  })
+
   it('leaves a press the chat composer owns (cancelling an optimize) to the composer and keeps the draft', async () => {
     const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
     const composerEscape = vi.fn()

@@ -442,6 +442,13 @@ interface SelectionToolbarProps {
    * row under `actions`, so the host's row never grows. Plain rows only.
    */
   appActions?: SelectionAction[]
+  /**
+   * Rank of the toolbar's Escape layer (#25202). Default: just under the chat
+   * composer. A host that is itself a full-screen dialog passes a rank just
+   * under `ESCAPE_PRIORITY.dialog`, and its own layer passes while the box is
+   * open, so the box closes ahead of anything left open under the dialog.
+   */
+  escapePriority?: number
 }
 
 /** Gap between the docked row and whatever it sits on (composer or screen edge). */
@@ -480,7 +487,7 @@ function safeAreaBottomPx(): number {
 
 /** Generic floating toolbar that appears when user selects text within a container.
  *  Extensible — pass any actions (quote, copy, etc.) via the `actions` prop. */
-export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false, codeSelection = false, copyOnSelect = false, appActions }: SelectionToolbarProps) {
+export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false, codeSelection = false, copyOnSelect = false, appActions, escapePriority = ESCAPE_PRIORITY.composer - 1 }: SelectionToolbarProps) {
   // Behind a remote Crew the toolbar is hidden with its Crew (components/overlayRoot)
   // and suspends like a hidden tab, so a key aimed at the Crew in front cannot
   // reach it. The draft survives and returns with the Crew.
@@ -1310,7 +1317,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   }, () => {
     if (composerRef.current) void composerEscapeRef.current()
     else setVisible(false)
-  }, { priority: ESCAPE_PRIORITY.composer - 1 })
+  }, { priority: escapePriority })
 
   // Cmd/Ctrl+C in an EMPTY input copies the document selection the box is
   // annotating. Focus stole that selection from the browser, so without this
