@@ -2695,7 +2695,12 @@ a kept picture, the kept picture's look-up, a view's titles, a hovered or focuse
 title, a tapped dot's read, an edited dot's re-read, a search, and a box count (a drawn box
 and a kept box counted again over a swap). A recall's live lights are pushed, not asked
 for, and carry ids only: the page lights only an id that is in the drawn picture and drops
-every other one, so a forgotten memory's id lights nothing. A forget starts no graph read
+every other one, so a forgotten memory's id lights nothing. What the screen worked out
+from the picture keys on the same count, in one place (`useForgetDerived`): on a forget a
+kept box is counted again, a lit search is asked again, a hover name and a keyboard focus
+are dropped, and the canvas names of dots that left (and every topic name) go at once and
+are placed again. A number worked out before the forget (a box count, "N found") may be one
+too high until its recount lands. A forget starts no graph read
 of its own. During a new build's hold or a running morph it leaves when that ends.
 Another open page of the same store (another browser tab or device), and the
 mounted Graph tab after a forget from the Memories tab, show it at their next

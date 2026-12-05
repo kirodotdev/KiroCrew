@@ -627,7 +627,7 @@ describe('a forget drops every graph answer started before it and asks again (on
     await forgetCc()
     // It still counts cc, the memory just forgotten: it is not shown, and the search is asked again.
     await act(async () => { answer({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }], total: 1 }) })
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await waitFor(() => expect(vi.mocked(api.memoryGraphSearch).mock.calls.length).toBeGreaterThanOrEqual(2), LAZY_INIT)
     expect(screen.queryByText(i18nT('memoryPage.graph_found', { count: 1, formatted: '1' }))).toBeNull()
   })
 
@@ -683,5 +683,92 @@ describe('a forget drops every graph answer started before it and asks again (on
     await forgetCc()
     await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 3 }) })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(3), LAZY_INIT)
+  })
+
+  /** A store whose view reads answer with every title: names and hovers show text. */
+  const titled = () => store(() => Promise.resolve({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }))
+
+  it('derived 1, a kept box: a forget counts it again', async () => {
+    titled()
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 3 } as never)
+    renderTab()
+    const g = await drawn()
+    dragBox()
+    expect(await screen.findByText(selected(3), {}, LAZY_INIT)).toBeTruthy()
+    const forgetCc = await openCc(g)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    await forgetCc()
+    // The box is counted again: what Show in Memories and Copy to take is the new count.
+    expect(await screen.findByText(selected(2), {}, LAZY_INIT)).toBeTruthy()
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
+  })
+
+  it("derived 2, a lit search's set and count: a forget asks the search again", async () => {
+    titled()
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }, { id: 'aa', x: -50, y: 0, cluster: 0, score: 0.5 }], total: 2 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'text' } })
+    expect((await screen.findByTestId('memory-graph-lit', {}, LAZY_INIT)).textContent).toBe('2 found')
+    const forgetCc = await openCc(g)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'aa', x: -50, y: 0, cluster: 0, score: 0.5 }], total: 1 } as never)
+    await forgetCc()
+    await waitFor(() => expect(screen.getByTestId('memory-graph-lit').textContent).toBe('1 found'), LAZY_INIT)
+  })
+
+  it('derived 3, a hover name and a keyboard focus on a dot: a forget drops them', async () => {
+    titled()
+    renderTab()
+    const g = await drawn()
+    const forgetCc = await openCc(g)
+    act(() => g.config.onPointMouseOver!(at(g, 0)))
+    expect((await screen.findByTestId('memory-graph-hover', {}, LAZY_INIT)).textContent).toContain('cc text')
+    fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: 'ArrowRight' })
+    await forgetCc()
+    expect(screen.queryByTestId('memory-graph-hover')).toBeNull()
+    expect(screen.getByTestId('memory-graph-canvas').getAttribute('aria-activedescendant') ?? '').toBe('')
+    // No name of the forgotten memory is left anywhere on the page once its name
+    // has faded out (the standard motion, MOTION_MS).
+    await waitFor(() => expect(document.body.textContent).not.toContain('cc text'))
+  })
+
+  it('derived 4, the names on the canvas: a forget places them again from the picture', async () => {
+    titled()
+    renderTab()
+    const g = await drawn()
+    await waitFor(() => expect(screen.getByTestId('memory-graph-labels').textContent).toContain('cc'), LAZY_INIT)
+    const forgetCc = await openCc(g)
+    await forgetCc()
+    await waitFor(() => expect(screen.getByTestId('memory-graph-labels').textContent).not.toContain('cc'), LAZY_INIT)
+  })
+
+  it("a failed read of a hovered dot's title says so, and Retry reads it again", async () => {
+    store(() => new Promise(() => {}))
+    const plain = vi.mocked(api.memoryGraphNodes).getMockImplementation()!
+    let fail = true
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((s: string, box: number[], o: unknown) =>
+      box[2] - box[0] < 1 && fail ? Promise.reject(new Error('title refused')) : plain(s as never, box as never, o as never)) as never)
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointMouseOver!(at(g, -50)))
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(notice.textContent).toContain('title refused')
+    fail = false
+    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(readsAt(-50)).toBe(2), LAZY_INIT)
+  })
+
+  it("a failed detail read says so, with Retry, and Retry reads the view's titles again", async () => {
+    let fail = true
+    store(() => fail ? Promise.reject(new Error('titles refused')) : Promise.resolve({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }))
+    renderTab()
+    await drawn()
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(notice.textContent).toContain('titles refused')
+    fail = false
+    const before = viewReads()
+    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(viewReads()).toBeGreaterThan(before), LAZY_INIT)
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull(), LAZY_INIT)
   })
 })

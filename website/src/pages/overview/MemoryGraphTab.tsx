@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
 import { Circle, Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw, Square, Triangle } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
@@ -22,7 +21,7 @@ import { SearchModeSwitch } from './memoryPage/MemoryListParts'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, followOffset,
+  FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, sameBuild } from './memoryGraph/nodeCache'
@@ -33,6 +32,8 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { dotsInBox, readDetails } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
+import { useForgetDerived } from './memoryGraph/useForgetDerived'
+import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -47,8 +48,7 @@ export const loadD3 = () => import('d3')
 
 /** Smallest canvas height; otherwise it fills the window below its toolbar. */
 const MIN_CANVAS = 420
-/** The dashboard's standard motion: a camera move, a fade into a lit set. */
-export const MOTION_MS = 250
+export { MOTION_MS }
 export const SEARCH_DEBOUNCE_MS = 300
 /** Past this many nodes on screen, labels name topics rather than memories. */
 const DENSE_LABELS = 300
@@ -219,6 +219,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     selectGen.current++
     setSelectPending(false); setPicked(null); setBox(null)
   }, [])
+  /** Count a kept box again (a swap of the same build, a forget): the same box,
+   *  its count read now. One that comes back empty clears the selection. */
+  const recountBox = useCallback((kept: GraphBoxPick) => {
+    const gen = ++selectGen.current
+    const recount = () => {
+      const stamp = picRef.current.forgetStamp()
+      void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
+        if (gen !== selectGen.current) return
+        // Counted before a forget: the count may hold the memory; count again.
+        if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
+        // The same rule as a fresh box: any placement of this build is the same box.
+        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
+        setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
+      }, () => { if (gen === selectGen.current) clearSelection() })
+    }
+    recount()
+  }, [clearSelection, store])
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
   // Escape closes an opened memory first; the graph behind it keeps its view.
@@ -755,7 +772,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read before a forget: asked again.
       if (took === null) { run.again = true; return }
       if (took && cosmosRef.current) liveFns.current.detailsIn()
-    }, () => {}).finally(() => {
+    }, error => {
+      if (gen === fetchGen.current) setLiveError({ error, retry: () => liveFns.current.fetchDetails() })
+    }).finally(() => {
       run.running = false
       if (run.again) { run.again = false; if (cosmosRef.current) liveFns.current.fetchDetails() }
     })
@@ -775,7 +794,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read before a forget: asked again.
       if (took === null) again = true
       else if (took) named()
-    }, () => {}).finally(() => { naming.current.delete(node.id); if (again) nameDotRef.current(node, named) })
+    }, error => {
+      setLiveError({ error, retry: () => nameDotRef.current(node, named) })
+    }).finally(() => { naming.current.delete(node.id); if (again) nameDotRef.current(node, named) })
   }, [store])
   const nameDotRef = useRef(nameDot)
   nameDotRef.current = nameDot
@@ -983,26 +1004,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // goes; on the same build every memory in it stays where it was, so the box
     // is counted again at the new layout (the hand-off names the exact layout).
     const kept = boxPickRef.current
-    if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) {
-      const gen = ++selectGen.current
-      const recount = () => {
-        const stamp = picRef.current.forgetStamp()
-        void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
-          if (gen !== selectGen.current) return
-          // Counted before a forget: the count may hold the memory; count again.
-          if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
-          // The same rule as a fresh box: any placement of this build is the same box.
-          if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
-          setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-        }, () => { if (gen === selectGen.current) clearSelection() })
-      }
-      recount()
-    } else if (was !== overview?.layout) clearSelection()
+    if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
+    else if (was !== overview?.layout) clearSelection()
     // One step: the drawn marks hold until the view's tiles are read from the new
     // picture, then each moves from where it was (at once under reduced motion).
     fetchGen.current++; holdPicture(); cacheRef.current.clear()
     liveFns.current.fetchVisible()
-  }, [clearSelection, holdPicture, overview, pic.picture, store])
+  }, [clearSelection, holdPicture, overview, pic.picture, recountBox])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -1443,6 +1451,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [])
   /** A memory gone since the picture was read leaves it, here and in what is stored. */
   const gone = useCallback((id: string) => { forgotten(id); picRef.current.forget(id) }, [forgotten])
+  // What the screen worked out from the picture is worked out again on a forget, here only.
+  useForgetDerived(pic.forgets, {
+    keptBox: () => { const kept = boxPickRef.current; if (kept) recountBox(kept) },
+    searchCount: () => { if (searchRef.current) setReloads(n => n + 1) },
+    hoverAndFocus: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); setFocusId(null) },
+    canvasNames: () => {
+      // At once, before they are placed again: a memory name whose dot left, and
+      // every topic name (a topic's name may hold the forgotten memory's words).
+      const ids = new Set(picRef.current.picture?.ids ?? [])
+      setLabels(labelsRef.current.filter(l => ids.has(l.id)))
+      if (cosmosRef.current) liveFns.current.placeOverlay()
+    },
+  })
   /** Open a tapped memory. A dot drawn from the stored picture alone (no view
    *  read its record yet: a far view of a large store) is read at its place
    *  first: one that is not there is gone (or moved, and back at the next
@@ -1484,7 +1505,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read before a forget: asked again.
       if (took === null) { rereadRef.current(id); return }
       if (took && cosmosRef.current) liveFns.current.detailsIn()
-    }, () => {})
+    }, error => { setLiveError({ error, retry: () => rereadRef.current(id) }) })
   }, [store])
   const rereadRef = useRef(rereadDot)
   rereadRef.current = rereadDot
@@ -1594,34 +1615,4 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>
     </div>
   </Card>
-}
-
-/** The names drawn over the canvas, re-rendered on their own when they move. */
-function GraphLabels({ sink, initial, track }: { sink: React.MutableRefObject<(labels: PlacedLabel[]) => void>; initial: React.MutableRefObject<PlacedLabel[]>; track: (l: PlacedLabel, el: HTMLElement | null) => void }) {
-  const [labels, setLabels] = useState(initial.current)
-  const reduced = useReducedMotion()
-  useLayoutEffect(() => { sink.current = setLabels; return () => { sink.current = () => {} } }, [sink])
-  return <div data-testid="memory-graph-labels"><AnimatePresence initial={false}>
-    {labels.map(l => <GraphLabel key={`${l.id}:${l.anchor ?? ''}:${l.text}`} label={l} reduced={reduced} track={track} />)}
-  </AnimatePresence></div>
-}
-
-/** Placement and rendering use the same padded box, including hover names. */
-function GraphLabel({ label: l, reduced, testId, track }: { label: PlacedLabel; reduced: boolean; testId?: string; track?: (l: PlacedLabel, el: HTMLElement | null) => void }) {
-  // The element follows the label it shows now, bound after each render. Through a
-  // ref callback on the motion element, a name kept across placements went on riding
-  // its first placement's box and camera in Chromium, beside its disc.
-  const ref = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!track || !el) return
-    track(l, el)
-    return () => track(l, null)
-  }, [l, track])
-  return <motion.span ref={ref} data-testid={testId} initial={{ opacity: reduced ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-    transition={{ duration: reduced ? 0 : MOTION_MS / 1000, ease: easeOut }}
-    className={`absolute box-border px-1.5 text-text transition-[filter] duration-150 motion-reduce:transition-none [text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}`}
-    style={{ left: l.box.x, top: l.box.y, width: l.box.width, height: l.box.height, fontSize: l.px ?? LABEL_PX, lineHeight: TOPIC_LINE_HEIGHT, color: l.color }}>
-    {(l.lines ?? [l.text]).map((line, i) => <span key={i}>{line}</span>)}
-  </motion.span>
 }

@@ -712,6 +712,34 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
   })
 
+  it("says when an edited dot's row cannot be read again, and Retry reads it", async () => {
+    const changed = { ...RECORD, text: 'Updated lesson', revision: 'r2' }
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'reread-dot', expires_at: '2026-12-31T12:00:00Z',
+      matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: RECORD, after: changed, operation: 'set' }],
+      preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    vi.mocked(api.memoryEditApply).mockImplementation(async () => {
+      vi.mocked(api.memoryGraphNodes).mockRejectedValueOnce(new Error('row refused'))
+      return { changed_count: 1 } as never
+    })
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const panel = await screen.findByTestId('memory-record-detail')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: changed.text } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Apply changes (1)', exact: true }))
+    const notice = await screen.findByTestId('memory-graph-read-error')
+    expect(notice.textContent).toContain('row refused')
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads))
+  })
+
   it('offers the agent hand-off when reading a tapped memory fails', async () => {
     vi.mocked(api.memoryRecords).mockRejectedValue(Object.assign(new Error('Memory read refused'), { status: 403 }))
     renderTab()

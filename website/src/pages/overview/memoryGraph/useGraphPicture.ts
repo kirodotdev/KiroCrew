@@ -209,6 +209,9 @@ export type GraphPicture = {
   addDetails: (rows: GraphNodeRow[], stamp: number) => boolean | null
   /** The store's forget count now: an answer started now carries it. */
   forgetStamp: () => number
+  /** The same count as a value: everything on screen worked out from the picture
+   *  keys on it, and is worked out again when it moves (`useForgetDerived`). */
+  forgets: number
   /** Whether an answer started at `stamp` is from before a forget since (then it is dropped whole). */
   startedBeforeForget: (stamp: number) => boolean
 }
@@ -268,6 +271,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     // Every answer started before now is from before this forget, and what the
     // browser kept for this store may hold the memory: it goes.
     forgets.set(key, forgetCount(key) + 1)
+    notify()
     if (user) void dropPicture(user, store)
     const e = pictures.get(key)
     if (!e) return
@@ -306,6 +310,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     error: failures.get(key) ?? null,
     refresh, forget, addDetails,
     forgetStamp: () => forgetCount(key),
+    forgets: forgetCount(key),
     startedBeforeForget: (stamp: number) => startedBeforeForget(key, stamp),
   }
 }
