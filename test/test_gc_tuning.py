@@ -1,4 +1,4 @@
-"""``kiro_crew.gc_tuning``: off by default; on, one threshold change and one freeze after warm-up."""
+"""``kiro_crew.gc_tuning``: on by default, one threshold change and one freeze after warm-up."""
 
 from __future__ import annotations
 
@@ -27,36 +27,12 @@ def _isolated_collector(_floor_monkeypatch):
         gc_tuning.reset_for_tests()
 
 
-class TestSwitchOff:
-    def test_unset_is_off(self) -> None:
-        assert gc_tuning.enabled() is False
+class TestOnByDefault:
+    def test_unset_is_on(self) -> None:
+        assert gc_tuning.enabled() is True
 
-    @pytest.mark.parametrize("value", ["", "0", "false", "off", "no", "2"])
-    def test_non_truthy_values_are_off(self, monkeypatch, value: str) -> None:
-        monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
-        assert gc_tuning.enabled() is False
-
-    def test_thresholds_untouched(self) -> None:
-        before = gc.get_threshold()
-        assert gc_tuning.apply_threshold() is False
-        assert gc.get_threshold() == before
-
-    @pytest.mark.asyncio
-    async def test_no_freeze_after_warm_up(self, _isolated_collector) -> None:
-        warm = asyncio.Event()
-        warm.set()
-        await gc_tuning.freeze_when_warm(warm)
-        assert gc_tuning.freeze_after_warm_up() is False
-        assert _isolated_collector == []
-
-
-class TestSwitchOn:
-    @pytest.fixture(autouse=True)
-    def _on(self, _floor_monkeypatch) -> None:
-        _floor_monkeypatch.setenv(gc_tuning.SWITCH_ENV, "1")
-
-    @pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
-    def test_truthy_values_are_on(self, monkeypatch, value: str) -> None:
+    @pytest.mark.parametrize("value", ["", "1", "true", "YES", " on ", "2"])
+    def test_values_other_than_off_are_on(self, monkeypatch, value: str) -> None:
         monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
         assert gc_tuning.enabled() is True
 
@@ -82,3 +58,27 @@ class TestSwitchOn:
         await finished(gc_tuning.freeze_when_warm(warm), "the second warm-up wait")
         assert gc_tuning.freeze_after_warm_up() is False
         assert _isolated_collector == [1]
+
+
+class TestSwitchOff:
+    @pytest.fixture(autouse=True)
+    def _off(self, _floor_monkeypatch) -> None:
+        _floor_monkeypatch.setenv(gc_tuning.SWITCH_ENV, "0")
+
+    @pytest.mark.parametrize("value", ["0", "false", "NO", " off "])
+    def test_off_values_turn_it_off(self, monkeypatch, value: str) -> None:
+        monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
+        assert gc_tuning.enabled() is False
+
+    def test_thresholds_untouched(self) -> None:
+        before = gc.get_threshold()
+        assert gc_tuning.apply_threshold() is False
+        assert gc.get_threshold() == before
+
+    @pytest.mark.asyncio
+    async def test_no_freeze_after_warm_up(self, _isolated_collector) -> None:
+        warm = asyncio.Event()
+        warm.set()
+        await gc_tuning.freeze_when_warm(warm)
+        assert gc_tuning.freeze_after_warm_up() is False
+        assert _isolated_collector == []
