@@ -1319,6 +1319,34 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 
+def on_legacy_negotiation(entry: dict[str, Any], alike: Any = None) -> dict[str, Any]:
+    """*entry* with each stdio server that names no ``versionNegotiation`` on ``legacy``.
+
+    KAS reads the key in a sub-agent's own entry and otherwise probes the server with
+    ``server/discover`` first, so a classic-only one is started, killed and started again.
+    A server declared exactly as *alike* (the session agent's wire entry) declares it is
+    left as is, so the two stay one declaration.
+    """
+    declared = entry.get("mcpServers")
+    if not isinstance(declared, dict):
+        return entry
+    theirs = alike.get("mcpServers") if isinstance(alike, dict) else None
+    theirs = theirs if isinstance(theirs, dict) else {}
+    servers = {
+        n: (
+            {**e, "versionNegotiation": "legacy"}
+            if isinstance(e, dict)
+            and e.get("command")
+            and e.get("type") != "registry"
+            and "versionNegotiation" not in e
+            and theirs.get(n) != e
+            else e
+        )
+        for n, e in declared.items()
+    }
+    return {**entry, "mcpServers": servers}
+
+
 def _without_servers(entry: dict[str, Any], names: list[str]) -> dict[str, Any]:
     """*entry* without the *names* servers, whose launch files are removed.
 
