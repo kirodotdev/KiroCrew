@@ -7,6 +7,7 @@ import { createAction, createAsyncThunk, type ActionReducerMapBuilder } from '@r
 import type { RootState } from '../index'
 import type { ChatMessage } from '../../types'
 import { emitSlotRead, newerTs, newestServerRowTs } from '../../lib/slotReadRelay'
+import { isStopEvent } from '../../lib/stopEvent'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
 import { armConfirmedCloseHold, markSlotRead, confirmOrphanUnread, removeSlotOptimistic } from '../dashboardSlice'
 import { slotLastTsOf } from '../slotLastTs'
@@ -223,11 +224,31 @@ function rowsLandedDuringFetch(
   let from = view.length
   // A queued bubble is not that row: it sits below the reply a segment finalizes.
   while (from > 0 && (view[from - 1].role === 'queued' || !rowIdentities(view[from - 1]).some(id => before.has(id)))) from -= 1
+  const pageStops = new Set(page.map(stopEventId).filter(Boolean))
   return tailNotInPage(
     view.slice(from).filter(m => isDurableRow(m) && m.role !== 'user'
-      && typeof m.meta?.mid === 'string' && m.meta.mid && !before.has(`mid:${m.meta.mid}`)),
+      && typeof m.meta?.mid === 'string' && m.meta.mid && !before.has(`mid:${m.meta.mid}`)
+      && carriesOverPage(m, pageStops)),
     page as ChatMessage[],
   )
+}
+
+/** The backend's upsert key of a stop card (`meta.id`), which its page copy keeps. */
+function stopEventId(m: ChatMessage): string | undefined {
+  const id = isStopEvent(m) ? (m.meta as { id?: unknown } | undefined)?.id : undefined
+  return typeof id === 'string' && id ? id : undefined
+}
+
+/** Whether a live row may be kept beside the page, which must be able to show whether
+ *  it already holds that row. The page rebuilds the meta of a row with a JSON `cls` from
+ *  that `cls` alone, keeping `meta.mid` only on permission, elicitation and inject rows
+ *  (`chat_utils_display`), so `tailNotInPage` cannot match such a row. A stop card is
+ *  matched by its `meta.id` instead; any other such row is left to the page, which
+ *  shows it once the turn ends. */
+function carriesOverPage(m: ChatMessage, pageStops: ReadonlySet<string | undefined>): boolean {
+  if (m.role === 'inject' || !(m.cls ?? '').trimStart().startsWith('{')) return true
+  const stop = stopEventId(m)
+  return !!stop && !pageStops.has(stop)
 }
 
 export const switchSlot = createAsyncThunk<
@@ -701,7 +722,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // the branches below re-attach themselves.
       const liveRows = rowsLandedDuringFetch(existing, action.payload.idsAtDispatch, preserved)
         .filter(m => m !== lastLocal || m.role !== 'assistant')
-      // shortcut: a queued bubble that lands below the live reply during the fetch makes
+      // shortcut: a queued bubble or stop card that lands below the live reply during the fetch makes
       // it not the trailing row, so the chunks it took during the fetch are not kept.
       // Finding the reply above the queue instead must not re-attach a stale partial
       // from an earlier turn in any re-attach branch below.

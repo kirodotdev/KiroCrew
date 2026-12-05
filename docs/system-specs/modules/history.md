@@ -660,7 +660,10 @@ to (`pageAnswersLocalPrompt`): re-attached, that frozen partial would sit under 
 finished reply. A page is read at one instant, so `switchSlot` also keeps the server
 rows (a finalized segment, a tool row, a card) that a live frame added to the view
 after the switch began and the page does not carry, ahead of the trailing reply; a
-row the view already held when the switch began is left to the page. An idle page
+row the view already held when the switch began is left to the page. The page rebuilds
+a JSON-`cls` row's meta from that `cls` and so drops its `meta.mid`; such a row is kept
+only when it is a stop card the page does not hold by `meta.id` (inject rows keep their
+`mid`), and any other one is left to the page. An idle page
 that lacks such a row was read before the turn that wrote it, so the chat keeps the
 run state that turn set.
 
