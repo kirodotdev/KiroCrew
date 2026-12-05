@@ -485,8 +485,9 @@ def test_the_spared_servers_are_the_tuple_the_mirrors_use() -> None:
     """
     from kiro_crew.acp import session_mcp
     from kiro_crew.agent_sdk.backend_mcp_ability import McpAbility
-    from kiro_crew.providers.mirrors import codex, opencode
+    from kiro_crew.providers.mirrors import antigravity, codex, opencode
 
+    assert antigravity.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
     assert codex.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
     assert opencode.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
 

@@ -820,24 +820,29 @@ def _tripwire_spec_disabled_tool(self: AcpClient, result: AcpEvent) -> None:
     """Make a switched-off tool that RAN loud, whatever let it run.
 
     The refusal in :meth:`_deny_spec_disabled_tool` fires only on a permission
-    request, and whether codex sends one for a given call is the adapter's
-    behaviour, read from its source rather than measured here. This is the
-    in-band check that does not depend on it: the result frame for a completed
-    call carries the same ``toolCallId`` the ``tool_call`` frame cached its
-    ``rawInput = {server, tool}`` under, so a completed call whose pair is in the
-    deny set is detectable from Crew's own side of the wire. It is a TRIPWIRE,
-    not enforcement -- the call has already run -- so it logs at WARNING and
-    audits as a security-relevant observation, which turns an adapter release
-    that stopped prompting from a silent drift into a red line in the log and
-    the SEL. Cheap (two dict lookups) and a no-op with an empty deny set.
+    request, and whether an adapter sends one for a given call is the adapter's
+    behaviour. This is the in-band check that does not depend on it: the result
+    frame for a completed call carries the same ``toolCallId`` whose ``tool_call``
+    frame cached either ``rawInput = {server, tool}`` (codex) or the trusted
+    ``_meta.mcp`` pair in ``_tool_call_mcp_server`` / ``_tool_call_tool_name``
+    (Antigravity, KAS, goose), so a completed call whose pair is in the deny set
+    is detectable from Crew's own side of the wire. It is a TRIPWIRE, not
+    enforcement -- the call has already run -- so it logs at WARNING and audits
+    as a security-relevant observation, which turns an adapter release that
+    stopped prompting from a silent drift into a red line in the log and the SEL.
     """
-    if not self._spec_denied_tools or not result.tool_final:
+    cid = result.tool_call_id or ""
+    if not self._spec_denied_tools or not result.tool_final or not cid:
         return
-    params = self._tool_call_params.get(result.tool_call_id or "")
-    if not isinstance(params, dict):
-        return
-    server, tool = params.get("server"), params.get("tool")
-    if not (isinstance(server, str) and isinstance(tool, str)):
+    params = self._tool_call_params.get(cid)
+    server = params.get("server") if isinstance(params, dict) else None
+    tool = params.get("tool") if isinstance(params, dict) else None
+    if not (isinstance(server, str) and server and isinstance(tool, str) and tool):
+        mcp_servers = getattr(self, "_tool_call_mcp_server", None)
+        mcp_tools = getattr(self, "_tool_call_tool_name", None)
+        server = mcp_servers.get(cid) if isinstance(mcp_servers, dict) else None
+        tool = mcp_tools.get(cid) if isinstance(mcp_tools, dict) else None
+    if not (isinstance(server, str) and server and isinstance(tool, str) and tool):
         return
     if (server, tool) not in self._spec_denied_tools:
         return

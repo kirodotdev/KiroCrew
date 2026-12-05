@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from kiro_crew.acp.session_mcp import session_mcp_projection
+from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
 from kiro_crew.providers.mirrors.base import TOOLS_SETTINGS_GATE_CHANNEL, AgentConfigMirror, Concern
 from kiro_crew.providers.mirrors.base import Disposition as _D
@@ -35,12 +35,13 @@ def antigravity_projection(
     channel_id: str = "",
     session_token: str = "",
 ) -> SessionProjection:
-    """Build the complete MCP array for one Antigravity session.
+    """Build the complete MCP array for one Antigravity session plus its per-call deny set.
 
-    A server narrowed per tool is withheld whole. Antigravity's permission request
-    does carry MCP identity, but that identity has not been captured through a
-    completed authenticated tool call, so this projection deliberately leaves no
-    switched-off tool reachable on the strength of an unverified approval shape.
+    Crew's own control plane stays mounted when a spec narrows one of its tools;
+    any other narrowed server is withheld whole. Every switched-off ``(server,
+    tool)`` pair is carried in ``denied_tools`` so ``AcpClient`` refuses its
+    permission requests via Antigravity's ``_meta.mcp`` identity and
+    ``_tripwire_spec_disabled_tool`` audits any completion that bypassed asks.
 
     Blocking (parses the agent spec once), so callers use it off the event loop.
     """
@@ -50,10 +51,11 @@ def antigravity_projection(
         work_dir=work_dir,  # type: ignore[arg-type]
     )
     narrowed = frozenset(server for server, _tool in projection.disabled_tools)
+    restricted = narrowed - frozenset(CONTROL_PLANE_SERVERS)
     out = place_single_binary_array(
         projection,
         label="antigravity",
-        unhonoured=narrowed,
+        unhonoured=restricted,
         stub_elements=stub_elements,
         session_key=session_key,
         channel_id=channel_id,
@@ -61,9 +63,10 @@ def antigravity_projection(
     )
     return SessionProjection(
         params={"mcpServers": out},
+        denied_tools=projection.disabled_tools,
         disabled_servers=projection.disabled_servers,
         restricted_servers=narrowed,
-        unhonoured_servers=narrowed,
+        unhonoured_servers=restricted,
         zero_tools=projection.zero_tools,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         agent_spec=projection.agent_spec,
@@ -96,10 +99,11 @@ class AntigravityMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "by withholding the whole server named by a disabledTools entry, Crew's "
-                "control plane included, and declaring per_tool_deny=whole-server. This "
-                "is conservative until a live authenticated permission request confirms "
-                "the stable MCP identity a narrower per-call refusal would require",
+                "into AcpClient's per-call refusal on Crew's own control plane using "
+                "Antigravity's _meta.mcp identity (captured live on a completed MCP call "
+                "in test/fixtures/acp_frames/antigravity/turn-live-mcp.jsonl) alongside "
+                "AcpClient._tripwire_spec_disabled_tool, while withholding any other "
+                "narrowed server whole (per_tool_deny=per-call)",
             ),
             Concern.MODEL: Ruling(
                 _D.DELIVERED,
