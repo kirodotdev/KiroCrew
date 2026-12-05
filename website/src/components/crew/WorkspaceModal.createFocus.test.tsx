@@ -3,7 +3,7 @@
 // A native `disabled` on the pressed button blurs it to <body>, outside the
 // dialog, so a keyboard user lost their place until the create answered, and a
 // failure notice rendered in a dialog that no longer held focus.
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -16,6 +16,8 @@ vi.mock('../../api/client', () => ({
 import { WorkspaceModal } from './crewFields'
 
 describe('WorkspaceModal Create focus', () => {
+  beforeEach(() => { vi.resetAllMocks() })
+
   it('keeps focus on Create while the request is out and after it fails, and sends one request', async () => {
     let reject: (err: unknown) => void = () => {}
     createWorkspace.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
