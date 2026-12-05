@@ -307,7 +307,8 @@ export function useAgentSession(): UseAgentSession {
         // owns the receipt contract (`POST /api/chat?ws=1` RESOLVES on 4xx/5xx,
         // a 200 can still decline with `{ok:false}`, a hung POST is bounded by
         // its deadline) and never rejects: every outcome is a receipt status.
-        const seedInFlight = sendTurn({ message: prompt, slot: slot.key })
+        // No person typed the seed, so it goes out as context.
+        const seedInFlight = sendTurn({ message: prompt, slot: slot.key, launchOrigin: 'software' })
         createdSlotKey = null
         const receipt = await seedInFlight
         // `settleSeedReceipt` owns the seed policy (shared with the other app

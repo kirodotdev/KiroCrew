@@ -1105,7 +1105,9 @@ Three tiers, each where it fits:
    `{slot_key, folder_id}` → `switchSlot`, so a repeat click resumes through
    `switchSlot`. Sessions are filed into an `Auto-Improve - <repo>` folder. A 404 from
    `switchSlot` (and only a 404) means the slot is gone and a fresh one opens;
-   treating a transient error that way would orphan a live session.
+   treating a transient error that way would orphan a live session. The seed goes
+   out as injected context (`launch_origin: "software"`), so a picture it names
+   reaches the model as its path.
 2. **Member assignments** for the autonomous loop. Enabling the app provisions
    `auto-improvement-scout` and `auto-improvement-engineer` as ordinary Crew Members,
    each with its own immutable member ID and empty V2 memory store. The app keeps

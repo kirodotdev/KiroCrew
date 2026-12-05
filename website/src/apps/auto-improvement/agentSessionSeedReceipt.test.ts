@@ -96,10 +96,10 @@ describe('Auto Improvement seed — the same receipt contract', () => {
     return { opened: opened as Awaited<ReturnType<typeof result.current.openSession>>, result }
   }
 
-  it('sends the seed through the transport, addressed to the new slot', async () => {
+  it('sends the seed through the transport, addressed to the new slot, as context', async () => {
     sendTurn.mockResolvedValue(receipt('dispatched'))
     await open()
-    expect(sendTurn).toHaveBeenCalledWith({ message: 'seed', slot: 'slot-1' })
+    expect(sendTurn).toHaveBeenCalledWith({ message: 'seed', slot: 'slot-1', launchOrigin: 'software' })
   })
 
   it.each([

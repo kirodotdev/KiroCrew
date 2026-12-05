@@ -1222,6 +1222,7 @@ async def _run_chat(
         if (
             not is_slash
             and _message_is_typed
+            and not turn._text_injected
             and turn._directive_user_origin
             and not turn._turn_provenance_restored
             and not turn._turn_actor
@@ -1230,7 +1231,8 @@ async def _run_chat(
             and turn._prompt_depth == 0
         ):
             # Require human-send provenance: generated app dispatches can have
-            # no actor or synthetic flag, but are not the person's words.
+            # no actor or synthetic flag, but are not the person's words. Nor is
+            # text marked injected, such as a launch the person sent unseen.
             # Hand over only what they typed, before `@prompt`/`$skill` expansion
             # and any runner-authored prepend that could name an unsigned server.
             note = getattr(client, "note_user_message", None)

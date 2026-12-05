@@ -279,6 +279,8 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "banner",
         # Read only on a person's send, for a conversation the send begins.
         "embed_app",
+        # Sends this turn's text as context; the slot keeps nothing.
+        "launch_origin",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {
@@ -324,10 +326,11 @@ def test_every_api_chat_body_key_is_classified() -> None:
     """
     from kiro_crew.dashboard import chat_handlers
 
-    tree = ast.parse(inspect.getsource(chat_handlers._owner_chat_send))
+    # The send race that reads ``base_revision`` lives in the send path's gates owner.
     functions = {
         node.name: node
-        for node in tree.body
+        for owner in (chat_handlers._owner_chat_send, chat_handlers._owner_send_gates)
+        for node in ast.parse(inspect.getsource(owner)).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     # The body is read by ``_api_chat_send``; ``api_chat`` wraps it (Crew Mode steer).
