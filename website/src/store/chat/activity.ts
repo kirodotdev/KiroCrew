@@ -171,8 +171,9 @@ function markEntryReturned(own: ToolActivity): void {
  *  the socket was down never reaches the log, and its entry would read as in
  *  flight until the turn ends. A call is judged by its newest row: an id a
  *  later backend session reissued leaves the earlier row its own `done`. An
- *  entry made after the read started (`readStartedAt`) may be such a reissued
- *  call the page predates, so it is left to its own frames.
+ *  entry made after the read started (`readStartedAt`, against the entry's
+ *  `created_at`, which a refinement does not move) may be such a reissued call
+ *  the page predates, so it is left to its own frames.
  *  shortcut: the gateway broadcasts `tool_call` before it appends the row, so a
  *  read landing in that gap after an id was reissued can still settle the new
  *  call; closing it needs a per-occurrence id on the frame and the row. */
@@ -186,7 +187,7 @@ export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: rea
   for (const [tid, done] of doneById) {
     if (!done) continue
     const own = log.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
-    if (own && own.output_partial !== false && own.ts <= readStartedAt) markEntryReturned(own)
+    if (own && own.output_partial !== false && (own.created_at ?? own.ts) <= readStartedAt) markEntryReturned(own)
   }
 }
 
@@ -276,7 +277,8 @@ export const activityReducers = {
     }
     // `input` is fed by the server's `input_preview`, which `_redact_tool_field`
     // caps at the same 1 MB as a result, so it takes the same clamp.
-    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: Date.now(), auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
+    const now = Date.now()
+    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: now, created_at: now, auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
     setClampedField(entry, 'input', action.payload.input_preview)
     log.push(entry)
     if (log.length > TOOL_LOG_CAP) log.splice(0, log.length - TOOL_LOG_CAP)

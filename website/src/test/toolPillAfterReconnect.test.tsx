@@ -2,7 +2,7 @@
 // running: after the reconnect's transcript re-read the server row says the call
 // is done, and its pill must stop reading as running. The `tool_result` frame is
 // live only, so the tab's tool log never hears of the return.
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { screen, act } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
@@ -52,6 +52,10 @@ afterEach(() => {
   vi.useRealTimers()
   FAIL_NEXT_READ = false
   GATE = null
+})
+
+beforeEach(() => {
+  PAGE = []
 })
 
 const content = (id: string) => `🔧 Running: sleep 30 && echo ${id}`
@@ -171,6 +175,26 @@ describe('tool pills after a reconnect re-read of a running turn', () => {
     open()
     await refresh
     expect(allToolCallsReturned(selectSlotToolLog(store.getState(), SLOT))).toBe(false)
+  })
+
+  it('a refinement of the call that lands while the read is out still lets the page settle it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(TS))
+    const store = watchedStore(['tc1'])
+    PAGE = [userRow, toolRow('tc1', { done: true, output: 'done' })]
+    let reached!: () => void
+    let open!: () => void
+    const readOut = new Promise<void>(r => { reached = r })
+    GATE = { reached, open: new Promise<void>(r => { open = r }) }
+    const refresh = store.dispatch(refreshSlot(SLOT))
+    await readOut
+    vi.setSystemTime(new Date(TS).getTime() + 5_000)
+    store.dispatch(sseToolActivity({
+      slot: SLOT, tool: 'sleep 30 && echo tc1', kind: 'execute', purpose: 'wait', input_preview: 'sleep 30', tool_call_id: 'tc1', is_shell: true, is_update: true,
+    }))
+    open()
+    await refresh
+    expect(allToolCallsReturned(selectSlotToolLog(store.getState(), SLOT))).toBe(true)
   })
 
   it('an id an earlier backend session used keeps the current call running', async () => {

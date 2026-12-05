@@ -826,6 +826,7 @@ export interface ToolActivity {
    *  stdout): the call is still running. Cleared by its terminal result. */
   output_partial?: boolean
   ts: number
+  created_at?: number  // when the entry was pushed; a refinement never moves it
   execution_started_at?: number // when execution began (after approval); survives remount
   auto?: boolean        // auto-approved tool call
   approval_id?: string  // pending approval ID
