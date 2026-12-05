@@ -150,6 +150,21 @@ spoken, `cap` is the subtitle -- keep them separate, because a glyph like the
 command key reads badly aloud and a subtitle must be shorter than a sentence. In
 silent mode give each line a `dur`.
 
+With `--provider polly`, a line may set its own Polly voice in place of
+`--polly-voice`, for example a second speaker who says the request while the picture
+shows it being typed:
+
+```json
+{"role": "footage", "say": "The bar takes the command.", "cap": "It runs"},
+{"role": "footage", "say": "Show me last week's failed builds.", "cap": "The request", "voice": "Ruth"}
+```
+
+```bash
+$PY <skill>/references/narrate.py script.json --out-dir assets/audio --provider polly
+```
+
+Any other provider refuses a script that sets a line voice, before any speech is made.
+
 **The number of `footage` lines is the number of beats the recorder marks.** That is
 the contract between steps 1 and 2.
 

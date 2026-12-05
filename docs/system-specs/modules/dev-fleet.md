@@ -2760,7 +2760,10 @@ Two things about the shape of this that are easy to get wrong:
 Speech providers are `piper` (local, nothing leaves the machine) and `polly`
 (the operator's own AWS account, so it costs them money); `--provider auto`
 prefers local and refuses rather than reaching for a third-party endpoint. Text
-sent to the cloud provider is scrubbed of credential-shaped content first.
+sent to the cloud provider is scrubbed of credential-shaped content first. Under
+`polly`, a script line may carry its own `voice` (a Polly voice id) in place of
+`--polly-voice`; a malformed line voice is refused before the first speech call,
+and any other provider refuses a script that sets one.
 
 Rendering needs Node and pulls `hyperframes` plus GSAP from public registries,
 so the render step is not offline. `deps.py` reports every one of these and says
