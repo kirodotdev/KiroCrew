@@ -69,9 +69,7 @@ def migrate_legacy_store(store_dir: Path) -> None:
             ):
                 logger.info("Moved the cron store to %s", target)
             elif has_legacy:
-                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-                kept = store_dir / "cron-history" / "migrated" / f"{LEGACY_CRONS_FILE}.{stamp}"
-                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept = _retired_name(store_dir)
                 replace_with_retry(legacy, kept)
                 logger.warning(
                     "Ignored a cron store at the old location beside %s; kept it as %s",
@@ -83,6 +81,23 @@ def migrate_legacy_store(store_dir: Path) -> None:
     except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
         log = logger.warning if os.path.lexists(legacy) else logger.debug
         log("Could not move the cron store to its new location", exc_info=True)
+
+
+def _retired_name(store_dir: Path) -> Path:
+    """A name under ``cron-history/migrated`` that no earlier retired copy holds.
+
+    Called under the store lock, which every retirement takes, so a name found free here
+    stays free until the rename that uses it.
+    """
+    folder = store_dir / "cron-history" / "migrated"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    kept = folder / f"{LEGACY_CRONS_FILE}.{stamp}"
+    suffix = 1
+    while os.path.lexists(kept):
+        kept = folder / f"{LEGACY_CRONS_FILE}.{stamp}-{suffix}"
+        suffix += 1
+    return kept
 
 
 def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:

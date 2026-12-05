@@ -365,3 +365,22 @@ def test_startup_recovery_leaves_an_unreadable_old_store_when_the_move_cannot_ru
 
     assert svc.quarantined_store is None
     assert legacy.read_text(encoding="utf-8") == "{not json"
+
+
+def test_two_retirements_in_the_same_second_keep_both_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from kiro_crew.cron_service import store_location
+
+    one_second = time.struct_time((2026, 12, 5, 0, 0, 0, 5, 339, 0))
+    monkeypatch.setattr(store_location.time, "gmtime", lambda *_a: one_second)
+    writable_store_path(tmp_path)  # the layout is recorded, so later files are set aside
+    for n in (1, 2):
+        (tmp_path / LEGACY_CRONS_FILE).write_text(f'{{"jobs": [], "n": {n}}}', encoding="utf-8")
+        migrate_legacy_store(tmp_path)
+
+    kept = sorted((tmp_path / "cron-history" / "migrated").iterdir())
+    assert len(kept) == 2
+    assert sorted(json.loads(p.read_text(encoding="utf-8"))["n"] for p in kept) == [1, 2]
