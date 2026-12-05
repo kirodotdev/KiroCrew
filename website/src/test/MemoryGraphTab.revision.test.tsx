@@ -877,7 +877,7 @@ describe('the fixes of the first CI round', () => {
   }
   /** The status that offers the hand-off to the Memories tab, once a box is selected. */
   const handOff = () => waitFor(() => {
-    const found = screen.getAllByRole('status').map(s => within(s).queryByRole('button')).find(Boolean)
+    const found = screen.getAllByRole('status').map(s => within(s).queryByRole('button', { name: /Show in Memories/ })).find(Boolean)
     expect(found).toBeTruthy()
     return found!
   })
