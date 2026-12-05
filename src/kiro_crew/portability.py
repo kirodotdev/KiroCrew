@@ -1066,8 +1066,11 @@ def apply_import_zip(
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
+                # The dashboard export never carries crons/, so its import installs no
+                # script: only the CLI restore pauses the jobs whose scripts it changes.
+                replaced = [c for c in COMPONENTS if c != "cron-scripts"]
                 try:
-                    _do_replace(snap, mc, None, allow_unpinned=not staging_pinned)
+                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")

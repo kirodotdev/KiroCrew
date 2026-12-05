@@ -1,0 +1,497 @@
+"""The scripts that script crons run ride a snapshot.
+
+A `~/.kiro/crew/crons/<name>.py:fn` job is restored with crons.json; without its file the
+job fails with "Script file not found" on the new host.
+"""
+
+from __future__ import annotations
+
+import json
+import tarfile
+from pathlib import Path
+
+import pytest
+from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
+
+from conftest import requires_symlinks
+from kiro_crew import snapshot as snap
+
+SCRIPT = "def run(ctx):\n    return 'ok'\n"
+
+
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
+    home = tmp_path / name
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _setup_fake_kirocrew(home)
+    return home
+
+
+def _snapshot_of_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    src = _home(tmp_path, monkeypatch, "source")
+    (src / "crons" / "__pycache__").mkdir(parents=True)
+    (src / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
+    (src / "crons" / "__pycache__" / "digest.cpython-312.pyc").write_bytes(b"\x00bytecode")
+    out = tmp_path / "out"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    return next(out.glob("kirocrew-snapshot-*.tar.gz"))
+
+
+def _restore(bundle: Path, mode: str) -> int:
+    return snap.restore_main(
+        [str(bundle), "--mode", mode, "--force", "--components", "cron-scripts"] + unpinnable_argv()
+    )
+
+
+def test_a_default_snapshot_carries_the_scripts_but_not_their_bytecode(tmp_path, monkeypatch):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    with tarfile.open(bundle) as tf:
+        names = [m.name for m in tf.getmembers()]
+    assert any(n.endswith("/crons/digest.py") for n in names), names
+    assert not any("__pycache__" in n for n in names), names
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_restore_puts_the_scripts_back_on_a_fresh_host(tmp_path, monkeypatch, mode):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "fresh")
+
+    assert _restore(bundle, mode) == 0
+
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+
+
+def test_merge_keeps_a_script_this_host_already_has(tmp_path, monkeypatch):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "lived-in")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text("# mine\n", encoding="utf-8")
+
+    assert _restore(bundle, "merge") == 0
+
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_a_restored_script_job_finds_its_file(tmp_path, monkeypatch):
+    from kiro_crew.cron_script import resolve_script_path
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "moved")
+
+    assert _restore(bundle, "replace") == 0
+
+    file_path, func = resolve_script_path("~/.kiro/crew/crons/digest.py:run")
+    assert Path(file_path) == (dst / "crons" / "digest.py") and func == "run"
+
+
+def _jobs(home: Path) -> dict[str, bool]:
+    """Each job's name and whether it is enabled, read from the store a restart loads."""
+    from kiro_crew.cron import CronService
+
+    return {j.name: j.enabled for j in CronService(base_dir=home).list_jobs(include_disabled=True)}
+
+
+def _host_with_script_jobs(tmp_path, monkeypatch, *, live_digest: str | None) -> Path:
+    """A host with two enabled script jobs: one runs digest.py, one runs other.py."""
+    from kiro_crew.cron import CronService
+
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    if live_digest is not None:
+        (dst / "crons" / "digest.py").write_text(live_digest, encoding="utf-8")
+    (dst / "crons" / "other.py").write_text(SCRIPT, encoding="utf-8")
+    svc = CronService(base_dir=dst)
+    svc.add_job("digest", "", every_secs=600, script="~/.kiro/crew/crons/digest.py:run")
+    svc.add_job("other", "", every_secs=600, script="~/.kiro/crew/crons/other.py:run")
+    assert _jobs(dst) == {"digest": True, "other": True}
+    return dst
+
+
+@pytest.mark.parametrize(
+    "mode, live_digest",
+    [
+        ("replace", "def run(ctx):\n    return 'old'\n"),  # replaced with the bundle's
+        ("merge", None),  # supplied where this host had none
+    ],
+)
+def test_a_live_job_whose_script_the_restore_installs_is_paused(
+    tmp_path, monkeypatch, capsys, mode, live_digest
+):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=live_digest)
+    capsys.readouterr()
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst)["digest"] is False
+    out = capsys.readouterr().out
+    assert "PAUSED" in out and "digest" in out, out
+
+
+def test_a_live_job_whose_script_the_restore_leaves_alone_stays_enabled(tmp_path, monkeypatch):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# mine\n")
+
+    assert _restore(bundle, "merge") == 0
+
+    # Merge keeps this host's digest.py, and the bundle carries no other.py.
+    assert _jobs(dst) == {"digest": True, "other": True}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("live_only_helper", [False, True])
+def test_an_identical_script_is_paused_only_when_a_live_helper_is_removed(
+    tmp_path, monkeypatch, capsys, mode, live_only_helper
+):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
+    helper = dst / "crons" / "helper" / "__init__.py"
+    if live_only_helper:
+        helper.parent.mkdir()
+        helper.write_text("X = 'live'\n", encoding="utf-8")
+    CronService(base_dir=dst).add_job(
+        "digest", "", every_secs=600, script="~/.kiro/crew/crons/digest.py:run"
+    )
+    assert _jobs(dst) == {"digest": True}
+    capsys.readouterr()
+
+    assert _restore(bundle, mode) == 0
+
+    paused = live_only_helper and mode == "replace"
+    assert _jobs(dst) == {"digest": not paused}
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    assert helper.exists() == (live_only_helper and mode == "merge")
+    out = capsys.readouterr().out
+    if paused:
+        assert "PAUSED" in out and "digest" in out, out
+    else:
+        assert "PAUSED" not in out, out
+
+
+def test_a_restore_that_fails_after_pausing_still_names_the_paused_jobs(
+    tmp_path, monkeypatch, capsys
+):
+    """A later check that fails must not leave jobs paused without saying so."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+    real_replace = snap._do_replace
+
+    def replace_then_break_memory(snap_dir, mc, *a, **k):
+        real_replace(snap_dir, mc, *a, **k)
+        (mc / "memory.db").write_bytes(b"not a database" * 100)  # the next check fails
+
+    monkeypatch.setattr(snap, "_do_replace", replace_then_break_memory)
+    capsys.readouterr()
+
+    rc = snap.restore_main(
+        [str(bundle), "--mode", "replace", "--force", "--components", "cron-scripts,memory"]
+        + unpinnable_argv()
+    )
+
+    assert rc != 0
+    assert _jobs(dst)["digest"] is False
+    out = capsys.readouterr().out
+    assert "integrity check failed" in out, out
+    assert "PAUSED" in out and "digest" in out and "Schedules page" in out, out
+
+
+def test_an_unreadable_cron_store_the_restore_keeps_refuses_it_before_any_script(
+    tmp_path, monkeypatch, capsys
+):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "broken-store")
+    (dst / "crons.json").write_text("{not json", encoding="utf-8")
+    capsys.readouterr()
+
+    assert _restore(bundle, "replace") != 0  # cron-scripts only: the live store stays
+
+    assert not (dst / "crons" / "digest.py").exists()
+    assert "No file was restored" in capsys.readouterr().out
+
+
+def test_a_replace_of_an_unreadable_cron_store_restores_the_bundles(tmp_path, monkeypatch):
+    """Nothing of the live store survives a replace, so it has no jobs left to pause."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "broken-store")
+    (dst / "crons.json").write_text("{not json", encoding="utf-8")
+
+    rc = snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()])
+
+    assert rc == 0
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    # The bundle's store, from _setup_fake_kirocrew (read raw: its stub job has no schedule).
+    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    assert [j["name"] for j in restored["jobs"]] == ["test-job"]
+
+
+def test_a_replace_of_the_cron_store_reports_no_live_job_as_paused(tmp_path, monkeypatch, capsys):
+    """The live jobs are discarded with the live store, so none is named as paused."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+    capsys.readouterr()
+
+    rc = snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()])
+
+    assert rc == 0
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    assert [j["name"] for j in restored["jobs"]] == ["test-job"]
+    out = capsys.readouterr().out
+    assert "PAUSED: these cron jobs run" not in out, out
+
+
+def test_a_merge_that_fails_partway_leaves_the_jobs_paused_and_named(tmp_path, monkeypatch, capsys):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+    real_merge = snap._do_merge
+
+    def merge_then_fail(snap_dir, mc, *a, **k):
+        real_merge(snap_dir, mc, *a, **k)  # the script is installed...
+        raise OSError(28, "No space left on device")  # ...then a later copy fails
+
+    monkeypatch.setattr(snap, "_do_merge", merge_then_fail)
+    capsys.readouterr()
+
+    assert _restore(bundle, "merge") != 0
+
+    assert (dst / "crons" / "digest.py").is_file()
+    assert _jobs(dst)["digest"] is False
+    out = capsys.readouterr().out
+    assert "PAUSED" in out and "digest" in out, out
+
+
+def test_an_unexpected_install_error_still_names_the_paused_jobs(tmp_path, monkeypatch, capsys):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+
+    def merge_then_crash(*_a, **_k):
+        snap._run_before_install()  # the pause runs, then the first write crashes
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(snap, "_do_merge", merge_then_crash)
+    capsys.readouterr()
+
+    with pytest.raises(RuntimeError):
+        _restore(bundle, "merge")
+
+    assert _jobs(dst)["digest"] is False
+    out = capsys.readouterr().out
+    assert "PAUSED" in out and "digest" in out, out
+
+
+def test_a_refusal_before_the_first_write_leaves_the_jobs_running(tmp_path, monkeypatch, capsys):
+    """Nothing was installed, so nothing may be paused or reported as paused."""
+    from kiro_crew import pinned_fs
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+
+    def refuse(**_k):
+        raise pinned_fs.PinnedPathRefusal("this platform cannot pin the merge")
+
+    monkeypatch.setattr(snap, "_staging_is_pinned", refuse)
+    capsys.readouterr()
+
+    rc = snap.restore_main(
+        [str(bundle), "--mode", "merge", "--force", "--components", "cron-scripts"]
+    )
+
+    assert rc != 0
+    assert not (dst / "crons" / "digest.py").exists()
+    assert _jobs(dst) == {"digest": True, "other": True}
+    out = capsys.readouterr().out
+    assert "cannot pin the merge" in out and "PAUSED" not in out, out
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    "spec_kind",
+    ["absolute", "relative", "data-home", "command", "command-cd", "unrelated-command"],
+)
+def test_executable_jobs_are_paused_only_when_a_script_changes(
+    tmp_path, monkeypatch, capsys, mode, changed, spec_kind
+):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    if not changed:
+        (dst / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
+    specs = {
+        "absolute": {"script": f"{dst / 'crons' / 'digest.py'}:run"},
+        "relative": {"script": ".kiro/crew/crons/digest.py:run"},
+        "data-home": {"script": "~/.kiro/crew/crons/digest.py:run"},
+        "command": {"command": "python3 ~/.kiro/crew/crons/digest.py"},
+        "command-cd": {"command": "cd ~/.kiro/crew/crons && python3 digest.py"},
+        "unrelated-command": {"command": "python3 /opt/x.py"},
+    }
+    svc = CronService(base_dir=dst)
+    svc.add_job("executable", "", every_secs=600, **specs[spec_kind])
+    app_script = tmp_path / "app-bundle" / "digest.py"
+    app_script.parent.mkdir()
+    app_script.write_text(SCRIPT, encoding="utf-8")
+    svc.add_job("app-script", "", every_secs=600, script=f"{app_script}:run", created_by="app:x")
+    assert _jobs(dst) == {"executable": True, "app-script": True}
+    capsys.readouterr()
+
+    assert _restore(bundle, mode) == 0
+
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    assert _jobs(dst) == {"executable": not changed, "app-script": True}
+    out = capsys.readouterr().out
+    if changed:
+        assert "PAUSED" in out and "executable" in out, out
+    else:
+        assert "PAUSED" not in out, out
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize(
+    "spec", ["{crons}/digest.py:run", "~/.kiro/crew/crons/digest.py:run", "digest.py:run"]
+)
+def test_an_app_job_running_a_script_under_crons_is_paused(tmp_path, monkeypatch, mode, spec):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    svc = CronService(base_dir=dst)
+    svc.add_job(
+        "app-in-crons",
+        "",
+        every_secs=600,
+        script=spec.format(crons=dst / "crons"),
+        created_by="app:x",
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-in-crons": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("crons-to-bundle", marks=requires_symlinks),
+        pytest.param("bundle-to-crons", marks=requires_symlinks),
+        "no-function",
+    ],
+)
+def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypatch, mode, link):
+    from kiro_crew.cron import CronService
+
+    if link == "crons-to-bundle" and mode == "replace":
+        pytest.skip("replace refuses a link under crons/ before it writes anything")
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "job.py").write_text(SCRIPT, encoding="utf-8")
+    (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    if link == "crons-to-bundle":
+        (dst / "crons" / "link.py").symlink_to(app / "job.py")
+        spec = f"{dst / 'crons' / 'link.py'}:run"
+    elif link == "bundle-to-crons":
+        (app / "link.py").symlink_to(dst / "crons" / "job.py")
+        spec = f"{app / 'link.py'}:run"
+    else:
+        spec = str(app / "job.py")
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}
+
+
+@requires_symlinks
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_whose_link_cannot_be_read_is_paused(tmp_path, monkeypatch, mode):
+    import os
+
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "link.py").symlink_to(dst / "crons" / "job.py")
+    real_realpath = os.path.realpath
+
+    def realpath(path, *, strict=False):
+        # A link the restore may not read: a non-strict resolve hides the error.
+        if str(path).endswith("link.py"):
+            if strict:
+                raise PermissionError(13, "Permission denied", str(path))
+            return os.fspath(path)
+        return real_realpath(path, strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    spec = f"{app / 'link.py'}:run"
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_spelling_crons_in_another_case_is_paused(tmp_path, monkeypatch, mode):
+    import os
+
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    # A case-insensitive file system: `Crons/` is the same folder as `crons/`.
+    (dst / "Crons").mkdir(exist_ok=True)
+    (dst / "Crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "job.py").write_text(SCRIPT, encoding="utf-8")
+    real_samefile = os.path.samefile
+
+    def samefile(a, b):
+        return str(a).lower() == str(b).lower() or real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "samefile", samefile)
+    svc = CronService(base_dir=dst)
+    spec = f"{dst / 'Crons' / 'job.py'}:run"
+    svc.add_job("app-job", "", every_secs=600, script=spec, created_by="app:x")
+    bundle_spec = f"{app / 'job.py'}:run"
+    svc.add_job("bundle-job", "", every_secs=600, script=bundle_spec, created_by="app:x")
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False, "bundle-job": True}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_an_app_job_whose_bundle_script_is_gone_is_paused(tmp_path, monkeypatch, mode):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    spec = f"{tmp_path / 'app-bundle' / 'gone.py'}:run"
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}

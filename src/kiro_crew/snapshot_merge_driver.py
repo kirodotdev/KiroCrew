@@ -114,6 +114,8 @@ def _do_merge(
     # aborting with the restore already half applied. The snapshot side gates the same
     # way, at entry.
     facade._staging_is_pinned(allow_unpinned=allow_unpinned, what="merge restore")
+    # Every refusal above wrote nothing; the first write is below.
+    facade._run_before_install()
     print("🔀 Merge mode — importing...")
 
     if _want(components, "memory") and (snap / "memory.db").is_file():
