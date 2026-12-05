@@ -144,9 +144,11 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _NAMED_WORKSPACE_TREES,
     _OPT_IN_COMPONENTS,
     _REPLACE_ONLY_COMPONENTS,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
     COMPONENT_HELP,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
     COMPONENT_TREES,
     COMPONENTS,
@@ -233,6 +235,7 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _lock_down_restored,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
+    _refuse_unless_json_list,
     _refuse_unless_json_object,
     _refuse_unless_sound,
     _refuse_unless_valid_tree_document,
@@ -1645,6 +1648,29 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        # The first project-MCP scan treats every folder in the recent list as approved,
+        # so a bundle's list must not become this install's before that record exists.
+        # The record stays even if the restore then fails: removing it again cannot be
+        # made safe against a concurrent approval, and a stray seal only means this
+        # install's own project servers ask once.
+        if (
+            _want(components, "dashboard")
+            and (snap / "recent_projects.json").is_file()
+            and (mode == "replace" or not os.path.lexists(mc / "recent_projects.json"))
+        ):
+            from kiro_crew.project_mcp_approvals import seal_without_migration
+
+            try:
+                if seal_without_migration(mc):
+                    print(
+                        "  🔒 Wrote an empty project MCP approvals record, so the restored "
+                        "recent projects approve no server. It stays even if this restore stops."
+                    )
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
+                print(f"❌ Could not write the project MCP approvals record: {exc}")
+                print("   Nothing was restored; your current state is unchanged.")
+                return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1660,7 +1686,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ {exc}")
             return 1
         except UnsafeComponentRoot as e:
-            # Raised before anything was written, so this is a clean refusal. Report it
+            # Raised before any bundle data was written (the approvals seal above may
+            # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
             print(f"❌ {e}")
@@ -1695,7 +1722,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except SourceComponentUnsound as e:
             # `_allocate_rollback_dir` raises this when every candidate name for the current
             # timestamp is taken. Rare, and still a refusal rather than a crash: it happens
-            # before any mutation, so the data home is untouched and the operator needs a
+            # before any bundle data is written (the approvals seal above may remain), so
+            # the bundle left nothing behind and the operator needs a
             # sentence rather than a stack trace. The pre-flight validator raises the same
             # type and is caught above; this handler covers the execution boundary, which
             # had no catch for it at all.

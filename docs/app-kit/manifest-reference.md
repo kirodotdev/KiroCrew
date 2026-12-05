@@ -614,7 +614,9 @@ all of these hold:
   Changed, added or unavailable files, unreadable records, records without `files`,
   and records whose digest disagrees with their map answer `409`, with `reason` and
   `remedy` fields: run `kirocrew app startup <name>` to approve the current code, or
-  `kirocrew app startup <name> --revoke`. Unchanged approved files remain servable
+  `kirocrew app startup <name> --revoke`. When this refuses the file an app's page or
+  side-panel tab loads first, the dashboard shows that remedy in place of the page, with
+  a button to reload it. Unchanged approved files remain servable
   even when another file changes. Revoke while developing in dev mode; it also works
   after the manifest drops `ui.startup`. Editing the manifest alone never bypasses
   serving checks. An owner install or update that drops `ui.startup` forgets the

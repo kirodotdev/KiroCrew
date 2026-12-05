@@ -32,7 +32,7 @@ Each guarantee below has one test, and the one-line change that reddens it:
   no runtime notice row (the crewmate chat draws messages only), every notice this
   module posts is also written
   into exactly one prompt for the Bot to tell its owner -- drop ``_tell_bot`` or the
-  ``take_owner_notes`` call in ``prompt_assembly``;
+  ``deliver_harness_notice`` call in ``turn_admission``;
 * a change that runs while a Bot's first projection is still building, before any
   record exists to compare, is detected at the three delivery call-sites by
   ``check_and_filter_projection`` comparing the sidecar snapshot against ``_APP_GENERATIONS``;

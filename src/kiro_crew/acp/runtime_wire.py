@@ -98,7 +98,7 @@ _ONE_AT_A_TIME_METHODS = frozenset({METHOD_SESSION_NEW, METHOD_SESSION_LOAD, MET
 class AcpRuntimeStdinStalled(AcpRuntimeDead):
     """The shared stdin made no progress for the response-write bound.
 
-    A subclass so the off-loop auto-answer can keep its ``send_stalled`` audit
+    A subclass so the off-loop auto-answer can keep its ``send_stalled_runtime_dead`` audit
     reason (the bound fires inside ``send_response``, ahead of that path's own
     outer timeout) while every ``except AcpRuntimeDead`` handler keeps working.
     """

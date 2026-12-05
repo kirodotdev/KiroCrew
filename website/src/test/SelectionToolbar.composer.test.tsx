@@ -607,6 +607,39 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     expect(outside).toHaveFocus()
   })
 
+  it('Enter on the focusable document container itself moves in; another tabIndex 0 element keeps its Enter', async () => {
+    /* eslint-disable jsx-a11y/no-noninteractive-tabindex -- the fixture is three plain Tab stops: the Enter guard reads the attribute, not a role. */
+    function RegionHarness() {
+      const ref = useRef<HTMLDivElement>(null)
+      return (
+        <main tabIndex={-1}>
+          <div tabIndex={0} data-testid="tab-stop-outside">outside</div>
+          <div ref={ref} tabIndex={0} role="region" aria-label="Document" data-testid="container">
+            {TEXT}
+            <span tabIndex={0} data-testid="tab-stop-inside">inside</span>
+          </div>
+          <SelectionToolbar containerRef={ref} actions={actions} composer={composer} />
+        </main>
+      )
+    }
+    /* eslint-enable jsx-a11y/no-noninteractive-tabindex */
+    render(<RegionHarness />)
+    selectInContainer(screen.getByTestId('container'), 'beta')
+    fireEvent.keyUp(document, { key: 'ArrowRight', shiftKey: true })
+    const input = await screen.findByLabelText('Comment on the selected text')
+    for (const id of ['tab-stop-outside', 'tab-stop-inside']) {
+      const tabStop = screen.getByTestId(id)
+      tabStop.focus()
+      fireEvent.keyDown(tabStop, { key: 'Enter' })
+      expect(input).not.toHaveFocus()
+      expect(tabStop).toHaveFocus()
+    }
+    const container = screen.getByTestId('container')
+    container.focus()
+    fireEvent.keyDown(container, { key: 'Enter' })
+    expect(input).toHaveFocus()
+  })
+
   it('suspending hides the box but keeps the draft; resuming brings both back', async () => {
     const { rerender } = render(<Harness actions={actions} composer={composer} />)
     const input = await openComposer()

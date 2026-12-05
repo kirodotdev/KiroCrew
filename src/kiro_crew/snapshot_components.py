@@ -319,6 +319,19 @@ COMPONENTS: dict[str, ComponentSpec] = {
         help="notifications.jsonl (notification history)",
         files=("notifications.jsonl",),
     ),
+    # The sidebar's own stores: folders (`dashboard/folder_repository.py`), the tag
+    # vocabulary and tag boards (`state_parts/sidebar_stores.py`) and the recent project
+    # list (`chat_api/project_lists.py`). Without the vocabulary, a restored host checks
+    # every chat's tags against its default list. `tags_revision_epoch` is this
+    # process's own counter and stays behind.
+    "dashboard": ComponentSpec(
+        policy=SecretPolicy.UNRESOLVED,
+        help=(
+            "folders.json (sidebar folders), tags.json (the tag list), tag_boards.json, "
+            "recent_projects.json"
+        ),
+        files=("folders.json", "tags.json", "tag_boards.json", "recent_projects.json"),
+    ),
     "security": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
         help="telemetry_salt (sel_hmac.key excluded — regenerated on restore)",
@@ -528,6 +541,15 @@ COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
     }
 )
 
+#: Component files whose readers expect a JSON LIST, held at restore to that root shape
+#: with the reader's own parser: `user_json.loads_user_json` (drops a leading BOM), or
+#: plain `json.loads` for those in `_STRICT_JSON_LISTS`.
+COMPONENT_JSON_LISTS: frozenset[str] = frozenset(
+    {"folders.json", "tags.json", "tag_boards.json", "recent_projects.json"}
+)
+#: `chat_api/project_lists._load_recent_projects` reads a BOM-prefixed file as empty.
+_STRICT_JSON_LISTS: frozenset[str] = frozenset({"recent_projects.json"})
+
 #: Those files whose stores read them through a helper that drops one leading UTF-8
 #: byte-order mark (`read_config_text`, `loads_user_json`), so a restore accepts the mark
 #: there too. `crons.json` and `ui-prefs.json` keep it refused: their file readers read such
@@ -620,6 +642,7 @@ _CORE_FILE_COMPONENTS: tuple[str, ...] = (
     "crons",
     "config",
     "notifications",
+    "dashboard",
     "security",
 )
 

@@ -4,8 +4,9 @@ import { useReducedMotion } from '../hooks/useReducedMotion';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useAppDispatch } from '../store';
+import { useAppDispatch, useAppStore } from '../store';
 import { setPendingInput } from '../store/chatSlice';
+import { loadDrafts, mergeIntoDraft } from '../utils/chatDrafts';
 import type { CoordinatorApprovalTarget, ProjectRun, RunStatus } from '../types';
 import DagView from './aidlc/DagView';
 import PhasedView from './aidlc/PhasedView';
@@ -56,6 +57,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
   const [savedOverrides, setSavedOverrides] = useState<Record<number, { title: string; description: string; depends_on: number[] }>>({});
   useEffect(() => { setPendingEdits({}); setSavedOverrides({}); setSelectedTask(null); }, [run.task_id]);
   const dispatch = useAppDispatch();
+  const store = useAppStore();
   const navigate = useNavigate();
 
   const tasks = useMemo(() => (run.task_details || []).map(t => savedOverrides[t.index] ? { ...t, ...savedOverrides[t.index] } : t), [run.task_details, savedOverrides]);
@@ -339,7 +341,12 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
             idea ? (
               <div>
                 <div className="whitespace-pre-wrap text-[13px] text-muted bg-bg-elevated rounded-lg p-4 max-h-[500px] overflow-auto border border-border">{idea}</div>
-                <button onClick={() => { dispatch(setPendingInput(idea)); navigate('/chat?prefill=plan') }}
+                {/* The seed replaces the open chat's draft, so the idea is joined to its unsent text. */}
+                <button onClick={() => {
+                  const slot = store.getState().chat.activeSlot
+                  dispatch(setPendingInput(slot ? mergeIntoDraft(loadDrafts()[slot], idea) : idea))
+                  navigate('/chat?prefill=plan')
+                }}
                   className="mt-3 px-4 py-1.5 text-[13px] rounded-md bg-accent text-accent-fg border-none cursor-pointer hover:bg-accent-hover transition-all">
                   {i18nT('pages.projectDetailPage.edit_in_chat')}
                 </button>

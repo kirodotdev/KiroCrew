@@ -21,7 +21,7 @@ thread's home (a memo hit after the append that resolved it). Not the slot looku
 not the fold, not the frame: those are the worker's, because each of them reads a file
 or builds a value and the thread that just committed an entry is either the event loop
 or the one writer thread every session's appends are serialized through. A full queue
-DROPS and counts (:func:`eager_dropped`) rather than waiting, for the reason the
+DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
 emitter gives about its own buffer: a slow consumer must cost currency, never turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,

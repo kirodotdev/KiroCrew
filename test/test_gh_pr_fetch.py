@@ -111,7 +111,7 @@ class _Forge:
         self.timeouts: list[float] = []
 
     def install(self, monkeypatch) -> "_Forge":
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", self._run)
         monkeypatch.setattr(
             gh_pr._Transport, "_sleep", lambda _self, seconds: self.slept.append(seconds)
@@ -253,7 +253,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(_msg())
         assert seen and set(seen) == {"github.com"}
@@ -271,7 +271,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(json.dumps({"repo": "acme/widgets", "pr": 42}))
         assert seen and set(seen) == {""}

@@ -53,8 +53,10 @@ from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
     _MERGE_NEVER_INSTALLS_FILES,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
     COMPONENTS,
     CORE_FILES,
@@ -73,7 +75,12 @@ from kiro_crew.snapshot_restore_files import (  # noqa: F401 -- re-exported
     _read_at,
     _restore_files_at,
 )
-from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting, strip_utf8_bom
+from kiro_crew.user_json import (
+    MAX_DOCUMENT_NESTING,
+    exceeds_nesting,
+    loads_user_json,
+    strip_utf8_bom,
+)
 
 host_local_installable: ContextVar[frozenset[str]] = ContextVar(
     "host_local_installable", default=frozenset()
@@ -643,6 +650,9 @@ def _refuse_corrupt_source_databases(
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])
+            elif name in COMPONENT_JSON_LISTS:
+                if mc_for_merge is None or not (mc_for_merge / name).is_file():
+                    _refuse_unless_json_list(src, name)
 
     # A document inside a component tree is validated by ITS OWN reader. The tree is copied
     # wholesale on replace and file-by-file where the destination lacks the file on merge,
@@ -693,6 +703,29 @@ def _refuse_corrupt_source_databases(
                 if not _will_install(rel):
                     continue
                 _refuse_unless_sound(src, rel, strict=is_product_tree_database(rel))
+
+
+def _refuse_unless_json_list(src: Path, label: str) -> None:
+    """Raise unless *src*, about to be installed, parses as a JSON list.
+
+    The sidebar stores read anything else as unknown or empty, so a damaged bundle copy
+    would replace the live folders or tags with nothing while the restore reports success.
+    """
+    try:
+        text = src.read_text(encoding="utf-8")
+        # Parsed as its own reader parses it: the recents reader is plain `json.loads`.
+        strict = src.name in _STRICT_JSON_LISTS
+        parsed = json.loads(text) if strict else loads_user_json(text)
+    except (OSError, ValueError, RecursionError) as e:
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot could not be read as JSON ({e}).\n"
+            "   Refusing to restore it over live state: its reader would treat it as empty."
+        ) from e
+    if not isinstance(parsed, list):
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot is a JSON {type(parsed).__name__}, not a list.\n"
+            "   Refusing to restore it over live state: its reader expects a list."
+        )
 
 
 def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> None:

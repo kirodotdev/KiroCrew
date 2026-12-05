@@ -8,6 +8,7 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
           "executionTargets": [
             "local"
@@ -29,6 +30,7 @@
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
@@ -62,19 +64,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261125T153910497-19565/kiro.log",
+                "filePath": "<kiro-home>/logs/20261205T032709588-2899481/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T153910497-19565/mcp.log",
+                "filePath": "<kiro-home>/logs/20261205T032709588-2899481/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T153910497-19565/powers.log",
+                "filePath": "<kiro-home>/logs/20261205T032709588-2899481/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261125T153910497-19565"
+            "logDir": "<kiro-home>/logs/20261205T032709588-2899481"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
