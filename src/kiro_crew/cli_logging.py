@@ -35,6 +35,7 @@ from kiro_crew.cli_log_files import (
     older_boot_logs,
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
+from kiro_crew.log_packages import set_managed_log_level
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -714,7 +715,7 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             level = getattr(logging, _persisted, logging.WARNING)
         except Exception:
             pass  # config missing or corrupt — keep default WARNING
-    logging.getLogger("kiro_crew").setLevel(level)
+    set_managed_log_level(level)
 
     # encoding="utf-8" is REQUIRED on Windows: the default there is cp1252, and
     # the first non-ASCII record would raise UnicodeEncodeError and drop the line.
