@@ -30,7 +30,6 @@
   "src/test/RemoteCrewPanel.test.tsx",
   "src/test/SettingsChatPanelCoverage.test.tsx",
   "src/test/WidgetFrame.test.tsx",
-  "src/test/chatPins.test.tsx",
   "src/test/toolDisclosureKey.renderSite.test.tsx",
   "src/test/useDashboardHealthProbe.test.tsx",
   "src/test/useKeyboardShortcuts.test.tsx"
