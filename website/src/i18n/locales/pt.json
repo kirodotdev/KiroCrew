@@ -5454,6 +5454,7 @@
       "empty_file": "Arquivo vazio",
       "image_zoom_hint": "{{key}}+rolar para dar zoom (clique duplo para ajustar)",
       "html_preview": "Pré-visualização HTML",
+      "html_preview_images_failed": "Não foi possível carregar algumas imagens deste arquivo",
       "invalid_json": "JSON inválido:",
       "json_string_show_all_one": "Mostrar tudo ({{n}} caractere)",
       "json_string_show_all_many": "Mostrar tudo ({{n}} caracteres)",

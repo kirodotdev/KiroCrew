@@ -94,6 +94,13 @@ export default [
       // copy-free -- the module has no imports and no render path, and its
       // consumer `InstancesViewport.tsx` stays fully covered.
       'src/utils/panePortProbe.ts',
+      // The HTML preview's image inliner: a Content-Security-Policy value and
+      // the fixed doctype it writes, handed to the iframe's parser, never read
+      // as words. Stated as a false-negative class: copy added here would not
+      // be reported. Verified copy-free -- it imports neither `i18nT` nor
+      // `useTranslation` and has no render path; the failure text its caller
+      // shows is formatted in `FileRenderers.tsx`, which stays fully covered.
+      'src/components/htmlPreviewImages.ts',
       // Pierre's shared render configuration: injected stylesheet text
       // (`unsafeCSS` templates of selectors, lengths and `var(--…)` references),
       // theme ids the library matches on, and an extension→grammar map. None of

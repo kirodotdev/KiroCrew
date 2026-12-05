@@ -5586,6 +5586,7 @@
       "empty_file": "Пустой файл",
       "image_zoom_hint": "{{key}}+прокрутка для масштабирования (двойной щелчок — вписать)",
       "html_preview": "Просмотр HTML",
+      "html_preview_images_failed": "Не удалось загрузить некоторые изображения из этого файла",
       "invalid_json": "Некорректный JSON:",
       "json_string_show_all_one": "Показать полностью ({{n}} символ)",
       "json_string_show_all_few": "Показать полностью ({{n}} символа)",

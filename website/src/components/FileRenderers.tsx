@@ -19,6 +19,7 @@ import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
+import { inlineRelativeImages, planRelativeImages } from './htmlPreviewImages'
 import {
   MD_EM_CLS,
   MD_HEADING_CLS,
@@ -471,12 +472,52 @@ export const JsonlViewer = memo(function JsonlViewer({ content, truncated = fals
 })
 
 /* ── HTML preview (sandboxed iframe) ── */
-export const HtmlViewer = memo(function HtmlViewer({ content }: { content: string }) {
+export const HtmlViewer = memo(function HtmlViewer({ content, filePath }: { content: string; filePath?: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const inlines = useMemo(() => !!filePath && planRelativeImages(content, filePath) !== null, [content, filePath])
+  return inlines && filePath
+    ? <InlinedHtmlFrame content={content} filePath={filePath} />
+    : <HtmlFrame html={content} />
+})
+
+/** The frame waits for the relative-image pass (bounded by its timeout), so the
+ *  document loads once with its images instead of reloading when they land. */
+function InlinedHtmlFrame({ content, filePath }: { content: string; filePath: string }) {
+  const query = useQuery({
+    // The content itself, not a hash: two versions of an attacker-written file
+    // must never share a cached render.
+    queryKey: ['html-preview-images', filePath, content],
+    queryFn: ({ signal }) => inlineRelativeImages(content, filePath, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    // A rewrite of the file keeps the last render up while its images are read;
+    // another file never shows this one's.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === filePath ? prev : undefined),
+  })
+  const html = query.data?.html ?? (query.isPending ? '' : content)
+  const failure = query.data?.failure
+  if (!failure) return <HtmlFrame html={html} />
+  return (
+    <div className="h-full flex flex-col gap-2">
+      {/* No hand-off: the preview can sit beside an unsaved edit of this file,
+          and the hand-off's navigation would unmount it. */}
+      <ErrorNotice
+        impact="partial"
+        title={i18nT('components.fileRenderers.html_preview_images_failed')}
+        message={failure.message ?? i18nT('pages.chatPage.http_status', { status: failure.status ?? 0 })}
+        testId="html-preview-image-error"
+      />
+      <div className="min-h-0 flex-1"><HtmlFrame html={html} /></div>
+    </div>
+  )
+}
+
+function HtmlFrame({ html }: { html: string }) {
   return (
     <div className="h-full border border-border rounded-md overflow-hidden bg-white">
       <iframe
-        srcDoc={content}
+        srcDoc={html}
         sandbox=""
         className="w-full h-full border-none"
         // Own compositing layer: a sandboxed srcDoc frame with no transform can
@@ -486,7 +527,7 @@ export const HtmlViewer = memo(function HtmlViewer({ content }: { content: strin
       />
     </div>
   )
-})
+}
 
 /* ── PDF viewer (embedded + fallback open externally) ── */
 export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: string }) {

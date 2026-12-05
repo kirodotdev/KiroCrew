@@ -5190,6 +5190,7 @@
       "empty_file": "빈 파일",
       "image_zoom_hint": "{{key}}+스크롤로 확대/축소 (더블클릭하면 맞춤)",
       "html_preview": "HTML 미리보기",
+      "html_preview_images_failed": "이 파일의 일부 이미지를 불러오지 못했습니다",
       "invalid_json": "잘못된 JSON:",
       "json_string_show_all_other": "전체 보기({{n}}자)",
       "json_string_show_less": "간략히 보기",
