@@ -157,6 +157,73 @@ def _resolved_kiro_mcp_registry_targets() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _default_kiro_hooks_dirs() -> list[str]:
+    """The user's default hooks directories: Crew's (``~/.kiro/hooks``) and kiro-cli's,
+    beside its agents tree (the same path unless ``KIRO_HOME`` is set). Never raises."""
+    spellings: list[str] = []
+    try:
+        # Call-time import: the sandbox modules load before ``kiro_crew.agent`` and its
+        # materialization owners, and the default lives there (the test floor pins it).
+        from kiro_crew import agent
+
+        spellings.append(os.path.normpath(str(agent._DEFAULT_KIRO_HOOKS_DIR)))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the default hooks dir for sealing", exc_info=True)
+    try:
+        spellings.append(os.path.normpath(str(kiro_agents_dir().parent / "hooks")))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve kiro-cli's hooks dir for sealing", exc_info=True)
+    return list(dict.fromkeys(spellings))
+
+
+def _resolved_kiro_hooks_targets() -> list[str]:
+    """The user's hook registrations, sealed read-only as directories.
+
+    kiro-cli loads each ``*.json`` file there at session start, and Crew fires them on
+    its permission path and folds the ``*.sh`` scripts into the agent specs it writes,
+    so a sandboxed process that rewrote or deleted one would switch the person's own
+    ``PreToolUse`` gate off from the next turn. The default spellings, each with its
+    resolved path beside it for Seatbelt, which matches that one. Read stays open; only
+    the person writes these, outside every sandbox. Not part of the agents targets, so
+    the delegated-workspace guard is unchanged. Never raises.
+    """
+    spellings = _default_kiro_hooks_dirs()
+    for spelling in tuple(spellings):
+        try:
+            spellings.append(os.path.realpath(spelling))
+        except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+            pass
+    return list(dict.fromkeys(spellings))
+
+
+def _materialize_kiro_hooks_dirs() -> list[str]:
+    """Create an absent default hooks directory so the Linux seal has one to bind.
+
+    The namespace launcher seals only a name that exists, and an absent hooks directory
+    could be created from inside the sandbox with a hook of the agent's own in it. Only
+    the default spellings, each made 0o700 under a parent directory that exists; a name
+    that exists (a link included) is left alone. Never raises, like the MCP registry: a
+    directory that cannot be created is logged and left unsealed for this spawn, and
+    the file tools stay refused on it either way.
+    """
+    created: list[str] = []
+    for target in _default_kiro_hooks_dirs():
+        if os.path.lexists(target) or not os.path.isdir(os.path.dirname(target)):
+            continue
+        try:
+            os.mkdir(target, 0o700)
+        except FileExistsError:
+            continue
+        except OSError:
+            logger.warning(
+                "could not create %s; hooks left unsealed for this spawn",
+                safe_terminal_line(target),
+            )
+            continue
+        created.append(target)
+    return created
+
+
 #: What an absent kiro-cli MCP registry is created with: the same "no servers" every
 #: reader (kiro-cli, KAS, the MCP page) gives an absent file.
 _EMPTY_KIRO_MCP_REGISTRY = b'{\n  "mcpServers": {}\n}\n'
