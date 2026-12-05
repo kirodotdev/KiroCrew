@@ -988,7 +988,12 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   ].join('\n')
   useLayoutEffect(() => {
     if (!ready || !selectedPath) return
-    const rel = selectedPath.startsWith(`${root}/`) ? selectedPath.slice(root.length + 1) : null
+    // The host may name its open file in another spelling than the tree's
+    // native root (a chat chip's `C:\p\a.ts`, git's `C:/p/a.ts`). A drive-root
+    // project (`D:\`) ends in a separator, stripped as `treeMenuNode` does.
+    const base = normalizeWindowsPath(root).replace(/\/$/, '')
+    const open = normalizeWindowsPath(selectedPath)
+    const rel = open.startsWith(`${base}/`) ? open.slice(base.length + 1) : null
     if (!rel) return
     const done = revealDoneRef.current
     if (done && done.model === model && done.root === root && done.path === selectedPath) return
@@ -1039,10 +1044,13 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
         if (folder) onOpenFolderRef.current?.(folder)
         return
       }
-      const abs = `${root}/${focused.getPath()}`
+      // A drive-root project (`D:\`) already ends in a separator.
+      const sep = normalizeWindowsPath(root).endsWith('/') ? '' : '/'
+      const abs = `${root}${sep}${focused.getPath()}`
       // The host's own open file: this selection is the echo effect above (or
       // a click on the file already open) — not a new open.
-      if (abs === selectedPathRef.current) return
+      const open = selectedPathRef.current
+      if (open && normalizeWindowsPath(abs) === normalizeWindowsPath(open)) return
       onFileOpenRef.current?.(abs)
     })
     return unsubscribe
