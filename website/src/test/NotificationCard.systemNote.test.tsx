@@ -138,6 +138,18 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy[`${id}_body`].replace(`{{${name}}}`, String(value)))).toBeInTheDocument()
   })
 
+  // A chat's Trust or Read that a restart kept or turned off, named by the chat's title.
+  it.each([
+    'trust_kept_after_restart', 'reads_kept_after_restart', 'trust_turned_off_by_restart', 'reads_turned_off_by_restart',
+  ] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params: { chat: 'Nightly monitor loop' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{chat}}', 'Nightly monitor loop').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

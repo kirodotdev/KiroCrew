@@ -6387,7 +6387,15 @@
         "terminal_exited_title": "ターミナルが異常終了しました",
         "terminal_exited_code_body": "シェルが終了コード {{code}} で終了しました。",
         "terminal_exited_signal_body": "シェルが {{signal}} によって強制終了されました。",
-        "terminal_exited_signal_number_body": "シェルがシグナル {{signal}} によって強制終了されました。"
+        "terminal_exited_signal_number_body": "シェルがシグナル {{signal}} によって強制終了されました。",
+        "trust_kept_after_restart_title": "再起動後も「信頼」モードが維持されました",
+        "trust_kept_after_restart_body": "{{productName}} は停止されずに再起動したため、「{{chat}}」は引き続き「信頼」モードです。別のモードを選ぶか {{productName}} を停止するまでオンのままです。",
+        "trust_turned_off_by_restart_title": "再起動により「信頼」モードがオフになりました",
+        "trust_turned_off_by_restart_body": "{{productName}} が再起動し、「{{chat}}」は「信頼」モードではなくなったため、ツールは再び承認を求めます。このチャットで実行中のループやタスクは、その承認を待ちます。引き続き使う場合は、チャットで「信頼」モードをもう一度オンにできます。",
+        "reads_kept_after_restart_title": "再起動後も「読み取り」モードが維持されました",
+        "reads_kept_after_restart_body": "{{productName}} は停止されずに再起動したため、「{{chat}}」は引き続き「読み取り」モードです。別のモードを選ぶか {{productName}} を停止するまでオンのままです。",
+        "reads_turned_off_by_restart_title": "再起動により「読み取り」モードがオフになりました",
+        "reads_turned_off_by_restart_body": "{{productName}} が再起動し、「{{chat}}」は「読み取り」モードではなくなったため、ツールは再び承認を求めます。このチャットで実行中のループやタスクは、その承認を待ちます。引き続き使う場合は、チャットで「読み取り」モードをもう一度オンにできます。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

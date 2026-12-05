@@ -6387,7 +6387,15 @@
         "terminal_exited_title": "终端异常退出",
         "terminal_exited_code_body": "shell 已退出，退出码为 {{code}}。",
         "terminal_exited_signal_body": "shell 被 {{signal}} 终止。",
-        "terminal_exited_signal_number_body": "shell 被信号 {{signal}} 终止。"
+        "terminal_exited_signal_number_body": "shell 被信号 {{signal}} 终止。",
+        "trust_kept_after_restart_title": "“信任”模式在重启后保持开启",
+        "trust_kept_after_restart_body": "{{productName}} 重启时没有被停止，所以聊天“{{chat}}”仍处于“信任”模式。在你选择其他模式或停止 {{productName}} 之前，它会一直开启。",
+        "trust_turned_off_by_restart_title": "“信任”模式因重启而关闭",
+        "trust_turned_off_by_restart_body": "{{productName}} 已重启，聊天“{{chat}}”已退出“信任”模式，所以其中的工具会再次请求批准。其中仍在运行的循环或任务会等待这个批准。如果仍需要，在聊天中重新开启“信任”模式。",
+        "reads_kept_after_restart_title": "“读取”模式在重启后保持开启",
+        "reads_kept_after_restart_body": "{{productName}} 重启时没有被停止，所以聊天“{{chat}}”仍处于“读取”模式。在你选择其他模式或停止 {{productName}} 之前，它会一直开启。",
+        "reads_turned_off_by_restart_title": "“读取”模式因重启而关闭",
+        "reads_turned_off_by_restart_body": "{{productName}} 已重启，聊天“{{chat}}”已退出“读取”模式，所以其中的工具会再次请求批准。其中仍在运行的循环或任务会等待这个批准。如果仍需要，在聊天中重新开启“读取”模式。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
