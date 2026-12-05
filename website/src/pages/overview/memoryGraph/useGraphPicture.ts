@@ -11,6 +11,7 @@
  */
 import { useCallback, useEffect, useReducer } from 'react'
 import { api } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
 import type { GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import {
   applyDetails, barValue, namesFor, pictureOverview, readPicture, withoutDot,
@@ -85,6 +86,18 @@ export function __resetGraphPicturesForTests(): void {
   stopJobs(); pictures.clear(); failures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear()
 }
 
+/** The server refused this store's graph (its owner gate answered 403; not a lapsed
+ *  sign-in, which a refresh recovers): what this browser kept for the store is not
+ *  drawn again and goes, and the refusal shows as a first read's failure does. A
+ *  later session the server lets in reads it anew. */
+const refused = (error: unknown) => error instanceof ApiError && error.status === 403 && !error.authRequired && !error.edgeChallenge
+function dropRefused(store: string, error: unknown): void {
+  pictures.delete(store)
+  void dropPicture(store)
+  failures.set(store, error)
+  notify()
+}
+
 /** Tests: start the timed read of `store` now, as its timer would. */
 export function __startTimedForTests(store: string): void {
   start(store, Date.now, false, true)
@@ -139,6 +152,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
   }, (error: unknown) => {
     if (jobs.get(key) !== job) return
     jobs.delete(key)
+    if (refused(error)) { dropRefused(store, error); return }
     failures.set(key, error)
     failedAt.set(key, now())
     notify()
@@ -162,6 +176,7 @@ function askNames(store: string, now: () => number): void {
     const names = namesFor(e.picture, o)
     if (names) { pictures.set(key, { ...e, names }); notify() } else if (o.status === 'ready') start(store, now, false)
   }, (error: unknown) => {
+    if (refused(error)) { dropRefused(store, error); return }
     // Asked before a forget: dropped whole, as an answer would be; asked again.
     if (startedBeforeForget(key, stamp)) { askNames(store, now); return }
     // Asked for a picture since replaced: the new one brought its own names.

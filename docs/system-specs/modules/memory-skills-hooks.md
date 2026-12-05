@@ -2630,7 +2630,11 @@ per person: every store's graph is read by the same people on a gateway (the
 owner and Shared Crew teammates pass the same owner gate,
 `resolve_requested_memory_store`, for every store, and every other dashboard
 session is refused for every store), the record holds no text, and another
-gateway is another origin with its own browser store. Topic names, memory titles, links and records are never stored: the
+gateway is another origin with its own browser store. When the server refuses a
+store's graph read (the owner gate's 403, not a lapsed sign-in), the record for
+that store is deleted, nothing kept is drawn again, and the tab shows the
+refusal as a first read's failure; a later session the server lets in reads the
+store anew. Topic names, memory titles, links and records are never stored: the
 names come with one overview read, and the titles, links and records of a view
 of at most 2,000 memories are read for it (`readDetails`) and joined to its dots
 in place, with no new points for the canvas. A record read back is checked

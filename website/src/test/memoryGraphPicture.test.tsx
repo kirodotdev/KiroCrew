@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn() } }))
 
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
@@ -277,6 +278,47 @@ describe('the picture hook', () => {
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
     expect(client.getQueryData(['auth-me'])).toBeUndefined()
     await waitFor(async () => expect((await loadPicture('s'))?.ids).toEqual([A, B]))
+  })
+
+  it("a session the server refuses: the kept picture goes, nothing is drawn from it, and the refusal shows; a later allowed session reads from the server", async () => {
+    await savePicture(picture('s', { savedAt: 5000 }))
+    // The owner gate refuses this session: the names' overview is its first read.
+    const refusal = new ApiError(403, 'owner authorization required', '{"code":"owner_only"}')
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(refusal)
+    const { result, unmount } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.error).toBe(refusal))
+    expect(result.current.picture).toBeNull()
+    expect(result.current.overview).toBeUndefined()
+    await waitFor(async () => expect(await loadPicture('s')).toBeNull())
+    unmount()
+    // A later page, signed in as a session the server lets in: it starts from the server.
+    __resetGraphPicturesForTests()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+    vi.mocked(api.memoryGraphNodes).mockClear()
+    const later = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    await waitFor(() => expect(later.result.current.picture?.ids).toEqual([A, B]))
+    expect(api.memoryGraphNodes).toHaveBeenCalled()
+  })
+
+  it('a refused timed read over a kept picture drops it the same way', async () => {
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture).not.toBeNull())
+    await waitFor(async () => expect(await loadPicture('s')).not.toBeNull())
+    const refusal = new ApiError(403, 'owner authorization required', '{"code":"owner_only"}')
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(refusal)
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(result.current.error).toBe(refusal))
+    expect(result.current.picture).toBeNull()
+    await waitFor(async () => expect(await loadPicture('s')).toBeNull())
+  })
+
+  it('a lapsed sign-in (403 asking for auth) keeps the picture: a refresh recovers it', async () => {
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture).not.toBeNull())
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new ApiError(403, 'sign in again', '', true))
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(result.current.error).toBeTruthy())
+    expect(result.current.picture?.ids).toEqual([A, B])
   })
 
   it('a title read for a picture a Refresh replaced is not taken into the new one', async () => {
