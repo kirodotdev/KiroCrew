@@ -7,12 +7,14 @@ Helpers and the ``env`` fixture are the layout API tests' own
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 from test_memory_graph_layout_api import EVERYWHERE, STORES, _get, _ready, _seed, _tier
 
+from kiro_crew import memory_edit as edit_core
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
 
@@ -96,3 +98,67 @@ async def test_graph_search_by_meaning_refuses_as_the_list_does_without_a_model(
         request(env, query={**box, "mode": "fuzzy"}, owner=True)
     )
     assert bad.status == 400
+
+
+@pytest.mark.asyncio
+async def test_a_copy_of_a_box_over_a_meaning_search_takes_the_ids_the_graph_lights(env):
+    from kiro_crew import memory_copy_source, memory_graph_service
+
+    name = "member-alice"
+    tier = _tier(env, name)
+    tier.embed_fn = lambda text, **_: (
+        [1.0, 0.0] if "checkout" in text or text == "worktree" else [0.0, 1.0]
+    )
+    # "worktree keyword" matches the words, not the meaning; "checkout notes" the meaning only.
+    for key, text in (("user.word", "worktree keyword"), ("user.meaning", "checkout notes")):
+        assert tier.set_semantic(key, text, 0.9, "user_explicit") is None
+    tier.backfill_missing_embeddings(pace=False)
+    await _ready(env, name)
+    layout = memory_graph_service.graph_for(Path(tier._db_path)).sidecar.revision()
+    lit = await _get(env, api.api_memory_graph_search, name, q="worktree", mode="meaning")
+    lit_ids = {m["id"] for m in lit["matches"]}
+    box = {"box": "-1e9,-1e9,1e9,1e9", "box_layout": layout}
+
+    def copied(**query):
+        selection = {"query": {"q": "worktree", "kind": "all", "filters": box, **query}}
+        _plan, entries = memory_copy_source.plan(tier, selection, "2026-12-05T00:00:00Z")
+        return {
+            identity[1] if isinstance(identity, (list, tuple)) else identity
+            for _n, identity in entries
+        }
+
+    by_meaning = copied(meaning=True)
+    by_words = copied()
+    # The copy acts on what the graph lights by meaning, not on the word matches.
+    assert len(by_meaning) == len(lit_ids) > 0
+    assert any("user.meaning" in str(i) for i in by_meaning)
+    assert not any("user.word" in str(i) for i in by_meaning)
+    assert any("user.word" in str(i) for i in by_words)
+
+
+def test_a_query_by_meaning_is_refused_outside_a_box_copy(env):
+    tier = _tier(env, "member-alice")
+    for bad in (
+        {"q": "worktree", "kind": "all", "meaning": True},
+        {"q": "", "kind": "all", "filters": {"box": "0,0,1,1", "box_layout": "L"}, "meaning": True},
+        {
+            "q": "worktree",
+            "kind": "all",
+            "filters": {"box": "0,0,1,1", "box_layout": "L"},
+            "meaning": "yes",
+        },
+    ):
+        with pytest.raises(edit_core.MemoryEditError):
+            edit_core._query(bad)
+    query = edit_core._query(
+        {
+            "q": "worktree",
+            "kind": "all",
+            "filters": {"box": "0,0,1,1", "box_layout": "L"},
+            "meaning": True,
+        }
+    )
+    assert query["meaning"] is True
+    # A bulk edit reads rows: a query by meaning never reaches it, box or not.
+    with pytest.raises(edit_core.MemoryEditError):
+        list(edit_core._rows(tier, {"q": "worktree", "kind": "all", "meaning": True}))

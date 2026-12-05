@@ -1136,6 +1136,29 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByText(i18next.t('memoryPage.copy_existing', { n: '3' }))).toBeVisible()
   })
 
+  it('copies a box over a meaning search as the ids lit by meaning, not by its words', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', meaning: true, matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 0.8 }], total: 1 } as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
+    const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
+    fireEvent.pointerDown(within(status).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await within(await screen.findByRole('menu')).findByRole('menuitem', { name: /juniper/ }))
+    // The server resolves the box by meaning, as the count did: the same lit ids.
+    await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalledWith('member-a', 'member-juniper', expect.any(String), '', {
+      selection: { query: { q: 'zebra', kind: 'all', filters: { box: bbox.join(','), box_layout: 'L1' }, meaning: true }, exclude: [] },
+    }))
+  })
+
   it.each(['words', 'meaning'] as const)('carries the lit %s search through the box count and Memories hand-off', async mode => {
     motion.reduced = true
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)

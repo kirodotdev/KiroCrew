@@ -113,7 +113,13 @@ def _query(raw: Any) -> dict:
     The facet filters are part of the query, not of the list call, so a
     "select all matching" edit reaches exactly the rows the filtered list shows.
     """
-    if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters"}:
+    if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters", "meaning"}:
+        raise MemoryEditError("Invalid memory filter.")
+    # A box over a search by meaning (the graph's box): only a copy of the box takes it,
+    # resolved once to the ids the graph lights (memory_copy_source.plan).
+    if "meaning" in raw and (
+        raw["meaning"] is not True or not raw.get("q") or "box" not in (raw.get("filters") or {})
+    ):
         raise MemoryEditError("Invalid memory filter.")
     query, kind = raw.get("q", ""), raw.get("kind", "all")
     if (
@@ -131,6 +137,8 @@ def _query(raw: Any) -> dict:
     except memory_record_facets.FacetError as exc:
         raise MemoryEditError(str(exc)) from None
     result: dict[str, Any] = {"q": query.strip(), "kind": kind}
+    if raw.get("meaning") is True:
+        result["meaning"] = True
     if filters:
         result["filters"] = filters
     return result
@@ -295,6 +303,9 @@ def _rows(
 ):
     """Yield every record *query* matches, in ``kind, id`` order.
 
+    A query by meaning is not read here: a bulk edit acts on rows, and over a
+    meaning search the page lets a person pick only the rows it shows.
+
     *now* is the clock strength is read on; a caller that also refreshes cached
     summaries passes its own, so the list and its rows agree.
 
@@ -316,6 +327,8 @@ def _rows(
     and with no search term it skips its decoded value too, since nothing but the
     kind decides it. That keeps a page's cost near the page, not the store.
     """
+    if query.get("meaning"):
+        raise MemoryEditError("Invalid memory filter.")
     from kiro_crew.memory_record_metadata import get_record_metadata, record_identity_or_none
 
     # A UNION over the compatibility relations preserves both physical schemas.

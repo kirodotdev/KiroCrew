@@ -89,6 +89,18 @@ describe('the memory list', () => {
     expect(lastView()[1].filters.box_layout).toBe('L1')
   })
 
+  it.each([
+    { mode: 'words' as const, offered: true }, { mode: 'meaning' as const, offered: false },
+  ])('offers "all matching" for a box over a $mode search: $offered', async ({ mode, offered }) => {
+    // More matches than the page: "all matching" would edit or copy by the query, not by rows.
+    api.memoryRecords.mockResolvedValue({ entries: [LESSON, EPISODE], total: 900, has_more: false, facets: FACETS })
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 900, q: 'worktree', mode }
+    renderWithProviders(<List selecting jump={{ refs: [], box, seq: 1 }} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    // Over a meaning search only the rows shown can be picked: what is edited or copied is what was seen.
+    expect(!!screen.queryByRole('button', { name: /^Select all/ })).toBe(offered)
+  })
+
   it('shows a stale box refusal instead of an empty list or a meaning error', async () => {
     api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
     renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2 }, seq: 1 }} />)
