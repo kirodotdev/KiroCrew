@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.chat_steering import (
     api_chat_slot_steering,
     api_chat_slot_steering_switch,
 )
+from kiro_crew.dashboard.handlers.chat_workflow_launch import api_chat_slot_workflow_launch
 from kiro_crew.dashboard.handlers.source_providers import (
     api_app_contributors,
     api_issue_search,
@@ -229,6 +230,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/chat/slots/{slot}/fast", chat.api_chat_slot_fast_mode)
     app.router.add_post("/api/chat/slots/{slot}/auto-mode", chat.api_chat_slot_auto_mode)
     app.router.add_post("/api/chat/slots/{slot}/approve-for-me", chat.api_chat_slot_approve_for_me)
+    app.router.add_post("/api/chat/slots/{slot}/workflow-launch", api_chat_slot_workflow_launch)
     app.router.add_put("/api/chat/slots/{slot}/steering", api_chat_slot_steering_switch)
     app.router.add_post("/api/chat/slots/{slot}/workspace", chat.api_chat_slot_workspace)
     app.router.add_post("/api/chat/slots/{slot}/reload", chat.api_chat_slot_reload)

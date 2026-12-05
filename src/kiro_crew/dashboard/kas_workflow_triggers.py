@@ -6,6 +6,10 @@
   frame, and a client re-reads ``GET /api/workflows/kas/state`` when it
   arrives. The frame carries only the integer: the routes stay the one place
   run data is served from, redacted.
+- Each step the router drives keeps its own transcript from its process's
+  frames (``kas_workflows.step_transcripts``); a change pushes one coalesced
+  ``kas_step_transcript_changed`` frame naming the run and the step, and a
+  client re-reads that step's transcript route.
 - A chat's approval mode changing re-decides the step approvals held under its
   previous mode (:func:`recheck_step_approvals`), from the mode route and the
   approval card's Trust, Trust-reads and YOLO presses.
@@ -40,6 +44,13 @@ KAS_REVISION_FRAME = "kas_workflow_revision"
 #: later moves inside it are folded into one trailing frame with the latest value.
 REVISION_PUSH_WINDOW_SECS = 0.25
 
+#: The ``/api/ws`` frame a step's transcript change sends (owner sockets only).
+KAS_STEP_TRANSCRIPT_FRAME = "kas_step_transcript_changed"
+
+#: The coalescing window per step: a step streaming its reply sends at most one
+#: frame a second, plus one trailing frame when it stops.
+TRANSCRIPT_PUSH_WINDOW_SECS = 1.0
+
 #: How long after a crash the reconnect pass waits: KAS's claim window (a dead
 #: process's ``run.claim`` holds for one beat interval, ``BEAT_INTERVAL_MS`` 30 s
 #: in kiro-agent ``workflow/run-liveness.ts``, and a load inside it is refused as
@@ -50,31 +61,24 @@ EXIT_RECONNECT_WAIT_SECS = 45.0
 Scheduler = Callable[[float, Callable[[], None]], Any]
 
 
-def revision_publisher(
-    state: Any,
+def _coalescer(
+    send: Callable[[], None],
     *,
-    window_secs: float = REVISION_PUSH_WINDOW_SECS,
-    schedule: Scheduler | None = None,
-) -> Callable[[int], None]:
-    """The router's ``changed`` hook for *state*: push each revision, coalesced.
+    window_secs: float,
+    schedule: Scheduler | None,
+    idle: Callable[[], None] | None = None,
+) -> Callable[[], None]:
+    """A ``poke()`` that calls *send* on a leading and a trailing edge of *window_secs*.
 
-    Leading plus trailing edge, the shape ``push_slots_update`` uses: a move
-    after a quiet window is broadcast at once and arms one window; moves inside
-    the window only record the latest value, and the window's end sends it once
-    and re-arms while moves keep coming. *schedule* is ``loop.call_later`` of the
-    running loop unless a caller supplies one; with no running loop and no
-    window armed, the frame is sent inline, uncoalesced. Returns at once, as the
-    hook must: it runs inside the router's own state changes.
+    The shape ``push_slots_update`` uses: a poke after a quiet window sends at
+    once and arms one window; pokes inside the window only mark one send owed,
+    and the window's end sends it and re-arms while pokes keep coming. A window
+    that ends with nothing owed calls *idle*. *schedule* is ``loop.call_later``
+    of the running loop unless a caller supplies one; with no running loop and
+    no window armed, *send* runs inline, uncoalesced, and *idle* right after.
     """
-    latest = 0
     armed = False
     owed = False
-
-    def send() -> None:
-        try:
-            state.broadcast_ws_owners(KAS_REVISION_FRAME, {"revision": latest})
-        except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
-            logger.debug("kas_workflow_revision push failed", exc_info=True)
 
     def arm(scheduler: Scheduler) -> None:
         nonlocal armed
@@ -84,6 +88,8 @@ def revision_publisher(
             nonlocal armed, owed
             if not owed:
                 armed = False
+                if idle is not None:
+                    idle()
                 return
             owed = False
             send()
@@ -91,9 +97,8 @@ def revision_publisher(
 
         scheduler(window_secs, flush)
 
-    def publish(revision: int) -> None:
-        nonlocal latest, owed
-        latest = revision
+    def poke() -> None:
+        nonlocal owed
         if armed:
             owed = True
             return
@@ -103,9 +108,83 @@ def revision_publisher(
                 scheduler = asyncio.get_running_loop().call_later
             except RuntimeError:
                 send()
+                if idle is not None:
+                    idle()
                 return
         send()
         arm(scheduler)
+
+    return poke
+
+
+def revision_publisher(
+    state: Any,
+    *,
+    window_secs: float = REVISION_PUSH_WINDOW_SECS,
+    schedule: Scheduler | None = None,
+) -> Callable[[int], None]:
+    """The router's ``changed`` hook for *state*: push each revision, coalesced.
+
+    A move after a quiet window is broadcast at once; moves inside the window
+    are folded into one trailing frame carrying the latest value
+    (:func:`_coalescer`). Returns at once, as the hook must: it runs inside the
+    router's own state changes.
+    """
+    latest = 0
+
+    def send() -> None:
+        try:
+            state.broadcast_ws_owners(KAS_REVISION_FRAME, {"revision": latest})
+        except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
+            logger.debug("kas_workflow_revision push failed", exc_info=True)
+
+    poke = _coalescer(send, window_secs=window_secs, schedule=schedule)
+
+    def publish(revision: int) -> None:
+        nonlocal latest
+        latest = revision
+        poke()
+
+    return publish
+
+
+def transcript_publisher(
+    state: Any,
+    *,
+    window_secs: float = TRANSCRIPT_PUSH_WINDOW_SECS,
+    schedule: Scheduler | None = None,
+) -> Callable[[str, str], None]:
+    """The router's ``transcript_changed`` hook for *state*: push each step's change, coalesced.
+
+    One :func:`_coalescer` per step, so a step streaming its reply sends at most
+    one frame a window and another step's frame is never held behind it. A
+    step's coalescer is dropped when its window ends quiet, so only steps that
+    changed in the last window are held. The two ids pass through the redactor
+    the routes' bodies pass through (``_redact_obj``), so they match the ids a
+    client read from ``GET /api/workflows/kas/state``. Returns at once.
+    """
+    pokes: dict[tuple[str, str], Callable[[], None]] = {}
+
+    def publish(workflow_id: str, node_id: str) -> None:
+        key = (workflow_id, node_id)
+        poke = pokes.get(key)
+        if poke is None:
+
+            def send() -> None:
+                from kiro_crew.dashboard.handlers.workflows import _redact_obj
+
+                try:
+                    data = _redact_obj({"workflowId": workflow_id, "nodeId": node_id})
+                    state.broadcast_ws_owners(KAS_STEP_TRANSCRIPT_FRAME, data)
+                except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
+                    logger.debug("kas_step_transcript_changed push failed", exc_info=True)
+
+            def quiet() -> None:
+                pokes.pop(key, None)
+
+            poke = _coalescer(send, window_secs=window_secs, schedule=schedule, idle=quiet)
+            pokes[key] = poke
+        poke()
 
     return publish
 
@@ -311,14 +390,19 @@ _UNSUBSCRIBE: list[Callable[[], None]] = []
 def install_kas_workflow_triggers(state: Any) -> None:
     """Give the router *state*'s hooks, listen for Kiro Agent process crashes, hold busy chats.
 
-    The hooks are the bell notes, the marker rows and the revision push; a
+    The hooks are the bell notes, the marker rows, the revision push and the
+    step transcript push; a
     process crash schedules :func:`reconnect_after_process_exit`; and
     :func:`idle_held_sessions` becomes *state*'s session manager's idle hold.
     Installing again replaces the earlier install.
     """
     from kiro_crew.kas_workflows.router import dashboard_hooks, install_dashboard_hooks
 
-    hooks = dataclasses.replace(dashboard_hooks(state), changed=revision_publisher(state))
+    hooks = dataclasses.replace(
+        dashboard_hooks(state),
+        changed=revision_publisher(state),
+        transcript_changed=transcript_publisher(state),
+    )
     install_dashboard_hooks(hooks)
     _unsubscribe_all()
     on_death, cancel_reconnect = _death_listener(state)
@@ -346,11 +430,14 @@ def _unsubscribe_all() -> None:
 __all__ = [
     "EXIT_RECONNECT_WAIT_SECS",
     "KAS_REVISION_FRAME",
+    "KAS_STEP_TRANSCRIPT_FRAME",
     "REVISION_PUSH_WINDOW_SECS",
+    "TRANSCRIPT_PUSH_WINDOW_SECS",
     "idle_held_sessions",
     "install_kas_workflow_triggers",
     "recheck_step_approvals",
     "reconnect_after_process_exit",
     "revision_publisher",
+    "transcript_publisher",
     "uninstall_kas_workflow_triggers",
 ]

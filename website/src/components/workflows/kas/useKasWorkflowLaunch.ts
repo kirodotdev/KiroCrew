@@ -1,0 +1,69 @@
+/**
+ * A chat's "Use workflows" setting (Kiro Agent's `workflowLaunch` option): its value
+ * and the values on offer, from the chat's `selection-capabilities` read, and the
+ * write that sets it for that chat alone (`POST /api/chat/slots/{slot}/workflow-launch`).
+ *
+ * The gateway decides what a chat offers: a live Kiro Agent session's own option, or,
+ * for a chat with no session yet, the value its first session will be set to (the
+ * person's last pick, else `when-asked`). A chat that offers none reads `null`. The
+ * gateway also keeps the person's pick as the value new chats start on; nothing here
+ * stores it.
+ */
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+
+import { api } from '../../../api/client'
+import type { SlotWorkflowLaunch } from '../../../api/client/chatSlotSettings'
+import { agentSwitchFailureMessage } from '../../../utils/agentSwitchFeedback'
+
+type SelectionCapabilities = Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>>
+
+/** The key of a chat's `selection-capabilities` read, which the composer's pickers share. */
+function selectionCapabilitiesKey(slot: string | null) {
+  return ['slot-selection-capabilities', slot] as const
+}
+
+/** What {@link useKasWorkflowLaunch} gives a surface that draws the choice. */
+export interface KasWorkflowLaunch {
+  /** The chat's option, or `null` while the chat offers none. */
+  setting: SlotWorkflowLaunch | null
+  /** The value to show: a pick on its way, else the chat's value. */
+  shownValue: string | null
+  /** Set the chat's value. The agent's read-back then replaces the chat's value. */
+  choose: (value: string) => void
+  /** Whether a pick is on its way. */
+  pending: boolean
+  /** What to tell the person about a refused pick, which leaves the chat's value as it was. */
+  errorMessage: string | null
+}
+
+/** The "Use workflows" setting of chat `slot` (`null` reads nothing), and its write. */
+export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
+  const queryClient = useQueryClient()
+  const read = useQuery({
+    queryKey: selectionCapabilitiesKey(slot),
+    queryFn: () => api.chatSlotSelectionCapabilities(slot as string),
+    enabled: !!slot,
+  })
+  const write = useMutation({
+    mutationFn: (value: string) => api.chatSlotWorkflowLaunch(slot as string, value),
+    onSuccess: async answer => {
+      // A read that started before the write must not land on top of the read-back.
+      await queryClient.cancelQueries({ queryKey: selectionCapabilitiesKey(slot) })
+      queryClient.setQueryData<SelectionCapabilities>(selectionCapabilitiesKey(slot), prev => {
+        if (!prev) return prev
+        const next = { ...prev }
+        delete next.workflow_launch
+        if (answer.workflow_launch) next.workflow_launch = answer.workflow_launch
+        return next
+      })
+    },
+  })
+  const setting = read.data?.workflow_launch ?? null
+  return {
+    setting,
+    shownValue: write.isPending ? (write.variables ?? null) : (setting?.value ?? null),
+    choose: value => { write.mutate(value) },
+    pending: write.isPending,
+    errorMessage: write.isError ? agentSwitchFailureMessage(write.error) : null,
+  }
+}
