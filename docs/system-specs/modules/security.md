@@ -7749,7 +7749,13 @@ and args, or the URL; never env) of every definition of its server the granting
 session could see, in `hooks.auto_approve_tool_identity_launches`; granting the
 same entry again adds the launches seen then. The writer and the gate read the
 definitions of the agent that actually serves the session (on the gate, the
-call's `resolved_agent`), never the slot's alias, which can name another spec;
+call's `resolved_agent`, or its `served_agent` on Slack threads and nudge turns,
+cron and the other background turns, subagents and the task runner, which stamp
+only that, the agent the session was started with, and lend it no app identity;
+on a subagent and the task runner it follows the session's own mid-turn agent
+switch, never a co-tenant's ownerless one, while Slack threads, nudge turns and
+background turns keep the started agent after one, an accepted residual), never
+the slot's alias, which can name another spec;
 the MCP tool list toggle has no session and binds the configured default
 template's (`tool_grant_launch_audit.grant_agent`); a session served by another
 agent that defines the same server name with a different launch asks on that
@@ -7757,14 +7763,20 @@ grant every time, which is intended. A bound grant matches its
 identity case-sensitively and approves a call only when every definition of the
 server the calling session can see has a launch id in its binding; a changed,
 added or unidentifiable launch, no definition at all, or a settings file that
-exists but cannot be read or parsed gets no verdict and the call asks. A call
-with no `resolved_agent` (every surface but the dashboard chat today: Slack,
-cron, subagents, the task runner) has no known spec to check, so its binding is
-not checked and the grant approves it as an unbound one does. That is an accepted
-residual, not a design: a server swapped under the same name is approved on those
-surfaces until the gate is given the session's agent spec at every call (follow-up:
-[#46801](https://github.com/kirodotdev/KiroCrew/issues/46801), pass the served agent at every gate call site). The default template is never
-assumed for such a call: it can mount a different server of the same name. The
+exists but cannot be read or parsed gets no verdict and the call asks. Off the
+dashboard such a call takes that surface's own path for an ungranted tool, never
+a new one: Slack's approval prompt, cron's approver, the subagent's and the task
+runner's ladders; a background turn with no approver, and the task planner's
+decomposition phase, approve what the gate does not deny, so a binding changes
+nothing there. A call that names no served agent (the other chat channels,
+Telegram, the CLI chat and webhook turns), or whose served agent is a Crew Bot's
+worker base (`mate_worker.MATE_WORKER_AGENT`, whose servers come from a per-Bot
+merge no file the reader reads holds), has no known spec to check, so its
+binding is not checked and the grant approves it as an unbound one does. That is
+an accepted residual, not a design: a server swapped under the same name is
+approved on those surfaces until they stamp the served agent. The default
+template is never assumed for such a call: it can mount a different server of the
+same name. The
 settings files are parsed as JSONC like the session's own reader, re-read on
 each check and cached by content digest, never by mtime and size, which a
 rewrite can restore. An explicit `null` binding map is read like any other

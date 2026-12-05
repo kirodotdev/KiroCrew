@@ -108,6 +108,7 @@ from kiro_crew.task_unattended import (
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.name_grant import Refusal as NameRefusal
@@ -682,6 +683,7 @@ def _step_permission_policy(
     agent: str,
     session_key: str,
     on_tool_approval: Callable | None,
+    switched: str = "",
 ) -> tool_permission.Policy:
     """The task runner's permission ladder for one step attempt and its current agent.
 
@@ -707,6 +709,7 @@ def _step_permission_policy(
             event.title,
             session_key=session_key,
             agent=agent,
+            served_agent=running_agent(client, switched) if switched else effective_agent(client),
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
@@ -790,7 +793,7 @@ async def execute_task(
     # The agent a mid-step mode switch moved the session to, carried across
     # attempts so a retry on that same session is gated by ITS hooks. Only the
     # hook lookup reads it; the claim still asks for the step's own agent.
-    switched_agent = ""
+    switched_agent = own_switch = ""  # own_switch: never a co-tenant's; checks a grant's binding
     # Stores _error_fingerprint(task.error), not the raw text, so retries that
     # differ only in volatile runs still compare equal.
     previous_error = ""
@@ -906,6 +909,7 @@ async def execute_task(
                 # Nobody can reconnect a slow MCP server during a step, so its
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
+                own_switch = ""  # the grant stamp: a new session runs the step's own agent
             _mcp_at_open = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
@@ -987,7 +991,7 @@ async def execute_task(
                 session_key=session_key,
                 on_tool_approval=on_tool_approval,
             )
-            _policy = _policy_for(spec=_spec)
+            _policy = _policy_for(spec=_spec, switched=own_switch)
 
             result_text = ""
             refusal = RefusalHopText()
@@ -1032,12 +1036,12 @@ async def execute_task(
                     if settled.rung == HEADLESS_RUNG:
                         unattended_refusals += 1
                 elif event.kind == EVENT_AGENT_SWITCHED:
-                    # A mid-run mode switch runs a different agent, so ITS spec hooks gate
-                    # the permission requests that follow, not the previous agent's. An
-                    # unnamed switch falls back to the agent the session recorded for it.
+                    # The new agent's spec hooks gate what follows (unnamed: the session's).
                     switched_agent = event.text or switched_agent
+                    if not event.runtime_global:  # a bound grant follows only this session's own
+                        own_switch = event.text or own_switch
                     _spec = await turn_spec_hooks(client, event.text or "")
-                    _policy = _policy_for(spec=_spec)
+                    _policy = _policy_for(spec=_spec, switched=own_switch)
                     await refuse_stale_switch(client, event.text or "")
                 elif event.kind == CONTEXT_EVENT_COMPACTION:
                     # The backend compacted the session on its own: the

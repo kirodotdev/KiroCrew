@@ -248,9 +248,41 @@ def test_the_gate_reads_the_agent_that_serves_the_session_not_the_alias(agents):
     assert _approved(manager, _call(resolved_agent="a"), alias="my-alias")
 
 
+def test_a_served_agent_checks_a_bound_grant_as_a_resolved_one_does(agents):
+    # Slack threads and nudge turns, background turns, subagents and the task runner
+    # stamp only ``served_agent``; it is read the same way.
+    import dataclasses
+
+    _spec(agents, NPX)
+    (agents / "b.json").write_text(
+        json.dumps({"name": "b", "tools": ["*"], "mcpServers": {"ops": OTHER}})
+    )
+    manager = _manager({REF: [_id(NPX)]})
+    served = dataclasses.replace(_call(resolved_agent=""), served_agent="a")
+    assert _approved(manager, served, alias="my-alias")
+    assert not _approved(manager, dataclasses.replace(served, served_agent="b"), alias="a")
+
+
+def test_a_bot_worker_served_agent_approves_a_bound_grant_as_before(agents):
+    # A Bot's worker mounts its Bot's own servers onto the worker base at projection
+    # time, so the base the reader sees names none of them; its binding is not checked.
+    import dataclasses
+
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    (agents / f"{MATE_WORKER_AGENT}.json").write_text(
+        json.dumps({"name": MATE_WORKER_AGENT, "tools": ["*"], "mcpServers": {}})
+    )
+    manager = _manager({REF: [_id(NPX)]})
+    worker = dataclasses.replace(_call(resolved_agent=""), served_agent=MATE_WORKER_AGENT)
+    assert _approved(manager, worker, alias="my-alias")
+    # A dashboard chat resolved to that agent still checks the binding.
+    assert not _approved(manager, _call(resolved_agent=MATE_WORKER_AGENT), alias="my-alias")
+
+
 def test_a_call_with_no_resolved_agent_approves_a_bound_grant_as_before(agents, default_template):
-    # Slack, cron, subagents and the task runner stamp no agent: the binding is
-    # not checked, and the default template is not assumed in its place.
+    # A surface that stamps no served agent (the other chat channels, the CLI chat):
+    # the binding is not checked, and the default template is not assumed in its place.
     _spec(agents, OTHER)
     spec_less = _call(resolved_agent="")
     assert _approved(_manager({REF: [_id(NPX)]}), spec_less, alias="a")
