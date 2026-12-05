@@ -3895,6 +3895,9 @@ reservation taken after the clear, and the replacement session, start unflagged.
 reset keeps the stored directory. `arm_project_reset(..., clears_cwd=True)` sets
 that mark on every live alias, since aliases share one session.
 
+A consume spends a reset that only project changes armed with no teardown when the session under its key already runs in the chat's project (the provider's `cwd` equals `slot.project`): a new chat's first turn creates its session in the picked project after the pick armed the reset, and a teardown at that turn's end would stop what the turn started in the session, a Kiro Workflows run included. `transcript_binding.arm_project_reset` keeps the slot's `_pending_reset_project_only` mark only while no other reset is owed, and a model switch's reset (`arm_model_switch_reset`) and a session environment change clear it, so their teardown always lands.
+Pinned by `test/test_project_reset_spares_a_session_in_the_project.py`.
+
 **Earlier session ids.** A key's `sid` changes when its conversation moves to
 another native session (a rewind's fork, a discard, a provider switch). Something
 recorded against the earlier id would then name no key: a Kiro Agent workflow run's

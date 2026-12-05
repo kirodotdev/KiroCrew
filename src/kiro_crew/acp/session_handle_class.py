@@ -176,6 +176,8 @@ class AcpSessionHandle:
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
     _handle_kas_update = _sh_kas._handle_kas_update
+    advertised_commands = _sh_kas.advertised_commands
+    _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
     _observed_turn_boundary = _sh_kas._observed_turn_boundary
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
@@ -1206,6 +1208,11 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+
+    # The command list a KAS session's ``available_commands_update`` last listed,
+    # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never
+    # mutated; empty on every other backend.
+    _advertised_commands: tuple[dict[str, str], ...] = ()
 
     @property
     def last_steer_monotonic(self) -> float:

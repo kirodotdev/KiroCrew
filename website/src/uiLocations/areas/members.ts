@@ -267,8 +267,8 @@ export const LOCATIONS = {
   },
   // That tab's per-bot switch (BotSessionListSwitches): lists this one bot's
   // sessions in the user's Sessions list. Its label carries the bot's name, so
-  // it is described rather than quoted; the global switch beside it is the
-  // Settings row `setting:chat.show-all-bots-in-my-sessions`.
+  // it is described rather than quoted; the global switch is only the Settings
+  // row `setting:chat.show-every-bot-s-sessions-in-sessions`.
   'members.bot-sessions-switch': {
     kind: 'toggle',
     label: { from: 'description', attr: 'label', key: 'uiLocations.description.members_bot_sessions_switch' },

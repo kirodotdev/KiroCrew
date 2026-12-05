@@ -10940,7 +10940,15 @@
       "browser_sites_add_back_title": "Rajouter ce site ?",
       "browser_sites_restore_risk": "L'agent de l'application pourra alors ouvrir, lire, saisir du texte et cliquer sur ces pages dans ton navigateur, connecté avec ton compte, sans demander à chaque fois. N'autorise qu'un site de confiance.",
       "bots_scope_tools": "Permet à un Bot que tu coches pour cette app d'utiliser ses outils dans son propre chat. Les autres Bots ne changent pas.",
-      "bots_scope_tools_preview_off": "Avant d'activer <preview>Outils d'app dans les chats des Bots</preview> dans Aperçus de fonctionnalités, les Bots cochés ne recevront pas les outils de cette app."
+      "bots_scope_tools_preview_off": "Avant d'activer <preview>Outils d'app dans les chats des Bots</preview> dans Aperçus de fonctionnalités, les Bots cochés ne recevront pas les outils de cette app.",
+      "auto_update_title": "Mises à jour",
+      "auto_update_label": "Mettre à jour automatiquement",
+      "auto_update_hint": "Toujours installe les nouvelles versions de cette application sans demander. Jamais la garde à cette version. Une mise à jour qui demande de nouvelles autorisations attend toujours ton accord.",
+      "auto_update_follow_on": "Comme Mises à jour des applications installées (activé)",
+      "auto_update_follow_off": "Comme Mises à jour des applications installées (désactivé)",
+      "auto_update_always": "Toujours",
+      "auto_update_never": "Jamais",
+      "auto_update_save_failed": "Impossible d'enregistrer le réglage de mise à jour de cette application."
     },
     "appPage": {
       "loading_app": "Chargement de l'application…",
@@ -17295,6 +17303,27 @@
         "provider": "Fournisseur",
         "provider_2": "Fournisseur :"
       },
+      "planLimits": {
+        "title": "Limites du forfait",
+        "intro": "Les fenêtres d’utilisation que chaque fournisseur d’agents indique pour ton compte. Les totaux de tokens et de coût ci-dessous ne comptent que les tours de cette installation.",
+        "window_hours": "{{hours}} heures",
+        "window_days": "{{days}} jours",
+        "window_minutes": "{{minutes}} minutes",
+        "window_label": "Fenêtre de {{window}}",
+        "summary_window": "{{window}} : {{used}}",
+        "summary_no_reading": "Pas encore de relevé",
+        "summary_no_limits": "Aucune limite de forfait",
+        "used_left": "{{used}} utilisé · {{left}} restant",
+        "resets_at": "Réinitialisation {{time}}",
+        "reset_passed": "Réinitialisé à {{time}}, après ce relevé. Pas encore de relevé plus récent.",
+        "reset_unknown": "Le fournisseur n’a pas indiqué l’heure de réinitialisation.",
+        "reported_at": "Signalé {{relative}}",
+        "reported_unknown": "Heure du relevé inconnue",
+        "source_codex": "D’après les journaux de session que Codex écrit sur cette machine.",
+        "no_reading_codex": "Avec une connexion ChatGPT, Codex écrit les limites du forfait dans ses journaux de session après chaque tour. Aucun journal de cette machine ne les contient encore.",
+        "no_windows_codex": "Codex indique que sa connexion actuelle n’a aucune limite de forfait. Une connexion par clé d’API ou par un autre fournisseur de modèles n’en a pas.",
+        "details_label": "Limites du forfait {{provider}}"
+      },
       "usageTab": {
         "avg_messages_session": "Messages moyens/session",
         "billing": "Facturation",
@@ -21760,6 +21789,13 @@
         "row_label": "Masquer les sessions ouvertes par {{app}}",
         "failed_to_save": "Impossible d’enregistrer le masquage pour {{app}}.",
         "config_load_failed": "Impossible de charger les masquages enregistrés pour tes applications. Les interrupteurs restent indisponibles jusqu’à leur chargement."
+      },
+      "appUpdates": {
+        "title": "Mises à jour des applications installées",
+        "mode_label": "Mettre à jour les applications automatiquement",
+        "mode_hint": "Vérifie toutes les 6 heures et installe les nouvelles versions dès que l'application est inactive. Les mises à jour qui demandent de nouvelles autorisations attendent ton accord.",
+        "save_failed": "Impossible d'enregistrer le réglage de mise à jour des applications.",
+        "load_failed": "Impossible de charger les réglages de mise à jour des applications."
       }
     },
     "settingsPage": {
@@ -22576,8 +22612,11 @@
       "profile_dashboard_card_send_failed_off": "Impossible de désactiver l'envoi en un clic. Il reste activé. Réessaie.",
       "goals_loading": "Chargement des objectifs…",
       "goals_load_failed": "Impossible de charger les objectifs.",
-      "bot_sessions_all_switch": "Afficher tous les bots dans mes sessions",
-      "bot_sessions_this_switch": "Afficher {{name}} dans mes sessions",
+      "bot_sessions_all_switch": "Afficher les sessions de tous les bots dans « Sessions »",
+      "bot_sessions_all_switch_desc": "Les sessions que tes bots ouvrent pour leur travail s’affichent aussi sur la page « Sessions », chacune dans le dossier de son bot.",
+      "bot_sessions_this_switch": "Afficher les sessions de {{name}} dans « Sessions »",
+      "bot_sessions_this_switch_desc": "Les sessions que {{name}} ouvre pour son travail s’affichent aussi sur la page « Sessions », dans un dossier {{name}}.",
+      "bot_sessions_this_switch_all_on": "Activé pour tous les bots dans {{place}}.",
       "goals_save_failed": "Impossible d'enregistrer ce changement. Réessaie.",
       "goals_page_gone": "Cet élément a été supprimé ailleurs et ne peut pas être enregistré. Copie ton texte si tu veux le garder.",
       "goals_page_gone_draft": "Ton texte non enregistré",
@@ -23724,7 +23763,7 @@
       "composer_approval_mode": "Le sélecteur du mode d'approbation dans la rangée de commandes de la zone de message. Il définit si seules les consultations s'exécutent sans demander, si ses propres recherches dans la mémoire, les chats, les compétences et les connaissances s'exécutent aussi, si cette session est approuvée ou si tout est approuvé automatiquement (YOLO).",
       "composer_project_aws_profile": "La ligne du profil AWS en bas du sélecteur de projet, que le bouton du dossier sous la zone de message ouvre. Elle indique le dossier de ce chat et le profil AWS que les nouveaux chats de ce dossier utilisent ; ouvre-la pour choisir un profil enregistré dans l'app AWS Control ou déjà associé à un dossier dans aws.project_profiles, saisir un autre nom de profil ou revenir à la connexion AWS propre à la passerelle. Les profils présents seulement dans la configuration AWS de l'ordinateur ne sont pas listés : si aucune des deux sources n'en a, la ligne n'apparaît pas, alors enregistres-en un dans AWS Control → Ajouter des comptes → Enregistrer la sélection. La page de doc Configuration, section An AWS profile per project, l'explique.",
       "composer_voice_input": "Le bouton du micro dans la zone de message. Appuie dessus pour dicter au lieu de taper ; sur un écran tactile, il bascule entre le clavier et le maintien pour parler.",
-      "members_bot_sessions_switch": "L’interrupteur en haut de l’onglet Sessions sur la fiche de profil d’un bot. Son libellé nomme le bot ; activé, les sessions de ce bot apparaissent aussi dans ta propre liste de sessions."
+      "members_bot_sessions_switch": "L’interrupteur en haut de l’onglet Sessions sur la fiche de profil d’un bot. Son libellé nomme le bot ; activé, les sessions que ce bot ouvre s’affichent aussi sur la page « Sessions », dans son dossier. Désactivé par défaut."
     }
   },
   "sessionEnvironments": {

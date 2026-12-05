@@ -315,10 +315,10 @@ def _reset_for_tests() -> None:
         _armed = False
         _gen = 0
         if _listening:
-            from kiro_crew import safety_override_breadcrumb
+            from kiro_crew.safety_override import _transition_listeners
 
             try:
-                safety_override_breadcrumb._transition_listeners.remove(request_sync)
+                _transition_listeners.remove(request_sync)
             except ValueError:
                 pass
             _listening = False

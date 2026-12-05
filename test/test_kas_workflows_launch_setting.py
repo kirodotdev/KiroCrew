@@ -8,6 +8,9 @@ remembered for new chats: a value the agent reports or restores never is.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,6 +33,7 @@ from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import launch_setting
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 #: Kiro Agent's own names for its values (``workflow-launch-setting.ts``).
 _NAMES = {
@@ -360,6 +364,46 @@ async def test_a_pick_that_could_not_be_saved_is_not_kept(monkeypatch, workflows
     with pytest.raises(OSError):
         await launch_setting.record_pick("dashboard:chat-a", "large-tasks")
     assert await launch_setting.pick_for("dashboard:chat-a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_pick_whose_save_fails_never_undoes_a_later_pick(monkeypatch, workflows_on):
+    # Given: a chat on when-asked, and a pick of large-tasks whose save is held
+    await launch_setting.record_pick("dashboard:chat-a", "when-asked")
+    real_save = launch_setting._save_remembered
+    loop = asyncio.get_running_loop()
+    first_saving = asyncio.Event()
+    release_first = threading.Event()
+
+    def _save(value: str) -> None:
+        if value == "large-tasks":
+            loop.call_soon_threadsafe(first_saving.set)
+            release_first.wait(default_timeout())
+            raise OSError("disk full")
+        real_save(value)
+
+    monkeypatch.setattr(launch_setting, "_save_remembered", _save)
+    first = asyncio.ensure_future(launch_setting.record_pick("dashboard:chat-a", "large-tasks"))
+    try:
+        await await_until(first_saving, what="the first pick's save")
+
+        # When: another tab picks delegate-all, and then the first save fails
+        second_pick = launch_setting.record_pick("dashboard:chat-a", "delegate-all")
+        second = asyncio.ensure_future(second_pick)
+        # The second pick has run up to its first wait, or to its end.
+        await async_wait_until(
+            lambda: inspect.getcoroutinestate(second_pick) != inspect.CORO_CREATED
+        )
+        release_first.set()
+        with pytest.raises(OSError):
+            await await_until(first, what="the first pick")
+        await await_until(second, what="the second pick")
+    finally:
+        release_first.set()
+
+    # Then: the chat and every new chat start on the later pick
+    assert await launch_setting.pick_for("dashboard:chat-a") == "delegate-all"
+    assert launch_setting.load_remembered() == "delegate-all"
 
 
 @pytest.mark.asyncio

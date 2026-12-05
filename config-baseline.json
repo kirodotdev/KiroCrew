@@ -2025,7 +2025,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Workflows on Kiro Agent",
-      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. This build has no surface that reads it yet, so setting it changes nothing. No effect unless the backend is Kiro Agent.",
+      "help": "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can start, follow and answer them, and the gateway reconnects a chat's interrupted runs when it starts. No effect unless the backend is Kiro Agent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12728,8 +12728,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show all bots in my Sessions",
-      "help": "List the sessions your bots open in your Sessions list, each in its bot's folder. While on, no bot's own switch applies.",
+      "label": "Show every bot's sessions in Sessions",
+      "help": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder. While on, no bot's own switch applies.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14672,11 +14672,11 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show in my Sessions list",
-      "help": "List the sessions this bot opens in your Sessions list. Show all bots in my Sessions lists every bot's, whatever this says.",
+      "label": "Show this bot's sessions in Sessions",
+      "help": "Sessions this bot opens for its work also show on the Sessions page, in its folder. While Show every bot's sessions in Sessions is on in Settings, every bot's show there, whatever this says.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "agents.*.starters",
@@ -15077,6 +15077,24 @@
       "defaultValue": false
     },
     {
+      "path": "apps.*.auto_update",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update automatically",
+      "help": "Overrides 'Update apps automatically' for this app. Empty follows the global setting, 'always' updates this app automatically whatever the global setting says, and 'never' keeps it at its installed version.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "always",
+        "never"
+      ],
+      "defaultValue": ""
+    },
+    {
       "path": "templates",
       "kind": "core",
       "type": "object",
@@ -15117,6 +15135,39 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "app_updates",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Installed app updates",
+      "help": "Whether installed apps update themselves when a newer version is published.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "mode": "off"
+      }
+    },
+    {
+      "path": "app_updates.mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update apps automatically",
+      "help": "'off' tells you once when a new version of an installed app is published. 'on' checks every 6 hours and installs it once the app is idle, through the same steps as the Update button. An update that asks for new permissions always waits for you.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "on"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "auto_update",

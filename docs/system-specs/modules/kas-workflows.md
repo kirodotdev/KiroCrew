@@ -188,7 +188,10 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   agent cannot rewrite it. A live pick is remembered only when the agent's
   read-back is the picked value; when the file write then fails, the session runs
   the pick but neither the chat's earlier pick nor the new-chat value changes. A
-  value the agent reports or restores is never written.
+  value the agent reports or restores is never written. Picks are kept one at a
+  time, in the order they arrive (`_PICK_LOCK`): the file is written first and the
+  chat's pick changes only after that write succeeded, so a pick whose write fails
+  never undoes a later one, and two picks reach the file in the order they came.
 - The value new chats start on is one file per gateway, not per person: on a
   shared crew every teammate who passes the owner gate writes it, so the last pick
   made by anyone is where every person's next new chat starts. Per-person storage
@@ -224,7 +227,7 @@ Every run has a visible parent, the chat it belongs to:
   launch is a new chat's first turn, the project pick before it armed a deferred
   session reset; that reset spends itself with no teardown because the session
   already runs in the chat's project, so the run is not stopped at the turn's end
-  (learn-cron-dashboard.md, "Project switch during a response").
+  (session.md, "Session Resume (SessionMap)").
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
