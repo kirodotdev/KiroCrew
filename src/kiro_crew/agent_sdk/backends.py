@@ -282,6 +282,10 @@ with no row here.
        ``tool_call_update``'s title)
    * - ``ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS``
      - semantic question (``SessionCapabilities.runs_own_slash_commands``)
+   * - ``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``
+     - live-session query (whether ``AcpClient`` and the KAS session handle keep
+       the advertised command list, and the slash gate forwards a message that is
+       only an advertised prompt's ``/<name>`` raw)
    * - ``ACP_BACKENDS_NATIVE_WORKFLOWS``
      - semantic question (``SessionCapabilities.native_workflows``)
    * - ``ACP_BACKENDS_LOCAL_CLEAR``
@@ -1585,6 +1589,7 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
 )
 from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exported vocabulary
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_COMPACTION_REPORTED,
@@ -1615,6 +1620,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
+    ADVERTISED_PROMPT_TYPE,
     CLAUDE_PROMPT_CACHE_TTL_ENV,
     CLAUDE_PROMPT_CACHE_TTLS,
     PROMPT_CACHE_LIFETIMES,

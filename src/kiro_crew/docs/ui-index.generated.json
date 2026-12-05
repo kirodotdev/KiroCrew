@@ -175,6 +175,7 @@
 {"id":"sessions.show-all-older","kind":"button","label_key":"pages.chatSidebar.show_all_older_sessions","placements":[{"surface_id":"chat","route":"/chat","parent_ids":["page.chat"],"entry_kind":"sidebar","requires":[{"kind":"viewport","value":"desktop"},{"kind":"shown_by","location":"chat.sessions-sidebar-toggle","when":"sessions_sidebar_collapsed"},{"kind":"condition","id":"older_sessions_collapsed"}]},{"surface_id":"chat","route":"/chat","parent_ids":["page.chat"],"entry_kind":"sidebar","requires":[{"kind":"viewport","value":"mobile"},{"kind":"shown_by","location":"chat.mobile-sessions-toggle","when":"sessions_drawer_closed"},{"kind":"condition","id":"older_sessions_collapsed"}]}],"guide_policy":"point","terms":{"en":["show all my old sessions","show every older session"],"zh-CN":["显示全部历史会话","查看全部旧会话","所有历史聊天","找以前的会话"]},"tier":"curated"},
 {"id":"setting:about.install-app-updates-automatically","kind":"setting","label_key":"pages.settings.aboutPanel.install_app_updates_automatically","setting_id":"about.install-app-updates-automatically","placements":[{"surface_id":"settings","route":"/settings/about?highlight=about.install-app-updates-automatically","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["auto update","automatic updates","auto update on restart","auto download","app updates","turn off auto update","stop automatic updates"],"zh-CN":["自动更新","关闭自动更新","桌面应用自动更新"]},"tier":"generated"},
 {"id":"setting:about.release-notes","kind":"setting","label_key":"pages.settings.releases.section_label","setting_id":"about.release-notes","placements":[{"surface_id":"settings","route":"/settings/about?release=notes&highlight=about.release-notes","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["change log","what's new","whats new","what changed"],"zh-CN":["发布说明","changelog 在哪","新功能"]},"tier":"generated"},
+{"id":"setting:about.update-apps-automatically","kind":"setting","label_key":"pages.settings.appUpdates.mode_label","setting_id":"about.update-apps-automatically","placements":[{"surface_id":"settings","route":"/settings/about?highlight=key%3Aapp_updates.mode","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["update installed apps","auto update apps","automatic app updates","keep apps up to date","update my apps","app store updates","stop apps updating"]},"tier":"generated"},
 {"id":"setting:about.update-channel","kind":"setting","label_key":"pages.settings.aboutPanel.update_channel","setting_id":"about.update-channel","placements":[{"surface_id":"settings","route":"/settings/about?highlight=about.update-channel","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["release channel","preview builds","switch to nightly"],"zh-CN":["更新渠道","稳定版","测试版","每日构建"]},"tier":"generated"},
 {"id":"setting:about.update-the-gateway-automatically","kind":"setting","label_key":"pages.settings.aboutPanel.automatic_updates","setting_id":"about.update-the-gateway-automatically","placements":[{"surface_id":"settings","route":"/settings/about?highlight=key%3Aauto_update","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["auto update","automatic updates","gateway updates","auto update on restart","install updates","update check","turn off auto update","stop automatic updates","disable updates","update installed restart"],"zh-CN":["自动更新","关闭自动更新","不要自动更新","网关更新"]},"tier":"generated"},
 {"id":"setting:about.version","kind":"setting","label_key":"pages.settings.aboutPanel.version_label","setting_id":"about.version","placements":[{"surface_id":"settings","route":"/settings/about?highlight=about.version","parent_ids":["page.settings","settings.tab.about"],"entry_kind":"tab","requires":[]}],"terms":{"en":["what version","check for updates","which version am i on"]},"tier":"generated"},
@@ -333,9 +334,9 @@
 {"id":"setting:chat.session-summaries","kind":"setting","label_key":"pages.settings.chatPanel.session_summaries","setting_id":"chat.session-summaries","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=chat.session-summaries","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["chat summary","summarize session","summary panel","turn off summaries"]},"tier":"generated"},
 {"id":"setting:chat.sessions-per-creator","kind":"setting","label_key":"pages.settings.chatPanel.sessions_per_creator","setting_id":"chat.sessions-per-creator","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=key%3Asession.max_per_creator","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["session limit","max sessions per bot","too many sessions","open session cap"]},"tier":"generated"},
 {"id":"setting:chat.show-agent-name-on-session-cards","kind":"setting","label_key":"pages.settings.chatPanel.session_card_agent_name","setting_id":"chat.show-agent-name-on-session-cards","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=chat.show-agent-name-on-session-cards","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["hide agent name","agent name on cards","agent row","compact session cards","shorter session cards"]},"tier":"generated"},
-{"id":"setting:chat.show-all-bots-in-my-sessions","kind":"setting","label_key":"pages.membersPage.bot_sessions_all_switch","setting_id":"chat.show-all-bots-in-my-sessions","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=key%3Adashboard.show_bot_sessions_in_list","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["show my bots' sessions in my sessions list","show bot sessions in the sidebar","bot sessions missing from sidebar","bot sessions not showing","hide bot sessions","bot sessions in my sessions list"],"zh-CN":["在会话列表显示 bot 的会话","bot 的会话不显示","侧边栏看不到 bot 的会话","机器人的会话不显示","隐藏 bot 的会话"]},"tier":"generated"},
 {"id":"setting:chat.show-context-percentage","kind":"setting","label_key":"pages.settings.chatPanel.show_context_percentage","setting_id":"chat.show-context-percentage","placements":[{"surface_id":"settings","route":"/settings/chat/transcript?highlight=chat.show-context-percentage","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.transcript"],"entry_kind":"tab","requires":[]}],"terms":{"en":["context usage percent","context meter","how full is context"]},"tier":"generated"},
 {"id":"setting:chat.show-context-tokens","kind":"setting","label_key":"pages.settings.chatPanel.show_token_usage","setting_id":"chat.show-context-tokens","placements":[{"surface_id":"settings","route":"/settings/chat/transcript?highlight=chat.show-context-tokens","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.transcript"],"entry_kind":"tab","requires":[]}],"terms":{"en":["token count","context token count","how many tokens"]},"tier":"generated"},
+{"id":"setting:chat.show-every-bot-s-sessions-in-sessions","kind":"setting","label_key":"pages.membersPage.bot_sessions_all_switch","setting_id":"chat.show-every-bot-s-sessions-in-sessions","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=key%3Adashboard.show_bot_sessions_in_list","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["show my bots' sessions in my sessions list","show bot sessions in the sidebar","bot sessions missing from sidebar","bot sessions not showing","hide bot sessions","bot sessions in my sessions list"],"zh-CN":["在会话列表显示 bot 的会话","bot 的会话不显示","侧边栏看不到 bot 的会话","机器人的会话不显示","隐藏 bot 的会话"]},"tier":"generated"},
 {"id":"setting:chat.show-full-titles-while-scrolling","kind":"setting","label_key":"pages.settings.chatPanel.full_titles_on_scroll","setting_id":"chat.show-full-titles-while-scrolling","placements":[{"surface_id":"settings","route":"/settings/chat/sessions?highlight=chat.show-full-titles-while-scrolling","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.sessions"],"entry_kind":"tab","requires":[]}],"terms":{"en":["long titles","full chat title","truncated titles"]},"tier":"generated"},
 {"id":"setting:chat.show-optimize-prompt","kind":"setting","label_key":"pages.settings.chatPanel.show_optimize_prompt","setting_id":"chat.show-optimize-prompt","placements":[{"surface_id":"settings","route":"/settings/chat/composer?highlight=chat.show-optimize-prompt","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.composer"],"entry_kind":"tab","requires":[]}],"terms":{"en":["optimize prompt button","prompt optimizer button","hide optimize button"]},"tier":"generated"},
 {"id":"setting:chat.show-pasted-text-in-full","kind":"setting","label_key":"pages.settings.chatPanel.show_pasted_text_in_full","setting_id":"chat.show-pasted-text-in-full","placements":[{"surface_id":"settings","route":"/settings/chat/composer?highlight=chat.show-pasted-text-in-full","parent_ids":["page.settings","settings.tab.chat","settings.sub.chat.composer"],"entry_kind":"tab","requires":[]}],"terms":{"en":["large paste","pasted text collapsed","expand paste"]},"tier":"generated"},
@@ -864,7 +865,7 @@
 "pages.mcpPage.view_sharing": "Sharing",
 "pages.membersPage.add_member": "New bot",
 "pages.membersPage.add_menu": "Add…",
-"pages.membersPage.bot_sessions_all_switch": "Show all bots in my Sessions",
+"pages.membersPage.bot_sessions_all_switch": "Show every bot's sessions in Sessions",
 "pages.membersPage.create_advanced": "Advanced",
 "pages.membersPage.dashboard_tab": "Dashboard",
 "pages.membersPage.import_from_file": "Import from file",
@@ -910,6 +911,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Install app updates automatically",
 "pages.settings.aboutPanel.update_channel": "Update channel",
 "pages.settings.aboutPanel.version_label": "Version",
+"pages.settings.appUpdates.mode_label": "Update apps automatically",
 "pages.settings.botChannelPanel.allowed_user_ids": "Allowed user IDs",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "File sessions in a folder",
 "pages.settings.botChannelPanel.session_folder_name": "Folder name",
@@ -1272,7 +1274,7 @@
 "uiLocations.description.composer_approval_mode": "The approval-mode picker in the message box's control row. It sets whether only lookups run without asking (Normal), its own memory, chat, skill and knowledge searches run too (Reads), this session is trusted (Trust), or everything is auto-approved (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "The AWS profile row at the bottom of the project picker, which the folder button under the message box opens. It names this chat's folder and the AWS profile that new chats in that folder use; open it to pick a profile registered in the AWS Control app or already bound to a folder in aws.project_profiles, type another profile name, or go back to the gateway's own AWS sign-in. Profiles that are only in the computer's AWS config are not listed: when neither source has one, the row is not drawn, so register one in AWS Control → Add accounts → Register selected. The docs page Configuration, section An AWS profile per project, explains it.",
 "uiLocations.description.composer_voice_input": "The microphone button in the message box. Press it to dictate instead of typing; on a touchscreen it switches between the keyboard and hold-to-talk.",
-"uiLocations.description.members_bot_sessions_switch": "The switch at the top of a bot's Sessions tab, on its profile card. Its label names the bot; on, that bot's sessions also show in your own Sessions list."
+"uiLocations.description.members_bot_sessions_switch": "The switch at the top of a bot's Sessions tab, on its profile card. Its label names the bot; on, the sessions that bot opens also show on the Sessions page, in its folder. Off by default."
 },
 "zh-CN": {
 "app.collapse_sidebar": "折叠侧边栏",
@@ -1480,7 +1482,7 @@
 "pages.mcpPage.view_sharing": "共享",
 "pages.membersPage.add_member": "新建 Bot",
 "pages.membersPage.add_menu": "添加…",
-"pages.membersPage.bot_sessions_all_switch": "在我的会话中显示所有 bot",
+"pages.membersPage.bot_sessions_all_switch": "在“会话”中显示所有 bot 的会话",
 "pages.membersPage.create_advanced": "高级",
 "pages.membersPage.dashboard_tab": "仪表板",
 "pages.membersPage.import_from_file": "从文件导入",
@@ -1526,6 +1528,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "自动安装应用更新",
 "pages.settings.aboutPanel.update_channel": "更新通道",
 "pages.settings.aboutPanel.version_label": "版本",
+"pages.settings.appUpdates.mode_label": "自动更新应用",
 "pages.settings.botChannelPanel.allowed_user_ids": "允许的用户 ID",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "将会话归入文件夹",
 "pages.settings.botChannelPanel.session_folder_name": "文件夹名称",
@@ -1888,7 +1891,7 @@
 "uiLocations.description.composer_approval_mode": "消息框控制栏中的审批模式选择器，用于设置是只有查找类操作直接运行（常规）、它自己的记忆、对话、技能和知识搜索也直接运行（读取）、信任本会话（信任），还是全部自动批准（YOLO）。",
 "uiLocations.description.composer_project_aws_profile": "项目选择器底部的 AWS profile 行，点消息框下方的文件夹按钮即可打开选择器。它显示这个聊天所在的文件夹，以及该文件夹里新聊天使用的 AWS profile；展开后可以选择在 AWS Control 应用中注册过的 profile，或在 aws.project_profiles 中已绑定到文件夹的 profile，也可以输入其他 profile 名，或改回网关自身 AWS 登录。只存在于电脑 AWS 配置里的 profile 不会列出：两个来源都没有 profile 时此行不显示，请到 AWS Control → 添加账户 → 注册所选中注册一个。文档 Configuration 页的 An AWS profile per project 一节有说明。",
 "uiLocations.description.composer_voice_input": "消息框中的麦克风按钮，按下即可用语音输入代替打字；在触摸屏上它会在键盘和按住说话之间切换。",
-"uiLocations.description.members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着这个 bot 的名字。打开后，这个 bot 的会话也会显示在你自己的会话列表中。"
+"uiLocations.description.members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着该 bot 名字。打开后，这个 bot 打开的会话也会显示在“会话”页面，放在对应文件夹中。默认关闭。"
 },
 "hi": {
 "app.collapse_sidebar": "साइडबार समेटें",
@@ -2096,7 +2099,7 @@
 "pages.mcpPage.view_sharing": "साझा करना",
 "pages.membersPage.add_member": "नया Bot",
 "pages.membersPage.add_menu": "जोड़ें…",
-"pages.membersPage.bot_sessions_all_switch": "सभी bot मेरे सत्रों में दिखाओ",
+"pages.membersPage.bot_sessions_all_switch": "सभी bot के सत्र “सत्र” में दिखाओ",
 "pages.membersPage.create_advanced": "उन्नत",
 "pages.membersPage.dashboard_tab": "डैशबोर्ड",
 "pages.membersPage.import_from_file": "फ़ाइल से आयात करो",
@@ -2142,6 +2145,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "ऐप अपडेट अपने-आप इंस्टॉल करो",
 "pages.settings.aboutPanel.update_channel": "अपडेट चैनल",
 "pages.settings.aboutPanel.version_label": "वर्ज़न",
+"pages.settings.appUpdates.mode_label": "ऐप अपने-आप अपडेट करो",
 "pages.settings.botChannelPanel.allowed_user_ids": "अनुमत उपयोगकर्ता ID",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "सेशन एक फ़ोल्डर में रखें",
 "pages.settings.botChannelPanel.session_folder_name": "फ़ोल्डर का नाम",
@@ -2504,7 +2508,7 @@
 "uiLocations.description.composer_approval_mode": "संदेश बॉक्स की नियंत्रण पंक्ति में अनुमोदन मोड चुनने का बटन। यह तय करता है कि सिर्फ़ जानकारी देखने वाले काम बिना पूछे चलें, उसकी अपनी मेमोरी, चैट, स्किल और ज्ञान की खोज भी चले, इस सत्र पर भरोसा हो, या सब कुछ अपने आप स्वीकृत हो (YOLO)।",
 "uiLocations.description.composer_project_aws_profile": "प्रोजेक्ट पिकर के नीचे AWS प्रोफ़ाइल वाली पंक्ति, जिसे संदेश बॉक्स के नीचे का फ़ोल्डर बटन खोलता है। यह इस चैट का फ़ोल्डर और उस फ़ोल्डर की नई चैट जिस AWS प्रोफ़ाइल का उपयोग करती हैं, वह दिखाती है; इसे खोलकर AWS Control ऐप में पंजीकृत या aws.project_profiles में किसी फ़ोल्डर से पहले से जुड़ी प्रोफ़ाइल चुनो, दूसरा प्रोफ़ाइल नाम लिखो, या गेटवे के अपने AWS साइन-इन पर लौटो। जो प्रोफ़ाइल सिर्फ़ कंप्यूटर के AWS कॉन्फ़िग में हैं, वे सूची में नहीं आतीं: दोनों में से किसी में प्रोफ़ाइल न हो तो यह पंक्ति नहीं दिखती, इसलिए AWS Control ऐप में खाते जोड़ने वाले हिस्से से एक प्रोफ़ाइल चुनकर पंजीकृत करो। दस्तावेज़ का Configuration पेज, An AWS profile per project खंड, इसे समझाता है।",
 "uiLocations.description.composer_voice_input": "संदेश बॉक्स में माइक्रोफ़ोन बटन। टाइप करने के बजाय बोलकर लिखने के लिए इसे दबाओ; टचस्क्रीन पर यह कीबोर्ड और दबाकर बोलने के बीच बदलता है।",
-"uiLocations.description.members_bot_sessions_switch": "bot के प्रोफ़ाइल कार्ड पर सत्र टैब के ऊपर का स्विच। इसके लेबल में bot का नाम होता है; चालू होने पर उस bot के सत्र तुम्हारी अपनी सत्र सूची में भी दिखते हैं।"
+"uiLocations.description.members_bot_sessions_switch": "bot के प्रोफ़ाइल कार्ड पर सत्र टैब के ऊपर का स्विच। इसके लेबल में bot का नाम होता है; चालू होने पर वह bot जो सत्र खोलता है, वे भी “सत्र” पेज पर उसके फ़ोल्डर में दिखते हैं। डिफ़ॉल्ट रूप से बंद।"
 },
 "es": {
 "app.collapse_sidebar": "Contraer la barra lateral",
@@ -2712,7 +2716,7 @@
 "pages.mcpPage.view_sharing": "Compartir",
 "pages.membersPage.add_member": "Nuevo Bot",
 "pages.membersPage.add_menu": "Añadir…",
-"pages.membersPage.bot_sessions_all_switch": "Mostrar todos los bots en mis sesiones",
+"pages.membersPage.bot_sessions_all_switch": "Mostrar las sesiones de todos los bots en Sesiones",
 "pages.membersPage.create_advanced": "Avanzado",
 "pages.membersPage.dashboard_tab": "Panel",
 "pages.membersPage.import_from_file": "Importar desde archivo",
@@ -2758,6 +2762,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Instalar actualizaciones de la aplicación automáticamente",
 "pages.settings.aboutPanel.update_channel": "Canal de actualizaciones",
 "pages.settings.aboutPanel.version_label": "Versión",
+"pages.settings.appUpdates.mode_label": "Actualizar apps automáticamente",
 "pages.settings.botChannelPanel.allowed_user_ids": "IDs de usuario permitidos",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Archivar las sesiones en una carpeta",
 "pages.settings.botChannelPanel.session_folder_name": "Nombre de la carpeta",
@@ -3120,7 +3125,7 @@
 "uiLocations.description.composer_approval_mode": "El selector del modo de aprobación en la fila de controles del cuadro de mensaje. Define si solo las consultas se ejecutan sin preguntar, si también se ejecutan sus propias búsquedas en memoria, chats, habilidades y conocimiento, si se confía en esta sesión o si todo se aprueba automáticamente (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "La fila del perfil de AWS al final del selector de proyecto, que abre el botón de carpeta bajo el cuadro de mensaje. Muestra la carpeta de este chat y el perfil de AWS que usan los chats nuevos en esa carpeta; ábrela para elegir un perfil registrado en la app AWS Control o ya vinculado a una carpeta en aws.project_profiles, escribir otro nombre de perfil o volver al inicio de sesión de AWS propio del gateway. Los perfiles que solo están en la configuración de AWS del ordenador no aparecen: si ninguna de las dos fuentes tiene uno, la fila no se muestra, así que registra uno en AWS Control → Añadir cuentas → Registrar seleccionados. La página de documentación Configuration, sección An AWS profile per project, lo explica.",
 "uiLocations.description.composer_voice_input": "El botón del micrófono en el cuadro de mensaje. Púlsalo para dictar en lugar de escribir; en una pantalla táctil alterna entre el teclado y mantener pulsado para hablar.",
-"uiLocations.description.members_bot_sessions_switch": "El interruptor en la parte superior de la pestaña Sesiones, en la tarjeta de perfil de un bot. Su etiqueta nombra al bot; activado, las sesiones de ese bot también aparecen en tu propia lista de sesiones."
+"uiLocations.description.members_bot_sessions_switch": "El interruptor en la parte superior de la pestaña Sesiones, en la tarjeta de perfil de un bot. Su etiqueta nombra al bot; activado, las sesiones que abre ese bot también aparecen en la página Sesiones, en su carpeta. Desactivado de forma predeterminada."
 },
 "fr": {
 "app.collapse_sidebar": "Réduire la barre latérale",
@@ -3328,7 +3333,7 @@
 "pages.mcpPage.view_sharing": "Partage",
 "pages.membersPage.add_member": "Nouveau Bot",
 "pages.membersPage.add_menu": "Ajouter…",
-"pages.membersPage.bot_sessions_all_switch": "Afficher tous les bots dans mes sessions",
+"pages.membersPage.bot_sessions_all_switch": "Afficher les sessions de tous les bots dans « Sessions »",
 "pages.membersPage.create_advanced": "Avancé",
 "pages.membersPage.dashboard_tab": "Tableau de bord",
 "pages.membersPage.import_from_file": "Importer depuis un fichier",
@@ -3374,6 +3379,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Installer automatiquement les mises à jour de l’application",
 "pages.settings.aboutPanel.update_channel": "Canal de mise à jour",
 "pages.settings.aboutPanel.version_label": "Version",
+"pages.settings.appUpdates.mode_label": "Mettre à jour les applications automatiquement",
 "pages.settings.botChannelPanel.allowed_user_ids": "ID d'utilisateurs autorisés",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Classer les sessions dans un dossier",
 "pages.settings.botChannelPanel.session_folder_name": "Nom du dossier",
@@ -3736,7 +3742,7 @@
 "uiLocations.description.composer_approval_mode": "Le sélecteur du mode d'approbation dans la rangée de commandes de la zone de message. Il définit si seules les consultations s'exécutent sans demander, si ses propres recherches dans la mémoire, les chats, les compétences et les connaissances s'exécutent aussi, si cette session est approuvée ou si tout est approuvé automatiquement (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "La ligne du profil AWS en bas du sélecteur de projet, que le bouton du dossier sous la zone de message ouvre. Elle indique le dossier de ce chat et le profil AWS que les nouveaux chats de ce dossier utilisent ; ouvre-la pour choisir un profil enregistré dans l'app AWS Control ou déjà associé à un dossier dans aws.project_profiles, saisir un autre nom de profil ou revenir à la connexion AWS propre à la passerelle. Les profils présents seulement dans la configuration AWS de l'ordinateur ne sont pas listés : si aucune des deux sources n'en a, la ligne n'apparaît pas, alors enregistres-en un dans AWS Control → Ajouter des comptes → Enregistrer la sélection. La page de doc Configuration, section An AWS profile per project, l'explique.",
 "uiLocations.description.composer_voice_input": "Le bouton du micro dans la zone de message. Appuie dessus pour dicter au lieu de taper ; sur un écran tactile, il bascule entre le clavier et le maintien pour parler.",
-"uiLocations.description.members_bot_sessions_switch": "L’interrupteur en haut de l’onglet Sessions sur la fiche de profil d’un bot. Son libellé nomme le bot ; activé, les sessions de ce bot apparaissent aussi dans ta propre liste de sessions."
+"uiLocations.description.members_bot_sessions_switch": "L’interrupteur en haut de l’onglet Sessions sur la fiche de profil d’un bot. Son libellé nomme le bot ; activé, les sessions que ce bot ouvre s’affichent aussi sur la page « Sessions », dans son dossier. Désactivé par défaut."
 },
 "bn": {
 "app.collapse_sidebar": "সাইডবার সংকুচিত করো",
@@ -3944,7 +3950,7 @@
 "pages.mcpPage.view_sharing": "শেয়ার করা",
 "pages.membersPage.add_member": "নতুন Bot",
 "pages.membersPage.add_menu": "যোগ করো…",
-"pages.membersPage.bot_sessions_all_switch": "সব bot আমার সেশনে দেখাও",
+"pages.membersPage.bot_sessions_all_switch": "সব bot-এর সেশন “সেশন”-এ দেখাও",
 "pages.membersPage.create_advanced": "উন্নত",
 "pages.membersPage.dashboard_tab": "ড্যাশবোর্ড",
 "pages.membersPage.import_from_file": "ফাইল থেকে আমদানি করো",
@@ -3990,6 +3996,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "অ্যাপের আপডেট স্বয়ংক্রিয়ভাবে ইনস্টল করো",
 "pages.settings.aboutPanel.update_channel": "আপডেট চ্যানেল",
 "pages.settings.aboutPanel.version_label": "সংস্করণ",
+"pages.settings.appUpdates.mode_label": "অ্যাপ স্বয়ংক্রিয়ভাবে আপডেট করো",
 "pages.settings.botChannelPanel.allowed_user_ids": "অনুমোদিত ইউজার ID",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "সেশন একটি ফোল্ডারে রাখুন",
 "pages.settings.botChannelPanel.session_folder_name": "ফোল্ডারের নাম",
@@ -4352,7 +4359,7 @@
 "uiLocations.description.composer_approval_mode": "বার্তা বাক্সের নিয়ন্ত্রণ সারিতে অনুমোদন মোড বেছে নেওয়ার বোতাম। এটি ঠিক করে শুধু তথ্য খোঁজার কাজ না জিজ্ঞাসা করে চলবে কি না, তার নিজের মেমরি, চ্যাট, স্কিল আর জ্ঞানের খোঁজও চলবে কি না, এই সেশনে বিশ্বাস রাখা হবে কি না, নাকি সবকিছু স্বয়ংক্রিয়ভাবে অনুমোদিত হবে (YOLO)।",
 "uiLocations.description.composer_project_aws_profile": "প্রজেক্ট পিকারের নিচের AWS প্রোফাইল সারি, যা বার্তা বাক্সের নিচের ফোল্ডার বোতাম খোলে। এটি এই চ্যাটের ফোল্ডার আর সেই ফোল্ডারের নতুন চ্যাট যে AWS প্রোফাইল ব্যবহার করে তা দেখায়; এটি খুলে AWS Control অ্যাপে নিবন্ধিত বা aws.project_profiles-এ কোনো ফোল্ডারের সঙ্গে আগে থেকে যুক্ত প্রোফাইল বেছে নাও, অন্য প্রোফাইল নাম লেখো, বা গেটওয়ের নিজের AWS সাইন-ইনে ফিরে যাও। যে প্রোফাইল শুধু কম্পিউটারের AWS কনফিগে আছে, সেগুলো তালিকায় আসে না: দুটি উৎসের কোনোটিতে প্রোফাইল না থাকলে এই সারি দেখায় না, তাই AWS Control অ্যাপের অ্যাকাউন্ট যোগ করার অংশ থেকে একটি প্রোফাইল বেছে নিবন্ধন করো। ডকসের Configuration পেজের An AWS profile per project অংশে এটি ব্যাখ্যা করা আছে।",
 "uiLocations.description.composer_voice_input": "বার্তা বাক্সের মাইক্রোফোন বোতাম। টাইপ না করে বলে লিখতে এটি চাপুন; টাচস্ক্রিনে এটি কীবোর্ড আর চেপে ধরে কথা বলার মধ্যে বদল করে।",
-"uiLocations.description.members_bot_sessions_switch": "bot-এর প্রোফাইল কার্ডে সেশন ট্যাবের ওপরের সুইচ। এর লেবেলে bot-এর নাম থাকে; চালু থাকলে সেই bot-এর সেশন তোমার নিজের সেশন তালিকাতেও দেখা যায়।"
+"uiLocations.description.members_bot_sessions_switch": "bot-এর প্রোফাইল কার্ডে সেশন ট্যাবের ওপরের সুইচ। এর লেবেলে bot-এর নাম থাকে; চালু থাকলে সেই bot যে সেশন খোলে, সেগুলোও “সেশন” পেজে তার ফোল্ডারে দেখা যায়। ডিফল্টে বন্ধ।"
 },
 "pt": {
 "app.collapse_sidebar": "Recolher barra lateral",
@@ -4560,7 +4567,7 @@
 "pages.mcpPage.view_sharing": "Compartilhamento",
 "pages.membersPage.add_member": "Novo Bot",
 "pages.membersPage.add_menu": "Adicionar…",
-"pages.membersPage.bot_sessions_all_switch": "Mostrar todos os bots nas minhas sessões",
+"pages.membersPage.bot_sessions_all_switch": "Mostrar as sessões de todos os bots em Sessões",
 "pages.membersPage.create_advanced": "Avançado",
 "pages.membersPage.dashboard_tab": "Painel",
 "pages.membersPage.import_from_file": "Importar de arquivo",
@@ -4606,6 +4613,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Instalar atualizações do aplicativo automaticamente",
 "pages.settings.aboutPanel.update_channel": "Canal de atualização",
 "pages.settings.aboutPanel.version_label": "Versão",
+"pages.settings.appUpdates.mode_label": "Atualizar apps automaticamente",
 "pages.settings.botChannelPanel.allowed_user_ids": "IDs de usuário permitidos",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Arquivar as sessões em uma pasta",
 "pages.settings.botChannelPanel.session_folder_name": "Nome da pasta",
@@ -4968,7 +4976,7 @@
 "uiLocations.description.composer_approval_mode": "O seletor do modo de aprovação na linha de controles da caixa de mensagem. Define se só as consultas rodam sem perguntar, se as próprias buscas na memória, nos chats, nas habilidades e no conhecimento também rodam, se esta sessão é confiável ou se tudo é aprovado automaticamente (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "A linha do perfil da AWS no fim do seletor de projeto, que o botão de pasta sob a caixa de mensagem abre. Ela mostra a pasta deste chat e o perfil da AWS que os novos chats nessa pasta usam; abra-a para escolher um perfil registrado no app AWS Control ou já vinculado a uma pasta em aws.project_profiles, digitar outro nome de perfil ou voltar ao login da AWS do próprio gateway. Perfis que estão só na configuração da AWS do computador não aparecem: se nenhuma das duas fontes tiver um, a linha não é exibida, então registre um em AWS Control → Adicionar contas → Registrar selecionados. A página de documentação Configuration, seção An AWS profile per project, explica isso.",
 "uiLocations.description.composer_voice_input": "O botão do microfone na caixa de mensagem. Pressione-o para ditar em vez de digitar; numa tela sensível ao toque, alterna entre o teclado e segurar para falar.",
-"uiLocations.description.members_bot_sessions_switch": "O interruptor no topo da aba Sessões, no cartão de perfil de um bot. O rótulo traz o nome do bot; ligado, as sessões desse bot também aparecem na sua própria lista de sessões."
+"uiLocations.description.members_bot_sessions_switch": "O interruptor no topo da aba Sessões, no cartão de perfil de um bot. O rótulo traz o nome do bot; ligado, as sessões que esse bot abre também aparecem na página Sessões, na pasta dele. Desligado por padrão."
 },
 "ru": {
 "app.collapse_sidebar": "Свернуть боковую панель",
@@ -5176,7 +5184,7 @@
 "pages.mcpPage.view_sharing": "Общий доступ",
 "pages.membersPage.add_member": "Новый Bot",
 "pages.membersPage.add_menu": "Добавить…",
-"pages.membersPage.bot_sessions_all_switch": "Показывать все bot в моих сессиях",
+"pages.membersPage.bot_sessions_all_switch": "Показывать сессии всех bot в «Сессиях»",
 "pages.membersPage.create_advanced": "Дополнительно",
 "pages.membersPage.dashboard_tab": "Панель",
 "pages.membersPage.import_from_file": "Импорт из файла",
@@ -5222,6 +5230,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Автоматически устанавливать обновления приложения",
 "pages.settings.aboutPanel.update_channel": "Канал обновлений",
 "pages.settings.aboutPanel.version_label": "Версия",
+"pages.settings.appUpdates.mode_label": "Обновлять приложения автоматически",
 "pages.settings.botChannelPanel.allowed_user_ids": "Разрешённые ID пользователей",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Складывать сессии в папку",
 "pages.settings.botChannelPanel.session_folder_name": "Название папки",
@@ -5584,7 +5593,7 @@
 "uiLocations.description.composer_approval_mode": "Переключатель режима подтверждения в строке управления поля сообщения. Задаёт, выполнять ли без вопросов только поиск сведений, выполнять ли также его собственный поиск по памяти, чатам, навыкам и знаниям, доверять ли этой сессии или подтверждать всё автоматически (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "Строка профиля AWS внизу выбора проекта, который открывает кнопка папки под полем сообщения. Она показывает папку этого чата и профиль AWS, который используют новые чаты в этой папке; открой её, чтобы выбрать профиль, зарегистрированный в приложении AWS Control или уже привязанный к папке в aws.project_profiles, ввести другое имя профиля или вернуться к собственному входу в AWS шлюза. Профили, которые есть только в конфигурации AWS компьютера, не показываются: если ни в одном из двух источников профиля нет, строки нет, поэтому зарегистрируй профиль в AWS Control → Добавить аккаунты → Зарегистрировать выбранные. Это объясняет страница документации Configuration, раздел An AWS profile per project.",
 "uiLocations.description.composer_voice_input": "Кнопка микрофона в поле сообщения. Нажми её, чтобы диктовать вместо набора текста; на сенсорном экране она переключает клавиатуру и режим «удерживай, чтобы говорить».",
-"uiLocations.description.members_bot_sessions_switch": "Переключатель вверху вкладки «Сессии» в карточке профиля bot. В его подписи стоит имя bot; если он включён, сессии этого bot видны и в твоём списке сессий."
+"uiLocations.description.members_bot_sessions_switch": "Переключатель вверху вкладки «Сессии» в карточке профиля bot. В его подписи стоит имя bot; если он включён, сессии, которые открывает этот bot, тоже видны на странице «Сессии», в его папке. По умолчанию выключен."
 },
 "de": {
 "app.collapse_sidebar": "Seitenleiste einklappen",
@@ -5792,7 +5801,7 @@
 "pages.mcpPage.view_sharing": "Freigabe",
 "pages.membersPage.add_member": "Neuer Bot",
 "pages.membersPage.add_menu": "Hinzufügen…",
-"pages.membersPage.bot_sessions_all_switch": "Alle Bots in meinen Sitzungen anzeigen",
+"pages.membersPage.bot_sessions_all_switch": "Sitzungen aller Bots in „Sitzungen“ anzeigen",
 "pages.membersPage.create_advanced": "Erweitert",
 "pages.membersPage.dashboard_tab": "Dashboard",
 "pages.membersPage.import_from_file": "Aus Datei importieren",
@@ -5838,6 +5847,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "App-Aktualisierungen automatisch installieren",
 "pages.settings.aboutPanel.update_channel": "Aktualisierungskanal",
 "pages.settings.aboutPanel.version_label": "Version",
+"pages.settings.appUpdates.mode_label": "Apps automatisch aktualisieren",
 "pages.settings.botChannelPanel.allowed_user_ids": "Erlaubte Benutzer-IDs",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Sitzungen in einem Ordner ablegen",
 "pages.settings.botChannelPanel.session_folder_name": "Ordnername",
@@ -6200,7 +6210,7 @@
 "uiLocations.description.composer_approval_mode": "Die Auswahl des Freigabemodus in der Steuerleiste des Nachrichtenfelds. Sie legt fest, ob nur Nachschlagen ohne Nachfrage läuft, ob auch seine eigenen Suchen in Erinnerungen, Chats, Skills und Wissen ohne Nachfrage laufen, ob dieser Sitzung vertraut wird oder ob alles automatisch freigegeben wird (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "Die AWS-Profilzeile unten in der Projektauswahl, die du mit der Ordner-Schaltfläche unter dem Nachrichtenfeld öffnest. Sie nennt den Ordner dieses Chats und das AWS-Profil, das neue Chats in diesem Ordner nutzen; öffne sie, um ein Profil zu wählen, das in der App AWS Control registriert oder in aws.project_profiles bereits an einen Ordner gebunden ist, einen anderen Profilnamen einzugeben oder zur eigenen AWS-Anmeldung des Gateways zurückzukehren. Profile, die nur in der AWS-Konfiguration des Computers stehen, werden nicht aufgeführt: Hat keine der beiden Quellen eines, fehlt die Zeile, also registriere eines unter AWS Control → Konten hinzufügen → Ausgewählte registrieren. Die Doku-Seite Configuration, Abschnitt An AWS profile per project, erklärt das.",
 "uiLocations.description.composer_voice_input": "Die Mikrofon-Schaltfläche im Nachrichtenfeld. Drücke sie, um zu diktieren statt zu tippen; auf einem Touchscreen wechselt sie zwischen Tastatur und Gedrückthalten zum Sprechen.",
-"uiLocations.description.members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen dessen Sitzungen auch in deiner eigenen Sitzungsliste."
+"uiLocations.description.members_bot_sessions_switch": "Der Schalter oben im Sitzungen-Tab auf der Profilkarte eines Bots. Seine Beschriftung nennt den Bot; eingeschaltet erscheinen die Sitzungen, die dieser Bot öffnet, auch auf der Seite „Sitzungen“ in seinem Ordner. Standardmäßig aus."
 },
 "ja": {
 "app.collapse_sidebar": "サイドバーを折りたたむ",
@@ -6408,7 +6418,7 @@
 "pages.mcpPage.view_sharing": "共有",
 "pages.membersPage.add_member": "新しい Bot",
 "pages.membersPage.add_menu": "追加…",
-"pages.membersPage.bot_sessions_all_switch": "すべての bot をセッションに表示",
+"pages.membersPage.bot_sessions_all_switch": "すべての bot のセッションを「セッション」に表示",
 "pages.membersPage.create_advanced": "詳細設定",
 "pages.membersPage.dashboard_tab": "ダッシュボード",
 "pages.membersPage.import_from_file": "ファイルからインポート",
@@ -6454,6 +6464,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "アプリの更新を自動でインストール",
 "pages.settings.aboutPanel.update_channel": "更新チャネル",
 "pages.settings.aboutPanel.version_label": "バージョン",
+"pages.settings.appUpdates.mode_label": "アプリを自動的に更新",
 "pages.settings.botChannelPanel.allowed_user_ids": "許可されたユーザー ID",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "セッションをフォルダーに整理する",
 "pages.settings.botChannelPanel.session_folder_name": "フォルダー名",
@@ -6816,7 +6827,7 @@
 "uiLocations.description.composer_approval_mode": "メッセージ入力欄のコントロール行にある承認モードの選択ボタンです。調べものだけを確認なしで実行するか、自分のメモリ、チャット、スキル、ナレッジの検索も実行するか、このセッションを信頼するか、すべて自動承認するか（YOLO）を設定します。",
 "uiLocations.description.composer_project_aws_profile": "プロジェクトピッカーの下部にある AWS プロファイルの行です。ピッカーはメッセージ入力欄の下のフォルダーボタンで開きます。このチャットのフォルダーと、そのフォルダーの新しいチャットが使う AWS プロファイルを示します。開くと AWS Control アプリに登録したプロファイル、または aws.project_profiles でフォルダーに紐づけたプロファイルを選べます。別のプロファイル名の入力や、ゲートウェイ自身の AWS サインインへの切り替えもできます。コンピューターの AWS 設定にしかないプロファイルは表示されません。どちらにもプロファイルがないとこの行は表示されないので、AWS Control → アカウントを追加 → 選択したものを登録で登録します。ドキュメントの Configuration ページ、An AWS profile per project の節で説明しています。",
 "uiLocations.description.composer_voice_input": "メッセージ入力欄のマイクボタンです。押すと入力の代わりに音声で話せます。タッチスクリーンではキーボードと長押しで話すモードを切り替えます。",
-"uiLocations.description.members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot のセッションがあなた自身のセッション一覧にも表示されます。"
+"uiLocations.description.members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot が開いたセッションも「セッション」ページにその bot のフォルダーで表示されます。既定はオフです。"
 },
 "ko": {
 "app.collapse_sidebar": "사이드바 접기",
@@ -7024,7 +7035,7 @@
 "pages.mcpPage.view_sharing": "공유",
 "pages.membersPage.add_member": "새 Bot",
 "pages.membersPage.add_menu": "추가…",
-"pages.membersPage.bot_sessions_all_switch": "내 세션에 모든 bot 표시",
+"pages.membersPage.bot_sessions_all_switch": "모든 bot의 세션을 '세션'에 표시",
 "pages.membersPage.create_advanced": "고급",
 "pages.membersPage.dashboard_tab": "대시보드",
 "pages.membersPage.import_from_file": "파일에서 가져오기",
@@ -7070,6 +7081,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "앱 업데이트 자동 설치",
 "pages.settings.aboutPanel.update_channel": "업데이트 채널",
 "pages.settings.aboutPanel.version_label": "버전",
+"pages.settings.appUpdates.mode_label": "앱 자동 업데이트",
 "pages.settings.botChannelPanel.allowed_user_ids": "허용된 사용자 ID",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "세션을 폴더에 정리",
 "pages.settings.botChannelPanel.session_folder_name": "폴더 이름",
@@ -7432,7 +7444,7 @@
 "uiLocations.description.composer_approval_mode": "메시지 입력창 컨트롤 줄에 있는 승인 모드 선택기입니다. 찾아보는 일만 묻지 않고 실행할지, 자신의 메모리, 채팅, 스킬, 지식 검색도 실행할지, 이 세션을 신뢰할지, 모두 자동 승인할지(YOLO)를 정합니다.",
 "uiLocations.description.composer_project_aws_profile": "프로젝트 선택기 아래쪽의 AWS 프로필 행입니다. 선택기는 메시지 입력창 아래의 폴더 버튼으로 엽니다. 이 채팅의 폴더와 그 폴더의 새 채팅이 쓰는 AWS 프로필을 보여 줍니다. 열면 AWS Control 앱에 등록한 프로필이나 aws.project_profiles에서 폴더에 연결된 프로필을 고르거나, 다른 프로필 이름을 입력하거나, 게이트웨이 자체 AWS 로그인으로 되돌릴 수 있습니다. 컴퓨터의 AWS 설정에만 있는 프로필은 나열되지 않습니다. 두 곳 모두 프로필이 없으면 이 행이 표시되지 않으니 AWS Control → 계정 추가 → 선택한 항목 등록에서 등록하세요. 문서의 Configuration 페이지, An AWS profile per project 절에서 설명합니다.",
 "uiLocations.description.composer_voice_input": "메시지 입력창의 마이크 버튼입니다. 누르면 타이핑 대신 음성으로 입력합니다. 터치스크린에서는 키보드와 길게 눌러 말하기를 전환합니다.",
-"uiLocations.description.members_bot_sessions_switch": "bot 프로필 카드의 세션 탭 맨 위에 있는 스위치입니다. 레이블에 그 bot의 이름이 들어갑니다. 켜면 그 bot의 세션이 내 세션 목록에도 표시됩니다."
+"uiLocations.description.members_bot_sessions_switch": "bot 프로필 카드의 세션 탭 맨 위에 있는 스위치입니다. 레이블에 그 bot의 이름이 들어갑니다. 켜면 그 bot이 연 세션도 '세션' 페이지에 그 bot의 폴더로 표시됩니다. 기본값은 꺼짐입니다."
 },
 "it": {
 "app.collapse_sidebar": "Comprimi la barra laterale",
@@ -7640,7 +7652,7 @@
 "pages.mcpPage.view_sharing": "Condivisione",
 "pages.membersPage.add_member": "Nuovo Bot",
 "pages.membersPage.add_menu": "Aggiungi…",
-"pages.membersPage.bot_sessions_all_switch": "Mostra tutti i bot nelle mie sessioni",
+"pages.membersPage.bot_sessions_all_switch": "Mostra le sessioni di tutti i bot in Sessioni",
 "pages.membersPage.create_advanced": "Avanzate",
 "pages.membersPage.dashboard_tab": "Dashboard",
 "pages.membersPage.import_from_file": "Importa da file",
@@ -7686,6 +7698,7 @@
 "pages.settings.aboutPanel.install_app_updates_automatically": "Installa automaticamente gli aggiornamenti dell’app",
 "pages.settings.aboutPanel.update_channel": "Canale di aggiornamento",
 "pages.settings.aboutPanel.version_label": "Versione",
+"pages.settings.appUpdates.mode_label": "Aggiorna le app automaticamente",
 "pages.settings.botChannelPanel.allowed_user_ids": "ID utente consentiti",
 "pages.settings.botChannelPanel.file_sessions_in_folder": "Archivia le sessioni in una cartella",
 "pages.settings.botChannelPanel.session_folder_name": "Nome della cartella",
@@ -8048,7 +8061,7 @@
 "uiLocations.description.composer_approval_mode": "Il selettore della modalità di approvazione nella riga dei controlli della casella del messaggio. Stabilisce se solo le consultazioni vengono eseguite senza chiedere, se vengono eseguite anche le sue ricerche nella memoria, nelle chat, nelle skill e nelle conoscenze, se ci si fida di questa sessione o se tutto viene approvato automaticamente (YOLO).",
 "uiLocations.description.composer_project_aws_profile": "La riga del profilo AWS in fondo al selettore di progetto, che si apre con il pulsante della cartella sotto la casella del messaggio. Indica la cartella di questa chat e il profilo AWS che usano le nuove chat in quella cartella; aprila per scegliere un profilo registrato nell'app AWS Control o già associato a una cartella in aws.project_profiles, scrivere un altro nome di profilo o tornare all'accesso AWS del gateway stesso. I profili presenti solo nella configurazione AWS del computer non sono elencati: se nessuna delle due fonti ne ha uno, la riga non compare, quindi registrane uno in AWS Control → Aggiungi account → Registra selezionati. La pagina della documentazione Configuration, sezione An AWS profile per project, lo spiega.",
 "uiLocations.description.composer_voice_input": "Il pulsante del microfono nella casella del messaggio. Premilo per dettare invece di scrivere; su un touchscreen passa dalla tastiera alla modalità tieni premuto per parlare.",
-"uiLocations.description.members_bot_sessions_switch": "L’interruttore in cima alla scheda Sessioni, nella scheda profilo di un bot. La sua etichetta riporta il nome del bot; se attivo, le sessioni di quel bot compaiono anche nel tuo elenco delle sessioni."
+"uiLocations.description.members_bot_sessions_switch": "L’interruttore in cima alla scheda Sessioni, nella scheda profilo di un bot. La sua etichetta riporta il nome del bot; se attivo, le sessioni che quel bot apre compaiono anche nella pagina Sessioni, nella sua cartella. Disattivato per impostazione predefinita."
 }
 }
 }

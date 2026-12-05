@@ -58,6 +58,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_acp_config_options": ("property", False, "7eb96c2fda05", "session_handle_class"),
     "_harness_mode": ("data", False, "", ""),
     "_harness_mode_names": ("data", False, "", ""),
+    "_advertised_commands": ("data", False, "", ""),
+    "advertised_commands": ("function", False, "92d6193dbe19", "session_handle_kas"),
+    "_note_kas_advertised_commands": ("function", False, "aa7b59b6efad", "session_handle_kas"),
     "backend": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "_claude_children_declared": (
         "function",

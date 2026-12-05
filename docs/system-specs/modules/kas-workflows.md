@@ -168,7 +168,7 @@ Every run has a visible parent, the chat it belongs to:
   launch is a new chat's first turn, the project pick before it armed a deferred
   session reset; that reset spends itself with no teardown because the session
   already runs in the chat's project, so the run is not stopped at the turn's end
-  (learn-cron-dashboard.md, "Project switch during a response").
+  (session.md, "Session Resume (SessionMap)").
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -618,6 +618,3 @@ the observed turn, and `test/test_kas_workflow_markers.py` the channel echo line
 the dashboard's chat-turn wiring and its sidebar flag.
 `test/test_kas_workflows_live_capture.py` folds the recorded run
 `test/fixtures/acp_frames/kas/workflow-run-live.jsonl` through the mirror.
-`scripts/capture_kas_workflow.py` records a fresh capture from the engine the
-installed `kiro-cli acp --agent-engine v3` runs, and writes that engine's version into
-the capture's header.

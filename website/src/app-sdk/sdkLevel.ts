@@ -184,5 +184,9 @@
  * Level 51 adds `harden_bucket` on the backend's `ctx.aws_cli`: the host locks down a
  * bucket the app just created, with steps and settings of its own; the dashboard gains
  * nothing at that level.
+ *
+ * Level 52 adds two backend SDK reads for an app that runs its own provider CLI (where
+ * the host looks for one, and the session-bus pin its environment takes) and four state
+ * fields on the backend's chat slot status; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 51
+export const APP_SDK_LEVEL = 52
