@@ -197,8 +197,52 @@ def sandbox_refusal_hint(state: object, error_message: object) -> str:
     )
 
 
-class SandboxRuleRefusal(AcpRuntimeError):
+class LoopbackRetry(AcpRuntimeError):
+    """A refused start that :func:`retried_over_loopback` runs once more."""
+
+
+class SandboxRuleRefusal(LoopbackRetry):
     """A start whose stdio servers of Crew's the engine refused under the sandbox rule."""
+
+
+class RegistryFilterRefusal(LoopbackRetry):
+    """A start whose servers of Crew's the engine dropped because the profile enforces an MCP registry.
+
+    Raised only while this gateway does not hold the registry loopback listener:
+    the retry binds it, so the next start sends Crew's servers as registry pointers.
+    """
+
+
+def _filtered_after_bind_message(original: str) -> str:
+    from kiro_crew.kas_registry_loopback import LOOPBACK_PORT, listener_refusal  # noqa: PLC0415
+
+    return (
+        f"{original}\nKiro Crew could not take its registry loopback port "
+        f"{LOOPBACK_HOST}:{LOOPBACK_PORT} (it {listener_refusal() or 'did not bind'}), so it "
+        "cannot serve its own servers under this registry. Stop whatever holds that "
+        "port, then restart Kiro Crew."
+    )
+
+
+async def _retry_on_registry(
+    self: Any, start: Any, exc: RegistryFilterRefusal, args, kwargs
+) -> Any:
+    """Bind the registry loopback site and start once more, or fail loudly."""
+    import asyncio  # noqa: PLC0415
+
+    from kiro_crew import kas_registry_loopback  # noqa: PLC0415
+    from kiro_crew.dashboard import registry_loopback_site  # noqa: PLC0415
+
+    if not await registry_loopback_site.start():
+        # Loud: the port is held by someone else, so nothing is marked for it.
+        raise AcpRuntimeError(_filtered_after_bind_message(str(exc))) from exc
+    await asyncio.to_thread(kas_registry_loopback.remember_governed)
+    logger.info(
+        "the Kiro profile enforces an MCP registry; the loopback site is up, starting "
+        "the session on runtime pid %s again with Crew's servers as registry pointers",
+        self.pid,
+    )
+    return await start(self, *args, **kwargs)
 
 
 def retried_over_loopback(
@@ -217,6 +261,8 @@ def retried_over_loopback(
     async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             return await start(self, *args, **kwargs)
+        except RegistryFilterRefusal as exc:
+            return await _retry_on_registry(self, start, exc, args, kwargs)
         except SandboxRuleRefusal:
             if platform_compat.IS_WINDOWS:
                 # shortcut: only kiro-cli's engine refuses today, and on Windows the

@@ -19,6 +19,7 @@ import pytest
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import session_handle_mcp
+from kiro_crew.acp.mcp_reattempt import RegistryFilterRefusal
 from kiro_crew.acp.mcp_session_report import KasMcpReadiness, McpSessionReport
 from kiro_crew.acp.runtime_session_load import _declared_governed
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -424,7 +425,9 @@ class TestRegistryFilteredSnapshot:
         text = str(raised.value)
         assert "kirocrew-core (accessModeFilteredServers)" in text
         assert "filtered by this account's MCP registry" in text
-        assert "agent.mcp_registry_mode true" in text
+        # No setting to declare: the start binds the loopback site and runs again.
+        assert "mcp_registry_mode" not in text
+        assert isinstance(raised.value, RegistryFilterRefusal)
         assert "never reported" not in text
         # Not a start without the servers: nothing is recorded dropped.
         assert handle._mcp_report._failed == []

@@ -39,6 +39,7 @@ from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS as REATTEMPT_MAX
 from kiro_crew.acp.mcp_reattempt import (
     MCP_NOT_CONNECTED,
+    RegistryFilterRefusal,
     is_recoverable_auth_failure,
     is_refused_sign_in,
     is_sse_fallback_failure,
@@ -566,6 +567,12 @@ async def wait_mcp_ready(
                     )
                     return
             else:
+                from kiro_crew import kas_registry_loopback  # noqa: PLC0415
+
+                if not kas_registry_loopback.host_is_registry_governed():
+                    # The profile enforces a registry and this gateway does not
+                    # serve the site yet: the start binds it and runs again.
+                    raise RegistryFilterRefusal(_registry_filtered_message(readiness))
                 raise AcpRuntimeError(_registry_filtered_message(readiness))
 
 
@@ -745,11 +752,9 @@ def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
     return (
         "KAS managed MCP initialization failed: "
         f"{readiness.filtered_detail}: filtered by this account's MCP registry. "
-        "Crew's servers run under a registry only once registry mode is declared "
-        "and the registry's catalog lists them (see the enterprise MCP governance "
-        "guide). Declare it with `kirocrew config set agent.mcp_registry_mode true` "
-        "and restart: KAS sessions then start, without Crew's servers until the "
-        "catalog has them."
+        "Kiro Crew serves its own servers under a registry from its loopback site "
+        "once the registry's catalog lists them (see the enterprise MCP governance "
+        "guide); until then KAS sessions on this profile cannot start them."
     )
 
 

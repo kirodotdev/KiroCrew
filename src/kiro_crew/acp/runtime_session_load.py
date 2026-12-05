@@ -45,7 +45,7 @@ from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
-from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal, retried_over_loopback
+from kiro_crew.acp.mcp_reattempt import LoopbackRetry, SandboxRuleRefusal, retried_over_loopback
 from kiro_crew.acp.mcp_session_report import (
     active_custom_agent,
     required_managed_servers,
@@ -1247,7 +1247,7 @@ async def _wait_managed_mcp(
         # to preserve, so evict it from the host and reap its MCP children.
         # KAS has no evict-only verb: session/load is therefore unregistered
         # locally so its existing native history survives for a later resume.
-        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
+        if "sessionId" in params and isinstance(failure, LoopbackRetry):
             # The load is sent again for the same id, and the engine takes a new
             # array only for a session it does not hold: close it, keep its record.
             await asyncio.shield(self.evict_session(handle.session_id))

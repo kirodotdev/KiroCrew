@@ -38,6 +38,8 @@ import json
 import logging
 import os
 import secrets
+import socket
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,6 +55,12 @@ from kiro_crew.session_token_sig import verify_session_token
 logger = logging.getLogger(__name__)
 
 SESSION_HEADER = "Mcp-Session-Id"
+#: Peer lookups that may run at once, and how long one may take (macOS runs lsof).
+_ATTEST_CONCURRENCY = 4
+_ATTEST_TIMEOUT_SECS = 3.0
+_ATTEST_SLOTS = asyncio.Semaphore(_ATTEST_CONCURRENCY)
+#: TCP connection -> the engine pid its one lookup found; dropped with the connection.
+_ATTESTED: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 #: Largest single JSON-RPC line read from a child (tool results can be large).
 _LINE_LIMIT = 32 * 1024 * 1024
 #: Server-initiated messages kept for a GET stream that is not open yet.
@@ -191,21 +199,49 @@ def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> int | None
     return owner if owner in engines else None
 
 
+async def _lookup(server: tuple[str, int], peer: tuple[str, int]) -> int:
+    """:func:`_engine_behind` off the loop; ``0`` (no process) when it finds none."""
+    pid = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _engine_behind, server, peer
+    )
+    return pid or 0
+
+
 async def _attest(request: web.Request) -> int | None:
     """The engine pid behind *request*, or None (refuse).
 
-    Off the event loop: the lookup reads the process table and, on macOS, runs ``lsof``.
+    Off the event loop: the lookup reads the process table and, on macOS, runs
+    ``lsof``. Bounded so a local process that opens connections cannot stall the
+    gateway or its shared executor: one lookup per TCP connection (the peer of
+    a connection never changes; the one-session rule is still asked on every
+    request), at most :data:`_ATTEST_CONCURRENCY` at once, each given
+    :data:`_ATTEST_TIMEOUT_SECS`. A connection that finds the slots full, or a
+    lookup that does not answer in time, is refused.
     """
-    peer = request.transport.get_extra_info("peername") if request.transport else None
-    sock = request.transport.get_extra_info("sockname") if request.transport else None
+    transport = request.transport
+    peer = transport.get_extra_info("peername") if transport else None
+    sock = transport.get_extra_info("sockname") if transport else None
     if not peer or not sock or peer[0] != reg.LOOPBACK_HOST:
         return None
-    return await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(),
-        _engine_behind,
-        (str(sock[0]), int(sock[1])),
-        (str(peer[0]), int(peer[1])),
-    )
+    if transport in _ATTESTED:
+        pid = _ATTESTED[transport]
+        # The engine may have ended or been pruned since: still a recorded engine?
+        return pid if pid in reg.recorded_engines() else None
+    if _ATTEST_SLOTS.locked():
+        return None
+    async with _ATTEST_SLOTS:
+        try:
+            pid = await asyncio.wait_for(
+                _lookup((str(sock[0]), int(sock[1])), (str(peer[0]), int(peer[1]))),
+                _ATTEST_TIMEOUT_SECS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("registry loopback: the peer lookup did not answer in time; refusing")
+            return None
+    if not pid:
+        return None
+    _ATTESTED[transport] = pid
+    return pid
 
 
 async def _sse(
@@ -361,22 +397,65 @@ async def start() -> bool:
     runner = web.AppRunner(build_app(), access_log=None)
     await runner.setup()
     try:
-        await web.TCPSite(runner, reg.LOOPBACK_HOST, reg.LOOPBACK_PORT).start()
+        sock = _exclusive_listener(reg.LOOPBACK_HOST, reg.LOOPBACK_PORT)
+        await web.SockSite(runner, sock).start()
     except OSError as exc:
         await runner.cleanup()
-        logger.warning(
-            "registry loopback site: %s:%s is not free (%s); on an MCP-registry account "
-            "KAS sessions start without Crew's servers",
+        refusal = await _held_by(reg.LOOPBACK_PORT, exc)
+        # Loud: Crew's servers are not marked, so a governed KAS session starts
+        # without them and names this (kas_withheld_notice.started_without_own_notice).
+        logger.error(
+            "registry loopback site: %s:%s %s; KAS sessions under an MCP registry "
+            "start without Crew's own servers until a restart binds it",
             reg.LOOPBACK_HOST,
             reg.LOOPBACK_PORT,
-            type(exc).__name__,
+            refusal,
         )
+        reg.set_listening(False, refusal)
         return False
     _RUNNER = runner
     if _SWEEPER is None:  # the web entries' listener may have started it
         _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
     reg.set_listening(True)
     return True
+
+
+def _exclusive_listener(host: str, port: int) -> socket.socket:
+    """A listening socket on *host*:*port* no other process can share.
+
+    POSIX: ``SO_REUSEADDR`` only lets a restart rebind through TIME_WAIT; a live
+    listener still refuses the bind. Windows: two sockets that both set
+    ``SO_REUSEADDR`` share an address, so ``SO_EXCLUSIVEADDRUSE`` is set and
+    another process cannot bind 5470 beside this one.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if platform_compat.IS_POSIX:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        elif hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+        sock.setblocking(False)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+async def _held_by(port: int, exc: OSError) -> str:
+    """Why *port* could not be bound, naming the holder's pid when it can be read."""
+    try:
+        pids = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), platform_compat.find_listening_pids, port
+            ),
+            _ATTEST_TIMEOUT_SECS,
+        )
+    except Exception:  # noqa: BLE001 - only the wording depends on it
+        pids = []
+    holder = f"process {', '.join(str(p) for p in pids)}" if pids else "another process"
+    return f"is held by {holder} ({type(exc).__name__})"
 
 
 async def web_port() -> int:
@@ -392,7 +471,7 @@ async def web_port() -> int:
     runner = web.AppRunner(build_app(), access_log=None)
     await runner.setup()
     try:
-        await web.TCPSite(runner, reg.LOOPBACK_HOST, 0).start()
+        await web.SockSite(runner, _exclusive_listener(reg.LOOPBACK_HOST, 0)).start()
     except OSError as exc:
         await runner.cleanup()
         logger.warning("loopback site: no port to bind for web entries (%s)", type(exc).__name__)
