@@ -291,8 +291,10 @@ def observe_turn_starter(state: Any) -> Any:
     KAS wakes a run's parent with a model turn only when that session is idle;
     a chat mid-turn has KAS's nudge folded into the turn it is running, so there
     is no separate engine turn to read and the chat is skipped (an observe
-    queued behind that turn would only read nothing and say so). A closed chat
-    is skipped too.
+    queued behind that turn would only read nothing and say so). A chat that
+    Pause all holds is skipped for the same reason: its observe would wait in
+    the queue until the pause lifts, long after the engine's turn ended. A
+    closed chat is skipped too.
 
     A chat restored at gateway start has not read its transcript window, and
     queuing a turn reads it. For such a chat the window is read off the loop
@@ -300,6 +302,11 @@ def observe_turn_starter(state: Any) -> Any:
     queued; when it is not started then, the router's observe token is dropped
     (``take_observe``), as the router drops it for a start refused at once.
     """
+
+    def cannot_run_now(slot: Any) -> bool:
+        from kiro_crew import crew_pause
+
+        return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
 
     def enqueue(slot: Any, message: str) -> bool:
         from kiro_crew.dashboard.chat import _run_chat
@@ -320,7 +327,7 @@ def observe_turn_starter(state: Any) -> Any:
             if slot is not None:
                 await load_window_off_loop(slot)
                 slot = state.get_slot(slot_key)
-            if slot is not None and not getattr(slot, "running", False):
+            if slot is not None and not cannot_run_now(slot):
                 started = enqueue(slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
@@ -331,7 +338,7 @@ def observe_turn_starter(state: Any) -> Any:
 
     def start(slot_key: str, message: str) -> bool:
         slot = state.get_slot(slot_key)
-        if slot is None or getattr(slot, "running", False):
+        if slot is None or cannot_run_now(slot):
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)

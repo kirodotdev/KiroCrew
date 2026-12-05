@@ -508,7 +508,9 @@ chat's turns to it.
   (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
   meanwhile. The observe starter loads it the same way: for a chat restored at
   gateway start the observe turn is queued once the window is loaded, after the
-  same closed and busy checks, and its token is dropped when it does not start.
+  same closed and busy checks, and its token is dropped when it does not start. A
+  chat that Pause all holds counts as busy there, so no observe turn waits in its
+  queue for the pause to lift.
   Turn admission knows a launch, reconnect or observe marker only as the whole
   prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
   never merged with another queued message, whatever
