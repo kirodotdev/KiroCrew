@@ -4799,11 +4799,15 @@ under any `surface` filter.
 
 **A named app.** A question that does something to one app it names
 (`uninstall <app>`, `卸载 <app> 这个应用`) is searched as that action on an app:
-the name leaves the search and comes back as `named_item`, which the guide's
-choose-the-app step outlines (`"pick"` in its `ui.show` params). Only beside an
-app action word (uninstall, remove, delete, disable, enable, install, update,
-reinstall, and their zh-CN words) is a name taken out, so `open <app>` is still
-searched as words. The names, longest first, are the names an `app.json` gives
+the name leaves the search, and the app comes back as `named_item`, which the
+guide's choose-the-app step outlines (`"pick"` in its `ui.show` params).
+`named_item` is the app's own display name whichever of its names the question
+used: the record's `displayName` for an installed app, the manifest's for a
+packaged one. The app's Library card carries that name, as its name or as its
+alias (`guidePickAlias`), in every locale, so a zh-CN question still binds the
+card an English tab draws. Only beside an app action word (uninstall, remove,
+delete, disable, enable, install, update, reinstall, and their zh-CN words) is a
+name taken out, so `open <app>` is still searched as words. The names, longest first, are the names an `app.json` gives
 its app, `displayName` and each locale's `l10n.<locale>.displayName` (the name
 the dashboard shows a reader in that locale), of the packaged built-in manifests
 (`apps/builtins/*/app.json`) and of the apps installed on this host, read on

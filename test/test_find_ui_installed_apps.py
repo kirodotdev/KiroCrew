@@ -122,12 +122,14 @@ def test_a_name_the_action_question_carries_again_is_taken_out_once(
 
 
 @pytest.mark.parametrize("template", ["卸载 {app}", "卸载{app}", "删除 {app} 应用"])
-def test_an_installed_app_is_the_pick_by_its_localized_name_too(home: Path, template: str) -> None:
-    # The dashboard shows a zh-CN reader the manifest's zh-CN name.
+def test_an_installed_app_is_found_by_its_localized_name_too(home: Path, template: str) -> None:
+    # The dashboard shows a zh-CN reader the manifest's zh-CN name. The pick is
+    # still the record's display name: the Library card carries it as its alias
+    # in every locale, so it binds the card whichever language the tab shows.
     manifest = _manifest("marigold-ledger", INSTALLED_APP, INSTALLED_APP_ZH)
     _plant(home, "marigold-ledger", _record("marigold-ledger", INSTALLED_APP), manifest)
     d = ui_index.find_ui(template.format(app=INSTALLED_APP_ZH), "zh-CN")
-    _assert_uninstall_pick(d, INSTALLED_APP_ZH)
+    _assert_uninstall_pick(d, INSTALLED_APP)
     _assert_uninstall_pick(ui_index.find_ui(f"uninstall {INSTALLED_APP}", "en"), INSTALLED_APP)
 
 
@@ -182,4 +184,4 @@ def test_a_listing_that_fails_leaves_the_packaged_names_working(
     assert "error" not in d and "named_item" not in d, d
     _assert_uninstall_pick(ui_index.find_ui(f"uninstall {PACKAGED_APP}", "en"), PACKAGED_APP)
     d = ui_index.find_ui(f"卸载 {PACKAGED_APP_ZH}", "zh-CN")
-    _assert_uninstall_pick(d, PACKAGED_APP_ZH)
+    _assert_uninstall_pick(d, PACKAGED_APP)
