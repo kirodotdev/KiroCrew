@@ -146,30 +146,69 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
         return _refusal("off")
     if "chat" in body:
-        first = await _worker_of(state, session_key, body.get("chat"), op)
-        if isinstance(first, web.Response):
-            return first
-        async with _session_locks.setdefault(first[0], asyncio.Lock()):
-            # Asked again under the worker's lock: who created it and which store the
-            # starter reads may have changed while this call waited.
-            worker = await _worker_of(state, session_key, body.get("chat"), op)
-            if isinstance(worker, web.Response):
-                return worker
-            worker_key, starter, starter_binding = worker
-            if worker_key != first[0]:
-                return _refusal("not_your_worker")
-            return await _answer(
-                state,
-                worker_key,
-                op,
-                body,
-                starter=starter,
-                starter_binding=starter_binding,
-            )
+        answer = await _for_worker(state, session_key, op, body)
+        _audit_reach(state, session_key, op, body.get("chat"), answer)
+        return answer
     async with _session_locks.setdefault(session_key, asyncio.Lock()):
         # The binding is taken once the lock is held: a call that waited behind
         # another sees the chat's mode as it is now.
         return await _answer(state, session_key, op, body)
+
+
+async def _for_worker(
+    state: DashboardState, session_key: str, op: str, body: dict[str, Any]
+) -> web.Response:
+    """*op* on the worker chat ``body["chat"]`` names, for the chat that started it."""
+    first = await _worker_of(state, session_key, body.get("chat"), op)
+    if isinstance(first, web.Response):
+        return first
+    async with _session_locks.setdefault(first[0], asyncio.Lock()):
+        # Asked again under the worker's lock: who created it and which store the
+        # starter reads may have changed while this call waited.
+        worker = await _worker_of(state, session_key, body.get("chat"), op)
+        if isinstance(worker, web.Response):
+            return worker
+        worker_key, starter, starter_binding = worker
+        if worker_key != first[0]:
+            return _refusal("not_your_worker")
+        return await _answer(
+            state,
+            worker_key,
+            op,
+            body,
+            starter=starter,
+            starter_binding=starter_binding,
+        )
+
+
+def _audit_reach(
+    state: DashboardState, session_key: str, op: str, chat: object, answer: web.Response
+) -> None:
+    """Record in the SEL whether the caller was let act on another chat's pins.
+
+    Every ``not_your_worker`` answer is a denial; any other answer past the input
+    checks means the creator fence let the call through. Never raises.
+    """
+    from kiro_crew.dashboard.session_control_parts.caller_access import (
+        _audit,
+        caller_slot_key,
+    )
+
+    if answer.status != 200:
+        return
+    try:
+        data = json.loads(answer.text or "{}")
+        denied = data.get("reason") == "not_your_worker"
+        _audit(
+            caller_session_key=session_key,
+            operation=f"pinned_memory_{op}",
+            # The caller's own words: a key it probed is recorded, at a bounded length.
+            slot_key=(caller_slot_key(state, str(chat).strip()) or str(chat).strip())[:200],
+            outcome="denied" if denied else "allowed",
+            detail={"code": "not_your_worker"} if denied else None,
+        )
+    except Exception:
+        logger.debug("pinned memory: reach not audited", exc_info=True)
 
 
 async def pin_lesson(state: DashboardState, session_key: str, key: str) -> str:
