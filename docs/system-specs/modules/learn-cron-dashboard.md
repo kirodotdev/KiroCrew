@@ -8609,8 +8609,8 @@ allows, or `ui.show` of a curated, non-ceiling, non-removal
 location, never `auto:`) and then `POST /api/guide/open`
 (`handlers/guide_link.py`). That route refuses any agent identity (the internal secret or
 an app token), is owner-only behind the CSRF Origin check, accepts a
-`tab_id` only when it names a live dashboard socket of the same signed-in person
-(the socket's `?tab=`, `guide_tab.py`), checks the action again with
+`tab_id` only when every live dashboard socket that declares it belongs to the same
+signed-in person (the socket's `?tab=`, `guide_tab.py`), checks the action again with
 `guide_link_policy.py`, and opens the guide already claimed by that tab
 (`GuideStore.open_for_tab`, slot `guide-link:<tab>`): no offer card, no Start. The
 guide the tab was walking in any chat is superseded. A link guide is never retired
@@ -8622,7 +8622,8 @@ with the request's report and no agent hand-off): one notice at a time, the next
 it or leaves the page it appeared on; any other failure (an older gateway, a dropped connection) opens the
 place's plain route, which the tab's own check already allowed. `GET /go/{kind}/{target}`
 serves the SPA shell, whose `/go` page runs the same press once the socket is up,
-only when the browser marked the load `Sec-Fetch-User: ?1`; any other load is
+only when the browser marked the load `Sec-Fetch-User: ?1` (a headless gateway
+refuses it like every dashboard entry); any other load is
 redirected to the plain route, or to `/` for a link the rules refuse. The same mark
 gates the signed-out cold-start shell for `/go/` (`_is_spa_shell_request`), and the
 service worker leaves `/go/` to the browser, because its re-fetch would drop the mark. The settings

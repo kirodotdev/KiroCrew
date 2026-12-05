@@ -57,25 +57,26 @@ def _principal_id(actor: Any) -> str:
 
 
 def _tab_is_callers_own(request: web.Request, tab_id: str) -> bool:
-    """Whether *tab_id* names a live owner socket of the same signed-in person."""
+    """Whether *tab_id* names live owner sockets of the signed-in caller alone.
+
+    A socket declares its own tab id, so another person could declare the same
+    one: the id passes only when at least one live socket holds it and every
+    live socket that holds it is the caller's.
+    """
     from kiro_crew.shared_crew.identity import actor_of
 
     me = _principal_id(actor_of(request))
     if not me:
         return False
     sockets = getattr(request.app["state"], "_owner_ws_clients", None) or ()
+    holders: list[str] = []
     for ws in list(sockets):
         try:
-            if ws.closed:
-                continue
-            if (
-                ws.get(WS_GUIDE_TAB_KEY) == tab_id
-                and _principal_id(ws.get("_shared_crew_actor")) == me
-            ):
-                return True
+            if not ws.closed and ws.get(WS_GUIDE_TAB_KEY) == tab_id:
+                holders.append(_principal_id(ws.get("_shared_crew_actor")))
         except Exception:  # pragma: no cover - a torn socket is simply not a match
             continue
-    return False
+    return bool(holders) and all(holder == me for holder in holders)
 
 
 def _refuse(status: int, code: str, message: str) -> web.Response:

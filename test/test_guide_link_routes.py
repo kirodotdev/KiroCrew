@@ -373,6 +373,20 @@ def test_a_signed_out_load_gets_the_shell_only_for_the_persons_own_navigation():
     assert _is_spa_shell_request(make_mocked_request("GET", "/settings/browser"))
 
 
+def test_a_tab_id_another_person_also_holds_is_refused():
+    """A teammate who copies a tab id onto a socket of their own cannot use it."""
+    state = LinkState()
+    state.open_tab("shared-tab", person="local-app")
+    state.open_tab("shared-tab", person="teammate")
+
+    async def go(c):
+        return await _answer(await _open(c, _setting(_a_guidable_setting()), tab="shared-tab"))
+
+    status, body = _run(go, state)
+    assert (status, body["code"]) == (403, "not_own_tab")
+    assert not guide_store_for(state)._guides
+
+
 def test_the_open_route_keeps_the_csrf_origin_check():
     from kiro_crew.dashboard.token_auth_paths import is_csrf_exempt
 
