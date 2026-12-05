@@ -6813,7 +6813,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI теперь работает на Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI теперь работает на Kiro Agent, поэтому новые сеансы уже используют Kiro Agent. Открой раздел «Оболочка агента», чтобы сохранить Kiro Agent в своих настройках.",
         "bots_follow_settings_harness_title": "Bots теперь используют {{harness}}",
-        "bots_follow_settings_harness_body": "Bots теперь используют агента, выбранного в разделе «Настройки → Оболочка агента» ({{harness}}), а не Kiro Agent, если у бота не задан свой агент. Следующее сообщение бота начнёт новый разговор. Чтобы оставить бота на Kiro Agent, задай «Оболочка агента» в его разделе «Профиль → Настройки» на странице Bot."
+        "bots_follow_settings_harness_body": "Bots теперь используют агента, выбранного в разделе «Настройки → Оболочка агента» ({{harness}}), а не Kiro Agent, если у бота не задан свой агент. Следующее сообщение бота начнёт новый разговор. Чтобы оставить бота на Kiro Agent, задай «Оболочка агента» в его разделе «Профиль → Настройки» на странице Bot.",
+        "terminal_exited_title": "Терминал завершился аварийно",
+        "terminal_exited_code_body": "Оболочка завершилась с кодом {{code}}.",
+        "terminal_exited_signal_body": "Оболочка была завершена сигналом {{signal}}.",
+        "terminal_exited_signal_number_body": "Оболочка была завершена сигналом номер {{signal}}."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",

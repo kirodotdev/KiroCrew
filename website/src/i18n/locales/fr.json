@@ -6669,7 +6669,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI tourne désormais sur Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage.",
         "bots_follow_settings_harness_title": "Les Bots utilisent désormais {{harness}}",
-        "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots."
+        "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots.",
+        "terminal_exited_title": "Le terminal s’est arrêté anormalement",
+        "terminal_exited_code_body": "Le shell s’est arrêté avec le code {{code}}.",
+        "terminal_exited_signal_body": "Le shell a été arrêté par {{signal}}.",
+        "terminal_exited_signal_number_body": "Le shell a été arrêté par le signal {{signal}}."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
