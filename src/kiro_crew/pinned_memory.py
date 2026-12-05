@@ -417,6 +417,15 @@ def _scrubbed(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _row_sql(kind: str, record_id: str) -> str:
+    """The SELECT that reads *kind*/*record_id*'s row, ``""`` for an id of another kind."""
+    if kind == "episode":
+        return "SELECT id, text, is_deleted FROM episodic_memories WHERE id = ?"
+    if kind_of_key(record_id) == kind:
+        return "SELECT key, value_json, is_deleted FROM semantic_memory WHERE key = ?"
+    return ""
+
+
 def read_record(vectors: Any, kind: str, record_id: str) -> Record:
     """The record *kind*/*record_id* names in *vectors*, read by id; raises on a failed read."""
     from kiro_crew.memory_record_metadata import (
@@ -426,15 +435,14 @@ def read_record(vectors: Any, kind: str, record_id: str) -> Record:
         record_id_for,
     )
 
-    if kind == "episode":
-        sql = "SELECT id, text, is_deleted FROM episodic_memories WHERE id = ?"
-    elif kind_of_key(record_id) == kind:
-        sql = "SELECT key, value_json, is_deleted FROM semantic_memory WHERE key = ?"
-    else:
+    sql = _row_sql(kind, record_id)
+    if not sql:
         return Record(live=False)
-    row = vectors._fetch_one_locked(sql, (record_id,))
     meta_id = record_id_for(kind, record_id)
+    # One lock and one connection for the row, its metadata and its life id, so a
+    # delete and re-create of the same key cannot land between them.
     with vectors._db_lock:
+        row = vectors.db.execute(sql, (record_id,)).fetchone()
         meta = get_record_metadata(vectors.db, meta_id)
         token = incarnation_of(vectors.db, meta_id)
     status = meta.get("status") or "active"
@@ -458,14 +466,31 @@ def read_record(vectors: Any, kind: str, record_id: str) -> Record:
 def life_for_pin(vectors: Any, kind: str, record_id: str) -> str:
     """The life id a pin of this record takes, minting one for a record that has none.
 
-    ``""`` when the store keeps no life ids at all: such a store cannot pin.
+    Called only after a read found the record live with no life id. ``""`` when the
+    store keeps no life ids at all (such a store cannot pin), and when the record is
+    gone or already has a life id: a write gave it one since that read, so the record
+    may be a new one under the same key, and the caller must not pin it unread.
     """
-    from kiro_crew.memory_record_metadata import assign_life, has_incarnation_table, record_id_for
+    from kiro_crew.memory_record_metadata import (
+        assign_life,
+        get_record_metadata,
+        has_incarnation_table,
+        incarnation_of,
+        record_id_for,
+    )
 
+    sql = _row_sql(kind, record_id)
+    meta_id = record_id_for(kind, record_id)
     with vectors._db_lock:
-        if not has_incarnation_table(vectors.db):
+        if not sql or not has_incarnation_table(vectors.db):
             return ""
-        token = assign_life(vectors.db, record_id_for(kind, record_id))
+        row = vectors.db.execute(sql, (record_id,)).fetchone()
+        # A tombstoned row is gone unless it was retired as expired (read_record).
+        status = get_record_metadata(vectors.db, meta_id).get("status") or "active"
+        gone = row is None or (row[2] and status != "expired")
+        if gone or incarnation_of(vectors.db, meta_id):
+            return ""
+        token = assign_life(vectors.db, meta_id)
         vectors.db.commit()
     return token
 

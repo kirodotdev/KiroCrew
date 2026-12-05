@@ -527,9 +527,7 @@ from conftest_resets_pinned_memory import _reset_pinned_memory  # noqa: E402,F40
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_pod_host_lend_cache,
 )
-from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
-    _drop_buffered_recall_uses,
-)
+from conftest_resets_recall_pool import _drop_buffered_recall_uses  # noqa: E402,F401
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unsaved_relay_instance_ids,
 )
