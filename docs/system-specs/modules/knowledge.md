@@ -297,8 +297,16 @@ Base metadata always carries `format`, `title` (file stem), `file_size`, `extens
 **Scan bookkeeping (`_do_scan`)**:
 - **Embedding attendance is call-scoped.** Scheduled `KnowledgeWatcher` folder and
   single-file re-ingest pass `PRIORITY_BULK` through `FolderWatcher` and
-  `IngestionPipeline`, so background work uses the reduced bulk inference pool.
-  Dashboard/manual `scan_source` and `ingest_file` calls omit the argument and retain
+  `IngestionPipeline`, so background work uses the reduced bulk inference pool. The
+  artifact auto-sync passes `PRIORITY_BULK` too, from a save event
+  (`ArtifactKnowledgeSync._handle`) and from the start-time reconcile
+  (`_run_reconcile`): nobody waits on those vectors, and a person's embed stops a
+  bulk text but waits behind a normal one. A bulk embed never waits for a cold
+  model load, so chunks saved while the model is idle-unloaded rank by keyword
+  until the watcher's self-heal embeds them, as folder files do. The manual Sync on
+  the Artifacts source (`reconcile_now` with no `embed_priority`) keeps
+  `PRIORITY_NORMAL`. Dashboard/manual `scan_source` and `ingest_file` calls omit
+  the argument and retain
   `PRIORITY_NORMAL`. The priority is never stored on the shared pipeline, so a
   concurrent attended ingest cannot be downgraded by a watcher sweep.
 - Discovered files above `props["max_files"]` (default `DEFAULT_MAX_FILES` = 5000) are capped **newest-first** (sort by mtime desc); the surplus count is reported as `capped`. `properties` is stored as sent, so the scan uses an int cap as stored (0 caps every file) and reads any other shape through `max_files_prop`, shared with the preview and spend estimate, which also treats a positive cap below 1 as the default; it reads the patterns through `_prop_patterns`, shared with the add-source preview, so a non-list `ignore_patterns` (or a non-string entry in it) means no pattern. A malformed value neither raises nor ignores every file.
