@@ -121,7 +121,9 @@ export function showReconnect(row: Pick<KasRunRow, 'status' | 'driven' | 'slotKe
 }
 
 /** A run control a surface can draw (`runControlIds`). `pausing` is the inert
- *  placeholder of a Pause just pressed; it takes the primary's place. */
+ *  placeholder of a Pause just pressed; it takes the primary's place.
+ *  `open-run` is a surface's own Open run, after the run's controls
+ *  (`onOpenRun` of `useKasRunControls`). */
 export type KasRunControlId =
   | 'pause'
   | 'resume'
@@ -133,6 +135,7 @@ export type KasRunControlId =
   | 'restart'
   | 'open-chat'
   | 'delete'
+  | 'open-run'
 
 /** The controls a surface offers beside the run's own pause, resume, reconnect and stop. */
 export interface KasRunControlOffer {

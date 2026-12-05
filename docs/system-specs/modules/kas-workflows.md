@@ -797,9 +797,9 @@ Stop only.
   Workflow", Kiro Agent's title for the tool, and served by no MCP server),
   folded to its header line (the run's name, state and controls) as the chat's
   tool cards are: a click on the line unfolds the meta line, the status lines and
-  the steps tree, a button after it opens the run in the side panel, and what
-  waits on the person (a step parked for a reply, a question, an approval, a
-  loop out of passes) shows under the card folded or not, several live
+  the steps tree, Open run, the last of its controls, opens the run in the side
+  panel, and what waits on the person (a step parked for a reply, a question, an
+  approval, a loop out of passes) shows under the card folded or not, several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch and reconnect rows and KAS's other workflow tools draw as short
@@ -927,7 +927,10 @@ A row draws at most two of a run's controls, or of an approval's answers, as
 buttons, in the order `runControlIds` and `approvalButtonOptions` give
 (`kasModel.ts`); the rest sit under one menu. A run has one Stop, at the top
 right of its inline card and of its run view, and the dock draws one per run
-row; a Task Runner card keeps its Stop under its More menu, with the same
+row; the inline card's header holds the first of the run's controls as its one
+button and More actions with the rest and Open run (`buttons` and `onOpenRun`
+of `useKasRunControls`), so a running run's Stop is a More item there; a Task
+Runner card keeps its Stop under its More menu, with the same
 confirm, since Open run takes one of the card line's two button places
 (`buttons` and `menuOnly` of `useKasRunControls`); no row of the steps tree has
 a Stop, whatever a step's `actions` list. Stop

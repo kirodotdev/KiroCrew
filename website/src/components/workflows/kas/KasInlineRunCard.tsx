@@ -24,11 +24,11 @@
 import type { ReactNode } from 'react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronDown, MessageSquareReply, PanelRightOpen, Workflow } from 'lucide-react'
+import { ChevronDown, MessageSquareReply, Workflow } from 'lucide-react'
 
 import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
 import type { ChatMessage } from '../../../types'
-import { Badge, Btn, IconButton } from '../../../components/ui'
+import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
@@ -49,6 +49,7 @@ import {
   planUpdateIsWarning,
   planUpdateLine,
   questionsFor,
+  ROW_BUTTONS,
   runBadge,
   runElapsedMs,
   runStartedAt,
@@ -146,7 +147,14 @@ export function KasRunCardCompact({
   const navigate = useNavigate()
   const slotId = useSlotId()
   const { answer } = useKasRunActions()
-  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly })
+  const open = () => {
+    setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId })
+    dispatch(openActivityToTab('workflows'))
+  }
+  // The header holds its line and two places: with one run control it is a
+  // button there, else the primary is, and the More actions trigger takes the
+  // other place, holding the rest and Open run.
+  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly, buttons: ROW_BUTTONS - 1, onOpenRun: open })
   const now = useNow(!isTerminalRun(row))
   const title = runTitle(row)
   const badge = runBadge(row)
@@ -165,10 +173,6 @@ export function KasRunCardCompact({
   const [expanded, setExpanded] = useState(false)
   const showTree = !readOnly && row.nodes.length > 0
 
-  const open = () => {
-    setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId })
-    dispatch(openActivityToTab('workflows'))
-  }
   const openStep = (nodeId: string, path: string) => {
     setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId, nodeId, path })
     dispatch(openActivityToTab('workflows'))
@@ -226,14 +230,6 @@ export function KasRunCardCompact({
             </span>
           ) : null}
         </button>
-        <IconButton
-          aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: title })}
-          className="shrink-0 text-muted hover:text-text"
-          onClick={open}
-          data-testid="kas-inline-open"
-        >
-          <PanelRightOpen size={14} aria-hidden="true" />
-        </IconButton>
         {controls}
       </div>
       {controlFailure ? (

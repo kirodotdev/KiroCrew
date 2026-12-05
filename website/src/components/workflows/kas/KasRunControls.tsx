@@ -5,7 +5,8 @@
  * controls exist, and in which order they take the two places, is
  * `runControlIds` in `kasModel.ts`; a row with a button of its own gives the
  * group fewer places, and can keep some controls in the menu only
- * (`buttons`, `menuOnly`). Stop, Delete and Run again are confirmed first,
+ * (`buttons`, `menuOnly`); a surface can add Open run after them
+ * (`onOpenRun`). Stop, Delete and Run again are confirmed first,
  * from a button or a menu item alike, and an open Stop confirm is withdrawn
  * once the run can no longer stop.
  *
@@ -13,7 +14,7 @@
  * separately, so each surface places the failure where its layout has room.
  */
 import type { ReactNode } from 'react'
-import { Loader2, MessageSquare, MoreHorizontal, Pause, Play, PlugZap, RotateCcw, RotateCw, Square, Trash2, type LucideIcon } from 'lucide-react'
+import { Loader2, MessageSquare, MoreHorizontal, PanelRightOpen, Pause, Play, PlugZap, RotateCcw, RotateCw, Square, Trash2, type LucideIcon } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import { Btn, IconButton } from '../../../components/ui'
@@ -43,6 +44,9 @@ export interface KasRunControlsOptions {
   buttons?: number
   /** Controls that are never buttons, only menu items. */
   menuOnly?: readonly KasRunControlId[]
+  /** Opens the run in its chat's side panel; given by a surface with no other
+   *  way there, and it adds Open run after the run's own controls. */
+  onOpenRun?: () => void
 }
 
 /** The group, and the message of the last control that failed (null when none did). */
@@ -71,7 +75,7 @@ function errorText(error: unknown): string | null {
 const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
 
 export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
-  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [] } = options
+  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [], onOpenRun } = options
   const { control, reconnect } = useKasRunActions()
   const { retry, restart } = useKasParityActions()
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
@@ -132,7 +136,10 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     if (ok) restart.mutate({ workflowId })
   }
 
-  const ids = runControlIds(row, { chatLinks: !!onOpenChat, recovery, remove: withDelete, stopOnly })
+  const ids: KasRunControlId[] = [
+    ...runControlIds(row, { chatLinks: !!onOpenChat, recovery, remove: withDelete, stopOnly }),
+    ...(onOpenRun ? (['open-run'] as const) : []),
+  ]
   const slotKey = row.slotKey
   const specs: Partial<Record<KasRunControlId, ControlSpec>> = {
     pause: { label: i18nT('apps.workflows.kas.pause'), Icon: Pause, run: () => act('pause') },
@@ -159,11 +166,13 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       run: () => slotKey && onOpenChat?.(slotKey),
     },
     delete: { label: i18nT('apps.workflows.kas.delete'), Icon: Trash2, run: () => void remove(), danger: true },
+    'open-run': { label: i18nT('apps.workflows.kas.open_run_in_panel', { name: title }), Icon: PanelRightOpen, run: () => onOpenRun?.() },
   }
   // A control is off while one of this run's controls is in flight; Reconnect
-  // follows its own request, Respond in chat and Open chat never wait.
+  // follows its own request, Respond in chat and Open chat never wait, and Open
+  // run is never off.
   const disabledFor = (id: KasRunControlId) =>
-    id === 'reconnect' ? reconnect.isPending : id === 'respond' || id === 'open-chat' ? !slotKey : busy
+    id === 'open-run' ? false : id === 'reconnect' ? reconnect.isPending : id === 'respond' || id === 'open-chat' ? !slotKey : busy
 
   const button = (id: KasRunControlId) => {
     if (id === 'pausing') {
