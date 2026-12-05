@@ -346,7 +346,10 @@ app's in the sandbox-hidden post store before the binding is written, and invisi
 both routing directions until that write lands; every turn mirrored into the thread asks
 the app's grant and governance again. It adds no backend SDK name: a refusal is
 ``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
-``channel_agent_mismatch`` and ``link_limit``.
+``channel_agent_mismatch`` and ``link_limit``. Level 58 also adds ``agent_kind`` on
+``ctx.chat_slots.open``: ``"template"`` names the agent file, never a Bot's
+``config.agents`` row of the same name, and is stamped on the new slot, so an app's worker
+runs as its template where a Bot shares the name.
 """
 
 APP_SDK_LEVEL = 58
