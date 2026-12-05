@@ -4357,7 +4357,7 @@
       "owner_ceilings_title": "Settings only you can change",
       "owner_ceilings_hint": "Only you can change these. The app reads them, and neither the app nor its agents can change them.",
       "owner_ceilings_required": "Required",
-      "owner_ceilings_not_set": "Not set",
+      "owner_ceilings_not_set": "Not set (the app's default)",
       "owner_ceilings_add": "Add",
       "owner_ceilings_remove": "Remove",
       "owner_ceilings_pair_name": "Name",
@@ -4367,14 +4367,16 @@
       "owner_ceilings_saved": "Saved.",
       "owner_ceilings_save_failed": "Not saved: {{error}}",
       "owner_ceilings_changed": "This setting changed while you were editing it, so your edit was not saved. The current values are shown now. Make your change again.",
-      "owner_ceilings_state_unreadable": "{{productName}} can't read {{file}} right now, so this setting can't be changed here. Reload the page to try again. If it keeps failing, check that file in the {{productName}} data folder.",
-      "owner_ceilings_state_corrupt": "{{file}} is damaged, so this setting can't be changed here. Fix or replace that file by hand in the {{productName}} data folder, then reload this page.",
-      "owner_ceilings_state_outside_shape": "{{file}} holds a value this page can't show ({{detail}}), so this setting can't be changed here. Change that value by hand in the file in the {{productName}} data folder, then reload this page.",
+      "owner_ceilings_state_unreadable": "{{productName}} can't read {{file}} right now, so this setting can't be changed here. Reload the page to try again. If it keeps failing, check the file at {{path}}.",
+      "owner_ceilings_state_corrupt": "{{file}} is damaged, so this setting can't be changed here. Fix or replace the file at {{path}} by hand, then reload this page.",
+      "owner_ceilings_state_outside_shape": "{{file}} holds a value for “{{field}}” that this page can't show, so this setting can't be changed here. Change that value by hand in the file at {{path}}, then reload this page.",
       "owner_ceilings_state_refused": "{{productName}} doesn't keep this setting for this app, so it can't be changed here. The app's publisher has to change how the app declares it.",
       "owner_ceilings_pair_unnamed": "In {{label}}, a row has a value but no name. Add a name or remove the row.",
       "owner_ceilings_pair_duplicate": "In {{label}}, two rows use the name {{name}}. Give each row its own name.",
       "owner_ceilings_add_row": "Add row",
-      "owner_ceilings_remove_row": "Remove row"
+      "owner_ceilings_remove_row": "Remove row",
+      "owner_ceilings_ask_why": "Ask the agent why",
+      "owner_ceilings_ask_why_prompt": "Explain this to me and how I can fix it by hand. You can't open or change this file yourself. {{message}}"
     },
     "appPage": {
       "loading_app": "Loading app…"

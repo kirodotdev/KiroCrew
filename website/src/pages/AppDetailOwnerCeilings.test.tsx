@@ -97,13 +97,18 @@ describe('AppDetailOwnerCeilings', () => {
   })
 
   it('shows why and offers no form over a file it cannot show', async () => {
-    api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ state: 'outside_shape', values: undefined, error: 'file.mode holds an empty value' })] })
+    api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({
+      state: 'outside_shape', values: undefined, error: 'file.mode holds an empty value',
+      errorField: 'mode', path: '/home/me/.kiro/crew/tunes_policy.json',
+    })] })
     render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
     const card = await screen.findByTestId('app-owner-ceiling')
-    // It names the file and the value, and says the file is fixed by hand.
+    // It names the field by its label and the file by its path, to be fixed by hand, and
+    // the hand-off asks why rather than promising a fix the agent cannot make.
     expect(within(card).getByText(i18nT('pages.appDetailPage.owner_ceilings_state_outside_shape', {
-      file: 'tunes_policy.json', detail: 'file.mode holds an empty value',
+      file: 'tunes_policy.json', path: '/home/me/.kiro/crew/tunes_policy.json', field: 'Most it may do',
     }))).toBeInTheDocument()
+    expect(within(card).getByText(i18nT('pages.appDetailPage.owner_ceilings_ask_why'))).toBeInTheDocument()
     expect(within(card).queryByRole('radio')).toBeNull()
     expect(within(card).queryByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') })).toBeNull()
   })
@@ -135,7 +140,9 @@ describe('AppDetailOwnerCeilings', () => {
     expect(save).toBeDisabled()
     fireEvent.click(save)
     const hint = await within(card).findByTestId('owner-ceiling-hint')
-    expect(hint).toHaveTextContent(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }))
+    expect(hint).toHaveTextContent(i18nT('pages.appDetailPage.owner_ceilings_save_failed', {
+      error: i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }),
+    }))
     // A hint about the form, not a failed request: no error notice.
     expect(within(card).queryByRole('alert')).toBeNull()
     expect(api.setAppOwnerCeiling).not.toHaveBeenCalled()

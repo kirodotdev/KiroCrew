@@ -16017,7 +16017,7 @@ namespace, so `owner-ceilings` is in `CORE_APP_ROUTE_SEGMENTS`):
 
 | Route | Action | Answers |
 |---|---|---|
-| `GET /api/apps/{name}/owner-ceilings` | `apps.owner_ceilings.read` | every declared ceiling: the declaration, `state`, `revision` and, in a state a save may go over, `values` |
+| `GET /api/apps/{name}/owner-ceilings` | `apps.owner_ceilings.read` | every declared ceiling: the declaration, `state`, `revision`, and `values` in a state a save may go over; in any other state but `refused`, the file's `path` (and, out of shape, the declared key it fails on as `errorField`), since the owner fixes it by hand |
 | `PUT /api/apps/{name}/owner-ceilings/{file}` | `apps.owner_ceilings.write` | `{"values": {...}, "revision": "..."}` replaces the declared fields; the new view |
 
 Both answer the owner's dashboard only, the read too, since the app reads its file itself:
@@ -16069,12 +16069,12 @@ does not land. A row names the app, the file and the keys a save replaced, never
 
 **The page** (`website/src/pages/AppDetailOwnerCeilings.tsx`). The app's detail page shows
 one card per declared ceiling for an installed app, with a control per field: radio
-buttons for a `choice` (with "Not set" unless required), checkboxes for `choices`, a text
+buttons for a `choice` (with "Not set (the app's default)" unless required), checkboxes for `choices`, a text
 box, name and value rows, and rows of those for a `list`; never raw JSON; Save stays in
 view at the bottom of a long form. A state other than `ok` or `absent` shows why and no
-form: it names the file (and, out of shape, the value) and says the file is fixed by hand,
-since no agent can reach it, with the agent hand-off that explains the failure; a stale
-save says so and
+form: it names the file by its path (and, out of shape, the field by its label) and says
+the file is fixed by hand, since no agent can reach it, with the agent hand-off labelled
+"Ask the agent why", which asks for an explanation, not a fix; a stale save says so and
 reads the file again; name and value rows that cannot become one object as entered (two
 rows with one name, a value with no name) are worked out as the owner types and turn Save off, with a
 hint beside it (not an error: nothing failed), instead of dropping a row; text goes to the gateway as entered, so the gateway is

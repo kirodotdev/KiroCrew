@@ -278,7 +278,13 @@ def parse_declaration(value: Any, app_name: Any) -> tuple[list[dict[str, Any]], 
 
 
 class ValuesRefused(ValueError):
-    """A value set that does not fit its declared fields; the message names the field."""
+    """A value set that does not fit its declared fields; the message names the field.
+
+    ``key`` is the top-level declared key the refusal is about, when one is known, so a
+    page can name the field by its label.
+    """
+
+    key = ""
 
 
 def _empty(value: Any) -> bool:
@@ -403,12 +409,21 @@ def stored_values(fields: list[dict[str, Any]], document: dict[str, Any]) -> dic
     hold the app's other values and only this page can set the field. Every key the
     fields do not declare is ignored here; the writer keeps them in the file as they are.
     """
-    present = {f["key"]: document[f["key"]] for f in fields if f["key"] in document}
-    _refuse_stored_empties(fields, present, "file")
-    checked = check_values(fields, present, where="file", enforce_required=False)
-    for key, value in present.items():
-        if checked.get(key) != value:
-            raise ValuesRefused(f"file.{key} holds a value this page would save differently")
+    checked: dict[str, Any] = {}
+    for field in fields:
+        key = field["key"]
+        if key not in document:
+            continue
+        one = {key: document[key]}
+        try:
+            _refuse_stored_empties([field], one, "file")
+            value = check_values([field], one, where="file", enforce_required=False).get(key)
+            if value != document[key]:
+                raise ValuesRefused(f"file.{key} holds a value this page would save differently")
+        except ValuesRefused as exc:
+            exc.key = key
+            raise
+        checked[key] = value
     return checked
 
 
