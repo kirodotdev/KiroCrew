@@ -19387,6 +19387,7 @@
         "theme_schedule_sun_kept_here": "A localização e esta escolha ficam guardadas só neste navegador ou app, neste endereço; em qualquer outro lugar valem os dois horários fixos até que uma localização seja digitada lá.",
         "color_mode_solid_tint": "Cor sólida",
         "color_mode_gradient": "Gradiente",
+        "color_mode_row_fill": "Preenchimento da linha",
         "intensity_soft": "Suave",
         "intensity_clear": "Nítida",
         "intensity_vivid": "Viva",

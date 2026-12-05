@@ -19387,6 +19387,7 @@
         "theme_schedule_sun_kept_here": "La position et ce choix sont conservés uniquement dans ce navigateur ou cette app, à cette adresse ; ailleurs, les deux heures fixes s'appliquent jusqu'à ce qu'une position y soit saisie.",
         "color_mode_solid_tint": "Teinte unie",
         "color_mode_gradient": "Dégradé",
+        "color_mode_row_fill": "Remplissage de ligne",
         "intensity_soft": "Douce",
         "intensity_clear": "Nette",
         "intensity_vivid": "Vive",

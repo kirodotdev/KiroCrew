@@ -19877,6 +19877,7 @@
         "theme_schedule_sun_kept_here": "Место и этот выбор хранятся только в этом браузере или приложении, по этому адресу; во всех остальных местах действует заданное время, пока там не введено место.",
         "color_mode_solid_tint": "Сплошной оттенок",
         "color_mode_gradient": "Градиент",
+        "color_mode_row_fill": "Заливка строки",
         "intensity_soft": "Мягкая",
         "intensity_clear": "Чёткая",
         "intensity_vivid": "Яркая",

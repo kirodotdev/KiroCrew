@@ -18897,6 +18897,7 @@
         "theme_schedule_sun_kept_here": "অবস্থান আর এই পছন্দ শুধু এই ব্রাউজার বা অ্যাপে, এই ঠিকানায় রাখা হয়; অন্য যেকোনো জায়গায় সেখানে অবস্থান লেখা না হওয়া পর্যন্ত দুটি নির্দিষ্ট সময় প্রযোজ্য।",
         "color_mode_solid_tint": "একরঙা আভা",
         "color_mode_gradient": "গ্রেডিয়েন্ট",
+        "color_mode_row_fill": "সারি পূরণ",
         "intensity_soft": "কোমল",
         "intensity_clear": "স্পষ্ট",
         "intensity_vivid": "উজ্জ্বল",
