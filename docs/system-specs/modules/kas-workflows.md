@@ -547,9 +547,11 @@ any other reason, a finished one and one with no live process hold nothing.
 ## The dashboard
 
 `src/kiro_crew/dashboard/handlers/kas_workflows.py` serves `/api/workflows/kas/*`
-(the feature map's Kiro Workflows row lists every route) and is the router's caller;
+(the feature map's Kiro Workflows row names the main ones) and is the router's caller;
 turn admission (`src/kiro_crew/dashboard/chat_turn/turn_admission.py`) wires a
-chat's turns to it.
+chat's turns to it. `GET /api/workflows/engine` (`handlers/workflows.py`) tells the
+dashboard which engine serves workflows: `kas` only when the gate holds, else
+`crew`.
 
 - Every route is the dashboard owner's, and an app token is refused (403). Unless
   the gate holds, every route answers 409 `engine_not_kas`, with one exception: on a
