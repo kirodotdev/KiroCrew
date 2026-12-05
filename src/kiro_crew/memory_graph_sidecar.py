@@ -57,13 +57,17 @@ _WEIGHT_UNIT = float(1 << 40)
 
 #: The live rows of the store attached as ``store`` (:meth:`LayoutSidecar.catch_up_plan`):
 #: ``(id, kind, vector fingerprint, embedding, tags)``, keyed as the build keys them.
+#: Every live row of the store. A legacy row with no id (an older importer could
+#: write one; ``TEXT PRIMARY KEY`` takes NULL) is no memory the graph can draw, and
+#: is left out, so no comparison against this set meets a NULL.
 _LIVE_CTE = (
     "WITH live(id, kind, fp, emb, tags) AS ("
     "SELECT CAST(id AS TEXT), 'episode', COALESCE(hex(substr(embedding, 1, 16)), ''), "
-    "embedding, tags FROM store.episodic_memories WHERE is_deleted = 0 UNION ALL "
+    "embedding, tags FROM store.episodic_memories WHERE is_deleted = 0 AND id IS NOT NULL "
+    "UNION ALL "
     "SELECT CAST(key AS TEXT), CASE WHEN key LIKE 'lesson.%' THEN 'lesson' ELSE 'fact' END, "
     "COALESCE(hex(substr(embedding, 1, 16)), ''), embedding, NULL "
-    "FROM store.semantic_memory WHERE is_deleted = 0) "
+    "FROM store.semantic_memory WHERE is_deleted = 0 AND key IS NOT NULL) "
 )
 #: Live rows the file lacks, or whose vector appeared or changed. A row whose
 #: vector went away keeps its place: where it sat is still its best place.
@@ -806,8 +810,8 @@ class LayoutSidecar:
             gone = json.loads(
                 _one(
                     db,
-                    _LIVE_CTE + "SELECT json_group_array(id) FROM main.nodes "
-                    "WHERE id NOT IN (SELECT id FROM live)",
+                    _LIVE_CTE + "SELECT json_group_array(n.id) FROM main.nodes AS n "
+                    "WHERE NOT EXISTS (SELECT 1 FROM live WHERE live.id = n.id)",
                 )
             )
             todo = json.loads(

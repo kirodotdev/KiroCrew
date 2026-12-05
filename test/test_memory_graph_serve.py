@@ -1101,3 +1101,34 @@ async def test_a_box_count_names_the_revision_it_counted_at(env, monkeypatch):
     body = json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))
     assert graph.sidecar.revision() != counted
     assert body["layout"] == counted and body["count"] == 30
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_row_with_no_key_does_not_keep_a_forgotten_memory_in_the_layout(env):
+    """An older importer could write a fact with a NULL key (``TEXT PRIMARY KEY``
+    takes it). The catch-up still removes a forgotten memory from the layout, so
+    the pass that moves the forget marks does not let it come back in replies."""
+    name = "default"
+    tier = _tier(env, name)
+    _seed(tier, 30)
+    await _ready(env, name)
+    from kiro_crew._sqlite_compat import sqlite3 as store_sqlite
+
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    # The store's own SQLite build: a second library on its WAL fails to open it.
+    db = store_sqlite.connect(tier._db_path)
+    columns = [row[1] for row in db.execute("PRAGMA table_info(semantic_memory)")]
+    picked = ", ".join("NULL" if c == "key" else c for c in columns)
+    db.execute(
+        f"INSERT INTO semantic_memory ({', '.join(columns)}) "
+        f"SELECT {picked} FROM semantic_memory WHERE key = 'user.n1'"
+    )
+    db.commit()
+    (nulls,) = db.execute("SELECT COUNT(*) FROM semantic_memory WHERE key IS NULL").fetchone()
+    db.close()
+    assert nulls == 1
+    tier.delete_semantic("user.n0", "user_explicit")
+    await _ready(env, name)
+    await settle(tier._db_path)
+    assert "user.n0" not in graph.sidecar.ids_in_box(BOX)
+    assert "user.n1" in graph.sidecar.ids_in_box(BOX)
