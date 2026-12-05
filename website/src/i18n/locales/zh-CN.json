@@ -5487,6 +5487,8 @@
       "refresh_failed": "无法刷新你的共享 Crew。这是上次加载的列表。",
       "group_team_crews": "远程 Crew",
       "opens_own_window": "在单独的窗口中打开",
+      "hide_crew": "隐藏 {{name}}",
+      "show_hidden": "显示已隐藏的 Crew",
       "new_crew": "新",
       "seen_not_saved": "无法保存你已查看的状态，它会再次显示为新的。",
       "open_crew_failed": "无法打开 {{name}}。",

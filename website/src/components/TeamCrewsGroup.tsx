@@ -27,7 +27,7 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, ExternalLink, Lock, Users } from 'lucide-react'
+import { Check, ExternalLink, EyeOff, Lock, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
@@ -45,6 +45,7 @@ import { useGuardedLeave } from './NavigationLeaveGuard'
 import { KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
 import { postToHost } from '../lib/hostRelay'
 import { OPEN_RELAY_CREW_PARAM, PANE_RELAY_PREFIX, type PaneRelayCrew } from '../lib/paneRelayCrews'
+import { hideRelayCrew, relayCrewHidden, unhideRelayCrews, useHiddenRelayCrews } from '../lib/hiddenRelayCrews'
 
 /** A Remote Crews row's state, from whether its tab is open, in front, and the
  *  relay's real connection. `ROW` below is the one place each state's look and
@@ -83,11 +84,14 @@ function KiroSignInMenuItem() {
 
 /** One Team Crew. A failed Open keeps the menu open and shows why under the row.
  *  The agent hand-off is a sibling menu item, so the keyboard reaches it. The row
- *  has no close of its own: an open pane past the warm cap closes by itself. */
-function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge() }: {
+ *  has no close of its own: an open pane past the warm cap closes by itself. An
+ *  offline row that isn't open has a Hide beside it, a sibling menu item too. */
+function TeamCrewItem({ crew, refusal, onOpen, onShow, onHide, current = false, ownWindowMark = !relayPaneBridge() }: {
   crew: RelayCrewEntry
   refusal: { text: string; code?: string } | undefined
   onOpen: (endpointId: string) => void
+  /** Hides this row on this device (`lib/hiddenRelayCrews.ts`); offered only while it is unavailable. */
+  onHide?: (endpointId: string) => void
   /** The Crew opens in a window of its own, so the row says so. */
   ownWindowMark?: boolean
   /** Brings this Crew's open tab forward; set while it is open. */
@@ -170,6 +174,21 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
           </span>
         )}
       </DropdownMenuItem>
+      {state === 'unavailable' && onHide && (
+        <DropdownMenuItem
+          className="shrink-0"
+          data-testid="relay-crew-hide"
+          aria-label={t('components.relayCrews.hide_crew', { name: crew.name })}
+          title={t('components.relayCrews.hide_crew', { name: crew.name })}
+          // The menu stays open, so the next row can be hidden too.
+          onSelect={(e: Event) => {
+            e.preventDefault()
+            onHide(crew.endpointId)
+          }}
+        >
+          <EyeOff className="lucide-inline text-muted" aria-hidden />
+        </DropdownMenuItem>
+      )}
       </div>
       {refusal && (isSignedOutRefusal(refusal.code) ? (
         // Signed out is a state with a way forward, not a failure: no alert, no
@@ -217,7 +236,12 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
   const savedUnseen = useRef<string[]>([])
   const open = useRef(true)
   const [seenFailed, setSeenFailed] = useState(false)
-  const unseenKey = crews.filter(c => c.unseen).map(c => c.endpointId).join(',')
+  const relayTabs = useRelayTabs()
+  const hidden = useHiddenRelayCrews()
+  const isOpen = (c: RelayCrewEntry) => relayTabs.tabs.some(tab => tab.id === c.endpointId)
+  const shown = crews.filter(c => !relayCrewHidden(c, hidden, isOpen(c)))
+  // A hidden row is not seen: only the rows on screen are recorded.
+  const unseenKey = shown.filter(c => c.unseen).map(c => c.endpointId).join(',')
   useEffect(() => {
     const fresh = unseenKey ? unseenKey.split(',').filter(id => !sentUnseen.current.has(id)) : []
     if (fresh.length === 0) return
@@ -240,7 +264,6 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
       void clearRelayCrewsUnseen(queryClient, saved.current)
     }
   }, [queryClient])
-  const relayTabs = useRelayTabs()
   const relayActive = useAppSelector(s => s.instances?.relayActive ?? null)
   const onOpen = useCallback((endpointId: string) => {
     setRefusals(prev => {
@@ -289,13 +312,26 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
         </>
       )}
       {crews.length === 0 && !failed && !offDomain && <div className="px-3 py-1.5 text-[12px] text-muted">{t('components.relayCrews.empty')}</div>}
-      {crews.length > 0 && crews.map(c => (
+      {shown.map(c => (
             <TeamCrewItem
-              key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen}
-              onShow={relayTabs.tabs.some(tab => tab.id === c.endpointId) ? () => { relayTabs.select(c.endpointId); close() } : undefined}
+              key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen} onHide={hideRelayCrew}
+              onShow={isOpen(c) ? () => { relayTabs.select(c.endpointId); close() } : undefined}
               current={relayActive === c.endpointId}
             />
           ))}
+      {shown.length < crews.length && (
+        // Brings back the rows hidden now; a hidden Crew showing while online keeps its hide.
+        // The menu stays open to show them.
+        <DropdownMenuItem
+          data-testid="relay-crews-show-hidden"
+          onSelect={(e: Event) => {
+            e.preventDefault()
+            unhideRelayCrews(crews.filter(c => !shown.includes(c)).map(c => c.endpointId))
+          }}
+        >
+          <span className="text-[12px] text-muted">{t('components.relayCrews.show_hidden')}</span>
+        </DropdownMenuItem>
+      )}
     </div>
   )
 }
@@ -355,12 +391,16 @@ export default function TeamCrewsSwitcher({ variant, compact = false }: { varian
   // The rows the group draws; while hidden it draws none, so an open Crew keeps the bar's row.
   const listedKey = showGroup ? crews.map(c => c.endpointId).join('\n') : ''
   const listedRelayCrews = useMemo(() => new Set(listedKey ? listedKey.split('\n') : []), [listedKey])
+  const hiddenRows = useHiddenRelayCrews()
+  const relayTabs = useRelayTabs()
+  // A row hidden on this device marks nothing new.
+  const anyNew = crews.some(c => c.unseen && !relayCrewHidden(c, hiddenRows, relayTabs.tabs.some(tab => tab.id === c.endpointId)))
   return (
     <InstanceTabBar
       variant={variant}
       compact={compact}
       listedRelayCrews={listedRelayCrews}
-      extraNew={!hidden && crews.some(c => c.unseen)}
+      extraNew={!hidden && anyNew}
       // Nothing while hidden or loading, or for an empty list with no account
       // label, so the bar stays as it is without the relay. A loaded empty list with an
       // account label still mounts the group, so it says there is nothing to open.

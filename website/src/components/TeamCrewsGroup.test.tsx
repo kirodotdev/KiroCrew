@@ -17,6 +17,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { api, ApiError, type InstanceView, type RelayCrewEntry, type SsoStatus } from '../api/client'
 import TeamCrewsSwitcher, { relayRowState } from './TeamCrewsGroup'
 import { setCrewPins, setStableOrder } from './InstanceTabBar'
+import { setHiddenRelayCrews } from '../lib/hiddenRelayCrews'
 import { RELAY_VIEWER_CREWS_KEY, openRelayCrewTab, relayRefusalText } from '../hooks/useRelayViewerCrews'
 import { setActiveId } from '../store/instancesSlice'
 import { timeAgo } from '../utils/timeAgo'
@@ -86,6 +87,7 @@ beforeEach(() => {
   localStorage.clear()
   setCrewPins([])
   setStableOrder(false)
+  setHiddenRelayCrews([])
 })
 
 afterEach(() => {
@@ -353,6 +355,69 @@ describe('TeamCrewsGroup', () => {
     expect(within(rows[1]).getByText(/Shared · offline/)).toBeTruthy()
     expect(rows[1].className).toContain('opacity-40')
     expect(rows[0].className).not.toContain('opacity-40')
+  })
+
+  it('hides an offline row on this device, and Show hidden Crews brings it back', async () => {
+    withBridge()
+    const list = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({}), crew({ endpointId: 'ep-2', name: 'Old box', presence: 'NOT_CONNECTED', relayConnectionStatus: 'NOT_CONNECTED' })],
+    })
+    const seen = vi.spyOn(api, 'relayViewerCrewsSeen')
+    mount()
+    const u = userEvent.setup()
+    const group = await openGroup(u)
+    // Only the offline row offers Hide; the online one never does.
+    const hides = within(group).getAllByTestId('relay-crew-hide')
+    expect(hides.map(h => h.getAttribute('aria-label'))).toEqual(['Hide Old box'])
+    const calls = list.mock.calls.length
+    await u.click(hides[0])
+    expect(within(group).getAllByTestId('relay-crew-row').map(r => r.textContent)).toEqual([expect.stringContaining('Build box')])
+    expect(JSON.parse(localStorage.getItem('mc-relay-crews-hidden') ?? '[]')).toEqual(['ep-2'])
+    // A local choice: no list read and no gateway write.
+    expect(list.mock.calls.length).toBe(calls)
+    expect(seen).not.toHaveBeenCalled()
+    await u.click(within(group).getByTestId('relay-crews-show-hidden'))
+    expect(within(group).getAllByTestId('relay-crew-row')).toHaveLength(2)
+    expect(within(group).queryByTestId('relay-crews-show-hidden')).toBeNull()
+    expect(localStorage.getItem('mc-relay-crews-hidden')).toBe('[]')
+  })
+
+  it('a hidden row is not recorded seen, and Show hidden Crews keeps the hide of a Crew showing while online', async () => {
+    withBridge()
+    setHiddenRelayCrews(['ep-1', 'ep-2'])
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({}), crew({ endpointId: 'ep-2', name: 'Old team', crewType: 'TEAM', unseen: true, relayConnectionStatus: 'NOT_CONNECTED' })],
+    })
+    const seen = vi.spyOn(api, 'relayViewerCrewsSeen').mockResolvedValue({ ok: true })
+    mount()
+    const u = userEvent.setup()
+    // No New dot on the caret for a row the menu would not show.
+    const caret = await screen.findByRole('button', { name: /Switch crew/i })
+    expect(screen.queryByTestId('crew-switcher-new-dot')).toBeNull()
+    await u.click(caret)
+    const group = await screen.findByTestId('team-crews-group')
+    expect(within(group).getAllByTestId('relay-crew-row')).toHaveLength(1)
+    expect(seen).not.toHaveBeenCalled()
+    await u.click(within(group).getByTestId('relay-crews-show-hidden'))
+    expect(JSON.parse(localStorage.getItem('mc-relay-crews-hidden') ?? '[]')).toEqual(['ep-1'])
+    await waitFor(() => expect(seen).toHaveBeenCalledWith(['ep-2']))
+  })
+
+  it('shows a hidden Crew again while it is online or open', async () => {
+    setHiddenRelayCrews(['ep-1', 'ep-9'])
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(), closePane: vi.fn(), onPaneEvent: () => () => {} }
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({}), crew({ endpointId: 'ep-9', name: 'Lab', relayConnectionStatus: 'DISCONNECTED' })],
+    })
+    vi.spyOn(api, 'listInstances').mockResolvedValue(listResp([]))
+    const store = createTestStore({
+      instances: { warm: {}, activeId: null, mru: [], unread: {}, relayTabs: [{ id: 'ep-9', name: 'Lab' }], relayLive: ['ep-9'], relayActive: null },
+    })
+    renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store })
+    const group = await openGroup(userEvent.setup())
+    expect(within(group).getAllByTestId('relay-crew-row')).toHaveLength(2)
+    expect(within(group).queryByTestId('relay-crew-hide')).toBeNull()
+    expect(within(group).queryByTestId('relay-crews-show-hidden')).toBeNull()
   })
 
   it('types each row Shared with a group icon or Private with a lock, and keeps the own-window arrow', async () => {
