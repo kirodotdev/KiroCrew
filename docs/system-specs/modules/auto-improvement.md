@@ -1077,6 +1077,17 @@ Disposable clones and worktrees live **outside** `data/` under
 `~/.autoimprove-scratch` (override: `AUTO_IMPROVEMENT_SCRATCH`), because they are
 large, regenerable, and must not be mistaken for the durable record.
 
+A run cut off mid-cycle never reaches `run_cycle`'s teardown, so `Driver.run` first
+calls `Proposer.sweep_killed_run`. It removes the worktrees directly under
+`worktree_root` on a `cand/` branch, then the `cand/` branches no worktree still has
+checked out. It sweeps only the clone `backend/runner.py` `_sweepable_clone` names:
+the one setup-clone recorded, at exactly the scratch folder setup-clone makes for
+`target_url` and holding exactly that repository's `kirocrew.cloneidentity`, and
+only while no run thread is alive in this process and no in-flight run record names
+a writer that may still be alive. Known limit: a
+second gateway with another data home that shares the default scratch clone is not
+seen.
+
 `write_json_atomic` (tmpfile + `os.replace`) is load-bearing rather than
 stylistic: the upstream app used a plain write for the ruler and readers caught it
 mid-truncate ~31% of the time, reporting a calibrated ruler as uncalibrated.
