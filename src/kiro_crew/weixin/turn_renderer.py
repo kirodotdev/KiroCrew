@@ -3,7 +3,7 @@
 iLink has no message-edit / streaming primitive: every ``sendmessage`` creates a
 NEW chat bubble. So unlike the WeCom renderer (which replaces one bubble via WS
 frames), this renderer BUFFERS the whole turn and emits it once on ``on_done``,
-split into chunks by :mod:`kiro_crew.weixin.renderer_chunks`. While the turn
+split into chunks by :func:`kiro_crew.weixin.renderer.render_chunks`. While the turn
 runs it holds the native "typing…" indicator on, which is the only progress
 affordance iLink offers. A local image reference in the answer
 (``![alt](/abs/path.png)``) is cut out and sent after the text as a picture.

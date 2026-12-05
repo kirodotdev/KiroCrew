@@ -597,6 +597,40 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "sent"), [(None, "legacy"), ("auto", "auto")])
+async def test_a_target_starts_its_own_stdio_server_once_when_it_runs(agents_dir, named, sent):
+    from kiro_crew.acp._dispatch import attach_kas_custom_agents
+
+    own: dict = {"command": "own-server"}
+    if named:
+        own["versionNegotiation"] = named
+    _write(agents_dir, _delegator("helper"))
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": {"own": own}})
+
+    extras = await _extras()
+    params: dict = {"mcpServers": []}
+    attach_kas_custom_agents(params, extras.custom_agents)
+    wire = {a["id"]: a for a in params["_meta"]["kiro"]["customAgents"]}
+
+    # In its own block, so it starts only when the sub-agent runs, and with no
+    # ``server/discover`` probe unless the entry asks for one.
+    assert wire["helper"]["mcpServers"]["own"].get("versionNegotiation") == sent
+    assert "own" not in {e.get("name") for e in params["mcpServers"]}
+    assert "own" not in (wire["delegator"].get("mcpServers") or {})
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_session_agent_declares_alike_stays_one_declaration(agents_dir):
+    own = {"own": {"command": "own-server"}}
+    _write(agents_dir, {**_delegator("helper"), "mcpServers": own})
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": own})
+
+    wire = _wire(await _extras())
+
+    assert wire["helper"]["mcpServers"]["own"] == wire["delegator"]["mcpServers"]["own"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("parent_opts_in", [True, False])
 async def test_a_pooled_stub_stays_while_an_agent_in_the_batch_loads_its_server(
     agents_dir, mcp_json, parent_opts_in

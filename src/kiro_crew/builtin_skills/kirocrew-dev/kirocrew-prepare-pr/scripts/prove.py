@@ -92,6 +92,8 @@ def _sibling(filename: str, name: str) -> Any:
 _tool_argv = _sibling("_tool_argv.py", "_prepare_pr_prove_tool_argv")
 # How --base is read, the same in every prepare-pr script.
 _base_ref = _sibling("_base_ref.py", "_prepare_pr_prove_base_ref")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _sibling("_bounded_run.py", "_prepare_pr_prove_bounded_run")
 
 # Emitted into the temp dir and put on PYTHONPATH so pytest reports its own
 # counts.  Reading pytest's report objects is both safer and more precise than
@@ -681,7 +683,7 @@ def run_pytest(
         "PROVE_WATCHED": str(watch_list) if watched else "",
     }
     try:
-        r = subprocess.run(
+        r = _bounded_run.run(
             cmd,
             cwd=str(worktree),
             capture_output=True,

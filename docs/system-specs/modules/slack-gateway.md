@@ -659,9 +659,10 @@ At the top of `GatewayOrchestrator.run()` a task starts `workspace_boot_wait.wai
 **No unattended path updates or restarts a running gateway** (maintainer
 decision of 2026-11-10,
 [decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)).
-A policy refresh that refuses the bound address is the one exception: it restarts
-the gateway once it is idle ([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md),
-[governance](governance.md)).
+Two exceptions, each a restart once idle. A policy refresh that refuses the bound
+address restarts the gateway ([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md),
+[governance](governance.md)), and the desktop app restarts the gateway it started
+when its window shows the fallback page (below, "The stale-asset watchdog reports").
 The update coordinator may do exactly one thing on its own: build a new version
 BESIDE the running install and leave it staged. That is only possible on a
 `cli.sh` managed-venv install; a git checkout (`git reset`) and a policy
@@ -1406,6 +1407,27 @@ supervisor re-entry check or stay-up refusal. The
 stop at exit 0 and the other self-initiated exits at their own statuses.
 `update_ownership.restart_refusal` has its own tests; in core only
 `dashboard/bind_refresh.py` reads it.
+
+**The desktop app restarts the gateway it started when its window shows the
+fallback page** (the one exception to the rule above for the watchdog's case,
+[decision](../../decisions/2026-12-04-the-desktop-app-restarts-its-own-gateway-once-idle-when-its-window-shows-the-fallback-page.md)).
+A window that loads after the vanish gets the "Dashboard HTML not found" page
+(`DASHBOARD_HTML_NOT_FOUND_MARKER`, `dashboard/urls.py`), which cannot show the
+notice above. The shell's `runtime/gateway/fallback-restart.js` restarts only when
+all three hold: the MAIN window shows that page (a window still running the real
+dashboard is left alone), the gateway is the child the app spawned and it still
+runs (an adopted, service, remote or tunnelled gateway is never asked), and the
+gateway's own `POST /api/restart/when-idle` answers idle, first as a read and then
+with `commit`, the two steps `kirocrew restart --when-idle` takes, never forced. A
+busy, held-off, refused or failed answer waits (15 s, 30 s, 60 s, then every 120 s)
+while the window stays on that page, so a running turn is never cut. The restart is
+the desktop's Settings restart (stop the child, respawn, reconnect), and the
+`commit` is asked once its splash is up, right before the stop, with a deadline
+longer than the gateway's drain. The splash, the main window and the same child
+are checked before it and again once its reply is in; anything but a clean idle
+answer with all three still true withdraws the stop, releases the commit and
+reconnects the window quietly. One automatic restart per incident: when the
+page is back after it, it stays, and a load of the real dashboard ends the incident.
 
 The operator's opt-out from automatic restarts is read in one place,
 `stale_asset_watchdog.auto_restart_disabled()`: `KIROCREW_AUTO_RESTART=0`, or an

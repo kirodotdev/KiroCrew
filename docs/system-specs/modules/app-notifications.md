@@ -314,6 +314,10 @@ and the note that a stored Kiro CLI pick now runs on Kiro Agent
 and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
 (`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
 `harness` param);
+and the note on `system.terminal` that a terminal shell exited non-zero, one id per way
+it ended under one shared title (`terminal_exited_code` with the `code` param,
+`terminal_exited_signal` and `terminal_exited_signal_number` with the `signal` param,
+`dashboard/handlers/terminal_lifecycle.py::_shell_failure_note`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -329,6 +333,7 @@ producer, its English against the catalog and the meta refusal;
 `test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
 `test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `test_crewmate_harness_inherit.py` pins the Bots-follow-Settings id, its param and its English;
+`test_terminal_handler_child_process.py` pins each terminal exit id, its param and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

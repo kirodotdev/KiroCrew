@@ -279,6 +279,26 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
   )
 }
 
+/** Terminal commands the person types verbatim, so they stay out of the catalog. */
+const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
+const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
+
+/**
+ * Whether the gateway refuses `bundlePath` because the app's files no longer match
+ * its startup approval (`routes_static.handle_app_ui_file`). Read once after an
+ * import fails; any other answer, or no answer, keeps the import's own error.
+ */
+async function refusedByStartupApproval(bundlePath: string): Promise<boolean> {
+  try {
+    const res = await fetch(bundlePath)
+    if (res.status !== 409) return false
+    const body: unknown = await res.json()
+    return (body as { code?: unknown } | null)?.code === 'app_startup_approval_required'
+  } catch {
+    return false
+  }
+}
+
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -383,13 +403,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
       noteAppBundleImport(app.name)
       // A startup mount never reloads the page, so a missing registry chunk must
       // not either: it fails here instead and `onFailure` contains it.
-      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(err => {
+      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(async err => {
         // eslint-disable-next-line no-console -- surface bundle load failures for debugging
         console.error('[AppHost] Failed to load %s from %s:', app.name, bundlePath, err)
         if (onFailure) {
           onFailure(err)
           return { default: () => null }
         }
+        // A rejected import() carries no status or body, so the gateway's refusal
+        // of an app whose files changed since its startup approval (a 409 with a
+        // remedy) would reach the person as a bare import error.
+        const approvalRefused = await refusedByStartupApproval(bundlePath)
         // Return a module with a default export that shows the error
         return {
           default: () => (
@@ -402,7 +426,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
                   askAgent
                   testId="app-host-load-error"
                   className="mb-4 text-left"
-                  message={errMessage(err) || String(err)}
+                  message={approvalRefused
+                    ? i18nT('components.appHost.startup_approval_changed', {
+                      approve: startupApproveCommand(app.name),
+                      revoke: startupRevokeCommand(app.name),
+                    })
+                    : errMessage(err) || String(err)}
+                  footer={approvalRefused
+                    // An approval reaches a tab only on its next load, and a failed
+                    // module import can stay in this document's module map.
+                    ? <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>
+                    : undefined}
                 />
                 <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
               </div>

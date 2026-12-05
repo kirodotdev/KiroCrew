@@ -1068,7 +1068,9 @@ def apply_import_zip(
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 # The dashboard export never carries crons/, so its import installs no
                 # script: only the CLI restore pauses the jobs whose scripts it changes.
-                replaced = [c for c in COMPONENTS if c != "cron-scripts"]
+                # Nor `dashboard`: this import adds the archive's chat folders itself,
+                # without overwriting this install's (`import_folders` below).
+                replaced = [c for c in COMPONENTS if c not in ("cron-scripts", "dashboard")]
                 try:
                     _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:

@@ -152,7 +152,7 @@ async def mint_embed_token(
 
     One thing IS recorded: the hop we lent and when the token we issued against
     it expires, in the registry document's own port-keyed lease table (see
-    :meth:`InstanceRegistry.lend_hop`). Until that moment the port is withheld
+    :meth:`InstancesRegistry.lend_hop`). Until that moment the port is withheld
     from allocation -- see :meth:`_reserved_ports` -- because the hub rides the
     port NUMBER, and handing that number to another crew while the hub's token
     is still valid is what delivers one crew's credential to a different crew's

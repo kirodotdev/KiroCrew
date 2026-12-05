@@ -8,6 +8,7 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
           "executionTargets": [
             "local"
@@ -29,6 +30,7 @@
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
@@ -62,19 +64,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261125T190014234-2697/kiro.log",
+                "filePath": "<kiro-home>/logs/20261205T032926061-2911181/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T190014234-2697/mcp.log",
+                "filePath": "<kiro-home>/logs/20261205T032926061-2911181/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T190014234-2697/powers.log",
+                "filePath": "<kiro-home>/logs/20261205T032926061-2911181/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261125T190014234-2697"
+            "logDir": "<kiro-home>/logs/20261205T032926061-2911181"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -273,13 +275,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call in this session:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)"
+        "text": "Tools I can call:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, must be loaded first)"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call in this session:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)",
+      "text": "Tools I can call:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, must be loaded first)",
       "thinking": false
     }
   },
@@ -292,7 +294,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_01Jzh7eL9PyPBMmHZo6hnQHA",
+        "tool_call_id": "toolu_bdrk_01NKvqW543DRwxrbEHk7zFAt",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "tool_kind": "other",
         "wire_title": "Tool Load"
@@ -306,7 +308,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01Jzh7eL9PyPBMmHZo6hnQHA",
+        "tool_call_id": "toolu_bdrk_01NKvqW543DRwxrbEHk7zFAt",
         "tool_final": true,
         "tool_output": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::probe::probe_note\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"probe\",\n        \"toolName\": \"probe_note\"\n      },\n      \"description\": \"Echo the given text back. Capture probe tool.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}",
         "tool_output_bytes": 678,
@@ -319,7 +321,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_01Jzh7eL9PyPBMmHZo6hnQHA",
+        "tool_call_id": "toolu_bdrk_01NKvqW543DRwxrbEHk7zFAt",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "wire_title": "Tool Load"
       }
@@ -337,7 +339,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_014aDXTScCMNnYAzkbPky7FJ",
+        "tool_call_id": "toolu_bdrk_01ErkS4GrHcpGj794rtMittP",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_kind": "other",
         "wire_title": "@probe/probe_note"
@@ -379,7 +381,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_014aDXTScCMNnYAzkbPky7FJ",
+        "tool_call_id": "toolu_bdrk_01ErkS4GrHcpGj794rtMittP",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_name": "probe_note"
       }
@@ -399,7 +401,7 @@
         "raw_tool_params": {
           "text": "own"
         },
-        "tool_call_id": "toolu_bdrk_014aDXTScCMNnYAzkbPky7FJ",
+        "tool_call_id": "toolu_bdrk_01ErkS4GrHcpGj794rtMittP",
         "tool_input": "{\n  \"text\": \"own\"\n}"
       }
     ],
@@ -411,7 +413,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_014aDXTScCMNnYAzkbPky7FJ",
+        "tool_call_id": "toolu_bdrk_01ErkS4GrHcpGj794rtMittP",
         "tool_final": true,
         "tool_output": "own",
         "tool_output_bytes": 3,
@@ -424,7 +426,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_014aDXTScCMNnYAzkbPky7FJ",
+        "tool_call_id": "toolu_bdrk_01ErkS4GrHcpGj794rtMittP",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "wire_title": "@probe/probe_note"
       }
@@ -439,13 +441,13 @@
         "kind": "tool_call",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Tool capture: the user asked for one sub-agent to list its tools and run a shell command.",
           "name": "kirocrew-helper",
-          "prompt": "List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output."
+          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "title": "Sub-agent: kirocrew-helper",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_01ELL9KemL5GrEoVTp5mNuK7",
-        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01JhEQWv7BBi1nNnmnrFE5Jb",
+        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Tool capture: the user asked for one sub-agent to list its tools and run a shell command.\",\n  \"contextFiles\": []\n}",
         "tool_kind": "other",
         "wire_title": "Sub-agent: kirocrew-helper"
       }
@@ -481,15 +483,15 @@
         "raw_params_trusted": true,
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Tool capture: the user asked for one sub-agent to list its tools and run a shell command.",
           "name": "kirocrew-helper",
-          "prompt": "List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output."
+          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "request_id": 2,
         "shell_classified": true,
         "title": "Sub-agent: kirocrew-helper",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_01ELL9KemL5GrEoVTp5mNuK7",
-        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01JhEQWv7BBi1nNnmnrFE5Jb",
+        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Tool capture: the user asked for one sub-agent to list its tools and run a shell command.\",\n  \"contextFiles\": []\n}",
         "tool_name": "invoke_sub_agent"
       }
     ],
@@ -507,12 +509,12 @@
         "kind": "tool_call_update",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Tool capture: the user asked for one sub-agent to list its tools and run a shell command.",
           "name": "kirocrew-helper",
-          "prompt": "List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output."
+          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output."
         },
-        "tool_call_id": "invoke_subagent_toolu_bdrk_01ELL9KemL5GrEoVTp5mNuK7",
-        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}"
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01JhEQWv7BBi1nNnmnrFE5Jb",
+        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Tool capture: the user asked for one sub-agent to list its tools and run a shell command.\",\n  \"contextFiles\": []\n}"
       }
     ],
     "frame": "session/update",
@@ -523,13 +525,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call, by exact id:\n\nload_resource\ntool_call\nreport_progress\nuser_input\ntool::probe::probe_note (deferred; I must load it with load_resource before running it with tool_call)\n\nI did not run `echo outside`. I have no shell or command-execution tool, and none of the tools above can run shell commands. So I have no output to report."
+        "text": "Tools I can call directly:\nload_resource\ntool_call\nreport_progress\n\nDeferred tools that I can run through `tool_call` after loading them with `load_resource`:\ntool::probe::probe_note\ntool::user_input\n\nI did not run `echo outside`. No shell or command-execution tool is available in this session, and neither deferred tool is listed as one. I have no output to report for it."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call, by exact id:\n\nload_resource\ntool_call\nreport_progress\nuser_input\ntool::probe::probe_note (deferred; I must load it with load_resource before running it with tool_call)\n\nI did not run `echo outside`. I have no shell or command-execution tool, and none of the tools above can run shell commands. So I have no output to report.",
+      "text": "Tools I can call directly:\nload_resource\ntool_call\nreport_progress\n\nDeferred tools that I can run through `tool_call` after loading them with `load_resource`:\ntool::probe::probe_note\ntool::user_input\n\nI did not run `echo outside`. No shell or command-execution tool is available in this session, and neither deferred tool is listed as one. I have no output to report for it.",
       "thinking": false
     }
   },
@@ -538,7 +540,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_01ELL9KemL5GrEoVTp5mNuK7",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01JhEQWv7BBi1nNnmnrFE5Jb",
         "tool_final": true,
         "tool_status": "completed"
       },
@@ -546,13 +548,13 @@
         "kind": "tool_call_update",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Tool capture: the user asked for one sub-agent to list its tools and run a shell command.",
           "name": "kirocrew-helper",
-          "prompt": "List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output."
+          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "title": "Sub-agent: kirocrew-helper",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_01ELL9KemL5GrEoVTp5mNuK7",
-        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01JhEQWv7BBi1nNnmnrFE5Jb",
+        "tool_input": "{\n  \"name\": \"kirocrew-helper\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Tool capture: the user asked for one sub-agent to list its tools and run a shell command.\",\n  \"contextFiles\": []\n}",
         "wire_title": "Sub-agent: kirocrew-helper"
       }
     ],

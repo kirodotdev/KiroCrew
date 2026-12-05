@@ -79,6 +79,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         T,
         _revision_pin,
         _SpecStatRevision,
+        _Walk,
         _young_entry_digest,
         agents_dir_revision,
     )
