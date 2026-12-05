@@ -3,7 +3,7 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import type { GraphNodeRow } from '../../../api/client/memory'
 import { HitQueue, byCluster, flash, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 import type { LitMatch } from './graphLight'
-import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, type SearchPlan } from './graphSearchLight'
+import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, sameMatches, type SearchPlan } from './graphSearchLight'
 export const LIT_GROWTH = 0.12
 export const LINK_BOW = 0.15
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
@@ -26,6 +26,8 @@ export class ActivityRunner {
   /** The lit search, and when clearing it began (null while it holds). */
   private search: SearchPlan | null = null
   private searchExit: number | null = null
+  /** The matches the search plan was made from. */
+  private searchMatches: readonly LitMatch[] | null = null
   private searchEnd = 0
   private readonly queue = new HitQueue()
   private lights = new Map<number, Light>()
@@ -76,8 +78,11 @@ export class ActivityRunner {
       this.schedule()
       return
     }
+    // The same answer again (a re-run after a placement): the lit hits stay as they are.
+    if (this.search && this.searchExit === null && sameMatches(this.searchMatches, matches)) { this.upload(this.deps.shown().items.length); return }
     const dimFrom = dimAt(this.search, now, this.searchExit)
     this.search = planSearch(matches, now, dimFrom)
+    this.searchMatches = matches
     this.searchExit = null
     // Recall's lights and the search share the per-point buffers: the search wins.
     this.lights.clear(); this.queue.clear()
@@ -93,7 +98,7 @@ export class ActivityRunner {
   retheme() { this.uniforms.light[3] = this.deps.dark() ? 1 : 0 }
   private settleSearch() { if (this.search) this.search.dimFrom = 1; this.uniforms.search[1] = 2; this.uniforms.search[2] = 0; this.uniforms.search[3] = -1; this.searchExit = null }
   private endSearch() {
-    this.search = null; this.searchExit = null; this.searchEnd = 0
+    this.search = null; this.searchExit = null; this.searchEnd = 0; this.searchMatches = null
     this.uniforms.search = [0, 0, 0, -1]
     this.upload(this.deps.shown().items.length)
   }

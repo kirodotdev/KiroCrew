@@ -174,6 +174,31 @@ describe('one outward activation, flashed then faded together', () => {
       expect(runner.uniforms.search[1]).toBe(2)
     } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
+  it('keeps a lit search as it is when the same answer comes back, and plans a new one for new hits', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    let now = 0
+    const uploads: number[][] = []
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: (at: Float32Array) => { uploads.push([...at]) }, requestRender: vi.fn() }),
+      shown: () => ({ items }),
+      dark: () => false, movedAt: () => -1000, now: () => now,
+    } as unknown as RunnerDeps)
+    try {
+      runner.setRunning(true)
+      runner.setSearch([{ id: 'b', cluster: 0, score: 1 }, { id: 'd', cluster: 1, score: 0.5 }])
+      const started = runner.uniforms.search[0]
+      const lit = uploads.at(-1)
+      now = 5000
+      // A re-run after a placement answers the same: nothing starts over.
+      runner.setSearch([{ id: 'b', cluster: 0, score: 1 }, { id: 'd', cluster: 1, score: 0.5 }])
+      expect(runner.uniforms.search[0]).toBe(started)
+      expect(uploads.at(-1)).toEqual(lit)
+      // Another answer is planned again.
+      runner.setSearch([{ id: 'b', cluster: 0, score: 1 }])
+      expect(runner.uniforms.search[0]).toBe(5000)
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
   it('sends a lit search again once the canvas holds the marks of a new drawn set', () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
     const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
