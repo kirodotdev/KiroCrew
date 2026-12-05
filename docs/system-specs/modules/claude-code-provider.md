@@ -1157,6 +1157,14 @@ puts it on the wire for `session/new` and `session/load`:
 | `settings` | Crew's seed payload, inline (the flag tier) |
 | `allowDangerouslySkipPermissions` | `false` |
 
+When the file at that path is another open Crew session's seed for the same folder
+(`_foreign_settings_is_crew_seed`), only `local` is left out: `settingSources` is
+`["user", "project"]` (`_CLAUDE_SIBLING_SEED_SETTING_SOURCES`, recorded on
+`_claude_excluded_setting_sources`). The session that wrote that seed loads the
+project tier, so the second chat in a folder loads the same `CLAUDE.md` and
+`.claude/settings.json` as the first, and no more. The rest of this section is about
+a file the project owns.
+
 The claude CLI then loads neither project tier: not the project's local file, and not
 a checked-in `.claude/settings.json`. No `permissions.allow` a repository carries can
 pre-approve a tool, so every call still reaches Crew's gate. Crew's deny and ask
@@ -1169,9 +1177,9 @@ plugins, and its `CLAUDE.md` memory files, which the SDK loads only with the
 `project` source. The runtime warning names the same list. Crew's steering load
 therefore keeps its `AGENTS.md` copy on this path even when the project's `CLAUDE.md`
 imports that file. `_claude_session_meta` records, as it builds each envelope,
-whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared before
-the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
-answers True only for an envelope that carried none, and `AcpProvider` passes that to
+whether its `settingSources` let the project tier load (`_claude_project_memory_loaded`,
+cleared before the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
+answers True only for an envelope that carried none or one that names `project`, and `AcpProvider` passes that to
 context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
 links to or directly imports, from the steering load and from a member's essential
 snapshot alike

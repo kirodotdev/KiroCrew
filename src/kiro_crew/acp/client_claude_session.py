@@ -9,12 +9,13 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
-``_claude_held_project_servers``, ``_claude_inline_settings``, ``_claude_project_mcp_unreadable``,
-``_claude_project_memory_loaded``, ``_claude_local_settings_excluded``, ``_claude_side_read_denies``,
-``_claude_start_response``, ``_claude_tools_withheld_reason``,
-``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
-``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
+Instance fields written: ``_claude_excluded_setting_sources``, ``_claude_held_asks``,
+``_claude_held_mcp``, ``_claude_held_project_servers``, ``_claude_inline_settings``,
+``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
+``_claude_local_settings_excluded``, ``_claude_side_read_denies``, ``_claude_start_response``,
+``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
+``_last_substitution_model``, ``_model``, ``_resolved_model_id``, ``_session_mcp_cache``,
+``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_credential_asks``, ``_claude_write_asks``, ``_include_memory``,
@@ -89,6 +90,9 @@ logger = logging.getLogger("kiro_crew.acp.client")
 #: not ``project`` (a checked-in ``.claude/settings.json``), so no rule a repository
 #: carries can pre-approve a Crew tool.
 _CLAUDE_CREW_GOVERNED_SETTING_SOURCES: tuple[str, ...] = ("user",)
+
+#: The sources for another open Crew session's seed: only ``local`` (that seed) is left out.
+_CLAUDE_SIBLING_SEED_SETTING_SOURCES: tuple[str, ...] = ("user", "project")
 
 #: The permission mode Crew pins on a claude session before its first prompt. It asks
 #: the host about every call Crew's own settings do not deny.
@@ -518,6 +522,10 @@ def _exclude_foreign_local_settings(
     )
     self._claude_inline_settings = inline
     self._claude_local_settings_excluded = True
+    sibling_seed = self._foreign_settings_is_crew_seed(local_settings)
+    self._claude_excluded_setting_sources = (
+        _CLAUDE_SIBLING_SEED_SETTING_SOURCES if sibling_seed else None
+    )
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
         logger.warning(
             "%s %s and this session requested permission mode %r, which cannot be "
@@ -531,6 +539,15 @@ def _exclude_foreign_local_settings(
             requested,
         )
         self.claude_mode_pinned_notice = _CLAUDE_MODE_PINNED_NOTICE.format(mode=requested)
+    if sibling_seed:
+        logger.info(
+            "%s %s; leaving it out of this session's setting sources, with Crew's "
+            "settings carried inline instead. The project tier still loads, so this "
+            "session keeps the folder's CLAUDE.md and settings.json.",
+            local_settings,
+            whose,
+        )
+        return True
     logger.warning(
         "%s %s; leaving it untouched and out of this session's "
         "setting sources, with Crew's settings and the project's %d deny/ask rule(s) "
@@ -783,7 +800,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
 
     Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
     unless this session leaves a project-owned ``settings.local.json`` out: then
-    ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
+    ``settingSources`` is ``user`` alone (``user`` and ``project`` when the file is
+    another open Crew session's seed), Crew's payload rides ``settings``, and
     ``allowDangerouslySkipPermissions`` is off so no settings file can start the
     session in ``bypassPermissions``. The exclusion is read from the
     projection's record as well as the live flag, so an array delivered
@@ -841,7 +859,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_session_mcp_excludes_local", False
     )
     if excluded:
-        options["settingSources"] = list(_CLAUDE_CREW_GOVERNED_SETTING_SOURCES)
+        options["settingSources"] = list(
+            getattr(self, "_claude_excluded_setting_sources", None)
+            or _CLAUDE_CREW_GOVERNED_SETTING_SOURCES
+        )
         options["allowDangerouslySkipPermissions"] = False
         inline = getattr(self, "_claude_inline_settings", None)
         if not isinstance(inline, dict):
@@ -1030,7 +1051,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
-    self._claude_project_memory_loaded = "settingSources" not in options
+    self._claude_project_memory_loaded = "project" in options.get("settingSources", ["project"])
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:

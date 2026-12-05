@@ -95,6 +95,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # that file out of its setting sources, carrying Crew's settings inline in
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
+        # The setting sources that exclusion sends: ``user`` alone for a project's
+        # own file, ``user`` and ``project`` for a sibling Crew session's seed.
+        self._claude_excluded_setting_sources: tuple[str, ...] | None = None
         self._claude_inline_settings: dict[str, Any] | None = None
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).

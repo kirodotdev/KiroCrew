@@ -7,9 +7,10 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
-``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
-``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_tools_withheld_reason``,
+Instance fields written: ``_claude_excluded_setting_sources``, ``_claude_inline_settings``,
+``_claude_local_settings_excluded``, ``_claude_settings_authored``,
+``_claude_settings_claim_unrevoked``, ``_claude_settings_shared``, ``_claude_settings_written``,
+``_claude_tools_withheld_reason``,
 ``_permission_surface_share_validated``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
@@ -536,6 +537,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     local_settings = self._claude_local_settings_path()
     # Re-decided on every run; only the foreign-file branch below sets it.
     self._claude_local_settings_excluded = False
+    self._claude_excluded_setting_sources = None
     self._claude_inline_settings = None
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None
