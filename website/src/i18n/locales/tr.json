@@ -11534,6 +11534,7 @@
         "memory_preparing": "Ağ geçidi yeniden başlatıldıktan sonra bellek hâlâ hazırlanıyor. Kuyruktaki mesajlar bellek hazır olduğunda çalıştırılacak.",
         "model_access_fallback": "Hesabınız {{rejected}} modelini kullanamıyor — onun yerine {{model}} üzerinde çalışılıyor.",
         "model_server_error_fallback": "{{primary}} sürekli sunucu hatası döndürüyor — {{primary}} düzelene kadar {{fallback}} üzerinde çalışılıyor.",
+        "provider_budget_artifact_give_up": "Model, yanıt yerine dahili bir durum döndürdü ve otomatik devam kullanılamıyor veya zaten tükenmiş. Yanıtı almak için isteğinizi yeniden gönderin.",
         "model_session_recovery_cancelled": "Model oturumu kurtarma işlemi iptal edildi — hiçbir şey çalıştırılmadı.",
         "model_throttled_fallback": "{{primary}} kısıtlanıyor — {{primary}} düzelene kadar {{fallback}} üzerinde çalışılıyor.",
         "model_unavailable": "{{model}} şu anda sunulmuyor — bu oturum onun yerine otomatik modelle çalışıyor. Mesaj kutusundan başka bir model seçin veya olduğu gibi bırakın: model seçiminiz korunur ve model yeniden sunulduğunda otomatik olarak kullanılır.",
