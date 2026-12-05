@@ -8617,7 +8617,8 @@ guide the tab was walking in any chat is superseded. A link guide is never retir
 as a closed chat, and when its tab's lease lapses it ends (`lease_lapsed`) instead of
 waiting to be claimed again, since a reloaded tab is a new tab. A typed refusal
 (`link_refused`, `link_unknown`) shows the notice `guideLinkNotice.tsx` and opens
-nothing: one notice at a time, the next press replacing it, gone when the person closes
+nothing (the tab's own refusal as a status notice, the gateway's through `ErrorNotice`
+with the request's report and no agent hand-off): one notice at a time, the next press replacing it, gone when the person closes
 it or leaves the page it appeared on; any other failure (an older gateway, a dropped connection) opens the
 place's plain route, which the tab's own check already allowed. `GET /go/{kind}/{target}`
 serves the SPA shell, whose `/go` page runs the same press once the socket is up,

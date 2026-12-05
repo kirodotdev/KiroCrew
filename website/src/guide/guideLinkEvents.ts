@@ -4,12 +4,16 @@
  * to reach it. A leaf module, so the guide context imports no component.
  */
 import type { GuideLinkRefusal } from './guideLinks'
+import type { ErrorReport } from '../utils/errorReport'
 
 export const GUIDE_LINK_NOTICE_EVENT = 'kc:guide-link-notice'
 
-/** Show the guide link notice for *reason*. */
-export function announceGuideLinkNotice(reason: GuideLinkRefusal): void {
-  window.dispatchEvent(new CustomEvent(GUIDE_LINK_NOTICE_EVENT, { detail: { reason } }))
+/** Show the guide link notice for *reason*. With *failure*, the gateway refused
+ *  the press (a failed request), so the notice is an error and carries the
+ *  request's report when the journal holds one; without, this tab's own check
+ *  said no before anything was asked. */
+export function announceGuideLinkNotice(reason: GuideLinkRefusal, failure?: { report?: ErrorReport }): void {
+  window.dispatchEvent(new CustomEvent(GUIDE_LINK_NOTICE_EVENT, { detail: { reason, failure } }))
 }
 
 /**

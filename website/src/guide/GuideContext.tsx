@@ -45,6 +45,7 @@ import { currentGuideViewport, guideClaimPlacements, replanPlacementFor, resolve
 import { abortProbes, findReport } from './findByName'
 import { linkWalkableHere, resolveGuideLink } from './guideLinks'
 import { announceGuideLinkNotice, registerGuideLinkOpener } from './guideLinkEvents'
+import { reportForError } from '../utils/errorReport'
 
 /** A `ui.find` step's search, as the gateway may hear it (`findReport`); undefined for any other step. */
 function findReportFor(step: GuideStepPlan | null): ReturnType<typeof findReport> | undefined {
@@ -430,7 +431,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
         // route, which this tab's own check already allowed.
         const code = apiErrorCode(err)
         if (code === 'link_refused' || code === 'link_unknown') {
-          announceGuideLinkNotice(code === 'link_unknown' ? 'unknown' : 'refused')
+          announceGuideLinkNotice(code === 'link_unknown' ? 'unknown' : 'refused', { report: reportForError(err) })
           if (replace) navigate('/', { replace: true })
         } else {
           // Asked again: a draft typed while the request was out was never

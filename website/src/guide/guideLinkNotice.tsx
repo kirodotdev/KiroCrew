@@ -20,10 +20,12 @@ import { i18nT } from '../i18n/t'
 import GoLink from './GoLink'
 import type { GuideLinkRefusal } from './guideLinks'
 import { GUIDE_LINK_NOTICE_EVENT } from './guideLinkEvents'
+import ErrorNotice from '../components/ErrorNotice'
+import type { ErrorReport } from '../utils/errorReport'
 
 export default function GuideLinkNotice() {
   // `seq` tells a repeated notice from the one it replaces.
-  const [notice, setNotice] = useState<{ reason: GuideLinkRefusal; seq: number } | null>(null)
+  const [notice, setNotice] = useState<{ reason: GuideLinkRefusal; seq: number; failure?: { report?: ErrorReport } } | null>(null)
   const navigate = useNavigate()
   const guardedLeave = useGuardedLeave()
   const { pathname } = useLocation()
@@ -46,35 +48,48 @@ export default function GuideLinkNotice() {
   // (the `/go` page's press) can announce.
   useLayoutEffect(() => {
     const receive = (event: Event) => {
-      const r = (event as CustomEvent).detail?.reason
+      const detail = (event as CustomEvent).detail
+      const r = detail?.reason
+      const failure = detail?.failure && typeof detail.failure === 'object' ? detail.failure as { report?: ErrorReport } : undefined
       // One at a time: a new notice replaces the one on screen.
-      if (r === 'unknown' || r === 'refused') setNotice({ reason: r, seq: (seq.current += 1) })
+      if (r === 'unknown' || r === 'refused') setNotice({ reason: r, seq: (seq.current += 1), failure })
     }
     window.addEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
     return () => window.removeEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
   }, [])
   if (!notice) return null
-  const { reason } = notice
+  const { reason, failure } = notice
   const close = () => setNotice(null)
+  const text = i18nT(reason === 'unknown' ? 'components.guideLinkNotice.unknown' : 'components.guideLinkNotice.refused')
+  const wayForward = reason === 'unknown'
+    ? <GoLink kind="setting" id="about.version" className="mt-1 inline-flex text-accent hover:underline" onOpen={close}>
+        {i18nT('components.guideLinkNotice.check_updates')}
+      </GoLink>
+    : <a href="/settings" className="mt-1 inline-flex text-accent hover:underline"
+        onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); guardedLeave(() => { close(); navigate('/settings') }, '/settings') }}>
+        {i18nT('components.guideLinkNotice.open_settings')}
+      </a>
+  if (failure) {
+    // The gateway refused the press: a failed request, so the shared error
+    // surface carries it with its report.
+    // No hand-off: the press can come from any page, and the hand-off's move to
+    // the chat would leave a draft on that page without asking.
+    return (
+      <div className="pointer-events-auto mt-2" data-testid="guide-link-notice">
+        <ErrorNotice message={text} report={failure.report} onDismiss={close} actions={wayForward} testId="guide-link-error" />
+      </div>
+    )
+  }
   return (
     <Glass variant="panel" radius={16} role="status" aria-live="polite" data-testid="guide-link-notice"
       className="notif-material glass-shadow pointer-events-auto mt-2 block rounded-2xl px-3 py-2.5 text-[13px]">
       <div className="flex items-start gap-2">
-        <span className="flex-1 min-w-0 break-words text-text">
-          {i18nT(reason === 'unknown' ? 'components.guideLinkNotice.unknown' : 'components.guideLinkNotice.refused')}
-        </span>
+        <span className="flex-1 min-w-0 break-words text-text">{text}</span>
         <IconButton aria-label={i18nT('components.notifications.notificationBanner.dismiss_notification')} onClick={close}>
           <X size={14} />
         </IconButton>
       </div>
-      {reason === 'unknown'
-        ? <GoLink kind="setting" id="about.version" className="mt-1 inline-flex text-accent hover:underline" onOpen={close}>
-            {i18nT('components.guideLinkNotice.check_updates')}
-          </GoLink>
-        : <a href="/settings" className="mt-1 inline-flex text-accent hover:underline"
-            onClick={e => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; e.preventDefault(); guardedLeave(() => { close(); navigate('/settings') }, '/settings') }}>
-            {i18nT('components.guideLinkNotice.open_settings')}
-          </a>}
+      {wayForward}
     </Glass>
   )
 }

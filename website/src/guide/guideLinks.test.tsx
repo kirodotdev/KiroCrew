@@ -181,6 +181,8 @@ describe('a press (B5, one step)', () => {
     const notice = await screen.findByTestId('guide-link-notice')
     expect(notice.textContent).toContain(i18nT('components.guideLinkNotice.refused'))
     expect(notice.textContent).toContain(i18nT('components.guideLinkNotice.open_settings'))
+    // This tab's own check, before any request: not an error.
+    expect(screen.queryByTestId('guide-link-error')).toBeNull()
     expect(opens).toEqual([])
     expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
     fireEvent.click(screen.getByRole('button', { name: i18nT('components.notifications.notificationBanner.dismiss_notification') }))
@@ -200,6 +202,8 @@ describe('a press (B5, one step)', () => {
     renderWith(md(guideLinkPath('setting', guidable.id)))
     fireEvent.click(await screen.findByRole('link', { name: 'the setting' }))
     await screen.findByTestId('guide-link-notice')
+    // A failed request: the shared error surface, with the same words.
+    expect(screen.getByTestId('guide-link-error').textContent).toContain(i18nT('components.guideLinkNotice.refused'))
     expect(screen.getByTestId('loc').textContent).toBe('/chat/slot-A')
   })
 
