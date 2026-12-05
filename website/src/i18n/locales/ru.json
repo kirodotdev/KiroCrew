@@ -7948,6 +7948,7 @@
       "memory_new": "Станет",
       "memory_last_ticked": "Чтобы сохранить и эту запись, отклони карточку.",
       "primary_memory_send": "Отправить",
+      "note_memory_send": "После отправки кнопка «Отменить» на этой карточке вернёт всё назад.",
       "title_memory_send_one": "Отправить {{formatted}} воспоминание боту {{name}}",
       "title_memory_send_few": "Отправить {{formatted}} воспоминания боту {{name}}",
       "title_memory_send_many": "Отправить {{formatted}} воспоминаний боту {{name}}",

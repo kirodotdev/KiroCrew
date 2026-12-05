@@ -7812,6 +7812,7 @@
       "memory_new": "Nuovo",
       "memory_last_ticked": "Rifiuta la scheda per tenere anche questo ricordo.",
       "primary_memory_send": "Invia",
+      "note_memory_send": "Dopo l’invio, «Annulla modifica» su questa scheda li ritira.",
       "title_memory_send_one": "Invia {{formatted}} ricordo a {{name}}",
       "title_memory_send_many": "Invia {{formatted}} ricordi a {{name}}",
       "title_memory_send_other": "Invia {{formatted}} ricordi a {{name}}",

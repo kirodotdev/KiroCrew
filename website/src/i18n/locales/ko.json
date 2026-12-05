@@ -7540,6 +7540,7 @@
       "memory_new": "변경 후",
       "memory_last_ticked": "이 메모리도 유지하려면 카드를 거절하세요.",
       "primary_memory_send": "보내기",
+      "note_memory_send": "보낸 뒤 이 카드의 되돌리기로 다시 가져올 수 있어요.",
       "title_memory_send_other": "기억 {{formatted}}개를 {{name}}에게 보내기",
       "memory_send_fact": "사실",
       "memory_send_episode": "경험",

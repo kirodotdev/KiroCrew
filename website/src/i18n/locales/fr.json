@@ -7812,6 +7812,7 @@
       "memory_new": "Nouveau",
       "memory_last_ticked": "Refuse la carte pour garder aussi ce souvenir.",
       "primary_memory_send": "Envoyer",
+      "note_memory_send": "Après l’envoi, « Annuler la modification » sur cette carte les retire.",
       "title_memory_send_one": "Envoyer {{formatted}} souvenir à {{name}}",
       "title_memory_send_many": "Envoyer {{formatted}} souvenirs à {{name}}",
       "title_memory_send_other": "Envoyer {{formatted}} souvenirs à {{name}}",

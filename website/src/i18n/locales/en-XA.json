@@ -7701,6 +7701,7 @@
       "memory_new": "[Ñèẁ ·····]",
       "memory_last_ticked": "[Ðèçĺìñè ţĥè çàŕð ţø ķèèþ ţĥìş øñè ţøø. ···················]",
       "primary_memory_send": "[Şèñð ······]",
+      "note_memory_send": "[Àƒţèŕ Şèñð, Ùñðø øñ ţĥìş çàŕð ţàķèş ţĥèɱ ƀàçķ. ·······················]",
       "title_memory_send_one": "[Şèñð {{formatted}} ɱèɱøŕý ţø {{name}} ··············]",
       "title_memory_send_other": "[Şèñð {{formatted}} ɱèɱøŕìèş ţø {{name}} ················]",
       "memory_send_fact": "[Ƒàçţ ······]",

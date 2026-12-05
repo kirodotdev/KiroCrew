@@ -7812,6 +7812,7 @@
       "memory_new": "Nuevo",
       "memory_last_ticked": "Rechaza la tarjeta para conservar también este recuerdo.",
       "primary_memory_send": "Enviar",
+      "note_memory_send": "Después de enviar, Deshacer en esta tarjeta los retira.",
       "title_memory_send_one": "Enviar {{formatted}} recuerdo a {{name}}",
       "title_memory_send_many": "Enviar {{formatted}} recuerdos a {{name}}",
       "title_memory_send_other": "Enviar {{formatted}} recuerdos a {{name}}",

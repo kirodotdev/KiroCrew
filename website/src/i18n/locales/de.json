@@ -7676,6 +7676,7 @@
       "memory_new": "Neu",
       "memory_last_ticked": "Lehne die Karte ab, um auch diese zu behalten.",
       "primary_memory_send": "Senden",
+      "note_memory_send": "Nach dem Senden nimmt „Rückgängig“ auf dieser Karte sie wieder zurück.",
       "title_memory_send_one": "{{formatted}} Erinnerung an {{name}} senden",
       "title_memory_send_other": "{{formatted}} Erinnerungen an {{name}} senden",
       "memory_send_fact": "Fakt",
