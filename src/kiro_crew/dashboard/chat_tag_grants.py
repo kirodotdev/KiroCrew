@@ -1120,7 +1120,7 @@ def add_pending_grants(
 
     The restore's only write in this leaf. Entries already pending stay unless
     the bundle names the same tag, which then takes the bundle's, or *keep* is
-    given and does not name it (the tag no longer exists). An existing list that
+    given and does not name it (the tag is gone). An existing list that
     does not verify is replaced: it confirms nothing either way. One that could
     not be READ raises instead, so the entries in it are not lost.
     """

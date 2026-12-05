@@ -75,7 +75,7 @@ def restore_pending_grants(snap: Path) -> None:
     """Add the bundle's carried grants to this host's pending list, and say so.
 
     Called after a restore succeeded. Only a tag in this host's ``tags.json`` as
-    it stands then keeps its grant, and pending entries for tags no longer in it
+    it stands then keeps its grant, and pending entries for tags absent from it
     are pruned. That file is the restored one only when the bundle carries it;
     otherwise it is this host's own. The check narrows what is offered, it is not
     the guard: ``tags.json`` is agent-writable, so an agent can add an id before
