@@ -22,7 +22,8 @@
       "tab": "about",
       "route": "/settings/about?highlight=key%3Aapp_updates.mode",
       "description": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
-      "configKey": "app_updates.mode"
+      "configKey": "app_updates.mode",
+      "guidable": true
     },
     {
       "id": "about.update-channel",
