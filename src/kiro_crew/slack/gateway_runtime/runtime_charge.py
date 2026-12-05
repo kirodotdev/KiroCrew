@@ -4,7 +4,8 @@ A death on a shared runtime is a process event: the session that saw it did not
 necessarily cause it. The cron gate verdict, the cron failure attribution with
 the substitute streak's hand-over, the charge itself, and the death arms of a
 completion's injection all ask ``runtime_death.caused_by_this_session`` here,
-beside ``note_shared_death``.
+beside ``note_shared_death``. The verdict of a run the engine stopped early sits
+beside the gate verdict it calls.
 
 Orchestrator fields read: ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: none.
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _AUTO_PAUSE_THRESHOLD,
+        _CRON_FAILURE_DETAIL_CAP,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         AcpError,
@@ -116,6 +118,39 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     # permanently tripped and the exemption silently stops applying.
     runtime_death.clear_shared_deaths(f"cron:{job.id}")
     return False
+
+
+def _apply_stopped_early_verdict(job: CronJob, tally: _GateTally, stopped: str) -> bool:
+    """Record a run whose turn the engine stopped early (*stopped*) as a failure.
+
+    A tally that names refused or unresolved calls goes through
+    ``_apply_gate_verdict`` as on any run, so its refusal summary and its
+    count stand, the governance-denial and partial-block exemptions included;
+    the run then reads as stopped early, with the refused calls after the
+    reason. Only a clean tally skips it: its one arm records a success, and the
+    stop is the failure, counted here. Returns whether the run was counted, as
+    ``_apply_gate_verdict`` does.
+    """
+    if (
+        tally.all_blocked
+        or tally.partially_blocked
+        or tally.none_approved
+        or tally.hook_refused_some
+    ):
+        counted = _apply_gate_verdict(job, tally)
+        job.last_error = f"{stopped} Refused calls: {job.last_error}"[:_CRON_FAILURE_DETAIL_CAP]
+    else:
+        job.last_error = stopped[:_CRON_FAILURE_DETAIL_CAP]
+        job.record_failure()
+        counted = True
+        if job.auto_paused:
+            logger.warning(
+                "Cron '%s': auto-paused after %d consecutive failures",
+                job.name,
+                job.consecutive_failures,
+            )
+    job.last_status = "error"
+    return counted
 
 
 def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:

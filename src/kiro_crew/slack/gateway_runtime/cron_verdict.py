@@ -334,14 +334,6 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
 
 
-class CronTurnStoppedEarly(Exception):
-    """A cron sequence step whose turn completed with a ``failed`` stop reason.
-
-    Raised after the step's stream returns, so the step ends through the
-    sequence's failed-step path, which alerts and counts the run.
-    """
-
-
 def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
     """Why a cron agent turn did not finish, or ``""`` when it did.
 

@@ -2037,21 +2037,26 @@ fire time:
 
 #### Auto-pause applies to `agent` (message) crons too
 
-Auto-pause is not script/command-only. An `agent` cron's turn signals failure by
-raising or by ending on a `failed` stop reason (`classify_stop_reason`: the
-request cap `max_turn_requests`, `max_tokens`, `refusal`, the `error:` family,
-an unknown reason). Such a turn returns
-its text as an answer, so the run reads the stop reason itself
-(`_cron_stopped_early`): the run is `error` with a `failure` row, counted once
-in place of the gate verdict, alerted, and its text stays the result behind the
-reason. A sequence step that ends so fails the run as a step that raises does. A
-run a Schedule-page cancel or the reaper already took is left to them
-(`run_teardown`): its completion is not read as a failure
-(`test_cron_turn_request_cap.py`). Otherwise a turn that returns prose carries
-no verdict of its own even when the security gate refused every tool it
-attempted — the gate outcome has to be tallied explicitly. A success resets
-`consecutive_failures` and clears `auto_paused`, so recording one for such a run
-would keep the guard out of reach for a job that cannot work.
+Auto-pause is not script/command-only. An `agent` cron's turn signals failure in
+two ways. It raises, or it ends on a `failed` stop reason
+(`classify_stop_reason`: the request cap `max_turn_requests`, `max_tokens`,
+`refusal`, the `error:` family, an unknown reason). A turn of the second kind
+returns its text like a finished one, so the run reads the stop reason itself
+(`_cron_stopped_early`) and records it through `_apply_stopped_early_verdict`.
+The run is `error`, alerted, and its text stays the result behind the reason.
+When the gate tally names refused or unresolved calls, the gate verdict runs as
+on any run, so its count and its exemptions below stand and the reason lists
+those calls; only a clean tally, whose one arm would record a success, skips it,
+and the stop is counted as one failure. A sequence step that ends so is the
+run's last step, recorded the same way. A run that a Schedule-page cancel or the
+reaper already took (`run_teardown`) is left to them, and its completion is not
+read as a failure (`test_cron_turn_request_cap.py`).
+
+A turn that finishes and returns prose carries no verdict of its own, even when
+the security gate refused every tool it attempted, so the gate outcome has to be
+tallied explicitly. A success resets `consecutive_failures` and clears
+`auto_paused`, so recording one for such a run would keep the guard out of reach
+for a job that cannot work.
 
 Only a block that indicts the attempt itself counts toward that budget. A
 governance denial does not, in either form it takes: the ceiling refusing a tool

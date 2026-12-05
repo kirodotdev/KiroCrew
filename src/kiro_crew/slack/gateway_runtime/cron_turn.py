@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         _annotate_partial_block,
         _app_job_names_bot,
         _apply_gate_verdict,
+        _apply_stopped_early_verdict,
         _cron_auth_expiry,
         _cron_end_run_session,
         _cron_failure_attribution,
@@ -629,19 +630,8 @@ async def _cron_run_single(
         rh = _result_hash(_dedup_text(_dedup_source, _gate, empty_reply=_empty_reply))
 
         if _stopped_early:
-            # Counted here instead of by the gate verdict, whose last arm records
-            # a success, so a capped turn whose calls were refused counts once.
-            _gate_counted = True
-            job.last_status = "error"
-            job.last_error = _stopped_early
-            job.record_failure()
-            if job.auto_paused:
-                logger.warning(
-                    "Cron '%s': auto-paused after %d consecutive failures",
-                    job.name,
-                    job.consecutive_failures,
-                )
-            await self._alert_cron_failure(job, _stopped_early)
+            _gate_counted = _apply_stopped_early_verdict(job, _gate, _stopped_early)
+            await self._alert_cron_failure(job, job.last_error or _stopped_early)
         else:
             _gate_counted = _apply_gate_verdict(job, _gate)
 

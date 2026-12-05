@@ -576,7 +576,6 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _NO_RESPONSE,
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
-    CronTurnStoppedEarly,
     _annotate_partial_block,
     _cron_stopped_early,
     _dedup_text,
@@ -625,6 +624,7 @@ from kiro_crew.slack.gateway_runtime.result_egress import (
 )
 from kiro_crew.slack.gateway_runtime.runtime_charge import (
     _apply_gate_verdict,
+    _apply_stopped_early_verdict,
     _charge_failure,
     _cron_auth_expiry,
     _cron_failure_attribution,

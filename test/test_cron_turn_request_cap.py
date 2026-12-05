@@ -80,6 +80,7 @@ async def _fire(
     raises: BaseException | None = None,
     cancel: bool = False,
     blocked: bool = False,
+    denied: bool = False,
     delivery_raises: bool = False,
     **job_fields: Any,
 ) -> _Run:
@@ -97,6 +98,9 @@ async def _fire(
         steps.append(message)
         if blocked:
             kw["on_tool_gate"]("execute_bash", False, True, "denied by policy", False)
+        elif denied:
+            # Not a security block: a governance denial is tallied unresolved.
+            kw["on_tool_gate"]("execute_bash", False, False, "denied by governance", False)
         else:
             kw["on_tool_gate"]("execute_bash", True, False, "", False)
         if raises is not None:
@@ -219,6 +223,22 @@ async def test_a_capped_turn_whose_calls_were_all_blocked_is_counted_once(tmp_pa
     run = await _fire(tmp_path, "max_turn_requests", blocked=True)
 
     assert run.outcome() == ("error", ["failure"], PRIOR_FAILURES + 1, 1), run
+    # The reason still names the refused call the gate verdict would have named.
+    assert "max_turn_requests" in (run.last_error or ""), run
+    assert "execute_bash" in (run.last_error or ""), run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["end_turn", "max_turn_requests"])
+async def test_a_governance_denial_keeps_its_exemption_when_the_turn_is_capped(
+    tmp_path, stop_reason
+) -> None:
+    """The gate verdict's no-count arm stands for a capped run as on a finished one."""
+    run = await _fire(tmp_path, stop_reason, denied=True)
+
+    assert (run.last_status, run.consecutive_failures) == ("error", PRIOR_FAILURES), run
+    assert "execute_bash" in (run.last_error or ""), run
+    assert (stop_reason in (run.last_error or "")) is (stop_reason == "max_turn_requests"), run
 
 
 @pytest.mark.asyncio
@@ -228,6 +248,7 @@ async def test_a_sequence_step_cut_at_the_request_cap_fails_the_run(tmp_path) ->
     assert run.outcome() == ("error", ["failure"], PRIOR_FAILURES + 1, 1), run
     assert run.steps == 1, run
     assert "max_turn_requests" in (run.last_error or ""), run
+    assert (run.last_result or "").startswith("Sequence step 'alpha': Stopped early"), run
 
 
 @pytest.mark.asyncio
