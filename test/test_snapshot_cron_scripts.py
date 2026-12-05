@@ -73,7 +73,7 @@ def test_merge_keeps_a_script_this_host_already_has(tmp_path, monkeypatch):
 
 
 def test_a_restored_script_job_finds_its_file(tmp_path, monkeypatch):
-    from kiro_crew.cron_script_paths import resolve_script_path
+    from kiro_crew.cron_script import resolve_script_path
 
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "moved")
