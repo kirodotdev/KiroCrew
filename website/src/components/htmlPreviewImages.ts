@@ -192,16 +192,22 @@ export async function inlineRelativeImages(
   let used = 0
   // Reads go out `parallel` at a time, and each batch is admitted in document
   // order once all of it has answered, so which files are kept never depends on
-  // which response came back first. Held in memory: the kept URLs, at most the
-  // budget, plus one batch.
+  // which response came back first. Held in memory: the kept URLs (at most the
+  // budget), one batch of reads, and the one data: URL being checked.
+  const step = Math.max(1, limits.parallel)
   const readAll = async (signal: AbortSignal) => {
-    for (let i = 0; i < paths.length && used < limits.documentBytes && !signal.aborted; i += limits.parallel) {
-      const batch = paths.slice(i, i + limits.parallel)
+    for (let i = 0; i < paths.length && used < limits.documentBytes && !signal.aborted; i += step) {
+      const batch = paths.slice(i, i + step)
       const blobs = await Promise.all(batch.map((path) => readImage(path, limits.imageBytes, signal).catch((e: unknown) => (
         signal.aborted ? null : { message: e instanceof Error ? e.message : String(e), status: null }
-      ))))
+      )).then((blob) => {
+        // Recorded as each read settles, so a slow peer held past the deadline
+        // cannot hide a failure that already came back. A read still out at the
+        // deadline counts as timed out, and a timeout shows nothing.
+        if (blob && !(blob instanceof Blob) && !signal.aborted) failure ??= blob
+        return blob
+      })))
       for (const [k, blob] of blobs.entries()) {
-        if (blob && !(blob instanceof Blob)) failure ??= blob
         if (!(blob instanceof Blob) || signal.aborted) continue
         const url = await dataUrlOf(blob).catch(() => null)
         // A file whose URL cannot fit once is not kept.

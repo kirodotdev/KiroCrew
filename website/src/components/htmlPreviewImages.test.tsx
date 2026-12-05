@@ -269,6 +269,52 @@ describe('inlineRelativeImages document budget', () => {
     expect(imageSrcs(html)).toEqual([url, url, 'c.png'])
   })
 
+  it.each([
+    ['the failure answers first', 'missing.png', 'a.png'],
+    ['the image answers first', 'a.png', 'missing.png'],
+  ])('reports a failure and keeps the image whichever settles first: %s', async (_, first, second) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    serveFiles({}, async (path) => {
+      if (path.endsWith(second)) await delay(1000)
+      return path.endsWith('missing.png')
+        ? HttpResponse.json({ error: 'not found' }, { status: 404 })
+        : new HttpResponse(PNG, { headers: { 'Content-Type': 'image/png' } })
+    })
+    const content = '<img src="missing.png"><img src="a.png">'
+    const pass = inlineRelativeImages(content, FILE, undefined)
+    await vi.advanceTimersByTimeAsync(1000)
+    const { html, failure } = await pass
+    expect(failure).toEqual({ message: 'not found', status: 404 })
+    expect(imageSrcs(html)).toEqual(['missing.png', PNG_DATA_URL])
+  })
+
+  it('counts a read still out at the deadline as timed out, even if it later fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    const requested = serveFiles({}, async () => {
+      await delay(INLINE_LIMITS.timeoutMs * 2)
+      return HttpResponse.json({ error: 'not found' }, { status: 404 })
+    })
+    const pass = inlineRelativeImages('<img src="late.png">', FILE, undefined)
+    await vi.waitFor(() => expect(requested).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(INLINE_LIMITS.timeoutMs)
+    const result = await pass
+    await vi.advanceTimersByTimeAsync(INLINE_LIMITS.timeoutMs)
+    expect(result).toEqual({ html: '<img src="late.png">', failure: null })
+  })
+
+  it('keeps a failure that came back even when its batch peer is cut off by the deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    const requested = serveFiles({}, async (path) => {
+      if (path.endsWith('slow.png')) await delay('infinite')
+      return HttpResponse.json({ error: 'not found' }, { status: 404 })
+    })
+    const pass = inlineRelativeImages('<img src="missing.png"><img src="slow.png">', FILE, undefined)
+    await vi.waitFor(() => expect(requested).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(INLINE_LIMITS.timeoutMs)
+    const { failure } = await pass
+    expect(failure).toEqual({ message: 'not found', status: 404 })
+  })
+
   it('charges two repeated images in document order', async () => {
     serveFiles({ '/home/u/site/pages/a.png': PNG, '/home/u/site/pages/b.png': PNG })
     const content = '<img src="a.png"><img src="b.png"><img src="a.png"><img src="b.png">'
