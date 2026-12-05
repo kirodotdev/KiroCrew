@@ -31,6 +31,8 @@ let chatTagsFail = false
 vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
+      // The Bots roster the page names bots from.
+      if (prop === 'members') return vi.fn(async () => ({ members: [] }))
       if (prop === 'hooks') return vi.fn(async () => hooksResponse)
       if (prop === 'deleteHook') return deleteHook
       if (prop === 'testHook') return testHook

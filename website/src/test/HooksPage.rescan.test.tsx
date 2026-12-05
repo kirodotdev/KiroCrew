@@ -13,6 +13,8 @@ import type { NormalizedProviderHook } from '../providers/types'
 vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
+      // The Bots roster the page names bots from.
+      if (prop === 'members') return vi.fn(async () => ({ members: [] }))
       if (prop === 'hooks') return vi.fn(async () => ({ hooks: [] }))
       return vi.fn().mockResolvedValue({})
     },

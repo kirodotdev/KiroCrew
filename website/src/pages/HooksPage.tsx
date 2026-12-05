@@ -237,6 +237,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
   /** Opened from a row that says to choose another bot or folder: bring the Runs in
    *  picker into view and focus it. */
   focusScope?: boolean
+}) {
   const scopePicker = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (!focusScope || !scopePicker.current) return
@@ -888,6 +889,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           <div className="mb-4 flex items-start gap-2" data-testid="hooks-roster-error">
             <ErrorNotice
               title={i18nT('pages.hooksPage.failed_to_load', { section: i18nT('nav.crew_members') })}
+              impact="partial"
               message={rosterErr instanceof Error ? rosterErr.message : String(rosterErr)}
               askAgent={handoffSafe}
               onDismiss={() => setRosterErrClosed(rosterErrAt)}

@@ -40,6 +40,9 @@ let roster: unknown[] = ROSTER
 let rosterGate: Promise<void> = Promise.resolve()
 let rosterFails = false
 
+let phone = false
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => phone }))
+
 vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
@@ -94,27 +97,39 @@ describe('hooks page — scope', () => {
     }))
     // A bot that was deleted is not shown as every chat.
     expect(cell('orphan')).toBe(i18nT('pages.hooksPage.scope_bot_deleted'))
-    // On a phone that line, which says what to do, wraps under the name and is never cut.
-    const orphanRow = screen.getByText('orphan').closest('tr')!
-    const own = orphanRow.querySelector('[data-testid="hook-scope-narrow"]')!
-    expect(own.textContent).toBe(i18nT('pages.hooksPage.scope_bot_deleted'))
-    expect(own.className).not.toContain('truncate')
     // It is stored on but runs nowhere: dimmed like an off hook, not counted as enabled,
     // and its switch is described by the row's sentence.
+    const orphanRow = screen.getByText('orphan').closest('tr')!
     const toggle = within(orphanRow).getByRole('button', { name: i18nT('pages.hooksPage.disable_hook') })
     expect(toggle.getAttribute('aria-describedby')).toBe('hook-scope-h2')
     expect(document.getElementById('hook-scope-h2')!.textContent).toBe(i18nT('pages.hooksPage.scope_bot_deleted'))
     expect(orphanRow.querySelector('td')!.className).toContain('opacity-50')
-    // The Actions column is pinned only from `sm` up: on a phone it scrolls with the rest.
-    const actions = orphanRow.lastElementChild!
-    expect(actions.className).toContain('sm:sticky')
-    expect(actions.className.split(' ')).not.toContain('sticky')
     expect(cell('everywhere')).toBe(i18nT('pages.hooksPage.scope_all_chats'))
-    // On a phone the same value sits under the name, whole: it wraps, never cut.
-    const narrow = screen.getByText('guard').closest('tr')!.querySelector('[data-testid="hook-scope-narrow"]')!
-    expect(narrow.textContent).toBe(cell('guard'))
-    expect(narrow.className).not.toContain('truncate')
-    expect(narrow.className).toContain('[overflow-wrap:anywhere]')
+  })
+
+  it('on a phone says where each hook runs under its name, whole, and describes a deleted bot\'s switch', async () => {
+    phone = true
+    try {
+      renderPage()
+      await screen.findByText('guard')
+      const item = (name: string) => screen.getByText(name).closest('[data-testid="hooks-phone-item"]') as HTMLElement
+      const scope = (name: string) => within(item(name)).getByTestId('hook-scope-narrow')
+      expect(scope('guard').textContent).toBe(i18nT('pages.hooksPage.scope_either', {
+        bot: i18nT('pages.hooksPage.scope_bot_tasks', { name: 'Ray Bot' }), folder: '/work/repo',
+      }))
+      // Wrapped, never cut: the folder at its end is the part a person checks.
+      expect(scope('guard').className).toContain('[overflow-wrap:anywhere]')
+      expect(scope('guard').className).not.toContain('truncate')
+      expect(scope('everywhere').textContent).toBe(i18nT('pages.hooksPage.scope_all_chats'))
+      // The deleted bot's line is the control that opens the editor, and its switch names it.
+      expect(scope('orphan').textContent).toBe(i18nT('pages.hooksPage.scope_bot_deleted'))
+      const toggle = within(item('orphan')).getByRole('button', { name: i18nT('pages.hooksPage.disable_hook') })
+      expect(toggle.getAttribute('aria-describedby')).toBe(scope('orphan').id)
+      expect(item('orphan').className).toContain('opacity-50')
+      expect(document.querySelector('table')).toBeNull()
+    } finally {
+      phone = false
+    }
   })
 
   it('names no bot deleted until the Bots roster has loaded', async () => {
