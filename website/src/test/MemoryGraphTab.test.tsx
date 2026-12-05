@@ -1390,6 +1390,18 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByRole('radio', { name: /Words/ }).getAttribute('aria-checked')).toBe('true')
   })
 
+  it('closes the meaning notice from its own close button, leaving the mode as it was', async () => {
+    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(Object.assign(new Error('model not ready'), { status: 409 }))
+    renderTab()
+    await drawn()
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    fireEvent.click(within(notice).getByRole('button', { name: i18next.t('components.errorNotice.dismiss') }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-meaning-unavailable')).toBeNull())
+    expect(screen.getByRole('radio', { name: /Meaning/ }).getAttribute('aria-checked')).toBe('true')
+  })
+
   it('a box drawn while meaning is not ready shows the meaning notice, not a failed read', async () => {
     const notReady = () => Object.assign(new Error('model not ready'), { status: 409 })
     vi.mocked(api.memoryGraphSearch).mockRejectedValue(notReady())
