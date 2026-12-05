@@ -166,6 +166,7 @@ async def bind_bot_memory(
         pin_private_agent_store,
     )
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, UnknownMemoryStore
+    from kiro_crew.slack.handler import get_dashboard_state
 
     # The last APPLIED reload first, as ``resolve_channel_crew`` reads it.
     cfg = live.snapshot()
@@ -181,8 +182,12 @@ async def bind_bot_memory(
     bindings = await asyncio.to_thread(
         resolve_agent_bindings, cfg, bot, None, validate_memory_files=False, selection_kind="member"
     )
-    # The seam reads only ``sessions`` and ``conversation_log`` off the dashboard state.
+    # The seam reads ``sessions`` and ``conversation_log`` off the dashboard state, and
+    # rings the live dashboard's bell when it recreates the Bot's missing memory.
     state: Any = SimpleNamespace(sessions=sessions, conversation_log=conversation_log)
+    dashboard: Any = get_dashboard_state()
+    if dashboard is not None:
+        state.notify = dashboard.notify
     await pin_private_agent_store(state, session_key, bot, cfg)
     await _record_explicit_agent_selection(session_key, bot, bindings, config=cfg)
 

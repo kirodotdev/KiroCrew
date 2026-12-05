@@ -955,9 +955,15 @@ vectors. Manual member rules and project guidance remain separate documents.
 A declared V1 store's directory is never created on first use. Run `kirocrew memory create-store <name>` to create it; an existing directory is left untouched, and the default store, an undeclared name and a V2 member store (created with its member) are refused. `kirocrew doctor` names this command for a declared V1 binding whose only defect is the missing directory.
 
 Global V1 keeps its existing files and behavior. Creating a member does not copy
-Global learning into that member. Opening a missing, corrupt or wrong-member V2
-database reports an error and never creates an empty replacement. Restore a
-damaged member database from its own daily backup. Backups use SQLite's consistent
+Global learning into that member. Opening a corrupt or wrong-member V2 database
+reports an error and never creates an empty replacement. When only a member's
+`memory.db` is missing (deleted, renamed or lost), opening that member's chat
+creates a new, empty database for it and puts a note in the dashboard's
+notifications saying the memory was not found and naming the newest backup taken
+before the repair. Restore a missing or damaged member database from its own daily
+backup with `kirocrew memory restore --store <store> --from <backup>`, then restart
+Kiro Crew: once the daily backup has saved the empty replacement, a restore without
+`--from` picks that empty copy. Backups use SQLite's consistent
 backup API and coordinate restore with active connections. Snapshots include
 named memory stores as well as Global memory.
 
