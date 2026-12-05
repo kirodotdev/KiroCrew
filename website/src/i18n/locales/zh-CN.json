@@ -21386,6 +21386,8 @@
       "goals_usage_input_tokens": "输入令牌",
       "goals_usage_output_tokens": "输出令牌",
       "goals_usage_last_used": "最后使用",
+      "goals_usage_by_model": "按模型",
+      "goals_usage_model_not_reported": "模型未上报",
       "goals_usage_paused_since": "暂停开始时间",
       "goals_usage_at_least": "至少 {{value}}",
       "goals_usage_hint": "统计时段内：{{name}} 的聊天（含心跳和定期检查）、为它做任务的会话；还有它定时任务的运行和聊天。令牌和模型调用只计入其代理有上报的轮次。不计入：已删除定时任务的运行（一次性任务成功运行一次后会自行删除）；它定时运行启动的帮手；频道会话和子代理轮次。",

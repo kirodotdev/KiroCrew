@@ -22464,6 +22464,8 @@
       "goals_usage_input_tokens": "Tokens d'entrée",
       "goals_usage_output_tokens": "Tokens de sortie",
       "goals_usage_last_used": "Dernière utilisation",
+      "goals_usage_by_model": "Par modèle",
+      "goals_usage_model_not_reported": "Modèle non communiqué",
       "goals_usage_paused_since": "En pause depuis",
       "goals_usage_at_least": "Au moins {{value}}",
       "goals_usage_hint": "Sur cette période : le chat de {{name}}, avec son battement et ses points réguliers, les sessions qui font ses tâches, et les exécutions et les chats de ses tâches planifiées. Les tokens et les appels au modèle ne comptent que les tours dont l’agent les communique. Non comptés : les exécutions d’une tâche planifiée supprimée (une tâche ponctuelle se supprime après une exécution réussie), les assistants lancés par ses exécutions planifiées, les fils de canal et les tours de sous-agents.",

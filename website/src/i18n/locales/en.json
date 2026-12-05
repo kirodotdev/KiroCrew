@@ -7933,6 +7933,8 @@
       "goals_usage_input_tokens": "Input tokens",
       "goals_usage_output_tokens": "Output tokens",
       "goals_usage_last_used": "Last used",
+      "goals_usage_by_model": "By model",
+      "goals_usage_model_not_reported": "Model not reported",
       "goals_usage_paused_since": "Paused since",
       "goals_usage_at_least": "At least {{value}}",
       "goals_usage_hint": "Over this period: {{name}}'s chat, with its heartbeat and check-ins, the sessions doing its tasks, and its scheduled jobs' runs and chats. Tokens and model calls count only turns whose agent reports them. Not counted: a removed job's runs (a one-time job removes itself after a run that succeeds), workers its scheduled runs start, channel threads and sub-agent turns.",

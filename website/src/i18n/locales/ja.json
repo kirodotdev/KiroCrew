@@ -21386,6 +21386,8 @@
       "goals_usage_input_tokens": "入力トークン",
       "goals_usage_output_tokens": "出力トークン",
       "goals_usage_last_used": "最終使用",
+      "goals_usage_by_model": "モデル別",
+      "goals_usage_model_not_reported": "モデルの報告なし",
       "goals_usage_paused_since": "一時停止の開始",
       "goals_usage_at_least": "少なくとも {{value}}",
       "goals_usage_hint": "この期間の {{name}} のチャット（ハートビートと定期チェックを含む）、そのタスクを進めたセッション、スケジュールされたジョブの実行とチャットの合計です。トークンとモデル呼び出しは、エージェントが報告したターンだけを数えます。数えないもの：削除されたジョブの実行（1 回だけのジョブは、実行が成功すると自動で削除されます）、スケジュール実行が起動したヘルパー、チャンネルのスレッド、サブエージェントのターン。",

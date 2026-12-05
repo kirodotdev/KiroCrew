@@ -22464,6 +22464,8 @@
       "goals_usage_input_tokens": "Token di input",
       "goals_usage_output_tokens": "Token di output",
       "goals_usage_last_used": "Ultimo utilizzo",
+      "goals_usage_by_model": "Per modello",
+      "goals_usage_model_not_reported": "Modello non segnalato",
       "goals_usage_paused_since": "In pausa da",
       "goals_usage_at_least": "Almeno {{value}}",
       "goals_usage_hint": "In questo periodo: la chat di {{name}}, con il suo battito e le verifiche periodiche, le sessioni che svolgono le sue attività, e le esecuzioni e le chat dei suoi job pianificati. Token e chiamate al modello contano solo i turni il cui agente li segnala. Non contati: le esecuzioni di un job rimosso (un job una tantum si rimuove dopo un’esecuzione riuscita), gli aiutanti avviati dalle sue esecuzioni pianificate, i thread dei canali e i turni dei sotto-agenti.",
