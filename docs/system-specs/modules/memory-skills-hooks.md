@@ -2875,10 +2875,13 @@ ref stays opaque. A node's label is redacted whole, then cut to
 80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the layout
 on which the box was drawn: after that layout changes, Retry clears the selection
 without a request, and a count is accepted only for the drawn layout. The hand-off
-carries that layout as `box_layout`. With an active word search, the box count
-intersects the box and kind filter with the graph search's word matcher. The
-hand-off carries those words as `q`, so the Memories list and its bulk selection
-keep the same restriction. Changing search words clears a picked or pending box;
+carries that layout as `box_layout`. With an active word search, a box selects
+only the matches the graph lights inside it: the box and kind filter cut to the
+first 50,000 matches of the graph search's word matcher, in its order
+(`memory_graph_selection.lit`). Every reader of a box resolves it in one place,
+`memory_edit._with_box` with the search words, so the box count, the Memories
+list the hand-off carries those words to (`q`), its bulk selection and a
+**Copy to…** of the box all name the same rows. Changing search words clears a picked or pending box;
 a retry for the previous selection cannot restore it. A node, search or box reply that comes back after
 the filter changed, or after Refresh, is dropped. Every graph reply names the layout revision it
 was read from (`layout`, always `built_at.positions`): the build time plus a
@@ -5365,7 +5368,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
 | GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count |
+| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list, a bulk edit and a copy of it are |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |

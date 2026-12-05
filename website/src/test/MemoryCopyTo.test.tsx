@@ -158,6 +158,25 @@ describe('Copy to… in the selection toolbar', () => {
     expect(within(toolbar).getByRole('button', { name: tx('memoryV2.edit_action') })).toBeDisabled()
   })
 
+  it('a search by meaning offers no Select all, so a copy of it is only the rows picked', async () => {
+    // The ranking comes from an embedding the copy cannot replay: only hand picks go.
+    api.memoryRecords.mockImplementation(async (_s: string, _q: unknown, offset: number) => offset
+      ? { entries: [], total: 12000, has_more: false, facets: { kind: { directive: 12000 } } }
+      : { entries: [LESSON], total: 12000, has_more: true, facets: { kind: { directive: 12000 } } })
+    api.memoryCopyJobStart.mockImplementation(async () => listed(view()))
+    const page = renderWithProviders(<MemoryList store={STORE} storeName="reviewer" privateMemory selecting={false} onSelectingChange={() => {}} />)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Meaning' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search memory' }), { target: { value: 'worktree' } })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.at(-1)![4]).toEqual(expect.objectContaining({ meaning: true })))
+    page.rerender(<MemoryList store={STORE} storeName="reviewer" privateMemory selecting onSelectingChange={() => {}} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: SELECT_LESSON() }, { timeout: 5000 }))
+    const toolbar = screen.getByRole('toolbar')
+    expect(within(toolbar).queryByRole('button', { name: tx('memoryEditing.select_all', { count: '12,000' }) })).toBeNull()
+    fireEvent.pointerDown(within(toolbar).getByRole('button', { name: COPY_TO() }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /juniper/ }))
+    await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalledWith(STORE, 'member-juniper', expect.any(String), EPOCH, { items: [{ kind: 'directive', id: 'lesson.tool' }] }))
+  })
+
   it('offers Select all once every page is loaded but the matches pass the hand-selection limit', async () => {
     const rows = Array.from({ length: 600 }, (_, i) => ({ ...LESSON, id: `lesson.${i}`, key: `lesson.${i}`, value_json: JSON.stringify({ rule: `Rule ${i}` }) }))
     api.memoryRecords.mockResolvedValue({ entries: rows, total: 600, has_more: false, facets: { kind: { directive: 600 } } })

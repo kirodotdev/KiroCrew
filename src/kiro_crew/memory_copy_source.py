@@ -281,7 +281,8 @@ def plan(store: Any, selection: Any, now: str) -> tuple[tuple[dict, dict, int], 
     filters = query.get("filters") or {}
     if "box" not in filters:
         return jobs.rows_plan(query, exclude, pin(store), now), None
-    inside = edit._with_box(store, filters)[memory_record_facets.BOX_IDS]
+    # With search words, only the box's lit matches: what the graph counted.
+    inside = edit._with_box(store, filters, query.get("q") or "")[memory_record_facets.BOX_IDS]
     rest = {key: value for key, value in filters.items() if key not in _BOX_KEYS}
     terms = {key: value for key, value in query.items() if key != "filters"}
     if rest:

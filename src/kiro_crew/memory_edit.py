@@ -136,13 +136,23 @@ def _query(raw: Any) -> dict:
     return result
 
 
-def _with_box(store: Any, filters: dict) -> dict:
-    """*filters* with a memory graph ``box`` resolved against *store*'s layout."""
+def _with_box(store: Any, filters: dict, q: str = "") -> dict:
+    """*filters* with a memory graph ``box`` resolved against *store*'s layout.
+
+    With search words *q*, the box takes only the matches the graph lights
+    (``memory_graph_selection.lit``), so the graph's count, the list it hands off
+    to and a copy of it name the same rows.
+    """
     if "box" not in filters:
         return filters
+    from kiro_crew import memory_graph_selection
     from kiro_crew.memory_graph_service import graph_for
 
     graph = graph_for(Path(store._db_path))
+    kinds = filters.get("box_kinds") or None
+    # Read before the layout lock: a reader that holds the store's lock takes this
+    # one, so the store's lock is never taken under it.
+    shown = memory_graph_selection.lit(graph, _word_matches(store, q), kinds) if q else None
     # Adoption and box resolution must use the same build.
     with graph._lock:
         if filters.get("box_layout") != graph.sidecar.revision():
@@ -151,12 +161,27 @@ def _with_box(store: Any, filters: dict) -> dict:
                 "stale_memory_box",
                 409,
             )
-        return memory_record_facets.resolve_box(
+        resolved = memory_record_facets.resolve_box(
             filters,
             lambda box, kinds: graph.sidecar.ids_in_box(
                 (box[0], box[1], box[2], box[3]), kinds or None
             ),
         )
+    if shown is not None:
+        inside = resolved[memory_record_facets.BOX_IDS]
+        resolved = {**resolved, memory_record_facets.BOX_IDS: inside & shown}
+    return resolved
+
+
+def _word_matches(store: Any, q: str) -> dict[str, float]:
+    """Every row search words *q* match, of any kind, as the graph search scores
+    them (each 1.0); the same set :func:`matching_scores` returns with no filter."""
+    with store._db_lock, _read_snapshot(store):
+        return {
+            summary["id"]: 1.0
+            for summary in _cached_summaries(store, {"q": q, "kind": "all"})
+            if isinstance(summary["id"], str) and summary["id"]
+        }
 
 
 def _identity(item: Any, *, revision: bool = False) -> tuple[str, str]:
@@ -375,7 +400,7 @@ def _rows(
     cursor = _scan(
         store, sql, sem_params + epi_params, packable=identities is None and window is None
     )
-    filters: dict = _with_box(store, query.get("filters") or {})
+    filters: dict = _with_box(store, query.get("filters") or {}, query.get("q") or "")
     matched = -1
     try:
         for row in cursor:
@@ -726,7 +751,7 @@ def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
     query = _query(query)
     if not query["q"]:
         raise MemoryEditError("Search needs search words.")
-    filters = _with_box(store, query.get("filters", {}))
+    filters = _with_box(store, query.get("filters", {}), query["q"])
     with store._db_lock, _read_snapshot(store):
         everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
         # The strength filter reads today's band, as the list does.
@@ -796,7 +821,7 @@ def list_records(
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
-    filters = _with_box(store, query.get("filters", {}))
+    filters = _with_box(store, query.get("filters", {}), query.get("q") or "")
     with store._db_lock, _read_snapshot(store):
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.
