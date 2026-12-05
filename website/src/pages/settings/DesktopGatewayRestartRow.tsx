@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -19,12 +19,18 @@ import { RestartGatewayButton } from './AboutPanelUpdateFlow'
  *
  * `available` is read by the panel too: where it is true, the gateway-side
  * restart controls stand down so the card shows one.
+ *
+ * `hold`: the caller has unsaved edits the app's restart would discard. It is
+ * read again once the work check answers, so an edit made while it was
+ * pending (or while its dialog was open) restarts nothing.
  */
-export function useDesktopGatewayRestart() {
+export function useDesktopGatewayRestart(hold = false) {
   const [available, setAvailable] = useState(false)
   const [pending, setPending] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [error, setError] = useState('')
+  const holdRef = useRef(hold)
+  useEffect(() => { holdRef.current = hold }, [hold])
 
   useEffect(() => {
     const api = window.gatewayRestartAPI
@@ -47,6 +53,8 @@ export function useDesktopGatewayRestart() {
       // shows, read from the gateway before the app stops it. A read that fails
       // restarts nothing and says so below.
       await api.confirmRestartWork()
+      // An edit made meanwhile: a quiet cancel, as the caller already asks for a save.
+      if (holdRef.current) return
       // "restarting" replaces this page with the app's splash, so the button
       // stays busy until the page goes.
       if ((await bridge.restart()) === 'restarting') {

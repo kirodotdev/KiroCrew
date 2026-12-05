@@ -49,7 +49,7 @@ function installErrorText(error: unknown, channel: string): string {
  * card holds unsaved edits the button is held and a line asks for a save first.
  */
 function InstalledRestartRow({ channel, hasUnsavedChanges }: { channel: string; hasUnsavedChanges: boolean }) {
-  const restart = useDesktopGatewayRestart()
+  const restart = useDesktopGatewayRestart(hasUnsavedChanges)
   const saveFirstId = useId()
   const holdForSave = restart.available && hasUnsavedChanges
   return (
