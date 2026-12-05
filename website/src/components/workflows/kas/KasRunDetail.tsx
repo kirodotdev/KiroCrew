@@ -193,7 +193,9 @@ export function KasRunDetail({
       </section>
       <div className="min-w-0 border-t border-border pt-3">
         <KasStepChat
-          key={stepPath ?? ''}
+          // Keyed by run as well as step: the list reuses this view across runs,
+          // and a reply drafted for one run's step never reaches another run's.
+          key={`${row.workflowId}:${stepPath ?? ''}`}
           workflowId={row.workflowId}
           nodeId={stepId}
           path={stepPath}
