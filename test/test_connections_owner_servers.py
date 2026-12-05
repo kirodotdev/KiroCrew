@@ -149,3 +149,46 @@ def test_a_malformed_url_row_does_not_break_the_listing(
     mcp_mod._annotate_owner_sign_in(rows)
 
     assert [row["ownerSignIn"] for row in rows] == [False, True]
+
+
+def test_only_an_unrecorded_server_the_main_spec_starts_is_confirmable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    # The owner-confirm route records only a server the main spec starts at the
+    # row's url, with no headers of its own and a signable name; every other row
+    # is never offered the confirmation, so Continue cannot only fail.
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "docs": {"url": _URL},
+                    "power-docs": {"url": "https://power.example.com/mcp"},
+                    "moved": {"url": "https://now.example.com/mcp"},
+                    "with-headers": {"url": "https://h.example.com/mcp"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("kiro_crew.agent.kiro_agents_dir_path", lambda: agents)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    (tmp_path / "config.json").write_text(
+        json.dumps({"connections": {"owner_mcp_servers": {"docs": {"url": _URL}}}}),
+        encoding="utf-8",
+    )
+    rows = [
+        {"name": "docs", "url": _URL},
+        {"name": "power-docs", "url": "https://power.example.com/mcp"},
+        {"name": "moved", "url": "https://then.example.com/mcp"},
+        {"name": "with-headers", "url": "https://h.example.com/mcp", "headers": {"X": "1"}},
+        {"name": "project-only", "url": "https://p.example.com/mcp"},
+        {"name": "a/b", "url": _URL},
+    ]
+
+    mcp_mod._annotate_owner_sign_in(rows)
+
+    assert [row["ownerConfirmable"] for row in rows] == [False, True, False, False, False, False]

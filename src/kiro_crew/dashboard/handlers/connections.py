@@ -397,6 +397,38 @@ def _requested_provider(slug: str) -> Provider | None:
     return provider
 
 
+def _signable_spec_entry(name: object, *, operation: str) -> tuple[str, dict[str, Any]] | None:
+    """``(url, entry)`` for remote server ``name`` in the main agent spec, or None. Blocking.
+
+    The entry every session starts, before any owner check: None for a
+    malformed or unknown name, a local entry (no http(s) ``url``), a name
+    :func:`~kiro_crew.connections.owner_servers.is_signable_name` refuses, or
+    an unreadable spec. Both the mint (:func:`_configured_remote_server`) and
+    the owner's confirmation (``mcp_owner_sign_in``) read it here, so the URL
+    the owner confirms is the one the mint connects to.
+    """
+    from kiro_crew import agent as _agent
+    from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.agent_files import AGENT_FILENAME
+    from kiro_crew.connections.owner_servers import is_signable_name, remote_url
+
+    if not isinstance(name, str) or not _is_valid_mcp_name(name):
+        return None
+    spec = _read_agent_spec(
+        _agent.kiro_agents_dir_path() / AGENT_FILENAME,
+        operation=operation,
+        source="dashboard",
+    )
+    if not isinstance(spec, dict):
+        return None
+    servers = spec.get("mcpServers")
+    entry = servers.get(name) if isinstance(servers, dict) else None
+    url = remote_url(entry)
+    if url is None or not isinstance(entry, dict) or not is_signable_name(name, entry):
+        return None
+    return url, entry
+
+
 def _configured_remote_server(name: object) -> dict[str, Any] | None:
     """The owner-added remote MCP server ``name`` names, or None.
 
@@ -418,31 +450,13 @@ def _configured_remote_server(name: object) -> dict[str, Any] | None:
     is malformed, unknown, local (no http(s) ``url``), not owner-recorded, or a
     file it reads is unreadable.
     """
-    from kiro_crew import agent as _agent
-    from kiro_crew.agent_discovery import _read_agent_spec
-    from kiro_crew.agent_files import AGENT_FILENAME
     from kiro_crew.config.loader import read_config_for_update
-    from kiro_crew.connections.owner_servers import (
-        is_owner_server,
-        is_signable_name,
-        remote_url,
-    )
+    from kiro_crew.connections.owner_servers import is_owner_server
 
-    if not isinstance(name, str) or not _is_valid_mcp_name(name):
+    found = _signable_spec_entry(name, operation="connections_mint")
+    if found is None or not isinstance(name, str):
         return None
-
-    spec = _read_agent_spec(
-        _agent.kiro_agents_dir_path() / AGENT_FILENAME,
-        operation="connections_mint",
-        source="dashboard",
-    )
-    if not isinstance(spec, dict):
-        return None
-    servers = spec.get("mcpServers")
-    entry = servers.get(name) if isinstance(servers, dict) else None
-    url = remote_url(entry)
-    if url is None or not isinstance(entry, dict) or not is_signable_name(name, entry):
-        return None
+    url, entry = found
     try:
         config = read_config_for_update()
     except Exception:  # noqa: BLE001 -- an unreadable record proves nothing; refuse

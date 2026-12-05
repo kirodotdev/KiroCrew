@@ -1191,23 +1191,37 @@ def _annotate_owner_sign_in(rows: list[dict]) -> None:
     leaves every row on the chat guidance.
     """
     from kiro_crew.config.loader import read_config_for_update
-    from kiro_crew.connections.owner_servers import is_owner_server, is_signable_name
+    from kiro_crew.connections.owner_servers import (
+        is_owner_server,
+        is_signable_name,
+        main_spec_urls,
+    )
 
     for row in rows:
         if "ownerSignIn" in row:
             row["ownerSignIn"] = False
+        row.pop("ownerConfirmable", None)
     try:
         config = read_config_for_update()
     except Exception:  # noqa: BLE001 -- no record read means no row is offered
         return
+    started = main_spec_urls()
     for row in rows:
         name, url = row.get("name"), row.get("url")
         if not isinstance(url, str) or not url:
             continue
-        row["ownerSignIn"] = (
-            isinstance(name, str)
-            and is_signable_name(name, {"url": url})
-            and is_owner_server(config, name, {"url": url})
+        if not isinstance(name, str):
+            row["ownerSignIn"] = False
+            row["ownerConfirmable"] = False
+            continue
+        signable = is_signable_name(name, {"url": url})
+        owner = signable and is_owner_server(config, name, {"url": url})
+        row["ownerSignIn"] = owner
+        # The owner may confirm it (``POST /api/mcp/owner-sign-in``) only where
+        # that route would record it: the main spec starts it at this url, and
+        # it sends no headers of its own.
+        row["ownerConfirmable"] = bool(
+            signable and not owner and not row.get("headers") and started.get(name) == url
         )
 
 
