@@ -98,7 +98,7 @@ class CeilingView:
     error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        body = {**self.declaration, "state": self.state, "revision": self.revision}
+        body: dict[str, Any] = {**self.declaration, "state": self.state, "revision": self.revision}
         if self.state in WRITABLE_STATES:
             body["values"] = self.values
         if self.error:
