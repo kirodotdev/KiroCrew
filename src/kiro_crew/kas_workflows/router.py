@@ -1266,13 +1266,13 @@ class KasWorkflowRouter:
     @staticmethod
     def launch_token(message: str) -> str | None:
         """The token of a launch message, or None for any other message."""
-        match = _LAUNCH_RE.match(message or "")
+        match = _LAUNCH_RE.fullmatch(message or "")
         return match.group(1) if match else None
 
     @staticmethod
     def reconnect_token(message: str) -> str | None:
         """The token of a reconnect message, or None for any other message."""
-        match = _RECONNECT_RE.match(message or "")
+        match = _RECONNECT_RE.fullmatch(message or "")
         return match.group(1) if match else None
 
     @classmethod
@@ -1360,7 +1360,7 @@ class KasWorkflowRouter:
     @staticmethod
     def observe_token(message: str) -> str | None:
         """The token of an observe message, or None for any other message."""
-        match = _OBSERVE_RE.match(message or "")
+        match = _OBSERVE_RE.fullmatch(message or "")
         return match.group(1) if match else None
 
     def take_observe(self, slot_key: str, token: str) -> str | None:
@@ -1576,7 +1576,7 @@ class KasWorkflowRouter:
         Prompts are redacted and capped.
         """
         runtime = await self._reader()
-        project = _project(cwd)
+        project = await asyncio.to_thread(_project, cwd)
         response = await self._call(
             runtime, wire.METHOD_LIST_RECIPES, {"workspacePaths": [project]}
         )

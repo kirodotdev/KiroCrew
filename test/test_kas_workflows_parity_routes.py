@@ -7,6 +7,7 @@ dashboard calls and reads the KAS verb the fake process received.
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -193,6 +194,13 @@ def test_launch_options_are_shape_checked():
         assert isinstance(kas_handlers._launch_options(bad), web.Response)
 
 
+def test_a_launch_option_ending_in_a_newline_is_refused():
+    # Given: a model id and an effort level that each end in a newline
+    for bad in ({"model": "some-model\n"}, {"effort": "high\n"}):
+        # When / Then: the body is refused instead of reaching the launch with the newline
+        assert isinstance(kas_handlers._launch_options(bad), web.Response)
+
+
 async def test_run_start_passes_model_and_effort_to_the_launch(kas, tmp_path, monkeypatch):
     slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
     started: list[str] = []
@@ -247,6 +255,77 @@ async def test_run_start_fits_the_display_name_to_kas_run_label_rules(kas, tmp_p
     assert len(first.run_label) <= 100
     assert '"' not in first.run_label and "\n" not in first.run_label
     assert second.run_label is None
+
+
+class _ColdChat(SimpleNamespace):
+    """A chat restored at gateway start: its transcript window is not read yet."""
+
+    def __init__(self, project: str) -> None:
+        super().__init__(key="chat-1", project=project, window_pending=True, events=[])
+        loop_thread = threading.get_ident()
+        chat = self
+
+        class _Window:
+            def read(self, _slot):
+                where = "off the loop" if threading.get_ident() != loop_thread else "on the loop"
+                chat.events.append(f"read {where}")
+                return ()
+
+        self._lazy_window = _Window()
+
+    def load_window(self, *_prefetched) -> None:
+        self.window_pending = False
+        self.events.append("loaded")
+
+    def enqueue_or_run_prompt(self, message, *_args) -> bool:
+        self.events.append("queued with the window pending" if self.window_pending else "queued")
+        return True
+
+
+def _app_with(chats: dict) -> web.Application:
+    app = web.Application()
+    app["state"] = SimpleNamespace(get_slot=chats.get, push_slots_update=lambda: None)
+    server._register_mcp_routes(app)
+    return app
+
+
+async def test_a_launch_reads_a_cold_chats_window_off_the_loop_before_it_queues(kas, tmp_path):
+    # Given: a chat restored at gateway start, its window not read yet
+    chat = _ColdChat(str(tmp_path))
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        assert resp.status == 202, await resp.text()
+
+    # Then: the window was read on a worker thread and loaded before the launch was queued
+    assert chat.events == ["read off the loop", "loaded", "queued"]
+
+
+async def test_a_launch_into_a_chat_closed_while_its_window_is_read_is_refused(kas, tmp_path):
+    # Given: a cold chat that is closed while its window is read
+    chat = _ColdChat(str(tmp_path))
+    chats = {"chat-1": chat}
+    read = chat._lazy_window.read
+
+    def read_while_closed(slot):
+        chats.pop("chat-1")
+        return read(slot)
+
+    chat._lazy_window.read = read_while_closed
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with(chats))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: the launch is refused as naming no open chat, and nothing is queued or registered
+    assert resp.status == 400 and body["code"] == "invalid_slot"
+    assert "queued" not in chat.events and not kas.router._launches
 
 
 async def test_a_driverless_finished_run_offers_only_delete(kas):

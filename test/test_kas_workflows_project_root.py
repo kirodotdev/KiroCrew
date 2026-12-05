@@ -8,6 +8,8 @@ by a symlink, and must not stat a path outside every root at all.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 
 import pytest
@@ -187,3 +189,38 @@ def test_the_recent_projects_read_is_capped(tmp_path, _floor_monkeypatch):
 def test_a_directory_that_is_not_an_absolute_path_string_is_refused(roots, raw):
     home, _ = roots
     assert project_root.confine_project_dir(raw, [str(home)]) is None
+
+
+def _on_a_running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["recipes", "runs", "recipe_detail"])
+async def test_a_routers_read_confines_its_project_off_the_event_loop(
+    roots, _floor_monkeypatch, read
+):
+    from kas_workflow_helpers import make_router
+
+    # Given: a project under home, and a recent-projects read that notes where it runs
+    home, _ = roots
+    seen: list[bool] = []
+
+    def recent() -> list[str]:
+        seen.append(_on_a_running_loop())
+        return []
+
+    _floor_monkeypatch.setattr(project_root, "recent_project_dirs", recent)
+    router = make_router()
+    args = [str(home / "proj")] + (["/r.workflow.json"] if read == "recipe_detail" else [])
+
+    # When: the read names that project
+    with contextlib.suppress(KasWorkflowError):
+        await getattr(router, read)(*args)
+
+    # Then: the project was confined once, on a worker thread, not on the loop
+    assert seen == [False]
