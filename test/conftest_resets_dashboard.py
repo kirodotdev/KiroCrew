@@ -93,6 +93,7 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.link_meta": ("_CACHE",),
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
+    _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
