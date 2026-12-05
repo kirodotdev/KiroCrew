@@ -4010,7 +4010,8 @@ model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_s
 [`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
 `read_sealed_record` and `SealedRecordUnreadable`, and level 55 adds the backend SDK's
 pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
-`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`);
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
+`--expect-checkout` on `pod down`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
