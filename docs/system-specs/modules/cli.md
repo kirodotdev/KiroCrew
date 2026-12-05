@@ -3954,6 +3954,14 @@ persisted path; PATH and then `sys.argv[0]` remain the fallbacks.
 The macOS missing-launcher repair uses that override or the console script beside
 the running interpreter, with the same stable-link rewrite for the latter; it
 never consults PATH.
+On macOS, `service install` and that repair also name a program in the
+installer's fixed venv (`crew-venv`) through `crew-venv-current`
+(`macos._legacy_through_link`) when the link resolves to a tree of the managed
+layout holding the same executable: an in-app update installs beside that venv
+and repoints only the link, so a launcher naming the venv itself would keep
+starting the installer's version. With no link, a link leaving the layout, or
+`KIROCREW_SERVICE_BIN` set, the path is kept. macOS has no AppArmor profile pinned
+to the program, which is why the systemd unit does not do the same.
 The program a service definition starts (`service.common.service_exec_path`) is
 that resolver's answer, except that a path inside a Toolbox tool-version folder
 (`~/.toolbox/tools/<tool>/<version>/`) is named through the Toolbox launcher

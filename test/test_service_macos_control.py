@@ -686,6 +686,85 @@ class TestEnsureLiveProgram:
         assert not launcher.exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the managed venv layout is a POSIX install")
+class TestLauncherFollowsTheStableLinkFromTheInstallerVenv:
+    """A launcher written from the installer's ``crew-venv`` execs ``crew-venv-current``.
+
+    An in-app update installs the next version beside the installer's venv and
+    repoints only the link, so a launcher naming the venv itself keeps starting
+    the version the installer put there.
+    """
+
+    def _layout(self, monkeypatch, tmp_path, *, link=True):
+        legacy = tmp_path / "crew-venv"
+        TestEnsureLiveProgram._exe(legacy / "bin" / "kirocrew")
+        TestEnsureLiveProgram._exe(tmp_path / "crew-venv-1.2.3" / "bin" / "kirocrew")
+        stable = tmp_path / "crew-venv-current"
+        if link:
+            stable.symlink_to(tmp_path / "crew-venv-1.2.3")
+        monkeypatch.setenv("KIROCREW_VENV", str(legacy))
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        monkeypatch.setattr(sys, "executable", str(legacy / "bin" / "python3"))
+        return legacy / "bin" / "kirocrew", stable / "bin" / "kirocrew"
+
+    def _install(self, monkeypatch, tmp_path):
+        from kiro_crew.service import macos as svc_macos
+
+        plist_dir = tmp_path / "LaunchAgents"
+        log_dir = tmp_path / "Logs"
+        launcher = tmp_path / "live-gateway"
+        monkeypatch.setattr(svc_macos, "PLIST_DIR", plist_dir)
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_dir / f"{LAUNCHD_LABEL}.plist")
+        monkeypatch.setattr(svc_macos, "LOG_DIR", log_dir)
+        monkeypatch.setattr(svc_macos, "STDOUT_LOG", log_dir / "gateway.log")
+        monkeypatch.setattr(svc_macos, "STDERR_LOG", log_dir / "gateway.err")
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", launcher)
+        monkeypatch.setattr(svc_macos, "_BOOTOUT_SETTLE_SECS", 0.0)
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=ok):
+            svc_macos.install()
+        return svc_macos, launcher.read_text()
+
+    def test_install_from_the_installer_venv_execs_the_link(self, monkeypatch, tmp_path):
+        _legacy, through = self._layout(monkeypatch, tmp_path)
+
+        svc, script = self._install(monkeypatch, tmp_path)
+
+        assert script == svc.render_live_program(str(through))
+
+    def test_install_keeps_the_installer_venv_when_there_is_no_link(self, monkeypatch, tmp_path):
+        legacy, _through = self._layout(monkeypatch, tmp_path, link=False)
+
+        svc, script = self._install(monkeypatch, tmp_path)
+
+        assert script == svc.render_live_program(str(legacy))
+
+    def test_install_keeps_a_pinned_service_bin(self, monkeypatch, tmp_path):
+        legacy, _through = self._layout(monkeypatch, tmp_path)
+        monkeypatch.setenv("KIROCREW_SERVICE_BIN", str(legacy))
+
+        svc, script = self._install(monkeypatch, tmp_path)
+
+        assert script == svc.render_live_program(str(legacy))
+
+    def test_install_keeps_a_link_that_leaves_the_layout(self, monkeypatch, tmp_path):
+        legacy, _through = self._layout(monkeypatch, tmp_path, link=False)
+        elsewhere = TestEnsureLiveProgram._exe(tmp_path / "other" / "bin" / "kirocrew")
+        (tmp_path / "crew-venv-current").symlink_to(elsewhere.parent.parent)
+
+        svc, script = self._install(monkeypatch, tmp_path)
+
+        assert script == svc.render_live_program(str(legacy))
+
+    def test_a_restored_launcher_execs_the_link(self, monkeypatch, tmp_path):
+        _legacy, through = self._layout(monkeypatch, tmp_path)
+        svc, launcher, _plist = TestEnsureLiveProgram()._agent(monkeypatch, tmp_path)
+
+        assert svc.ensure_live_program() is True
+
+        assert launcher.read_text() == svc.render_live_program(str(through))
+
+
 class TestLauncherReconcileIsProductionOnly:
     """Only the real instance may repair the shared launchd launcher.
 
