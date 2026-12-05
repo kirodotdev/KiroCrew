@@ -1980,7 +1980,7 @@ and their workers, channels). A KAS child never reaches this manager: it starts 
 process, so the memory gate, `agent.max_subagents` and the per-child usage row do
 not apply to it, nor do `agent.subagent_max_turns`, `agent.subagent_timeout_secs`
 and a spawn's `max_turns` (the engine's own bounds hold it: 300 model calls, or an
-hour with no progress, KAS engine 0.66.119), and it ends with its parent's turn. The KAS engine (0.66.117) has no
+hour with no progress, KAS engine 0.66.119), and it ends with its parent's turn. The KAS engine (0.66.117 and 0.66.127) has no
 request that stops one of its sub-agents, or all of a turn's, while the turn goes on,
 so a KAS child stops with the turn's Stop. Stop all (`POST /api/spawn/stop-all`)
 stops this manager's runs as before and, only while the slot's running turn is on a
@@ -2166,7 +2166,7 @@ KAS dispatch's request carries only its `Sub-agent: <name>` title, and the dispa
 frame never reaches the tool-input cache (`_handle_kas_subagent` routes it to the
 roster), so without the task the card had nothing under its title. No gate, grant,
 trust key, Slack mirror or audit reads either key; an engine that does not name the
-asker (the bundled 0.66.117) leaves the card as it was, and only KAS writes either
+asker (0.66.117) leaves the card as it was, and only KAS writes either
 input, so no other harness's card gains one. Tests: `test_engine_subagent_approval_card.py`,
 `website/src/test/ChatInput.engineSubagentApproval.test.tsx`.
 
