@@ -1417,6 +1417,12 @@ Resolution order:
 2. Deep-merge `config.local.json` on top (user-owned, never touched by setup/migration)
 3. Return merged result
 
+A reader that parses the files itself rather than loading the config merges them in
+the same order: the MCP broker's read limit (`mcp_gateway.read_buffer_limit_bytes`)
+and spill threshold (`mcp_gateway.response_spill_threshold_bytes`) merge
+`config.local.json` over `config.json`, so a value pinned in the overlay is the
+one they use.
+
 ### CLI Usage
 
 ```bash
