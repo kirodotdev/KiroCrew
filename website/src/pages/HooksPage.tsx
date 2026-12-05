@@ -386,10 +386,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // Below the dashboard's phone width the table's columns cannot fit, so the hooks
   // read as a stacked list instead (HooksPhoneList): no sideways scroll on a phone.
   const phone = useIsMobile()
-  const { data: hooks = [], isLoading: loading, error: hooksErr, errorUpdatedAt: hooksErrAt, refetch: refresh } = useQuery<Hook[]>({
+  const { data: hooksData, isLoading: loading, error: hooksErr, errorUpdatedAt: hooksErrAt, refetch: refresh } = useQuery<Hook[]>({
     queryKey: ['hooks'],
     queryFn: () => api.hooks().then((r: { hooks?: Hook[] }) => r.hooks || []),
   })
+  const hooks = useMemo(() => hooksData ?? [], [hooksData])
+  // A read that failed before any list arrived leaves the list unknown, not empty: the
+  // page then claims no count and no "No hooks yet", only the failure and Retry.
+  const hooksUnknown = Boolean(hooksErr) && hooksData === undefined
   const error = hooksErr ? i18nT('pages.hooksPage.failed_to_load_hooks', { error: hooksErr instanceof Error ? hooksErr.message : String(hooksErr) }) : null
   const { data: providerHooks = {}, error: providerHookErr, errorUpdatedAt: providerHookErrAt, refetch: refetchProviderHooks } = useQuery({
     queryKey: ['provider-hooks', provider.id],
@@ -668,7 +672,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
   const content = (
     <>
-      {phone ? (
+      {hooksUnknown ? null : phone ? (
         // One compact strip on a phone: the four counters as label over number, so they
         // cost one line of the screen instead of four cards. Four equal columns 12px
         // apart; below 380px two by two, where four would bring a label within 12px
@@ -725,11 +729,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           <CardTitle>{i18nT('pages.hooksPage.hooks')} <InfoTip text={i18nT('pages.hooksPage.hooks_run_shell_commands_on_chat_events_agentspa')} /></CardTitle>
           {/* On a phone the sort pair moves under the filter when the filter would be
               left too narrow to show its placeholder, as on a 360px screen. */}
-          <div className={phone ? 'flex flex-wrap items-center gap-2' : 'mb-3'}>
+          {!hooksUnknown && <div className={phone ? 'flex flex-wrap items-center gap-2' : 'mb-3'}>
             <SearchInput className={phone ? `min-w-[128px] flex-1 [&>input]:h-11 [&>input]:text-sm` : ''} placeholder={i18nT('pages.hooksPage.filter_hooks')} value={filter} onChange={e => setFilter(e.target.value)} />
             {phone && hooks.length > 0 && <HooksPhoneSort sort={hookSort} onChange={setHookSort} />}
-          </div>
-          {hooks.length === 0 ? (
+          </div>}
+          {hooksUnknown ? null : hooks.length === 0 ? (
             <EmptyState icon={<Anchor className="lucide-inline" />} title={i18nT('pages.hooksPage.no_hooks_yet')} subtitle={i18nT('pages.hooksPage.create_a_hook_to_run_scripts_on_chat_events')} />
           ) : phone ? (
             <>
@@ -1143,7 +1147,9 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 </tbody>
               </table>
             </div>
-          ) : (
+          ) : unsentHookErr ? null : (
+            // A failed unsent read leaves the list unknown: its notice above says so,
+            // and "none configured" would claim what nobody read.
             phone ? (
               // On a phone the empty state is its two lines of text, not a tall card.
               <div className="text-[13px] text-muted" data-testid="empty-state">
