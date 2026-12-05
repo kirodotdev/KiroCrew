@@ -137,6 +137,10 @@ async def handle_registry(request: web.Request) -> web.Response:
     # other: without it, the store's refresh cannot tell the user that the list
     # they now see is the offline one, nor why most apps left it.
     catalog_unavailable = not apps
+    # Told apart from a failed read: an operator who holds the store off the
+    # network (`official_catalog.SKIP_FETCH_ENV`) chose the offline listing, so
+    # the store does not report it as a failed update check.
+    catalog_fetch_skipped = catalog_unavailable and official_catalog.store_fetch_skipped()
     if apps:
         await _announce_app_updates(request, apps)
     else:
@@ -176,6 +180,7 @@ async def handle_registry(request: web.Request) -> web.Response:
         {
             "apps": apps,
             "catalogUnavailable": catalog_unavailable,
+            "catalogFetchSkipped": catalog_fetch_skipped,
             "registryStatus": registry_status,
             "serverPlatform": get_server_platform(),
             "categoryOrder": category_order,
