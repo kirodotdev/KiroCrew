@@ -1275,7 +1275,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
 `all_workspaces` opts out), exclude incognito/temporary sessions (canonical
 `INCOGNITO_MEMORY_MODES` in `history_derivation.py`), and redact their output:
 
-- `search_chat_history` — keyword lookup over past transcripts (ranked snippets). When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier.
+- `search_chat_history` — keyword lookup over past transcripts (ranked snippets). When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier. `after` and `before` are days in the default zone, the one the `[CURRENT DATE]` line names (`get_local_tz`: the configured `timezone`, else the host's, else UTC): `after` keeps sessions modified from that day's midnight there, `before` those modified before it.
 - `get_chat_session` — read one full transcript by `session_key`. With `tool_call_id` it reads the
   session's tab chain through the `list_sessions` log (`_chain_log`), which marks that log's chain
   index stale first: the rebuild stats every transcript and re-reads the metadata line only of
