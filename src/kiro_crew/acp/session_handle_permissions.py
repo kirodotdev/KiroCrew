@@ -1096,6 +1096,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     event.child_calls_marked = child_calls_marked(
         getattr(self._runtime, "acp_backend", None), ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED
     )
+    # The ``KIROCREW_SCRATCH`` the runtime's process was launched with (``launch.py``
+    # exports exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when none.
+    event.scratch_binding = str(getattr(self._runtime, "work_scratch_dir", None) or "")
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
         event.requesting_subagent = kas_requesting_subagent(_perm_params)

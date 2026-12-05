@@ -884,9 +884,16 @@ async def _resolve_permission(
         # Every path check of this one call shares one resolver wait budget. An
         # off-loop thread has no wait allowance, so without it a call naming many slow
         # mounts holds this worker for a budget plus grace per path. A spent budget
-        # refuses the next path as unverifiable, which denies the call.
+        # refuses the next path as unverifiable, which denies the call. The host-stamped
+        # ``$KIROCREW_SCRATCH`` is bound here as ``HookManager.judge`` binds it.
+        binding = getattr(event, "scratch_binding", "") or ""
         with bounded_judgment():
-            return _scan_off_loop()
+            if not binding:
+                return _scan_off_loop()
+            from kiro_crew.security.self_kill_scratch_var import bound_scratch
+
+            with bound_scratch(binding):
+                return _scan_off_loop()
 
     _hit = await asyncio.to_thread(_bounded_scan_off_loop)
     if _hit is not None:

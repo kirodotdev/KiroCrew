@@ -650,6 +650,7 @@ class TestHookGateKwargs:
         "spec_shell_allowlist": "spec_shell_allowlist",
         "spec_write_allowlist": "spec_write_allowlist",
         "spec_write_cwd": "spec_write_cwd",
+        "scratch_binding": "scratch_binding",
         "spec_denied_grant": "spec_denied_grant",
         "spec_unjudged_denies": "spec_unjudged_denies",
         "spec_shell_readonly": "spec_shell_readonly",
@@ -694,6 +695,7 @@ class TestHookGateKwargs:
             spec_shell_allowlist=("git log",),
             spec_write_allowlist=("/w/out",),
             spec_write_cwd="/w",
+            scratch_binding="/s/a1",
             spec_denied_grant=_denied_grant(),
             spec_unjudged_denies=("rm .*(a|b)",),
             spec_shell_readonly=True,
@@ -724,6 +726,7 @@ class TestHookGateKwargs:
             "spec_shell_allowlist": ("git log",),
             "spec_write_allowlist": ("/w/out",),
             "spec_write_cwd": "/w",
+            "scratch_binding": "/s/a1",
             "spec_denied_grant": _denied_grant(),
             "spec_unjudged_denies": ("rm .*(a|b)",),
             "spec_shell_readonly": True,
@@ -768,6 +771,7 @@ class TestHookGateKwargs:
             "spec_shell_allowlist": None,
             "spec_write_allowlist": None,
             "spec_write_cwd": "",
+            "scratch_binding": "",
             "spec_denied_grant": None,
             "spec_unjudged_denies": (),
             "spec_shell_readonly": False,
@@ -878,6 +882,7 @@ class TestHookGateKwargs:
         probe.spec_shell_allowlist = ("<spec_shell_allowlist>",)
         probe.spec_write_allowlist = ("<spec_write_allowlist>",)
         probe.spec_write_cwd = "<spec_write_cwd>"
+        probe.scratch_binding = "<scratch_binding>"
         probe.spec_denied_grant = _denied_grant()
         probe.spec_unjudged_denies = ("<spec_unjudged_denies>",)
         probe.spec_shell_readonly = True
