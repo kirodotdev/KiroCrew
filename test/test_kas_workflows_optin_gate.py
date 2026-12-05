@@ -119,6 +119,29 @@ async def test_routes_refuse_engine_not_kas_when_off(backend, switch, monkeypatc
     assert b"engine_not_kas" in resp.body
 
 
+@pytest.mark.asyncio
+async def test_an_app_tokens_refusal_is_written_to_the_audit_log(monkeypatch):
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Given: an installed app's token calling a Kiro Workflows route
+    audited: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        handlers,
+        "_audit_authorization",
+        lambda _request, operation, outcome, **_kw: audited.append((operation, outcome)),
+    )
+    request = make_mocked_request("POST", "/api/workflows/kas/runs")
+    request["app"] = "some-app"
+
+    # When: the routes' gate reads the request
+    resp = await handlers._refusal(request, "workflow.kas.start")
+
+    # Then: it is refused as before, and the refusal is in the audit log
+    assert resp is not None and resp.status == 403
+    assert b"dashboard_user_required" in resp.body
+    assert audited == [("workflow.kas.start", "denied")]
+
+
 # ── Boot recovery and the chat surface read the same gate ──
 
 

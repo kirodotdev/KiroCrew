@@ -66,6 +66,8 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
     from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows, kas_workflows_enabled
 
     if request.get("app"):
+        error = "app tokens cannot use Kiro Workflows routes"
+        _audit_authorization(request, operation, "denied", error=error)
         return _error("dashboard user required", "dashboard_user_required", 403)
     denied = await require_owner_dashboard_request(request, operation)
     if denied is not None:
