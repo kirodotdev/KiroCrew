@@ -24,7 +24,7 @@ import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
-import { NodeCache, PAGE_ROWS, sameBuild } from './memoryGraph/nodeCache'
+import { NodeCache, sameBuild } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
@@ -34,6 +34,7 @@ import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/use
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
+import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -46,51 +47,7 @@ import { apiErrorCode } from '../../api/apiError'
 // `prod` (check-bundle-size.mjs on an analyze build, 2026-11-26).
 export const loadD3 = () => import('d3')
 
-/** Smallest canvas height; otherwise it fills the window below its toolbar. */
-const MIN_CANVAS = 420
-export { MOTION_MS }
-export const SEARCH_DEBOUNCE_MS = 300
-/** Past this many nodes on screen, labels name topics rather than memories. */
-const DENSE_LABELS = 300
-/** A topic name stays through a settle while its topic is at least this wide on screen (CSS px). */
-const KEEP_TOPIC_PX = 24
-/** Rank added to a name already shown, so a settle keeps it before it adds others. */
-const KEEP_RANK = 1e6
-/** A faded experience never drops below this opacity, so it stays findable. */
-const MIN_ALPHA = 0.45
-/** Place replacement labels this long after the view stops moving. */
-const SETTLE_MS = 120
-/** Tiles that arrive within this long of each other join the drawing together. */
-const SWAP_MS = 250
-/** A re-read store moves its marks to their new places over this long. */
-export const MORPH_MS = 900
-/** A motion whose end cosmos.gl has not reported this long after its own length is ended by the tab. */
-export const MOTION_GRACE_MS = 250
-/** Which change of the shown set wins while one waits for a motion. */
-const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
-/** Longest the last picture is kept while a re-read's tiles come in. */
-const HOLD_MAX_MS = 15_000
-/** Tile reads from the picture in flight at once. */
-const FETCH_LANES = 4
-/** A view of at most this many memories reads their titles, links and records:
- *  one full page, and about where single memories get names (DENSE_LABELS). */
-const DETAIL_ROWS = PAGE_ROWS
-/** The share of the view's size around it whose titles are read with it. */
-const DETAIL_MARGIN = 0.5
-/** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
- *  kept clear of labels so none is drawn under a button. */
-const CONTROLS_BOX = (size: Size) => ({ x: size.width - 60, y: size.height - 160, width: 60, height: 160 })
-/** The "Hold Space to pan" line's corner (bottom-3 left-3), kept clear of labels too. */
-const PAN_HINT_BOX = (size: Size) => ({ x: 0, y: size.height - 44, width: 200, height: 44 })
-/** Zoom step of the + and − buttons and keys. */
-const ZOOM_STEP = 1.6
-/** On-screen link length (CSS px) where a link starts to fade, and where it is a trace. */
-const LINK_NEAR_PX = 60
-const LINK_FAR_PX = 220
-/** What cosmos.gl keeps of a link longer on screen than LINK_FAR_PX. */
-const LINK_TRACE = 0.6
-/** cosmos.gl's default `spaceSize`; its transform is centred on half of it. */
-const COSMOS_SPACE = 4096
+export { MOTION_MS, MORPH_MS, MOTION_GRACE_MS, SEARCH_DEBOUNCE_MS }
 
 const TAB_KIND: Record<Exclude<KindTab, 'all'>, GraphKind> = { fact: 'fact', directive: 'lesson', episode: 'episode' }
 /** Each kind pill's mark: the shape its memories are drawn as, so the pills are the key. */
