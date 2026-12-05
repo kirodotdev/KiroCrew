@@ -12,6 +12,7 @@ from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
 from kiro_crew.kas_workflows import step_transcripts, wire
 from kiro_crew.kas_workflows.router_base import DashboardHooks, KasWorkflowError, StepNotStarted
 from kiro_crew.kas_workflows.step_transcripts import StepTranscripts, render
+from kiro_crew.testing.wait import await_until
 
 SID = "sess_81c4db41-9212-49ba-a7d3-2f09908a77b5"
 WID = "wf_4d59ddebfbc27732"
@@ -528,7 +529,7 @@ async def test_a_step_chat_read_during_a_replys_load_shares_that_load():
         step.runtime.calls.append((method, params))
         step.frame(_user("Ask which colour."))
         halfway.set()
-        await asyncio.wait_for(finish.wait(), 5)
+        await await_until(finish, what="the test to finish the load")
         step.frame(_say("Which colour?"))
         return {}
 
@@ -545,12 +546,12 @@ async def test_a_step_chat_read_during_a_replys_load_shares_that_load():
 
     # When: the person replies, and the step chat is read while the reply's load runs
     reply = asyncio.ensure_future(step.router.reply_to_step(WID, "investigate", None, "blue"))
-    await asyncio.wait_for(halfway.wait(), 5)
+    await await_until(halfway, what="the reply's load to replay its first part")
     read = asyncio.ensure_future(step.router.step_transcript(WID, "investigate"))
-    await asyncio.wait_for(reading.wait(), 5)
+    await await_until(reading, what="the step chat read to start")
     finish.set()
-    await asyncio.wait_for(reply, 5)
-    await asyncio.wait_for(read, 5)
+    await await_until(reply, what="the reply")
+    await await_until(read, what="the step chat read")
 
     # Then: the step was loaded once, and the step chat holds its history once
     out = await step.router.step_transcript(WID, "investigate")
