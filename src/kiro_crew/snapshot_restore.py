@@ -391,14 +391,17 @@ def _backup_and_copy(
                 if (snap / f).exists():
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
+            live = mc / f
+            # Both directories exist BEFORE the name is recorded: a mkdir that fails must
+            # not leave a file in the ledger that this run never touched, or recovery
+            # would delete the live copy.
+            (backup / f).parent.mkdir(parents=True, exist_ok=True)
+            live.parent.mkdir(parents=True, exist_ok=True)
             # Past the skip, so this file WILL be mutated. Recorded now, before the move
             # below, so a crash mid-write still leaves the name known to have been reached
             # -- and, just as importantly, a file skipped above is never recorded at all.
             if installed is not None:
                 installed.add(f)
-            live = mc / f
-            (backup / f).parent.mkdir(parents=True, exist_ok=True)
-            live.parent.mkdir(parents=True, exist_ok=True)
             try:
                 if live.is_symlink() or pinned_fs.is_reparse_point(live):
                     print(f"⚠️  Moving symlinked core file aside during backup: {live}")
