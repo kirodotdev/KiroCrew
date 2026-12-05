@@ -3245,7 +3245,9 @@ the dashboard shows it as "downloads", deliberately separate from DAI.
 
 `context_blocks.measure_prompt` reuses the existing marker classifier and an
 authoritative user span to report exact characters and UTF-8 bytes at the
-`crew_assembly` boundary. `ContextBuilder.build_message` emits both through the
+`crew_assembly` boundary. It scans the prompt for the block markers once and
+sizes each block in both units from those hits.
+`ContextBuilder.build_message` emits both through the
 existing recorder as the histograms `kirocrew.context.block.chars` and `.bytes`
 (units `chars` and `bytes`), with bounded `section`, `domain`, `boundary`
 (`crew_assembly`) and `lifecycle` attributes. Their names are built with an
