@@ -81,8 +81,9 @@ function rejectOnce(mock: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
-  patchConfigMock.mockClear()
-  kirocrewConfigMock.mockClear()
+  // Reset, not clear: seedCfg() sets an answer that would otherwise reach the next test.
+  patchConfigMock.mockReset()
+  kirocrewConfigMock.mockReset()
   // The effort row's shared SchemaRestartBadge fetches GET /api/config/schema;
   // without a schema response the badge would honestly render an error notice
   // instead of the pill. Serve the two boot-only knowledge fields as the

@@ -87,6 +87,8 @@ function mount(connected: boolean) {
 }
 
 beforeEach(() => {
+  // Nothing else resets these mocks, so an earlier test's calls would carry in.
+  vi.resetAllMocks()
   seen.trigger = {}
   mocks.listInstances.mockResolvedValue({
     instances: [{ id: 'peer-1', name: 'Laptop', status: { state: 'connected' } }],

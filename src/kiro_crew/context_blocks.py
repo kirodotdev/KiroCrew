@@ -109,6 +109,20 @@ _COMPILED: Final = tuple(
     for label, pat in _MARKERS
 )
 
+# The line-anchored openers as ONE alternation, each in a group named by its label,
+# so finding every block opener reads the prompt once instead of once per marker. It
+# finds the same openers because no two markers match at one position, which
+# ``test_every_opener_matches_exactly_one_marker`` keeps true as markers are added.
+_LINE_OPENERS: Final = re.compile(
+    r"^(?:"
+    + "|".join(f"(?P<{label}>{pat})" for label, pat in _MARKERS if label not in _LINE_START_EXEMPT)
+    + ")",
+    re.MULTILINE,
+)
+_UNANCHORED_OPENERS: Final = tuple(
+    (label, pattern) for label, pattern in _COMPILED if label in _LINE_START_EXEMPT
+)
+
 # Closing markers, by label. A block that has one owns only up to its OWN
 # closer; the characters between that closer and the next opening marker belong
 # to no block anybody named and are reported as ``unclassified``.
@@ -255,8 +269,10 @@ def split_blocks(
     if not prompt:
         return {}
 
-    hits: list[tuple[int, str]] = []
-    for label, pattern in _COMPILED:
+    hits: list[tuple[int, str]] = [
+        (match.start(), str(match.lastgroup)) for match in _LINE_OPENERS.finditer(prompt)
+    ]
+    for label, pattern in _UNANCHORED_OPENERS:
         for match in pattern.finditer(prompt):
             hits.append((match.start(), label))
 
@@ -269,16 +285,8 @@ def split_blocks(
     # the boundary into its own text, and one containing "[Memory ...]" would
     # book its bytes as memory while the header's bytes were credited to the
     # message.
-    header_at = next(
-        (
-            m.start()
-            for label, pat in _COMPILED
-            if label == "request_header"
-            for m in [pat.search(prompt)]
-            if m
-        ),
-        None,
-    )
+    # The first header hit is what a search for the header from the start finds.
+    header_at = min((pos for pos, label in hits if label == "request_header"), default=None)
     user_start = user_end = -1
     if user_span is not None:
         # Authoritative bounds from build_message — no reconstruction needed.

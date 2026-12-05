@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 
 from kiro_crew.agent_materialization import kiro_hooks
 from kiro_crew.testing.wait import default_timeout
@@ -125,24 +126,12 @@ def test_every_character_the_classes_admit_is_literal_to_the_shell_that_runs_the
     assert not _admitted(WINDOWS, "D:\\x\\a{}b\\hook.cmd") & _CMD_OR_POWERSHELL_SYNTAX
 
 
-def _admitted_root(tmp_path: Path, pattern: re.Pattern[str]) -> Path:
-    """*tmp_path* resolved, skipping when the class refuses the run's own temp root.
-
-    The class refuses some characters by design, so a hook can only be planted under a
-    root it admits. A ``$TMPDIR`` that holds one of them leaves no such root here.
-    """
-    root = tmp_path.resolve()
-    if not pattern.match(str(root)):
-        pytest.skip(f"this run's temp root holds a character the hook-path class refuses: {root}")
-    return root
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells")
 def test_a_hook_in_a_plus_folder_loads_and_runs_in_each_posix_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(kiro_hooks, "_SAFE_PATH_RE", POSIX)
-    root = _admitted_root(tmp_path, POSIX)
+    root = tmp_path.resolve()
     ran = root / "ran"
     hook = root / "g++" / "hook.sh"
     hook.parent.mkdir()
@@ -169,7 +158,7 @@ def test_a_hook_in_a_plus_folder_loads_and_runs_in_cmd_and_powershell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(kiro_hooks, "_SAFE_PATH_RE", WINDOWS)
-    root = _admitted_root(tmp_path, WINDOWS)
+    root = tmp_path.resolve()
     ran = root / "ran"
     hook = root / "g++" / "hook.cmd"
     hook.parent.mkdir()

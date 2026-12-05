@@ -249,6 +249,17 @@ def send_message(name: str, args: dict[str, Any]) -> str:
             # the audit trail as one; "Failed:" would be recorded as a completed
             # call.
             return f"Error: {resp.get('error') or resp}"
+        # ``transport_error`` marks a failure after the request may have reached
+        # the gateway, most often this client's read timeout while the route is
+        # still delivering. "Failed:" reads as undelivered, so the model sends the
+        # same message again and the person gets it twice. A refused connection
+        # never sets the flag, because nothing was sent.
+        if resp.get("transport_error"):
+            return (
+                f"Error: {resp.get('error') or resp}. The outcome is unknown: the "
+                "gateway may still deliver this message after this call stopped "
+                "waiting. Do not send it again; look at the destination first."
+            )
         return f"Failed: {resp}"
     # The channel-addressed leg posts ONLY to the named target and publishes no
     # dashboard notification, and its target may be a room rather than a DM, so it

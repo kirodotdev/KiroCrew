@@ -329,8 +329,9 @@ async def test_a_second_site_the_reopen_signs_gets_one_more_reopen(
 ) -> None:
     # example.com bounces and is signed; the op opens it again, and it now redirects to
     # app.example.com, which bounces too. That new host's sign earns one more re-open;
-    # app.example.com bouncing again there signs no new host (``still_redirected``),
-    # so the re-opens stop.
+    # app.example.com bouncing again there signs no new host (``still_redirected``), so
+    # it is left to the browser's own session for one last re-open, and the re-opens
+    # stop.
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     opened: list[str] = []
@@ -353,7 +354,7 @@ async def test_a_second_site_the_reopen_signs_gets_one_more_reopen(
     ctx = harness_ops.OpContext(helper=helper, step=lambda _s: None)
     supervisor = SimpleNamespace(active_sign_in_guard=lambda: guard)
     result = await sign_in.run_op("navigate", {"url": "https://example.com/"}, ctx, supervisor)
-    assert opened == ["https://example.com/", "https://example.com/"]
+    assert opened == ["https://example.com/"] * 3
     origins = [asked[1] for asked in provider.asked]
     assert origins == ["https://example.com", "https://app.example.com"]
     block = result["sign_in"]

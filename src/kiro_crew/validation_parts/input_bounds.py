@@ -265,7 +265,7 @@ def is_registered_agent_name(value: object) -> bool:
     )
 
 
-# Artifact slug grammar — mirrors kiro_crew.artifacts._SLUG_RE (kept here so
+# Artifact slug grammar — mirrors kiro_crew.artifact_store.rules._SLUG_RE (kept here so
 # consumers outside the store module share one public definition). It
 # validates the companion-chat `artifact` slot binding at EVERY
 # boundary it crosses: slot create (chat_handlers) and history-metadata

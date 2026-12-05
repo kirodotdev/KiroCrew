@@ -328,6 +328,26 @@ def registry_local_control_plane_permitted() -> bool:
         return False
 
 
+def registry_mode_set_by_policy() -> bool:
+    """Whether the admin's security policy turns MCP registry mode on for this host.
+
+    The policy's top-level ``mcp_registry_mode`` (``GovernanceCeiling.mcp_registry_mode``),
+    read from the installed ceiling. ``True`` makes the host registry-governed whatever
+    ``agent.mcp_registry_mode`` says, so a reader of the mode takes
+    ``local is True or registry_mode_set_by_policy()``; the stored local value is never
+    rewritten, so taking the field out of the policy gives it back. Absent, ``false``,
+    no policy at all, or a ceiling that cannot be read all answer ``False``: the local
+    value then decides, as it did before the field existed.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+
+        return getattr(current_context().governance, "mcp_registry_mode", False) is True
+    except Exception:
+        logger.debug("security policy unreadable; agent.mcp_registry_mode decides", exc_info=True)
+        return False
+
+
 # ``distribution.on_unavailable`` dispositions.  Two values, because there are only
 # two questions: may this host run when the central ceiling cannot be established,
 # and may it run on a cache older than the fleet's staleness bound.
@@ -748,6 +768,11 @@ class GovernanceCeiling:
     # calls from those servers are refused there. A profile cannot carry this key.
     # Read through ``registry_local_control_plane_permitted`` below.
     mcp_registry_local_control_plane: bool = False
+    # Policy-only fleet switch (top-level ``mcp_registry_mode``). ``True`` puts every
+    # host reading this policy in MCP registry mode whatever its own
+    # ``agent.mcp_registry_mode`` says. A profile cannot carry this key. Read through
+    # ``registry_mode_set_by_policy`` above.
+    mcp_registry_mode: bool = False
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the

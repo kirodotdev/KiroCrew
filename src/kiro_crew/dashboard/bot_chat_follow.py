@@ -5,14 +5,15 @@ own: ``/model`` typed in it, the slot routes, a fork, an engine fallback, or an
 older build's copy of the Bot's model. That value outranks the Bot's profile on
 every turn, and the Bot's chat shows no model or effort control, so a person who
 saved the Bot had no way to see why the chat ignored it. The person's latest
-choice wins instead: a save of the Bot's ``model`` clears the chat's own model,
-and a save of its ``reasoning_effort`` clears the chat's own effort, so the next
-turn runs on the Bot's value. A save that repeats the stored value clears it too.
-A ``/model`` typed in the chat afterwards wins again until the next save.
+choice wins instead: a change of the Bot's ``model`` clears the chat's own model,
+and a change of its ``reasoning_effort`` clears the chat's own effort, so the next
+turn runs on the Bot's value. A save that repeats the stored value (a rename in
+the editor, a card naming the current model) keeps the chat's pick. A ``/model``
+typed in the chat afterwards wins again until the Bot's value next changes.
 
-Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, which sends both
-fields on every save, renaming included, and the Bot's ``set_model`` card) passes
-the fields its body carried, after it has rebuilt the provider factory. The config
+Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, the Profile
+card's rows and the Bot's ``set_model`` card) passes the fields whose value it
+changed, after it has rebuilt the provider factory. The config
 watcher passes a changed ``agents.<name>.model`` or ``agents.<name>.reasoning_effort``
 from any other writer (``kirocrew agent update --model``, ``kirocrew config set``, a
 hand edit), after the session manager's own applier has rebuilt the factory.
@@ -215,6 +216,11 @@ def follow_config_change(state: DashboardState, change: Any) -> None:
         agent = change.new.agents.get(name)
         if agent is None:
             continue
+        old_agent = change.old.agents.get(name) if change.old is not None else None
+        if old_agent is not None and normalize_agent_model(
+            old_agent.model
+        ) == normalize_agent_model(agent.model):
+            fields.discard("model")
         picked = _claim(state, name, agent, fields, None)
         if not picked:
             continue

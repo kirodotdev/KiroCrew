@@ -301,13 +301,13 @@ _NEWEST_UNITS_MAX_UNITS = 4096
 _newest_units_guard = threading.Lock()
 
 
-def newest_unit_in_succession(slot: str) -> str:
+def newest_unit_in_succession(slot: str, *, strict: bool = False) -> str:
     """The last of :func:`units_in_succession` for *slot*, or ``""``."""
-    units = units_in_succession(slot)
+    units = units_in_succession(slot, strict=True) if strict else units_in_succession(slot)
     return units[-1] if units else ""
 
 
-def units_in_succession(slot: str) -> "tuple[str, ...]":
+def units_in_succession(slot: str, *, strict: bool = False) -> "tuple[str, ...]":
     """The slot's session units ordered by DURABLE succession rather than by the clock.
 
     Read by every fold whose answer depends on which unit is folded LAST: ``usage``,
@@ -347,10 +347,14 @@ def units_in_succession(slot: str) -> "tuple[str, ...]":
     a page or fold that asks on every read pays a few head reads per unit per change to
     that set rather than per ask. A slot whose reads have not all settled (an opening
     entry not landed yet, a header that did not read) is read again on every ask.
+
+    *strict* is passed to the slot listing (:func:`session_units_for_slot`): a listing
+    that cannot be made raises instead of reading as "no units".
     """
     if not slot:
         return ()
-    listing = session_units_for_slot(slot)
+    # The default call keeps its one-argument shape, as callers and their stand-ins use it.
+    listing = session_units_for_slot(slot, strict=True) if strict else session_units_for_slot(slot)
     identity: "tuple[Any, ...]" = (str(data_home()), listing)
     with _newest_units_guard:
         held = _NEWEST_UNITS.get(slot)

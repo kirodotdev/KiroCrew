@@ -14,10 +14,12 @@ from kiro_crew.dashboard.chat_delivery import (
     BACKGROUND_START_TASKS,
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
+    SOUND_AUTOMATION_META_KEY,
     START_BACKGROUND_META_KEY,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_delivery import (
+    TURN_SOUND_AUTOMATION_ACTORS,
     attachment_meta,
     banner_meta,
     queue_entry_is_user_origin,
@@ -1370,6 +1372,9 @@ async def _start_next_queued_turn(
     _drained_meta.pop(COMPOSER_SEND_META, None)
     # Queue plumbing too: the row says it as `meta.nudge`, the key the chip reads.
     _drained_meta.pop(AUTOMATION_STEER_META, None)
+    # Read off the consumed entries for the turn's sound verdict (below); the
+    # transcript row has no use for it.
+    _drained_meta.pop(SOUND_AUTOMATION_META_KEY, None)
     if automation_nudge is not None:
         _drained_meta["nudge"] = dict(automation_nudge)
     # Read off the consumed entries (``_batch_recovery_echo_owed``); the merged
@@ -1565,11 +1570,24 @@ async def _start_next_queued_turn(
             if inspect.isawaitable(result):
                 await result
 
+    # Sound provenance reduces independently per entry. The actor helper returns
+    # the first mapped actor for a batch, so using it on the whole list would let
+    # one cron or peer silence a person's message merged beside it. A person's
+    # queue edit stamps False, which wins over that entry's unchanged actor.
+    _sound_automation = bool(consumed) and all(
+        (item.get("meta") or {}).get(SOUND_AUTOMATION_META_KEY) is True
+        or (
+            (item.get("meta") or {}).get(SOUND_AUTOMATION_META_KEY) is not False
+            and _actor_for_queue_items([item]) in TURN_SOUND_AUTOMATION_ACTORS
+        )
+        for item in consumed
+    )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,
         "_directive_channel_origin": directive_channel_origin,
+        "_sound_automation": _sound_automation,
     }
     # Every channel a consumed entry was typed in, so admission checks the batch
     # against each one's configured agent. Set only when an entry carries one.

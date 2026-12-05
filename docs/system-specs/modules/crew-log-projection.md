@@ -482,7 +482,18 @@ can be handed the listing as stored without the owner's ordering.
 A reader that folds on every loop wake would re-walk the whole log each time, since
 the fold interprets only its own entry type but still reads every line to find it.
 So the ledger and the radar store read through one shared memo, `fold_slot_warm`,
-kept per data home, slot and fold. A warm read reads ONE file -- the newest unit, from
+kept per data home, slot and fold. Like a session pass, one slot pass resolves each crew
+log path once (`resolved_home_for_pass`): the data home, the kind root's check and each
+unit directory's check run on a pass's first use and are reused for the rest of that
+pass, so 20 sessions reading their ledgers at once do not each pay a realpath for every
+file the pass touches. A ledger read or record is one such pass from start to end
+(`kiro_crew.resolved_pass`, which also holds the ledger's own directory checks). A
+directory swapped for a link between two passes is refused by the next pass's first
+check. A swap inside one pass (one call; a ledger record can wait up to its flush
+timeout inside it) is seen by the next one: the crew log and ledger roots are hidden
+from sandboxed processes, so only a writer that could already write the log can make
+it. A pass that ended is closed, so a context copied during it starts a fresh one. A
+warm read reads ONE file -- the newest unit, from
 its remembered position -- after checking each unit's `_UnitMark` fingerprint and
 proving the newest unit's already-folded prefix intact, which it needs because the store
 can rewrite a committed prefix on its recovery paths. The proof is the unit's CUT COUNT

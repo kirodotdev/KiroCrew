@@ -207,7 +207,9 @@ def _wait_healthy(
     *owner_proof*, set for a pod this command started, makes a ready pod also wait,
     within the same budget, for the mint's ownership proof (``port_owner``
     answering ``OWNER_POD``): that proof reads the gateway's pid record, which the
-    gateway writes off its readiness path and which can land after the credential.
+    gateway writes before its credential, best-effort; when that early write is
+    skipped (the lock was busy or the write failed), ``write_marker`` may write it
+    after readiness, so it can still land after the credential.
     A pod whose ownership is still unproven when the budget ends is returned as
     ready, and the mint says why.
 
@@ -1133,6 +1135,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": p,
                     "health": rt.health(cfg, n, p),
                     **_limits_of(cfg, n).as_json(),
+                    **read_json.identity(cfg, n),
                 }
             )
         print(json.dumps(rows))
@@ -1580,6 +1583,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
     code = rt.health(cfg, name, port) if up else 0
     limits = _limits_of(cfg, name)
     if args.json:
+        pinned = read_json.pin(cfg, name)
+        if pinned["pin"] == read_json.PIN_UNREADABLE:
+            _audit("pod.status", "denied", f"name={name}", error="checkout pin unreadable")
         print(
             json.dumps(
                 {
@@ -1589,6 +1595,8 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "health": code,
                     **limits.as_json(),
                     **read_json.identity(cfg, name),
+                    **pinned,
+                    "build": read_json.build(cfg, name, pinned),
                 }
             )
         )

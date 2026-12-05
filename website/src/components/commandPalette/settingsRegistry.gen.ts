@@ -1671,7 +1671,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.optimize-prompt-effort",
     "label": "Optimize Prompt Effort",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_effort",
-    "hint": "The reasoning effort “Optimize prompt” runs at. 'Same as Background' uses your Background Effort under Model. Applies only on reasoning-capable models.",
+    "hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1680,10 +1680,23 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.optimize-prompt-instructions",
+    "label": "Optimize Prompt Instructions",
+    "labelKey": "pages.settings.chatPanel.optimize_prompt_instructions",
+    "hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    },
+    "configKey": "agent.optimizer_instructions"
+  },
+  {
     "id": "chat.optimize-prompt-model",
     "label": "Optimize Prompt Model",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_model",
-    "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
+    "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,

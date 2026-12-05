@@ -5,7 +5,7 @@ import { useAppDispatch, useAppSelector } from '../../store'
 import { setActiveId } from '../../store/instancesSlice'
 import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount } from '../../surfaces/registry'
 import { useIsMobile } from '../../hooks/useIsMobile'
-import { Bot } from 'lucide-react'
+import { Bot, ShieldAlert } from 'lucide-react'
 import { useMayLeaveForNavigation, useIsCurrentUrl } from '../../components/NavigationLeaveGuard'
 import { motion } from 'framer-motion'
 import { useNavShortcutHint } from '../../hooks/useNavShortcutHint'
@@ -128,6 +128,21 @@ function RunStateIndicator({ state, collapsed, label }: { state: AppRunState | u
 }
 
 /**
+ * Mark on an enabled app's rail row while permissions wait for the owner's
+ * approval. It says so and nothing else: they are approved, or left as they
+ * are, on the app's detail page, so it is not a count and stays out of the tab
+ * title. Collapsed, a dot in the icon's free top-left corner (the count and the
+ * run state hold the right-hand ones); expanded, in flow with them.
+ */
+function PermissionsWaitingIndicator({ waiting, collapsed }: { waiting: boolean; collapsed: boolean }) {
+  if (!waiting) return null
+  const label = i18nT('app.app_permissions_waiting')
+  return collapsed
+    ? <span className="absolute top-1 left-1 w-2 h-2 rounded-full bg-warn z-10" role="status" aria-label={label} title={label} />
+    : <span className="shrink-0 flex items-center text-warn" role="status" aria-label={label} title={label}><ShieldAlert size={11} aria-hidden /></span>
+}
+
+/**
  * Badge slot for a nav item. Resolves the count from the surface registry
  * (built-in surfaces) and falls back to the `mc:app:badge`-driven `appBadges`
  * map (dynamic apps + bridges from non-Redux sources like global approvals)
@@ -135,7 +150,7 @@ function RunStateIndicator({ state, collapsed, label }: { state: AppRunState | u
  * prior two-pipeline behavior without leaving per-id branches in the
  * renderer.
  */
-export function NavBadge({ navId, collapsed, appBadges, runState }: { navId: string; collapsed: boolean; appBadges: Record<string, number>; runState?: AppRunState }) {
+export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWaiting = false }: { navId: string; collapsed: boolean; appBadges: Record<string, number>; runState?: AppRunState; permissionsWaiting?: boolean }) {
   const surface = getBuiltinSurface(navId)
   // selectSurfaceBadgeCount caches per-navId so this stays referentially
   // stable across renders inside a `.map()`.
@@ -162,6 +177,7 @@ export function NavBadge({ navId, collapsed, appBadges, runState }: { navId: str
   return (
     <>
       <ActivityIndicator count={activityCount} collapsed={collapsed} label={activityLabel} name={activityName} />
+      <PermissionsWaitingIndicator waiting={permissionsWaiting} collapsed={collapsed} />
       <RunStateIndicator state={runState} collapsed={collapsed} label={runStateLabel(runState)} />
       <BadgeIndicator count={builtinCount} collapsed={collapsed} label={builtinLabel} name={badgeName(builtinCount)} />
       <BadgeIndicator count={dynamicCount} collapsed={collapsed} label={builtinLabel} name={badgeName(dynamicCount)} />

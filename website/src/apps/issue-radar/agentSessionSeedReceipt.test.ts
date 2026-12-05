@@ -101,10 +101,10 @@ describe('Issue Radar seed — the sendTurn receipt decides', () => {
     saveInvestigation.mockResolvedValue({ investigation: { slot_key: 'slot-1' } })
   })
 
-  it('sends the seed through the transport, addressed to the new slot', async () => {
+  it('sends the seed through the transport, addressed to the new slot, as context', async () => {
     sendTurn.mockResolvedValue(receipt('dispatched'))
     await open()
-    expect(sendTurn).toHaveBeenCalledWith({ message: 'seed', slot: 'slot-1' })
+    expect(sendTurn).toHaveBeenCalledWith({ message: 'seed', slot: 'slot-1', launchOrigin: 'software' })
   })
 
   it('tears down the slot on `refused` and keeps the server\'s reason', async () => {

@@ -82,6 +82,7 @@ def _deploy_with_progress(
                 ssm_kms_key_arn=ssm_kms_key_arn,
                 proc_sink=lambda p: deploy_proc.__setitem__("proc", p),
                 on_network_fallback=ui.info,
+                on_main_fallback=ui.warn,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced on join
             box["error"] = exc
@@ -859,6 +860,16 @@ def launch(
             f"{target.describe()} — this launch did not deliver the identity it was asked for."
         )
         ui.detail(f"Fix: {target.recovery_command()}")
+    elif signin_state == "unsigned":
+        # The warning above scrolls away behind the dashboard step: the summary
+        # repeats it, so a reader of the last lines does not open a crew whose
+        # new chats fail.
+        ui.warn("Kiro Crew is running on AWS, but Kiro is not signed in — new chats will error.")
+        if dashboard_ready and conn:
+            ui.detail(f"Dashboard: {conn.url}")
+        else:
+            ui.detail("The dashboard tunnel is not open either; reopen it: kirocrew cloud connect")
+        ui.detail(f"Next: sign in with {target.login_command()}")
     elif dashboard_ready:
         ui.note(f"{ui.GREEN}{ui.BOLD}KiroCrew is live on AWS.{ui.RESET}")
     else:

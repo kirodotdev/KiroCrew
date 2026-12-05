@@ -576,11 +576,11 @@ def test_a_conversation_whose_time_is_up_takes_its_stream_with_it(tmp_path) -> N
         store.events.append(conversation_id, event_records.TURN_COMPLETED, RESP)
     clock.now += conversations.RETENTION_SECS
     assert store.load(read_again, OWNER) is None
-    assert [p.name for p in store.events.directory.iterdir()] == [swept + ".jsonl"]
+    assert [p.name for p in store.events.directory.iterdir() if p.is_file()] == [swept + ".jsonl"]
     # The sweep, which reads no record, takes the stream of the one nobody read again.
     store._swept_at = None
     store.sweep()
-    assert list(store.events.directory.iterdir()) == []
+    assert [p for p in store.events.directory.iterdir() if p.is_file()] == []
 
 
 def test_the_streams_live_in_the_directory_no_sandbox_reads(tmp_path) -> None:
@@ -913,7 +913,12 @@ async def test_no_text_of_a_turn_reaches_the_stream(client) -> None:
     assert asked in await history.text() and replied in await history.text()
     directory = _conversations(client).events.directory
     files = [path for path in directory.rglob("*") if path.is_file()]
-    assert [path.name for path in files] == [made["id"] + ".jsonl"]
+    # The conversation's stream, and the instance stream that heard it was made.
+    assert sorted(path.relative_to(directory).as_posix() for path in files) == [
+        made["id"] + ".jsonl",
+        "instance/owner.jsonl",
+        "instance/owner.open",
+    ]
     for path in files:
         kept = path.read_text(encoding="utf-8")
         for text in (asked, replied, tagged, "tell me", "here is"):
@@ -982,18 +987,10 @@ async def test_a_parameter_outside_what_the_contract_allows_is_refused(client, q
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("query", "headers"),
-    [
-        ({}, {}),
-        ({"since": "0"}, {}),
-        ({"conversation": UNKNOWN}, {"Accept": "text/event-stream"}),
-    ],
-)
-async def test_the_parts_not_built_yet_are_a_422(client, query, headers) -> None:
-    response, body = await _get(client, headers={**AS_OWNER, **headers}, **query)
-    error = _refusal(response, body, 422, "capability_unavailable")
-    assert error["type"] == "capability_error"
+@pytest.mark.parametrize("query", [{"since": "-1"}, {"limit": "1001"}, {"wait": "31"}])
+async def test_the_instance_stream_checks_the_same_parameters(client, query) -> None:
+    response, body = await _get(client, **query)
+    _refusal(response, body, 400, "invalid_request")
 
 
 @pytest.mark.asyncio
@@ -1010,10 +1007,15 @@ async def test_a_deleted_conversation_has_no_stream_and_no_file(client) -> None:
     _response, made = await _create(client)
     await _ask(client, {**ASK, "conversation": made["id"]})
     directory = _conversations(client).events.directory
-    assert [p.name for p in directory.iterdir()] == [made["id"] + ".jsonl"]
+
+    def _streams() -> list[str]:
+        # The instance streams' directory is no conversation's.
+        return [p.name for p in directory.iterdir() if p.is_file()]
+
+    assert _streams() == [made["id"] + ".jsonl"]
     response = await client.delete(f"/v1/conversations/{made['id']}", headers=AS_OWNER)
     assert response.status == 200
-    assert list(directory.iterdir()) == []
+    assert _streams() == []
     response, body = await _get(client, conversation=made["id"], since=0)
     _refusal(response, body, 404, "not_found")
 
@@ -1187,10 +1189,7 @@ def test_the_spec_says_what_is_served_and_what_is_not() -> None:
     assert OPERATION["x-crew-status"] == "available"
     assert OPERATION["x-crew-available-to"] == "owner"
     assert OPERATION["x-crew-stability"] == "preview"
-    assert OPERATION["x-crew-not-served-yet"] == {
-        "request-headers": ["Last-Event-ID"],
-        "response-headers": QUOTA,
-    }
+    assert OPERATION["x-crew-not-served-yet"] == {"response-headers": QUOTA}
     # Every event type the route writes is one the contract names.
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(event_records.TYPES) <= set(named)

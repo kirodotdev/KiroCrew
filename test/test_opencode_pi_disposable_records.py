@@ -346,7 +346,7 @@ async def test_a_failed_pi_delete_still_shuts_down() -> None:
     client.shutdown.assert_awaited_once()
 
 
-# goose 1.50.1's live handshake (test/fixtures/acp_frames/goose/handshake-live.jsonl).
+# goose 1.61.1's live handshake (test/fixtures/acp_frames/goose/handshake-live.jsonl).
 _GOOSE_CAPS = {"list": {}, "delete": {}, "close": {}}
 
 

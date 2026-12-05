@@ -312,19 +312,18 @@ def _pool_down_to_last_child() -> bool:
 def _child_request(op: int, payload: bytes) -> bytes | None:
     """One round trip to the resolver child, on THIS thread, inside the shared deadline.
 
-    Only ever called under an armed deadline (callers check
-    :func:`_outside_bounded_call` first and resolve in-process otherwise), so the
-    pool never holds a child for a request with no bound.  ``None`` means the child
-    could not be STARTED at all (``Popen`` raised), or that children have faulted
-    ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller resolves in-process
-    instead, today's behaviour, after one warning.  Below that streak every
-    other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
-    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took
-    the request and missed the deadline) are the caller's to classify, and neither
-    may ever read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK``
-    consecutive transport faults is logged once at warning level and, from then until
-    a child answers again, resolved in-process, because a gate that refuses everything
-    on a host whose children keep dying is an outage, not a defence.
+    Only ever called under an armed deadline (callers check :func:`_outside_bounded_call`
+    first and resolve in-process otherwise), so the pool never holds a child for a request
+    with no bound.  ``None`` means the child could not be STARTED at all (``Popen`` raised),
+    or that children have faulted ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller
+    resolves in-process instead, today's behaviour, after one warning.  Below that streak
+    every other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
+    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took the
+    request and missed the deadline) are the caller's to classify, and neither may ever
+    read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK`` consecutive transport
+    faults is logged once at warning level and, from then until a child answers again,
+    resolved in-process, because a gate that refuses everything on a host whose children
+    keep dying is an outage, not a defence.
     """
     global _child_fallback_warned, _child_fault_streak, _child_fault_warned
     deadline = getattr(_child_budget, "deadline", None)
@@ -334,6 +333,8 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
     try:
         answer = path_resolve_executor().call_op(op, payload, timeout)
     except SubprocessPoolUnavailable as exc:
+        if exc.held:
+            raise  # a refusal, not a fault: if counted, the streak would resolve in-process
         with _path_resolve_lock:
             _child_fault_streak += 1
             streak = _child_fault_streak
@@ -350,15 +351,14 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
                 exc,
             )
         if degraded:
-            # A sustained run of faults is a host where children start and keep dying
-            # (antivirus, an OOM killer, a pool with every slot held by killed children
-            # that will not exit).  Refusing every gate for as long as that lasts would
-            # take file reads, edits and shell calls down with the child on a host that
-            # worked with the thread pool, so the run degrades to the same bounded
-            # in-process fallback the cannot-spawn arm uses: still on the deadline,
-            # still fail-closed when it misses, and never an empty answer.  A single
-            # fault stays a refusal -- one fault is a killed-and-respawned child, and an
-            # answer computed in this interpreter for it would be the load-shaped
+            # A sustained run of faults is a host where children start and keep dying (antivirus,
+            # an OOM killer, a pool with every slot held by killed children that will not exit).
+            # Refusing every gate for as long as that lasts would take file reads, edits and
+            # shell calls down with the child on a host that worked with the thread pool, so the
+            # run degrades to the same bounded in-process fallback the cannot-spawn arm uses:
+            # still on the deadline, still fail-closed when it misses, and never an empty
+            # answer.  A single fault stays a refusal -- one fault is a killed-and-respawned
+            # child, and an answer computed in this interpreter for it would be the load-shaped
             # refusal the pool exists to remove, taken for no reason.
             return None
         raise
@@ -505,7 +505,7 @@ class StallCause:
     #: gone), which charges the same (``_child_blocked_in_filesystem``).
     FILESYSTEM_STALL = "filesystem-stall"
     #: The pool could not serve the request (``SubprocessPoolUnavailable``): the child died,
-    #: faulted or answered out of frame, or no live child was left to lease.
+    #: faulted or answered out of frame, or no live child was left to lease or kept back.
     CHILD_FAULT = "child-fault"
     #: The child answered a different number of anchors than it was sent.
     ANSWER_MISMATCH = "answer-mismatch"
@@ -1055,6 +1055,7 @@ def _run_resolution_bounded(
                 "probes used up; prefix charged"
             )
         _mark_stalled(prefix, budget, cause=cause)
+        getattr(path_resolve_executor(), "note_filesystem_stall", lambda: None)()  # hold evidence
         raise PathResolutionStalled(expanded, prefix, cause=cause) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,

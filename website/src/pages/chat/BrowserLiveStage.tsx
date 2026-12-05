@@ -131,11 +131,14 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
   const release = useCallback((said?: BrowserHandbackSaid) => { void browserLiveStore.release(sessionKey, said) }, [sessionKey])
   const openInBrowser = useCallback(() => browserLiveStore.openInBrowser(sessionKey), [sessionKey])
   const goLive = useCallback(() => browserStageStore.update(sessionKey, { mode: 'live' }), [sessionKey])
+  // `player` is a new object on every tick; its `pause` and `seek` are not. Keeping
+  // this callback across ticks lets the memoised step list and markers skip them.
+  const { pause: pausePlayer, seek: seekPlayer } = player
   const seekStep = useCallback((offset: number) => {
     if (mode === 'live') browserStageStore.update(sessionKey, { mode: 'replay', turnId })
-    player.pause()
-    player.seek(offset)
-  }, [mode, sessionKey, turnId, player])
+    pausePlayer()
+    seekPlayer(offset)
+  }, [mode, sessionKey, turnId, pausePlayer, seekPlayer])
   const pickTurn = useCallback((id: string) => {
     const t = browserLiveStore.turn(sessionKey, id)
     browserStageStore.update(sessionKey, { turnId: id, mode: isRunning(t) && !t?.turnOver ? 'live' : 'replay' })

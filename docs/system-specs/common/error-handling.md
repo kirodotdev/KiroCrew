@@ -126,20 +126,6 @@ instead of the row simply disappearing.
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
-## Code Review Sage consolidation refusal
-
-`consolidate_apply` validates the merge before any catalog write, backup,
-candidate clearing, or audit append. The worker's text must parse as a ruleset;
-it is then redacted, and the redacted text must still parse and must contain no
-repeated `pattern_id(title, scope)` — uniqueness is judged on the text that
-would actually be stored, because redaction can erase the only difference
-between two titles. Any refusal returns `ok: false`; duplicate refusal also
-returns `duplicate_ids` and the colliding `duplicate_titles`, and names those
-titles in `error`, so the caller can merge each repeated title and scope into one
-rule before retrying. The existing rules and staged candidates remain intact.
-Different scopes may carry the same title. This guard does not identify semantic
-near-duplicates or choose between conflicting guidance.
-
 ## Dashboard Error Codes
 
 Dashboard JSON errors include a stable lower-snake `code` alongside advisory

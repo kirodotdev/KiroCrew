@@ -52,6 +52,10 @@ components:
             entitlement:
               type: string
               description: 'Only on entitlement_required: the missing entitlement, for example memory.read.'
+            response_id:
+              type: string
+              description: 'Only on idempotency_key_in_use from POST /v1/responses, once the first request''s turn
+                can be read back: its id. Amendment, 2026-12-03, proposed.'
             retry_after:
               type: integer
               minimum: 0
@@ -123,6 +127,8 @@ components:
       - payload_too_large
       - capability_unavailable
       - idempotency_key_reused
+      - idempotency_key_in_use
+      - idempotency_result_gone
       - rate_limited
       - concurrency_limit
       - quota_exhausted
@@ -1008,6 +1014,7 @@ components:
           type: string
           enum:
           - conversation.created
+          - conversation.deleted
           - conversation.updated
           - turn.started
           - message.created
@@ -1049,6 +1056,13 @@ components:
                 - 'null'
               model:
                 type: string
+        conversation.deleted:
+          stream: instance stream
+          description: Sent when a conversation is deleted, with the conversation's id as `conversation`; proposed
+            in the instance stream amendments, 2026-12-04.
+          data:
+            type: object
+            properties: {}
         conversation.updated:
           stream: instance stream
           data:
@@ -1182,7 +1196,8 @@ components:
                 - cancelled
                 - incomplete
         grant.revoked:
-          stream: instance stream, only to the revoked grant
+          stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
+            amendments, 2026-12-04)
           data:
             type: object
             properties:
@@ -2575,9 +2590,27 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns
+      description: 'Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns
         the first result (the same object id) and is neither run again nor charged again; the same key with a different
-        body is 422 idempotency_key_reused.
+        body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner''s keys are
+        apart from every grant''s, and each person''s from every other''s; a key another caller sent is, to this
+        caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once;
+        any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request''s
+        arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn
+        always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered
+        as JSON is a 500 and runs again. (4) The route''s own
+        checks of the caller and of the body run first and answer as without the header. (5) While the first request
+        runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different
+        body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read
+        back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first
+        answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id})
+        is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503
+        instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and
+        its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429
+        rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
+        keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
+        answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
+        with the same key runs a new turn. Tool calls the stopped turn made are not undone.'
       schema:
         type: string
         minLength: 1
@@ -2939,7 +2972,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     NotFound:
-      description: '404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests.'
+      description: '404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries
+        X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -2972,6 +3006,16 @@ components:
                   type: not_found_error
                   code: model_not_found
                   message: The caller cannot use this agent.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_result_gone:
+              summary: 'Amendment, 2026-12-03, proposed: the first result of this Idempotency-Key is no longer kept; it
+                is not run again.'
+              value:
+                error:
+                  type: not_found_error
+                  code: idempotency_result_gone
+                  message: The first result of this Idempotency-Key is no longer kept; it is not run again.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     NotFoundNoQuota:
@@ -3053,8 +3097,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
-      description: '409: response_in_progress, approval_already_resolved. Carries X-Crew-Quota-* on delegated-credential
-        requests.'
+      description: '409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03,
+        proposed). Carries X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -3092,6 +3136,17 @@ components:
                   final:
                     state: allowed
                     decided_at: 1761822030
+            idempotency_key_in_use:
+              summary: 'Amendment, 2026-12-03, proposed: a request with this Idempotency-Key is still running; retry
+                after it ends.'
+              value:
+                error:
+                  type: conflict_error
+                  code: idempotency_key_in_use
+                  message: A request with this Idempotency-Key is still running; retry after it ends.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  response_id: resp_0123456789abcdef0123456789abcdef
     ConflictNoQuota:
       description: '409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota
         headers.'
