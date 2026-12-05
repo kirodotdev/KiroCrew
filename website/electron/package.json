@@ -314,6 +314,7 @@
       "display-media.js",
       "focus-chrome.js",
       "focus-cursor.js",
+      "folder-pick.js",
       "session-lock.js",
       "permission-handler.js",
       "browser-view.js",
