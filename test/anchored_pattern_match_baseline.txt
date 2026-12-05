@@ -33,7 +33,6 @@
  1 apps/builtins/ops_mission_control/backend/providers/cloudwatch.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
- 3 apps/manifest_memory_providers.py
  1 apps/official_catalog.py
  2 apps/registry_pipeline/caches.py
  1 apps/registry_pipeline/indexes.py
@@ -138,8 +137,6 @@
  7 member_goals.py
  1 member_memory_auth.py
  2 memory_kind_routing.py
- 1 memory_provider/contract.py
- 4 memory_provider/migration.py
  2 messaging/driver.py
  4 messaging/link.py
  3 messaging/markup.py
