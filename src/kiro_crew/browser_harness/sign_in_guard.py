@@ -896,9 +896,12 @@ class SignInGuard:
                 went = await self.relay.send("Page.navigate", {"url": url}, session_id)
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
-            except Exception:  # noqa: BLE001 - the cookies stand; the page is the agent's
-                # A re-open that never loaded has no answer to wait for.
-                self._reopening.discard(target_id)
+            except Exception as exc:  # noqa: BLE001 - the cookies stand; the page is the agent's
+                # A re-open that never loaded has no answer to wait for. One whose reply
+                # only timed out may still load and be sent back: its mark stays, and its
+                # answer or its landing clears it.
+                if not isinstance(exc, asyncio.TimeoutError):
+                    self._reopening.discard(target_id)
                 if signed:
                     outcome["reason"] = "nav_failed"
         if landing:

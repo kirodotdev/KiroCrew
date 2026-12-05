@@ -6,6 +6,7 @@ the op runner. No browser, no network, no sleeps.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -1095,6 +1096,29 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
     assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
     # A re-open that never loaded is not waiting for an answer.
     assert TAB not in guard._reopening
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_whose_reply_times_out_still_waits_for_its_answer() -> None:
+    class Slow(Relay):
+        async def send(self, method: str, params: Any = None, session_id: Any = None) -> Any:
+            got = await super().send(method, params, session_id)
+            if method == "Page.navigate":
+                raise asyncio.TimeoutError  # the relay gave up; Chromium did not
+            return got
+
+    relay, provider = Slow(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard.take(TAB)[-1]["reason"] == "nav_failed" and TAB in guard._reopening
+    # The re-open loads late and is sent back to sign in past the window: its answer.
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    assert len(relay.methods("Page.navigate")) == 1
+    last = guard.take(TAB)[-1]
+    assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
 
 
 @pytest.mark.asyncio
