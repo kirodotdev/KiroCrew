@@ -365,7 +365,7 @@ class WeComRenderer(Renderer):
             # at all about a turn that failed, while the inbound msgid stays deduped
             # against WeCom's retry. That combination is what makes a lost message
             # look like silence.
-            content = "…" if ok else "⚠️ 出错了，请重试"
+            content = self.empty_turn_notice or ("…" if ok else "⚠️ 出错了，请重试")
             if not (self._stream_ok and await self._send_final_chunk(content)):
                 await self._client.send_reply(self._response_url, content)
             return
