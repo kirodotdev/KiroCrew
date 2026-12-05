@@ -491,6 +491,17 @@ def _handle_agent(args: argparse.Namespace) -> None:
             )
             sys.exit(1)
 
+        # The teardown below removes the crew's goal check-in jobs from the cron store,
+        # which a sandboxed process cannot write; refuse before the delete commits.
+        from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+        refusal = sandbox_store_refusal(
+            "kirocrew agent delete", "Run it from your own terminal, outside the sandbox."
+        )
+        if refusal:
+            print(refusal, file=sys.stderr)
+            sys.exit(1)
+
         bound_template = ""
 
         def _mutate_agent_delete(doc: dict) -> dict:

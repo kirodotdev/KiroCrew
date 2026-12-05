@@ -13,9 +13,9 @@ it on each call (``seams``).
 
 Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``,
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
-``_load_failed``.
+``_load_failed``, ``_path``, ``_path_writable``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_path``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_running``.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from kiro_crew.cron_service.store import (
     decode_store,
     encode_store,
 )
+from kiro_crew.cron_service.store_location import CronStoreMigrationError, writable_store_path
 from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
     store_extra_for_save,
@@ -115,8 +116,10 @@ def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]
     try:
         with self._file_lock():
             self._sync()
-    except CronStoreBusy:
-        pass  # too contended for a guaranteed-fresh read — use the cache
+    except (CronStoreBusy, CronStoreMigrationError):
+        # Too contended for a guaranteed-fresh read, or the old-location store could
+        # not be moved yet: a read never fails for either, so use the cache.
+        pass
     return self._snapshot(list(self._jobs), include_disabled)
 
 
@@ -173,8 +176,27 @@ def _file_lock(
     :class:`CronLoopSafetyError` (strict) or warns if entered on a running loop.
     """
     self._guard_off_event_loop()
+    self._prepare_writable_path()
     with cron_store_lock(self._dir, timeout=timeout, poll=poll):
         yield
+
+
+def _prepare_writable_path(self: CronService) -> None:
+    """Move an old-location store into place before a write, once per service.
+
+    Construction reads through ``store_path`` and writes nothing, so a read-only caller
+    (``cron list``, a sandboxed reader) never needs the move and the async factory never
+    waits on its lock. A writer reaches this before it takes the store lock, because the
+    move takes that lock itself. Raises :class:`CronStoreMigrationError` when the move
+    could not run, so nothing is saved beside the old-location jobs.
+    """
+    if self._path_writable:
+        return
+    path = writable_store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
+    self._path_writable = True
 
 
 def _record_fingerprint(self: CronService) -> None:

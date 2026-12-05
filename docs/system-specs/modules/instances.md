@@ -4573,8 +4573,8 @@ work read a peer with the owner's authority: a subagent's run folder is
 agent-writable (`subagent_persistence` writes `parent_session` into `state.json`
 there); a slot's `created_by` is restored from the agent-writable metadata line after
 a restart, so a worker's agent can clear it and come back as an unattributed tab;
-`CronJob.session_key` lives in `crons.json`, which `sandbox.py` exposes to the crew
-sandbox as a leaf `mcp_cron` "both reads and rewrites"; and a parent slot's turn
+`CronJob.session_key` lives in `crons.json`, which the crew sandbox exposed
+read-write when this was decided (now sealed read-only as the `cron-store` directory); and a parent slot's turn
 provenance is reset when the parent's turn ends while a background child is still
 running, so a child spawned from a channel participant's turn would outlive the
 flags that refused it. So a delegated caller is refused by namespace, and a child

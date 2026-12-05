@@ -1681,7 +1681,7 @@ rules so they cannot be opted out of at all.
 | `~/.kiro/crew/config.local.json` | Local overrides that win over `config.json` |
 | `~/.kiro/crew/.env` | Slack credentials |
 | `~/.kiro/crew/skills/` | User skills |
-| `~/.kiro/crew/crons.json` | Scheduled jobs |
+| `~/.kiro/crew/cron-store/crons.json` | Scheduled jobs (moved from `~/.kiro/crew/crons.json` on first start) |
 | `~/.kiro/crew/hooks.json` | Script hooks |
 | `~/.kiro/crew/lessons.jsonl` | Learned corrections |
 | `~/.kiro/crew/notifications.jsonl` | Notification history |
