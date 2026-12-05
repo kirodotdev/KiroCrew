@@ -1135,6 +1135,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": p,
                     "health": rt.health(cfg, n, p),
                     **_limits_of(cfg, n).as_json(),
+                    **read_json.identity(cfg, n),
                 }
             )
         print(json.dumps(rows))
@@ -1582,6 +1583,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
     code = rt.health(cfg, name, port) if up else 0
     limits = _limits_of(cfg, name)
     if args.json:
+        pinned = read_json.pin(cfg, name)
+        if pinned["pin"] == read_json.PIN_UNREADABLE:
+            _audit("pod.status", "denied", f"name={name}", error="checkout pin unreadable")
         print(
             json.dumps(
                 {
@@ -1591,6 +1595,8 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "health": code,
                     **limits.as_json(),
                     **read_json.identity(cfg, name),
+                    **pinned,
+                    "build": read_json.build(cfg, name, pinned),
                 }
             )
         )

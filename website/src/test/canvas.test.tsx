@@ -368,6 +368,37 @@ describe('the canvas', () => {
     expect(screen.getByTestId('canvas-shape-editor')).toBeTruthy()
   })
 
+  it('arrow keys nudge the selection to the next grid snap point, one undo step each', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 5, 12, 'A'), sticky('b', 300, 300, 'B')] }} />)
+    press(20, 30)
+    release(20, 30)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    // Off-grid x lands on the next snap point; y is untouched.
+    expect(latest().shapes[0]).toMatchObject({ x: 12, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowUp' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 0 })
+    expect(latest().shapes[1]).toMatchObject({ x: 300, y: 300 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowLeft' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 12 })
+  })
+
+  it('an arrow key pressed mid-drag is ignored, so the drag stays one undo step', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'A')] }} />)
+    press(100, 100)
+    moveTo(160, 140)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    moveTo(184, 140)
+    release(184, 140)
+    expect(latest().shapes[0]).toMatchObject({ x: 84, y: 36 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+  })
+
   it('dragging a shape moves it; Delete removes it; undo brings each step back', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'Move me')] }} />)
     press(100, 100)
@@ -403,6 +434,28 @@ describe('the canvas', () => {
     release(290, 260)
     // The dragged corner snaps to (288, 264); a sticky takes the larger side.
     expect(latest().shapes[0]).toMatchObject({ w: 288, h: 288 })
+  })
+
+  it('Shift while drawing a shape keeps it square, and follows Shift pressed or released mid-drag', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-ellipse'))
+    press(100, 100)
+    moveTo(290, 160, { shiftKey: true })
+    expect(latest().shapes[0]).toMatchObject({ kind: 'ellipse', x: 96, y: 96, w: 192, h: 192 })
+    moveTo(290, 160)
+    expect(latest().shapes[0]).toMatchObject({ w: 192, h: 60 })
+    release(290, 160)
+  })
+
+  it('Shift on a corner handle scales a shape from the opposite corner at its own proportions', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 96, y: 96, w: 192, h: 96, text: '', color: 'sky' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(150, 150)
+    release(150, 150)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('handle-se'), at(288, 192)) })
+    moveTo(384, 216, { shiftKey: true })
+    release(384, 216)
+    expect(latest().shapes[0]).toMatchObject({ x: 96, y: 96, w: 288, h: 144 })
   })
 
   it('a text box left empty leaves no undo step behind, so Undo never brings back an empty box', () => {

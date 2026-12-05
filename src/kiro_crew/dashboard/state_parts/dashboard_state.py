@@ -250,7 +250,7 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
-    # Each agents folder's signature as last seen by a turn end or by the notes write that
+    # Each agents folder's signature as last seen by a turn end or by the route write that
     # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
     # default is never shared state.
     _agent_folder_signatures: "Mapping[tuple[str, str], Hashable]" = MappingProxyType({})

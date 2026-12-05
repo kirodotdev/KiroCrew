@@ -786,7 +786,7 @@ class TestTheAncestorSwapIsRefusedNotDetected:
     ):
         """A handle leak here would exhaust an export, not just look untidy.
 
-        `_pin_ancestors` holds one descriptor per directory for every file the walk
+        `_open_contained_file` holds one descriptor per directory for every file the walk
         offers, so an unbalanced open on the refusal path would run a real export
         out of handles part-way through — a failure that would only show up on a
         large workspace.

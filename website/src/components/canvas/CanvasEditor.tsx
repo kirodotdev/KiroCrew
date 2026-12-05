@@ -191,6 +191,8 @@ export function dotSpacing(zoom: number): number {
   return gap * 2 ** halvings
 }
 
+/** Arrow key to the (x, y) direction it nudges. */
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 /** Snap a world coordinate to the snap grid; Ctrl held during a drag turns it off. */
 const snap = (v: number, on: boolean) => (on ? Math.round(v / SNAP) * SNAP : Math.round(v))
 /** A free line end on the grid, as a moved shape lands; off it while Ctrl is held. */
@@ -436,13 +438,13 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const createRef = useRef(create)
   createRef.current = create
 
-  /** The box a drag from `a` to `b` draws, on the grid unless `free`; stickies stay square. */
-  const dragBox = (kind: ShapeKind, a0: Pt, b0: Pt, free = false) => {
+  /** The box a drag from `a` to `b` draws, on the grid unless `free`; stickies stay square, and so does any shape while `square` (Shift) is held. */
+  const dragBox = (kind: ShapeKind, a0: Pt, b0: Pt, free = false, square = false) => {
     const a = { x: snap(a0.x, !free), y: snap(a0.y, !free) }
     const b = { x: snap(b0.x, !free), y: snap(b0.y, !free) }
     let w = Math.max(GRID, Math.abs(b.x - a.x))
     let h = Math.max(GRID, Math.abs(b.y - a.y))
-    if (kind === 'sticky') { w = h = Math.max(w, h) }
+    if (kind === 'sticky' || (square && kind !== 'text')) { w = h = Math.max(w, h) }
     const x = b.x < a.x ? a.x - w : a.x
     const y = b.y < a.y ? a.y - h : a.y
     return { x, y, w, h }
@@ -521,6 +523,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     commit(next)
     // A gesture that starts in this same event reads the document the edit leaves.
     canvasRef.current = next
+  }
+
+  /** Arrow keys: move the selection to the next grid snap point in that direction. */
+  const nudgeSelection = (ax: number, ay: number) => {
+    const b = canvasRef.current
+    const picked = b.shapes.filter(s => selected.has(s.id) && !s.locked)
+    if (!picked.length) return
+    // As in a drag, a section carries what it holds, and the first shape sets the step so the group keeps its layout.
+    const carried = new Set(picked.map(s => s.id))
+    for (const s of picked) if (s.kind === 'section') sectionMembers(b.shapes, s).forEach(m => carried.add(m.id))
+    const step = (v: number, dir: number) => (dir > 0 ? (Math.floor(v / SNAP) + 1) * SNAP : dir < 0 ? (Math.ceil(v / SNAP) - 1) * SNAP : v)
+    const dx = step(picked[0].x, ax) - picked[0].x
+    const dy = step(picked[0].y, ay) - picked[0].y
+    commit({ ...b, shapes: b.shapes.map(s => (carried.has(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s)) })
   }
 
   const duplicateSelection = () => {
@@ -847,8 +863,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         let h = movesY ? Math.max(min, top ? box0.y + box0.h - cy : cy - box0.y) : box0.h
         // Stickies stay square, like paper notes: an edge drag grows both ways.
         if (box0.kind === 'sticky') { w = h = movesX && movesY ? Math.max(w, h) : movesX ? w : h }
-        // Images keep their proportions, whichever handle is dragged.
-        if (box0.kind === 'image') ({ w, h } = lockAspect(box0, w, h, movesX, movesY))
+        // Images keep their proportions, whichever handle is dragged; Shift does the same on a corner.
+        if (box0.kind === 'image' || (e.shiftKey && movesX && movesY && box0.kind !== 'sticky')) ({ w, h } = lockAspect(box0, w, h, movesX, movesY))
         const x = left ? box0.x + box0.w - w : box0.x
         const y = top ? box0.y + box0.h - h : box0.y
         onChange({ ...b, shapes: b.shapes.map(s => (s.id === drag.id ? { ...s, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) } : s)) })
@@ -891,7 +907,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       } else if (drag.kind === 'create') {
         // Below a few screen pixels it is still a click, not a drag.
         if (!drag.id && Math.hypot(world.x - drag.start.x, world.y - drag.start.y) * viewRef.current.zoom < 4) return
-        const box = dragBox(drag.shape, drag.start, world, e.ctrlKey)
+        const box = dragBox(drag.shape, drag.start, world, e.ctrlKey, e.shiftKey)
         if (!drag.id) {
           drag.id = newId()
           const shape: Shape = { id: drag.id, ...newShape(b, drag.shape, box) }
@@ -1052,6 +1068,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
     if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
     if (e.key === 'Enter' && selectedConn) { e.preventDefault(); setLabeling(selectedConn); return }
+    const arrow = ARROWS[e.key]
+    if (arrow && !drag && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
     if (e.key === 'Enter' && selected.size === 1) {
       e.preventDefault()
       // A picture has no text to edit; editing it would only hide its toolbar and handles.

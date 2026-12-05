@@ -816,7 +816,7 @@ async def test_a_message_to_a_pending_tab_another_session_created_has_its_full_h
     seen: dict[str, list[str]] = {}
     ran = asyncio.Event()
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         seen["rows"] = [m["content"] for m in slot.messages]
         seen["prompt"] = prompt
         ran.set()

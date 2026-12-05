@@ -122,6 +122,25 @@ which these modes do not read, so there they are refused and `auto` is the way
 to search. The same holds while a memory provider is on: its rows are not in
 the read.
 
+### Opening one memory
+
+Every listed row starts with `[memory:<id>]`. `mode: "open"` with that `id` (and
+no query) returns the one memory and, for a Bot's own memory, the quote stored
+with it and the conversation turns it was recorded from: two turns before and after, at most 20 turns, each
+cut to 600 characters. Use it to see why something was decided or what exactly
+was said.
+
+Turns are shown only for a Bot's own memory, and only while the conversation
+they came from can still be read by that Bot. Otherwise the reply is the memory
+with one line saying why there are no turns: the conversation is
+no longer available, the turns were rewritten later, the fact, lesson or experience
+was edited after it was recorded, or the memory has no recorded position (older
+memories have none).
+
+If a provider replaces or adds to your session's Crew memory, use `mode: "auto"`;
+`open` is unavailable. For a notebook page (`markdown:` id), `open` returns only a
+notice. Read the page snippet in the recall reply that listed it.
+
 ### Lessons
 
 Corrections and rules you teach Kiro Crew. Two ways to create:
@@ -426,6 +445,9 @@ scheduled jobs.
 - `kirocrew memory stats` — counts for the default store: active and deleted
   facts and episodes, how many episodes have embeddings, and the search index.
   Rows that wait for embeddings are still found by keyword search.
+  `--store <name>` reads a named store instead; `memory list` and
+  `memory search` take it too (a named store's search covers its episodes,
+  not the default store's markdown history).
 - `kirocrew memory audit` — scan every memory store for suspicious content,
   such as text that tries to give the agent instructions. It lists each finding
   with its store, or says memory is clean.

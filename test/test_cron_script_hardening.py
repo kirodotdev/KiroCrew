@@ -288,8 +288,8 @@ class TestRunScriptSandboxedErrorPaths:
         """A PEM block spanning the whole tail window must not leak body lines.
 
         A PEM block has no length ceiling, so its ``-----BEGIN `` anchor can fall
-        before the window. ``_pem_safe_tail_window`` tracks open-block state across
-        the discarded prefix and masks the retained bytes through the END line.
+        before the window. ``_pem_state_before`` finds the block still open across
+        the discarded prefix, so the retained bytes are masked through the END line.
         """
         label = "OPENSSH PRIVATE" + " KEY"
         # Body lines deliberately lowercase-only: they trip neither the

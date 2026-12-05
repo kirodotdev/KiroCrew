@@ -4143,6 +4143,8 @@
         "members_desc": "あなたのクルーに Bot を追加し、作業を任せ、再び削除できます。あなたや他のアプリが作成した Bot を変更したり削除したりすることはありません。",
         "unattended_heading": "このアプリ独自のエージェントは、誰も見ていない間も作業します",
         "unattended_desc": "このアプリ独自のエージェントは、誰も見ていない間にタスクを実行できます。ツール呼び出しが確認なしで実行されるのは、タスクがそのツールを許可し、触れるすべてのファイルがアプリ自身のフォルダー内にあり、あなたのポリシーが許可している場合だけです。それ以外の呼び出しはすべて拒否され、確認を求められることはなく、すべての判断が監査されます。",
+        "slack_heading": "このアプリは Slack にも投稿します",
+        "slack_desc": "{{productName}} 用に設定した Slack チャンネルで、自分のメッセージを投稿・編集できます。また、自分が始めたスレッドに返信できます。ほかのメッセージを編集したり、ほかのチャンネルに投稿したりすることはなく、すべての投稿は監査ログに記録されます。",
         "host_data_heading": "このアプリは AWS プロファイルとアーティファクトも使えます",
         "host_data_desc": "{{productName}} がアプリの代わりにそれぞれを行うため、アプリがそれらのファイルを開くことはありません。",
         "host_data_aws_profiles_read": "保存済みの AWS プロファイルの閲覧。名前、リージョン、AWS アカウント ID まで見え、キーは見えません。AWS の設定ファイルにあるプロファイル名も見えます。",
@@ -4484,6 +4486,7 @@
       "pop_out_to_window": "別ウィンドウに切り離す",
       "close_terminal": "ターミナルを閉じる",
       "hide_terminal_panel": "ターミナルパネルを非表示",
+      "hide": "非表示",
       "new_terminal": "新規ターミナル",
       "resize_terminal_panel": "ターミナルパネルをリサイズ",
       "terminal": "ターミナル",
@@ -4494,7 +4497,6 @@
       "closing_terminal": "ターミナルを閉じています…",
       "fullscreen": "全画面",
       "exit_fullscreen": "全画面を終了",
-      "fullscreen_shortcut": "全画面 ({{shortcut}})",
       "exit_fullscreen_shortcut": "全画面を終了 ({{shortcut}})",
       "copy_all_output": "すべての出力をコピー",
       "find": "検索"
@@ -5343,8 +5345,6 @@
       "scroll_suggestions_right": "提案を右にスクロール",
       "send_now": "今すぐ送信",
       "send_now_2": "今すぐ送信：{{option}}",
-      "action_closes_this_session": "セッションを閉じる — {{label}}",
-      "action_click_again_to_close": "もう一度クリックして閉じる — {{label}}",
       "action_note": "メモとしてチャットに追加: {{label}}",
       "action_note_failed": "メモを保存できませんでした。もう一度お試しください。"
     },
@@ -10209,6 +10209,7 @@
       "grants_reconsent_link_open_full_url": "開くリンクの完全なアドレス: アプリはリンクの ? や # 以降の部分も見ます。ここにはサインインコードが含まれることがあります。",
       "grants_reconsent_members": "あなたのクルーに独自の Bot を追加し、作業を任せ、再び削除します。",
       "grants_reconsent_unattended": "誰も見ていない間に独自のエージェントのタスクを実行します。各タスクのツールだけを使い、アプリ自身のフォルダー内に限ります。",
+      "grants_reconsent_slack": "設定済みの Slack チャンネルで自分のメッセージを投稿・編集し、自分が始めたスレッドに返信します。",
       "grants_reconsent_worker_auto_approve": "自身のバックグラウンドセッションでツール呼び出しを承認し、誰も見ていない間も作業を続けられるようにします。",
       "worker_auto_approve_desc": "自分で開始したバックグラウンドセッションでツール呼び出しを承認できます。あなたのチャットでは承認しません。各許可は期限切れになり、監査され、アプリをオフにすると終了します。",
       "chat_slots_desc": "アプリの下に表示される独自のチャットセッションを実行し、タイマーで継続させることができます。あなたのチャットは対象外です。",
@@ -10253,7 +10254,15 @@
       "browser_sites_add_back_title": "この閲覧サイトを戻しますか？",
       "browser_sites_restore_risk": "その後、アプリ自身のエージェントが毎回確認せずに、あなたのブラウザーであなたのログインのまま、これらのページを開き、読み、入力し、クリックできます。信頼できるサイトだけを許可してください。",
       "bots_scope_tools": "このアプリにチェックした Bot が、自分のチャットでそのツールを使えるようにします。他の Bot は変わりません。",
-      "bots_scope_tools_preview_off": "機能プレビューで<preview>Bot チャットでのアプリのツール</preview>をオンにするまで、チェック済みの Bot はこのアプリのツールを受け取りません。"
+      "bots_scope_tools_preview_off": "機能プレビューで<preview>Bot チャットでのアプリのツール</preview>をオンにするまで、チェック済みの Bot はこのアプリのツールを受け取りません。",
+      "auto_update_title": "更新",
+      "auto_update_label": "自動的に更新",
+      "auto_update_hint": "常に：確認せずにこのアプリの新しいバージョンをインストールします。しない：このバージョンのままにします。新しい権限を求める更新は常にあなたの確認を待ちます。",
+      "auto_update_follow_on": "「インストール済みアプリの更新」と同じ（オン）",
+      "auto_update_follow_off": "「インストール済みアプリの更新」と同じ（オフ）",
+      "auto_update_always": "常に",
+      "auto_update_never": "しない",
+      "auto_update_save_failed": "このアプリの更新設定を保存できませんでした。"
     },
     "appPage": {
       "loading_app": "アプリを読み込み中…",
@@ -12835,6 +12844,7 @@
       "sign_in_then_resume": "サインインしてから「再開」",
       "needsMeCard": {
         "card_label": "{{title}}：対応が必要です",
+        "close": "閉じる",
         "recap": "要約",
         "recap_none": "要約はまだありません。",
         "needs_you": "対応が必要",
@@ -16141,6 +16151,27 @@
         "provider": "プロバイダー",
         "provider_2": "プロバイダー:"
       },
+      "planLimits": {
+        "title": "プランの上限",
+        "intro": "各エージェントプロバイダーがアカウントについて報告する使用量ウィンドウです。下のトークンとコストの合計は、このインストールのターンだけを数えます。",
+        "window_hours": "{{hours}} 時間",
+        "window_days": "{{days}} 日",
+        "window_minutes": "{{minutes}} 分",
+        "window_label": "{{window}}ウィンドウ",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "まだ値がありません",
+        "summary_no_limits": "プランの上限なし",
+        "used_left": "使用 {{used}} · 残り {{left}}",
+        "resets_at": "{{time}} にリセット",
+        "reset_passed": "{{time}} にリセットされました（この値の後）。新しい値はまだありません。",
+        "reset_unknown": "プロバイダーはリセット時刻を報告していません。",
+        "reported_at": "{{relative}}に報告",
+        "reported_unknown": "報告時刻は不明です",
+        "source_codex": "Codex がこのマシンに書き込むセッションログによる値です。",
+        "no_reading_codex": "ChatGPT でサインインしている場合、Codex はターンごとにプランの上限をセッションログに書き込みます。このマシンには、まだ上限を含むログがありません。",
+        "no_windows_codex": "Codex は、現在のサインインにプランの上限がないと報告しています。API キーや別のモデルプロバイダーでのサインインには上限がありません。",
+        "details_label": "{{provider}} のプランの上限"
+      },
       "usageTab": {
         "avg_messages_session": "平均メッセージ数/セッション",
         "billing": "ビリング",
@@ -17779,10 +17810,18 @@
         "optimize_before_sending": "送信前に最適化",
         "optimize_before_sending_desc": "送信を押すと先に「プロンプトを最適化」を実行し、書き換えた文をメッセージ入力欄に残します。確認・編集してからもう一度送信を押すと送信されます。{{chord}} で入力した文に戻せます。スラッシュコマンド、音声で送るメッセージ、エージェントの作業中に送るメッセージは入力したまま送信されます。メッセージごとに最適化の呼び出しが 1 回増えます。",
         "optimize_prompt_model": "「プロンプトを最適化」のモデル",
-        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。「バックグラウンドと同じ」はバックグラウンド処理と同じモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
+        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。未設定ならバックグラウンドモデルを使い、バックグラウンドモデルが「自動」の間はデフォルトモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
         "optimize_prompt_effort": "「プロンプトを最適化」の推論強度",
-        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。「バックグラウンドと同じ」は［モデル］のバックグラウンドの推論強度を使います。推論対応モデルにのみ適用されます。",
+        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。未設定ならバックグラウンドの推論強度を使い、それが「モデルデフォルト」ならモデル自身の強度が適用されます。デフォルト推論努力度は使われません。推論対応モデルにのみ適用されます。",
         "same_as_background": "バックグラウンドと同じ",
+        "same_as_background_model": "バックグラウンドと同じ（{{model}}）",
+        "same_as_background_auto": "バックグラウンドと同じ（自動）",
+        "same_as_background_effort": "バックグラウンドと同じ（{{effort}}）",
+        "same_as_background_model_default": "バックグラウンドと同じ（モデルデフォルト）",
+        "optimize_prompt_instructions": "「プロンプトを最適化」の指示",
+        "optimize_prompt_instructions_hint": "「プロンプトを最適化」が下書きを書き直すときに従うルールと例です。編集すると書き直し方が変わります。「プロンプト全体を表示」に出る枠組みは固定で、貼り付けのプレースホルダーと @ メンションをそのまま残します。",
+        "failed_to_load_optimize_prompt_instructions": "「プロンプトを最適化」の指示を読み込めませんでした",
+        "failed_to_save_optimize_prompt_instructions": "「プロンプトを最適化」の指示を保存できませんでした",
         "show_optimize_prompt": "「プロンプトを最適化」を表示",
         "show_optimize_prompt_desc": "メッセージ入力欄のメニューに「プロンプトを最適化」を表示し、{{chord}} で入力内容を最適化できるようにします。オフにすると非表示になり、「送信前に最適化」も無効になります。",
         "show_pasted_text_in_full": "貼り付けたテキストをそのまま表示",
@@ -18677,6 +18716,11 @@
         "recordMetricsSaveFailed": "設定を変更できませんでした。もう一度お試しください。",
         "recordMetricsSaveRefusedEgress": "記録は有効になりませんでした。コレクターが設定されているため、ここで有効にするとメトリクスがこのマシンの外に送信され始めます。代わりに config.json で有効にしてください。",
         "recordMetricsStatusUnavailable": "メトリクス記録の設定を読み込めませんでした。読み込まれるまでスイッチはロックされます。"
+      },
+      "promptInstructionsEditor": {
+        "save": "保存",
+        "reset_to_default": "デフォルトに戻す",
+        "see_the_full_prompt": "プロンプト全体を表示"
       },
       "postureDisclosure": {
         "filter": "{{label}} をフィルター",
@@ -20071,6 +20115,7 @@
         "on": "リモートコントロールはオンです。Kiro アカウントを使って、ほかのデバイスから {{productName}} にアクセスできます。",
         "not_connected": "リモートコントロールはオンですが、接続されていません。{{productName}} の前回の起動後にリモートコントロールをオンにしたり設定したりした場合は、{{productName}} を再起動してください。「概要」の「トンネル」タイルにエラーが表示されている場合は、そのエラーに理由が示されています。リモートコントロールがこの Crew の Kiro サインインを使っていて、それが有効な会社の SSO サインインでない場合は、「設定 → Kiro アカウント」で会社の SSO でサインインしてください。",
         "connecting": "リモートコントロールはオンで、接続中です。自動で接続されるので、再起動は不要です。",
+        "restart_needed": "リモートコントロールはオンで、{{productName}} を再起動すると接続されます。下のボタンで再起動するか、{{productName}} が実行されているマシンのターミナルで <command/> を実行してください。",
         "locked": "リモートコントロールはこのビルドで管理されているため、ここではオンにできません。",
         "turn_off": "オフにする",
         "turning_off": "オフにしています…",
@@ -20444,6 +20489,13 @@
         "row_label": "{{app}} が開くセッションをミュート",
         "failed_to_save": "{{app}} のミュート設定を保存できませんでした。",
         "config_load_failed": "保存済みのアプリのミュート設定を読み込めませんでした。読み込まれるまでスイッチは使用できません。"
+      },
+      "appUpdates": {
+        "title": "インストール済みアプリの更新",
+        "mode_label": "アプリを自動的に更新",
+        "mode_hint": "6 時間ごとに確認し、アプリがアイドル状態になったら新しいバージョンをインストールします。新しい権限を求める更新はあなたの確認を待ちます。",
+        "save_failed": "アプリの更新設定を保存できませんでした。",
+        "load_failed": "アプリの更新設定を読み込めませんでした。"
       }
     },
     "settingsPage": {
@@ -21208,8 +21260,11 @@
       "profile_dashboard_card_send_failed_off": "ワンクリック送信をオフにできませんでした。オンのままです。もう一度お試しください。",
       "goals_loading": "目標を読み込んでいます…",
       "goals_load_failed": "目標を読み込めませんでした。",
-      "bot_sessions_all_switch": "すべての bot をセッションに表示",
-      "bot_sessions_this_switch": "{{name}} をセッションに表示",
+      "bot_sessions_all_switch": "すべての bot のセッションを「セッション」に表示",
+      "bot_sessions_all_switch_desc": "bot が作業のために開いたセッションも、「セッション」ページにそれぞれの bot のフォルダーで表示されます。",
+      "bot_sessions_this_switch": "{{name}} のセッションを「セッション」に表示",
+      "bot_sessions_this_switch_desc": "{{name}} が作業のために開いたセッションも、「セッション」ページの {{name}} フォルダーに表示されます。",
+      "bot_sessions_this_switch_all_on": "{{place}} ですべての bot に対してオンになっています。",
       "goals_save_failed": "変更を保存できませんでした。もう一度お試しください。",
       "goals_page_gone": "この項目は別の場所で削除されたため、保存できません。残したい場合はテキストをコピーしてください。",
       "goals_page_gone_draft": "保存されていないテキスト",
@@ -22334,7 +22389,7 @@
       "composer_approval_mode": "メッセージ入力欄のコントロール行にある承認モードの選択ボタンです。調べものだけを確認なしで実行するか、自分のメモリ、チャット、スキル、ナレッジの検索も実行するか、このセッションを信頼するか、すべて自動承認するか（YOLO）を設定します。",
       "composer_project_aws_profile": "プロジェクトピッカーの下部にある AWS プロファイルの行です。ピッカーはメッセージ入力欄の下のフォルダーボタンで開きます。このチャットのフォルダーと、そのフォルダーの新しいチャットが使う AWS プロファイルを示します。開くと AWS Control アプリに登録したプロファイル、または aws.project_profiles でフォルダーに紐づけたプロファイルを選べます。別のプロファイル名の入力や、ゲートウェイ自身の AWS サインインへの切り替えもできます。コンピューターの AWS 設定にしかないプロファイルは表示されません。どちらにもプロファイルがないとこの行は表示されないので、AWS Control → アカウントを追加 → 選択したものを登録で登録します。ドキュメントの Configuration ページ、An AWS profile per project の節で説明しています。",
       "composer_voice_input": "メッセージ入力欄のマイクボタンです。押すと入力の代わりに音声で話せます。タッチスクリーンではキーボードと長押しで話すモードを切り替えます。",
-      "members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot のセッションがあなた自身のセッション一覧にも表示されます。"
+      "members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot が開いたセッションも「セッション」ページにその bot のフォルダーで表示されます。既定はオフです。"
     }
   },
   "sessionEnvironments": {

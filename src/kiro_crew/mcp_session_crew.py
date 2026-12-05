@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote
 
 from kiro_crew.conductor_patrol import reply_line
+from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -201,20 +202,33 @@ def run_crew_read(args: dict[str, Any], ctx: ToolContext) -> str:
     state = "still working" if resp.get("running") else "idle"
     if "total" in resp:
         state += f"; total={resp['total']}"
-    lines = [
+    # Each line is redacted before the fit, which can cut a row short.
+    head = redact(
         f"\U0001f4d6 `{resp.get('target', '')}` {_on(resp)} — {resp.get('title', '')} ({state})"
-    ]
+    )
     rows = [r for r in resp.get("messages") or [] if isinstance(r, dict)]
-    if not rows:
-        lines.append("No messages yet.")
+    lines = []
     for row in rows:
         at = f"[{row['index']}] " if "index" in row else ""
-        lines.append(f"{at}[{row.get('role') or '?'}] {row.get('content') or ''}")
-    if "next_since" in resp:
-        lines.append(f"Pass since={resp['next_since']} on your next read to see only what is new.")
-    elif "total" in resp and resp.get("running"):
-        lines.append("No cursor while it is still working: read again without since.")
-    return redact("\n".join(lines))
+        lines.append(redact(f"{at}[{row.get('role') or '?'}] {row.get('content') or ''}"))
+
+    def cursor_line(resume: int | None) -> str:
+        if resume is not None or "next_since" in resp:
+            since = resume if resume is not None else resp["next_since"]
+            return f"Pass since={since} on your next read to see only what is new."
+        if "total" in resp and resp.get("running"):
+            return "No cursor while it is still working: read again without since."
+        return ""
+
+    text = fit_read_reply(
+        head,
+        lines or ["No messages yet."],
+        [row.get("index") for row in rows] or [None],
+        cursor_line,
+        since_read=args.get("since") is not None,
+    )
+    # A reply with no cursor line ends on its last row, not on the join's newline.
+    return text.removesuffix("\n")
 
 
 def run_crew_stop(args: dict[str, Any], ctx: ToolContext) -> str:

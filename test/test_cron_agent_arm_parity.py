@@ -395,6 +395,16 @@ _STILL_EXPIRED = (
 )
 
 
+#: The claude adapter's answer to a session start when Claude Code fails to start.
+_FRAME_EXITED = (
+    "JSON-RPC error: {'code': -32603, 'message': 'Internal error', "
+    "'data': {'details': 'Claude Code process exited with code 1'}}"
+)
+_FRAME_SAYS_EXITED = AcpError(_FRAME_EXITED, code=-32603)
+#: A start that exited during ``initialize``, whose stderr tail says the process exited.
+_START_EXITED = "the agent exited during initialize (code=1) — Error: process exited"
+_START_SAYS_EXITED = AcpError(_START_EXITED, transient=False)
+
 _DONE = (("Cron: llm-job", _RESULT),)
 
 _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
@@ -476,6 +486,15 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
             claims=(_SHARED_RUNTIME_DIES,), last_reply=RuntimeError("boom"), at_last_step=True
         ),
         _Outcome("error", "", 0, False, False, (_alert(_retried_after(_DIED)),)),
+    ),
+    # A live process sent the frame and a fresh one repeats it, so it is not re-run.
+    "an error frame that says its process exited": (
+        _Scenario(claims=(_FRAME_SAYS_EXITED,), last_reply=RuntimeError("boom")),
+        _Outcome("error", "", 1, False, False, (_alert(f"AcpError: {_FRAME_EXITED}"),)),
+    ),
+    "a start its raise site ruled not transient that says its process exited": (
+        _Scenario(claims=(_START_SAYS_EXITED,), last_reply=RuntimeError("boom")),
+        _Outcome("error", "", 1, False, False, (_alert(f"AcpError: {_START_EXITED}"),)),
     ),
     "a lost session before the prompt, twice": (
         _Scenario(claims=(_lost_session(),) * 2),

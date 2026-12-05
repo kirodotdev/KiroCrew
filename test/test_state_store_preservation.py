@@ -121,7 +121,7 @@ class TestChatPinsPreservation:
     def test_oversized_records_are_dropped_and_preserved(self, cfg):
         """A hand-edited pin exceeding the create-time length caps must not be
         served: it is dropped from the active list and preserved verbatim in
-        ``_unparsed`` (mirrors api_chat_pins_create's ingress caps)."""
+        ``_unparsed_chat_pin_entries`` (mirrors api_chat_pins_create's ingress caps)."""
         from kiro_crew.dashboard.chat_pins import (
             _MAX_MESSAGE_TS_CHARS,
             _MAX_MID_CHARS,

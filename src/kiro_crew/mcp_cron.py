@@ -465,11 +465,11 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     Two of those are fail-open, which made the ownership gate dead code for every
     caller arriving through the gateway -- the case the gate exists for.
 
-    One rule instead: anything that WRITES refuses, and a read is narrowed to the
-    rows that belong to no session (see :func:`_visible_to`) rather than every
-    row. Both follow from the same fact: gatewayd forwards ``caller=None`` when a
-    stub registers without a session key and peer resolution fails, so an
-    unidentifiable caller can be sharing a pooled backend with identified ones.
+    One rule instead: anything that WRITES refuses, and a read gets no rows (see
+    :func:`_owned_by`) rather than every row. Both follow from the same fact:
+    gatewayd forwards ``caller=None`` when a stub registers without a session key
+    and peer resolution fails, so an unidentifiable caller can be sharing a pooled
+    backend with identified ones.
     It is not necessarily alone, so it gets neither their rows nor authority over
     them. The refusal never strands an operator, and it names the route that does
     work: ``kirocrew cron ...`` drives :class:`CronService` directly and never

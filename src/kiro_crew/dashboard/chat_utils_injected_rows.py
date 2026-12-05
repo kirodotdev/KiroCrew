@@ -744,7 +744,8 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
     channel never carries another message with it, and where the channel challenge
     mark changes (``channel_prompt``), so a typed message keeps its echo, and
     where the expansions-off mark changes, so a typed message keeps its
-    expansions; an entry that starts no run
+    expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
+    changes, so a typed message keeps its pictures; an entry that starts no run
     pops alone.
     """
     if merge_enabled and len(slot._queue) > 1:
@@ -781,6 +782,12 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
             # A tap's label keeps its mentions as text; typed words still expand.
             if to_merge and ((item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True) != (
                 (to_merge[0].get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True
+            ):
+                break
+            # Text the person did not type goes out as context; typed words keep
+            # the pictures they name, so the two never share a turn.
+            if to_merge and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
+                (to_merge[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
             ):
                 break
             to_merge.append(item)

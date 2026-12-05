@@ -3,6 +3,7 @@ import { Bot, Check, ChevronDown } from 'lucide-react'
 import { Popover, PopoverTrigger, PopoverContent } from './ui/popover'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useProvider } from '../providers'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { Input, Btn } from './ui'
@@ -211,38 +212,35 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
   // popover asynchronously (an update event, a re-render, then an effect), so
   // there is a window — observed repeatedly in a real browser — where the
   // DIALOG still holds the listener and a single Escape closes both. Claiming
-  // the key at window capture, which runs before every document-level
-  // listener, and marking it defaultPrevented is the one deterministic order:
-  // every DismissableLayer skips its own onDismiss on a defaulted event, and
-  // the popup closes through closeToTrigger alone.
+  // the key as an overlay layer on the Escape stack (issue #25202), asked at
+  // window capture before every document-level listener, and marking it
+  // defaultPrevented is the one deterministic order: every DismissableLayer
+  // skips its own onDismiss on a defaulted event, and the popup closes through
+  // closeToTrigger alone. As the newest overlay it also answers ahead of a tip
+  // opened before it, which stays open.
   //
   // Scoped, because Escape is a shared key: only an Escape originating inside
   // this popup or on its trigger is claimed — one landing anywhere else (an
   // overlay stacked above that did not steal focus, the host form on touch
-  // where the popup never took focus) is left for its own surface, since
-  // consumers like Modal gate their dismissal on !defaultPrevented. A
-  // composition-cancel Escape is declined through the latch — the IME keeps
-  // its native action and no dismissal layer sees the key, so the popup
-  // stays open across the whole composition window, including WebKit's
-  // post-compositionend keydown that the raw flags cannot identify.
-  // Non-composing claimed keys are preventDefault'ed WITHOUT stopPropagation:
-  // handlers that must see every Escape regardless of who consumed it (voice
-  // read-back stop) still do.
-  useEffect(() => {
-    if (!open) return
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const t = e.target
-      const inPopup = t instanceof Node
-        && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
-      if (!inPopup) return
-      if (!imeLatch.claimKey(e)) return
-      e.preventDefault()
-      closeToTrigger()
-    }
-    window.addEventListener('keydown', onEsc, { capture: true })
-    return () => window.removeEventListener('keydown', onEsc, { capture: true })
-  }, [open, closeToTrigger, imeLatch])
+  // where the popup never took focus) passes to the next layer or its own
+  // surface, since consumers like Modal gate their dismissal on
+  // !defaultPrevented. A composition-cancel Escape is declined through the
+  // latch — the IME keeps its native action and no dismissal layer sees the
+  // key, so the popup stays open across the whole composition window,
+  // including WebKit's post-compositionend keydown that the raw flags cannot
+  // identify. A claimed key is preventDefault'ed and yielded rather than
+  // taken, so it is NOT stopped: handlers that must see every Escape
+  // regardless of who consumed it (voice read-back stop) still do.
+  useEscapeLayer(open, e => {
+    const t = e.target
+    const inPopup = t instanceof Node
+      && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
+    if (!inPopup) return 'pass'
+    if (!imeLatch.claimKey(e)) return 'yield'
+    e.preventDefault()
+    closeToTrigger()
+    return 'yield'
+  }, ESCAPE_PRIORITY.overlay)
 
   const { onListKeyDown } = useListboxKeyboard({
     open,

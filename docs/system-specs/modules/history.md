@@ -1168,6 +1168,10 @@ side is the irreversible false positive, which nothing undoes.
   its own older history until the retention sweep removed it. They are renamed
   aside (`history_files.stage_archive_removal`) in the same step as the
   transcript unlink, so a refusal of either puts both back, and purged after.
+  The purge, like the staged attachments' and reply threads', retries a Windows
+  sharing violation for about three seconds (`platform_compat.remove_with_retry`),
+  as the staging rename retries its own (`atomic_write.rename_with_retry`); a
+  file still held after that is logged and left, never served.
   The segments are listed with `history_files.archive_segments_listed`
   (`os.listdir`), not the glob: `Path.glob` yields nothing for a folder it
   cannot list, so an unreadable `archive/` fails the delete (`False`, with the
@@ -3058,6 +3062,9 @@ archived instead of being permanently deleted:
   removes its record. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
+  The same corpus is what `memory_recall` `open` reads to find a member memory's
+  source span by its stored first and last `ts`, so a rotation between the write
+  and the read does not move the span, and rows a rewrite discarded are not found.
 
 ### Pairing a session key with its files
 

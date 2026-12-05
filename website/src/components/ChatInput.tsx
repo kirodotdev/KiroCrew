@@ -20,8 +20,7 @@ import { switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent } from '../lib/composeIntent'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { savePrefExplicitly } from '../lib/uiPrefs'
+import { safeSetItem } from '../utils/safeStorage'
 import { offlineProps } from '../utils/offline'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { ProjectPendingBadge, useStagedProject } from './chat-input/stagedProject'
@@ -66,7 +65,7 @@ import { COMPOSER_RADIUS } from './composerRadius'
 import type { ChatInputProps } from './chat-input/props'
 import { LexicalComposerInput, ComposerLoadBoundary, useComposerEngine } from './chat-input/engine'
 import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/lazyChips'
-import { LIST_HINT_DISMISSED_KEY, useTextareaListContinuation } from './chat-input/listContinuation'
+import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
@@ -268,9 +267,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
-  followUpAction,
-  onFollowUpAction,
-  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -479,17 +476,6 @@ function ChatInput({
   const fileInputId = useId()
   const listIndentHintId = useId()
   const draftHasListLine = useMemo(() => hasListLine(value), [value])
-  // True while the textarea or the hint's own Dismiss button has focus, so a
-  // Tab from the textarea lands on Dismiss instead of hiding it mid-move.
-  const [textareaFocused, setTextareaFocused] = useState(false)
-  const listHintDismissRef = useRef<HTMLButtonElement>(null)
-  // Dismiss hides the visible line only; screen readers still get the hint
-  // through aria-describedby. Nothing is written until the user clicks, and the
-  // click goes through savePrefExplicitly so lib/uiPrefs.ts treats it as the
-  // user's choice: a host backup never overwrites it with another origin's value.
-  // Re-read the durable choice on focus so sibling composers pick it up.
-  const [listHintDismissed, setListHintDismissed] = useState(() => safeGetItem(LIST_HINT_DISMISSED_KEY) === '1')
-  const [listHintSaveError, setListHintSaveError] = useState<string | null>(null)
   const { shelfRef, shelfHeight, shelfCompact, shelfTiny } = useShelfMeasure()
   // Tooltip for the project chip. The chip itself shows the basename (plus the
   // branch when known); the tooltip carries the full path so nothing that was
@@ -899,14 +885,6 @@ function ChatInput({
     (promptStashEnabled && (!!promptStash.error || !!promptStash.notice || promptStash.count > 0))
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
-  // The list-indent hint's row sits under the text and shows while the textarea has
-  // focus; blurred, it stays laid out but hidden, so focus never resizes the box. On
-  // the one-row shape it stays screen-reader only, as a row there would squeeze the text.
-  const listHintRow = draftHasListLine && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar && !(showDictation || voiceHoldMode)
-  const listHintShown = listHintRow && textareaFocused
-  useEffect(() => {
-    if (!listHintShown) setListHintSaveError(null)
-  }, [listHintShown])
   inlineRef.current = inlineToolbar
   const reduceMotion = useReducedMotion()
   // The box's height (`inlineToolbarWhileFits` only), measured off the inner
@@ -1038,9 +1016,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1608,12 +1586,8 @@ function ChatInput({
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides
             // in the binding itself, so these handlers only carry what is local here.
-            onFocus: () => {
-              setTextareaFocused(true)
-              if (!listHintDismissed && safeGetItem(LIST_HINT_DISMISSED_KEY) === '1') setListHintDismissed(true)
-              prefetchSkills()
-            },
-            onBlur: e => { if (!listHintDismissRef.current || e.relatedTarget !== listHintDismissRef.current) setTextareaFocused(false); if (hoverRef.current) hoverRef.current.handleMouseLeave() },
+            onFocus: () => { prefetchSkills() },
+            onBlur: () => { if (hoverRef.current) hoverRef.current.handleMouseLeave() },
           })}
           onPaste={disabled || typingLocked ? e => e.preventDefault() : handlePaste}
           onCopy={handleCopy}
@@ -1629,42 +1603,12 @@ function ChatInput({
         {pasteBlocks.length > 0 && <PasteHoverLayer ref={hoverRef} value={value} blocks={pasteBlocks} mirrorRef={mirrorRef} onActivePanelChange={setPastePreviewPanelId} />}
         </>)}
         </motion.div>
-        {/* The Tab rule and its way out. Screen readers get both sentences
-            through the textarea's aria-describedby; sighted keyboard users see
-            the way out while the textarea has focus, except on the one-row shape. */}
+        {/* The Tab rule and its way out, for screen readers only, through the
+            textarea's aria-describedby. Nothing shows on screen. */}
         {draftHasListLine && !(lexicalComposer && !lexicalLoadFailed) && (
-          <div className={listHintRow ? `flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted${listHintShown ? '' : ' invisible'}` : 'sr-only'}>
-            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintRow ? 'min-w-0' : 'sr-only'}>
-              <span className="sr-only">{i18nT('components.chatInput.list_indent_keys')} </span>
-              {i18nT('components.chatInput.list_indent_hint')}
-            </p>
-            {listHintRow && (
-              <button
-                ref={listHintDismissRef}
-                type="button"
-                data-testid="list-indent-hint-dismiss"
-                className="shrink-0 underline underline-offset-2 hover:text-text focus-visible:text-text"
-                // Keep the textarea focused on a pointer press; its blur would
-                // hide this button before the click lands.
-                onMouseDown={e => e.preventDefault()}
-                onFocus={() => setTextareaFocused(true)}
-                onBlur={e => { if (e.relatedTarget !== inputRef.current) setTextareaFocused(false) }}
-                onClick={() => {
-                  if (!savePrefExplicitly(LIST_HINT_DISMISSED_KEY, '1')) {
-                    setListHintSaveError(i18nT('components.shortcutsModal.save_refused'))
-                    return
-                  }
-                  setListHintSaveError(null)
-                  setListHintDismissed(true)
-                  inputRef.current?.focus()
-                }}
-              >
-                {i18nT('app.dismiss')}
-              </button>
-            )}
-            {/* No agent hand-off: navigation could discard the unsent composer draft. */}
-            <ErrorNotice variant="inline" message={listHintSaveError} testId="list-indent-hint-save-error" className="basis-full" />
-          </div>
+          <p id={listIndentHintId} data-testid="list-indent-hint" className="sr-only">
+            {i18nT('components.chatInput.list_indent_keys')} {i18nT('components.chatInput.list_indent_hint')}
+          </p>
         )}
 
         {voiceHoldMode && (

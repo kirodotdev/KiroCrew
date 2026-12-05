@@ -6,7 +6,8 @@
  * owner approves what was shown. On the app's page a recipe
  * an update added or changed is held back and offered with the other staged grants.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 vi.mock('../i18n/t', () => ({
@@ -59,6 +60,11 @@ function steps(el: HTMLElement) {
     selector: within(li).getByTestId('browser-recipe-selector').textContent,
   }))
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults({ enableApp, stopAppRecipeWatch })
+beforeEach(restoreApiDefaults)
 
 describe('a recipe as data', () => {
   it('reads every step with its selector and wait', () => {
