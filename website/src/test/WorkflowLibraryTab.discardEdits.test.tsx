@@ -79,7 +79,7 @@ async function typeIntoFirst() {
 }
 
 beforeEach(() => {
-  Object.values(mockApi).forEach((mock) => mock.mockReset())
+  vi.resetAllMocks()
   mockApi.workflowDefinitions.mockResolvedValue({ definitions: [FIRST, SECOND] })
 })
 
