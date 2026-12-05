@@ -13,9 +13,9 @@ it on each call (``seams``).
 
 Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``,
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
-``_load_failed``.
+``_load_failed``, ``_path``, ``_path_writable``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_path``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_running``.
 """
 
 from __future__ import annotations

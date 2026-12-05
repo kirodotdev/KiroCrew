@@ -49,7 +49,13 @@ def migrate_legacy_store(store_dir: Path) -> None:
     marker = target.parent / MARKER
     try:
         has_legacy = os.path.lexists(legacy)
-        if not has_legacy and marker.exists():
+        if not has_legacy:
+            if marker.exists():
+                return
+            # Nothing to move: record the layout without the store lock, so a first write
+            # on a fresh home is not held up by a lock another process holds.
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            atomic_write(marker, "1\n")
             return
         with cron_store_lock(store_dir):
             target.parent.mkdir(mode=0o700, exist_ok=True)

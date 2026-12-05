@@ -118,6 +118,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reapply_held_run_records": ("function", False, "b60c5fea256e", "run_merge"),
     "_record_continued_run_locked": ("function", False, "e4b0fba48e82", "job_writes"),
     "_record_fingerprint": ("function", False, "b60c5fea256e", "store_sync"),
+    "_prepare_writable_path": ("function", False, "b60c5fea256e", "store_sync"),
     "_release_children_of_removed": ("function", False, "d374574ea295", "job_removal"),
     "_release_held_run_record": ("function", False, "2465eb865788", "run_merge"),
     "_release_jobs_owned_by_locked": ("function", False, "0eb751fdb080", "job_ownership"),
