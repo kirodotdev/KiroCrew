@@ -1408,6 +1408,8 @@ See [iMessage](imessage-integration.md).
 | `snapshot_dir` | Where `kirocrew snapshot` writes tarballs | `""` (`~/.kiro/crew/snapshots`) |
 | `connections_ui` | Show the Connections services gallery (set false to hide it). | `true` |
 | `templates.<name>.model` | Model every session on this agent template starts on, in place of the model the template's own file pins. Empty inherits that pin, so the template runs exactly as it would without this setting. A model picked for the session and a model pinned on a crew that uses the template win over it; it wins over the app and global defaults. Only the model is read: a crew sharing the template's name lends a template session nothing. A model this account cannot run is withheld like any other pin. | `""` |
+| `app_updates.mode` | Whether installed apps update themselves. `off` tells you once when a newer version of an installed app is published. `on` checks every 6 hours and installs it once the app is idle, through the same steps as the Update button. An update that asks for a new permission always waits for you. Only apps installed from the App Store or a registry are updated. See [Apps](apps.md#updates-and-migration) | `"off"` |
+| `apps.<name>.auto_update` | Overrides `app_updates.mode` for one app. Empty follows it, `always` updates this app automatically whatever it says, and `never` keeps the app at its installed version. | `""` |
 | `market_registries` | Ids of the Kiro Space stores added as App Store sources. Only an id a store provider offers is used; the address lives in the provider's code. | `[]` |
 | `registries[].name` | Human-readable registry name (e.g. 'identityservices'). | `""` |
 | `registries[].repo` | Git URL of the repo containing apps (https or ssh). | `""` |
