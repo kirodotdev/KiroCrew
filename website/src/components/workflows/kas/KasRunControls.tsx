@@ -1,9 +1,10 @@
 /**
- * A run's controls as one group: the first two the run offers are buttons and
- * the rest sit under one "More actions" menu, so a row never holds more than
- * two peer buttons (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). Which
- * controls exist, and in which order they take the two places, is
- * `runControlIds` in `kasModel.ts`. Stop, Delete and Run again are confirmed
+ * A run's controls as one group: when the run offers two or fewer they are all
+ * buttons, else the first (the primary) is a button and the rest sit under one
+ * "More actions" menu, so a row never holds more than two controls, the menu's
+ * trigger counted (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`;
+ * `splitRow`). Which controls exist, and in which order, is `runControlIds` in
+ * `kasModel.ts`. Stop, Delete and Run again are confirmed
  * first, and an open Stop confirm is withdrawn once the run can no longer stop.
  *
  * The hook hands back the group and the last failed control's message
@@ -17,7 +18,7 @@ import { Btn, IconButton } from '../../../components/ui'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { i18nT } from '../../../i18n/t'
-import { ROW_BUTTONS, canStop, runControlIds, runTitle, type KasRunControlId } from './kasModel'
+import { canStop, runControlIds, runTitle, splitRow, type KasRunControlId } from './kasModel'
 import { useWithdrawStaleStop } from './KasRunBits'
 import { useKasParityActions, useKasRunActions } from './useKasWorkflows'
 
@@ -203,8 +204,9 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     )
   }
 
-  const shown = ids.slice(0, ROW_BUTTONS)
-  const more = ids.slice(ROW_BUTTONS).filter(id => id !== 'pausing')
+  const split = splitRow(ids)
+  const shown = split.shown
+  const more = split.more.filter(id => id !== 'pausing')
   const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
   const menu =
     more.length > 0 ? (

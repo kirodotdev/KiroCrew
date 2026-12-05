@@ -165,7 +165,9 @@ describe('3. retry and run again', () => {
 
   it('Run again asks first, then restarts', async () => {
     renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
-    fireEvent.click(screen.getByRole('button', { name: /run again/i }))
+    // Run again sits under More actions, beside the row's one button (Retry failed steps).
+    fireEvent.pointerDown(screen.getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /run again/i }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /run again/i }))
     await waitFor(() => expect(restartRun).toHaveBeenCalledWith('wf-failed'))

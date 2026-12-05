@@ -146,9 +146,21 @@ export interface KasRunControlOffer {
   stopOnly: boolean
 }
 
-/** How many of a run's controls a row draws as buttons; the rest go under
- *  "More actions" (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). */
+/** How many controls a row holds, its menu's trigger counted as one
+ *  (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). */
 export const ROW_BUTTONS = 2
+
+/**
+ * A row's controls split into its buttons and the rest, which go under the
+ * row's one menu: every control when they all fit the row's places, else only
+ * `primary` (the first control when not given), so the row holds that button
+ * and the menu's trigger. Each list keeps the given order.
+ */
+export function splitRow<T>(items: readonly T[], primary: T | undefined = items[0]): { shown: T[]; more: T[] } {
+  if (items.length <= ROW_BUTTONS) return { shown: [...items], more: [] }
+  const lead = primary !== undefined && items.includes(primary) ? primary : items[0]
+  return { shown: [lead], more: items.filter(item => item !== lead) }
+}
 
 /**
  * The controls `row` offers on a surface, in the order they take the row's
@@ -204,21 +216,12 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
 }
 
 /**
- * An approval's options split into its two buttons and the rest, which go under
- * a "More answers" menu (`ROW_BUTTONS`): the first allow and the first reject
- * when it offers both, else its first two, each list in the offered order.
+ * An approval's options split into its buttons and the rest, which go under a
+ * "More answers" menu (`splitRow`): both of two options, else the first allow
+ * (the option drawn primary) alone, each list in the offered order.
  */
 export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  const picked = new Set<T>()
-  const firstAllow = options.find(o => !isRejectOption(o))
-  const firstReject = options.find(isRejectOption)
-  if (firstAllow) picked.add(firstAllow)
-  if (firstReject) picked.add(firstReject)
-  for (const option of options) {
-    if (picked.size >= ROW_BUTTONS) break
-    picked.add(option)
-  }
-  return { shown: options.filter(o => picked.has(o)), more: options.filter(o => !picked.has(o)) }
+  return splitRow(options, options.find(o => !isRejectOption(o)))
 }
 
 /** One line of a plan approval's step list. */
