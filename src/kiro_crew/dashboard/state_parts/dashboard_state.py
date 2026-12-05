@@ -904,6 +904,9 @@ class DashboardState:
         # kept verbatim so a save round-trips them back rather than erasing a
         # hand-edited-but-typo'd column.
         self._unparsed_tag_board_entries: list[Any] = []
+        # Per column id and occurrence: hidden tag ids in load order, written back
+        # on save (`sidebar_stores._boards_to_persist`).
+        self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
