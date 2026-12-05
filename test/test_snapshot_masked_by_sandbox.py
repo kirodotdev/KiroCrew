@@ -270,6 +270,12 @@ class TestRetentionPrunesBundlesThatRecordTheSameOmission:
         assert _run(out) == 0
         (older,) = _bundles(out)
         assert not _contents(older)[1]
+        with tarfile.open(older) as tf:
+            member = next(m for m in tf if m.name.endswith("/tag-grants-carried.json"))
+            handle = tf.extractfile(member)
+            assert handle is not None
+            with closing(handle):
+                assert json.load(handle) == {"version": 1, "grants": {}}
         _sandboxed(monkeypatch)
         capsys.readouterr()
         assert _run(out, "--keep", "1") == 0
@@ -444,6 +450,107 @@ class TestRetentionRequiresReadableManifestAndAbsentFiles:
             tf.addfile(member, io.BytesIO())
         assert not snapshot_archive._bundle_lacks_all(bundle, ["workspace/kept.db"])
         assert snapshot_archive._bundle_lacks_all(bundle, ["workspace/absent.db"])
+
+    @pytest.mark.parametrize("path_type", [PurePosixPath, PureWindowsPath])
+    @pytest.mark.parametrize("carried", [False, True])
+    def test_carried_document_counts_as_omitted_component_data(
+        self, tmp_path, monkeypatch, path_type, carried
+    ):
+        monkeypatch.setattr(snapshot_archive, "PurePath", path_type)
+        bundle = tmp_path / "bundle.tar.gz"
+        raw = b'{"skipped": []}'
+        with tarfile.open(bundle, "w:gz") as tf:
+            manifest = tarfile.TarInfo("snapshot/MANIFEST.json")
+            manifest.size = len(raw)
+            tf.addfile(manifest, io.BytesIO(raw))
+            if carried:
+                grants = (
+                    b'{"version": 1, "grants": {"tag": {"policy": "add-only", "status": true}}}'
+                )
+                member = tarfile.TarInfo("snapshot/tag-grants-carried.json")
+                member.size = len(grants)
+                tf.addfile(member, io.BytesIO(grants))
+        assert snapshot_archive._bundle_lacks_all(bundle, ["tag-grants"]) is not carried
+
+    @pytest.mark.parametrize("path_type", [PurePosixPath, PureWindowsPath])
+    @pytest.mark.parametrize(
+        "document, prunable",
+        [
+            (b'{"version": 1, "grants": {}}', True),
+            (b'{"version": 1, "grants": {"tag": {}}}', False),
+            (b"{", False),
+            (b"[]", False),
+            (b"null", False),
+            (b'{"version": 1}', False),
+            (b'{"version": 1, "grants": []}', False),
+            (b'{"version": 1, "grants": null}', False),
+        ],
+        ids=[
+            "empty",
+            "grant",
+            "malformed",
+            "array",
+            "null",
+            "missing",
+            "list-grants",
+            "null-grants",
+        ],
+    )
+    def test_only_an_empty_carried_document_permits_pruning(
+        self, tmp_path, monkeypatch, path_type, document, prunable
+    ):
+        monkeypatch.setattr(snapshot_archive, "PurePath", path_type)
+        bundle = tmp_path / "bundle.tar.gz"
+        with tarfile.open(bundle, "w:gz") as tf:
+            raw = b'{"skipped": []}'
+            manifest = tarfile.TarInfo("snapshot/MANIFEST.json")
+            manifest.size = len(raw)
+            tf.addfile(manifest, io.BytesIO(raw))
+            member = tarfile.TarInfo("snapshot/tag-grants-carried.json")
+            member.size = len(document)
+            tf.addfile(member, io.BytesIO(document))
+        assert snapshot_archive._bundle_lacks_all(bundle, ["tag-grants"]) is prunable
+        assert not snapshot_archive._bundle_lacks_all(
+            bundle, ["tag-grants", "tag-grants-carried.json"]
+        )
+
+    @pytest.mark.parametrize("path_type", [PurePosixPath, PureWindowsPath])
+    @pytest.mark.parametrize(
+        "kind", ["oversized", "directory", "symlink", "unreadable", "no-handle"]
+    )
+    def test_an_unreadable_carried_document_prevents_pruning(
+        self, tmp_path, monkeypatch, path_type, kind
+    ):
+        monkeypatch.setattr(snapshot_archive, "PurePath", path_type)
+        bundle = tmp_path / "bundle.tar.gz"
+        document = b'{"version": 1, "grants": {}}'
+        with tarfile.open(bundle, "w:gz") as tf:
+            raw = b'{"skipped": []}'
+            manifest = tarfile.TarInfo("snapshot/MANIFEST.json")
+            manifest.size = len(raw)
+            tf.addfile(manifest, io.BytesIO(raw))
+            member = tarfile.TarInfo("snapshot/tag-grants-carried.json")
+            if kind in {"directory", "symlink"}:
+                member.type = tarfile.DIRTYPE if kind == "directory" else tarfile.SYMTYPE
+                member.linkname = "MANIFEST.json"
+                tf.addfile(member)
+            else:
+                member.size = len(document)
+                tf.addfile(member, io.BytesIO(document))
+        if kind == "oversized":
+            monkeypatch.setattr(snapshot_archive, "_MAX_CARRIED_BYTES", len(document) - 1)
+        if kind in {"unreadable", "no-handle"}:
+            real_extract = tarfile.TarFile.extractfile
+
+            def _extract(tf, member):
+                if member.name.endswith("/tag-grants-carried.json"):
+                    if kind == "unreadable":
+                        raise OSError("cannot read carried grants")
+                    return None
+                return real_extract(tf, member)
+
+            monkeypatch.setattr(tarfile.TarFile, "extractfile", _extract)
+        assert not snapshot_archive._bundle_lacks_all(bundle, ["tag-grants"])
 
     @pytest.mark.parametrize(
         "manifest_kind", ["missing", "oversized", "directory", "unparseable", "no_skipped", "valid"]

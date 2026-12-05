@@ -7751,7 +7751,14 @@
       "remove_status_flag_from": "Quitar la marca de estado de {{name}}",
       "rename_tag": "Cambiar el nombre de la etiqueta {{name}}",
       "set_color_to_name": "Establecer color en {{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Etiqueta de estado (mutuamente excluyente en las tarjetas) — clic para convertirla en normal"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Etiqueta de estado (mutuamente excluyente en las tarjetas) — clic para convertirla en normal",
+      "carried_grant_body": "En la copia de seguridad desde la que se restauró este equipo, «{{name}}» tenía este permiso de agente: {{policy}}. ¿Permitirlo en este equipo? Hasta entonces, solo las personas pueden añadir o quitar esta etiqueta.",
+      "carried_grant_confirm": "Permitir en este equipo",
+      "carried_grant_title": "¿Usar el permiso de agente restaurado?",
+      "review_carried_grant": "Revisar el permiso restaurado",
+      "carried_grant_pending_add_only": "Restaurado de la copia de seguridad: los agentes podían añadir esta etiqueta. Aún no está activo en este equipo.",
+      "carried_grant_pending_add_remove": "Restaurado de la copia de seguridad: los agentes podían añadir o quitar esta etiqueta. Aún no está activo en este equipo.",
+      "carried_grant_decline": "Rechazar el permiso restaurado"
     },
     "terminalCompletion": {
       "command_completions": "Autocompletado de comandos",

@@ -7417,7 +7417,14 @@
       "remove_status_flag_from": "移除 {{name}} 的状态标记",
       "rename_tag": "重命名标签 {{name}}",
       "set_color_to_name": "将颜色设为{{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "状态标签（在卡片上互斥）— 点击改为普通标签"
+      "status_tag_mutually_exclusive_on_cards_click_to": "状态标签（在卡片上互斥）— 点击改为普通标签",
+      "carried_grant_body": "在此计算机恢复所用的备份中，“{{name}}”具有以下智能体权限：{{policy}}。要在此计算机上允许吗？在你允许之前，只有人可以添加或移除此标签。",
+      "carried_grant_confirm": "在此计算机上允许",
+      "carried_grant_title": "使用恢复的智能体权限？",
+      "review_carried_grant": "查看恢复的权限",
+      "carried_grant_pending_add_only": "在恢复的备份中，智能体可以添加此标签。此权限在此计算机上尚未生效。",
+      "carried_grant_pending_add_remove": "在恢复的备份中，智能体可以添加或移除此标签。此权限在此计算机上尚未生效。",
+      "carried_grant_decline": "拒绝恢复的权限"
     },
     "terminalCompletion": {
       "command_completions": "命令补全",

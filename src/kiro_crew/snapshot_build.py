@@ -46,6 +46,7 @@ from kiro_crew.snapshot_components import (
     safe_tree_root,
 )
 from kiro_crew.snapshot_scratch import scratch_tree
+from kiro_crew.snapshot_tag_grants import stage_carried_grants
 
 
 def _caller_name(default: str = "unknown") -> str:
@@ -437,6 +438,9 @@ def _build_snapshot(
                 # Include WAL-resident rows through SQLite's backup API, without copying
                 # sidecars that belong to the live database rather than this snapshot.
                 facade._restage_databases(src_dir, dst_dir, bundle_root=stage, on_skip=_record_skip)
+
+        if "tag-grants" in selected:
+            stage_carried_grants(mc, stage, _record_skip)
 
         # Manifest
         ws_files = sum(1 for _ in (stage / "workspace").rglob("*") if _.is_file())

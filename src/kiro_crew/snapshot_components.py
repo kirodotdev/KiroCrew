@@ -278,6 +278,19 @@ COMPONENTS: dict[str, ComponentSpec] = {
         help="telemetry_salt (sel_hmac.key excluded — regenerated on restore)",
         files=("telemetry_salt",),
     ),
+    # The agent tag write grants. Not a file copy: each row of `tag-grants/` is signed
+    # with a key the source host's own secret certifies, so it cannot verify anywhere
+    # else, and a restore that signed it would mint agent authority from a bundle.
+    # Staging writes the verified grants' contents, unsigned, to a bundle-root document
+    # (`snapshot_tag_grants`); a restore records them as PENDING, and each takes effect
+    # only once the dashboard owner confirms it. Routed by `_CARRIED_DOCUMENT_COMPONENTS`.
+    "tag-grants": ComponentSpec(
+        policy=SecretPolicy.UNRESOLVED,
+        help=(
+            "agent tag write grants (tag-grants/), carried unsigned and restored as "
+            "pending: the owner confirms each one in the tag manager"
+        ),
+    ),
     # The artifact library: every report, log, diff and generated file an agent or the
     # operator saved. `artifact_folders.json`, the index naming which folder each one sits
     # in, is NOT here: it is a record format whose consumers read fields off each entry,
@@ -600,6 +613,15 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "members",
     NAMED_WORKSPACES,
 )
+
+
+#: Components a bundle carries as ONE derived document at its root, keyed to that
+#: document's name. Neither a file nor a tree is copied either way: staging writes the
+#: document and a restore reads it (`snapshot_tag_grants`).
+_CARRIED_DOCUMENT_COMPONENTS: dict[str, str] = {"tag-grants": "tag-grants-carried.json"}
+
+#: Bounds every read of a carried document, like the grant store's own reader.
+_MAX_CARRIED_BYTES = 2 * 1024 * 1024
 
 
 #: Component trees whose ROOT may be a link this product follows on purpose.

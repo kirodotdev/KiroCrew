@@ -7417,7 +7417,14 @@
       "remove_status_flag_from": "{{name}} のステータスフラグを解除",
       "rename_tag": "タグ {{name}} の名前を変更",
       "set_color_to_name": "色を{{name}}に設定",
-      "status_tag_mutually_exclusive_on_cards_click_to": "ステータスタグ (カードで相互排他的) — クリックして通常のタグにしてください"
+      "status_tag_mutually_exclusive_on_cards_click_to": "ステータスタグ (カードで相互排他的) — クリックして通常のタグにしてください",
+      "carried_grant_body": "このコンピューターの復元元のバックアップでは、「{{name}}」に次のエージェント権限がありました: {{policy}}。このコンピューターで許可しますか？許可するまでは、人だけがこのタグを追加・削除できます。",
+      "carried_grant_confirm": "このコンピューターで許可",
+      "carried_grant_title": "復元したエージェント権限を使いますか？",
+      "review_carried_grant": "復元した権限を確認",
+      "carried_grant_pending_add_only": "復元したバックアップでは、エージェントがこのタグを追加できました。このコンピューターではまだ有効ではありません。",
+      "carried_grant_pending_add_remove": "復元したバックアップでは、エージェントがこのタグを追加・削除できました。このコンピューターではまだ有効ではありません。",
+      "carried_grant_decline": "復元した権限を拒否"
     },
     "terminalCompletion": {
       "command_completions": "コマンド補完",

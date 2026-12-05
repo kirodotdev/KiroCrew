@@ -7417,7 +7417,14 @@
       "remove_status_flag_from": "{{name}}에서 상태 플래그 해제",
       "rename_tag": "{{name}} 태그 이름 변경",
       "set_color_to_name": "색상을 {{name}}(으)로 설정",
-      "status_tag_mutually_exclusive_on_cards_click_to": "상태 태그(카드에서 상호 배타적) — 클릭하면 일반 태그가 됩니다"
+      "status_tag_mutually_exclusive_on_cards_click_to": "상태 태그(카드에서 상호 배타적) — 클릭하면 일반 태그가 됩니다",
+      "carried_grant_body": "이 컴퓨터를 복원한 백업에서 ‘{{name}}’에는 이 에이전트 권한이 있었습니다: {{policy}}. 이 컴퓨터에서 허용하시겠습니까? 허용하기 전까지는 사람만 이 태그를 추가하거나 제거할 수 있습니다.",
+      "carried_grant_confirm": "이 컴퓨터에서 허용",
+      "carried_grant_title": "복원된 에이전트 권한을 사용하시겠습니까?",
+      "review_carried_grant": "복원된 권한 검토",
+      "carried_grant_pending_add_only": "백업에서 복원됨: 에이전트가 이 태그를 추가할 수 있었습니다. 이 컴퓨터에서는 아직 활성화되지 않았습니다.",
+      "carried_grant_pending_add_remove": "백업에서 복원됨: 에이전트가 이 태그를 추가하거나 제거할 수 있었습니다. 이 컴퓨터에서는 아직 활성화되지 않았습니다.",
+      "carried_grant_decline": "복원된 권한 거부"
     },
     "terminalCompletion": {
       "command_completions": "명령 자동 완성",

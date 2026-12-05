@@ -26,9 +26,12 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
+    _CARRIED_DOCUMENT_COMPONENTS,
+    _MAX_CARRIED_BYTES,
     COMPONENTS,
     SECURITY_SENSITIVE_FILES,
     _facade,
@@ -1191,17 +1194,25 @@ def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
 
 
 def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
-    """Whether the published *bundle* is known to hold nothing at or under any of *paths*.
+    """Whether *bundle* is known to lack all requested paths and their carried documents.
 
     The ``--keep`` prune asks this of an OLDER bundle after a run that omitted *paths*
     (data-home-relative). Its manifest must be readable with a ``skipped`` list, and no
-    regular-file member may sit at or under any requested path. A skip record alone
-    does not prove absence: ``db_unpinned_source`` can accompany a staged byte copy.
+    regular-file member may sit at or under any requested path. A carried document
+    counts as data unless its bounded, readable JSON object has an empty ``grants``
+    object. A skip record alone does not prove absence: ``db_unpinned_source`` can
+    accompany a staged byte copy.
 
     False otherwise, an unreadable archive or manifest included: a surplus bundle costs
     disk, and a prune on a guess can cost the last copy of the data.
     """
     wanted = [PurePath(p) for p in paths]
+    carried = {
+        PurePath(_CARRIED_DOCUMENT_COMPONENTS[p])
+        for p in paths
+        if p in _CARRIED_DOCUMENT_COMPONENTS
+    }
+    wanted.extend(carried)
     manifest_read = False
     try:
         with tarfile.open(bundle) as tf:
@@ -1219,6 +1230,27 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
                     manifest_read = True
                     continue
                 rel = PurePath(*parts[1:])
+                if rel in carried and not any(
+                    rel == PurePath(p) or PurePath(p) in rel.parents for p in paths
+                ):
+                    limit = _MAX_CARRIED_BYTES
+                    if not member.isfile() or member.size > limit:
+                        return False
+                    handle = tf.extractfile(member)
+                    if handle is None:
+                        return False
+                    with closing(handle):
+                        raw = bounded_read(handle, limit + 1)
+                    if len(raw) > limit:
+                        return False
+                    try:
+                        document = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        return False
+                    grants = document.get("grants") if isinstance(document, dict) else None
+                    if not isinstance(grants, dict) or grants:
+                        return False
+                    continue
                 if member.isfile() and any(rel == p or p in rel.parents for p in wanted):
                     return False
     except (OSError, EOFError, tarfile.TarError, zlib.error):

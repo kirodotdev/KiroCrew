@@ -65,6 +65,7 @@ declares more than the free space where it extracts.
 | notifications | `notifications.jsonl` |
 | dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
+| tag-grants | the custom tags' agent write permissions (`tag-grants/`), carried without their signatures. A restore records them as **pending**, only for a tag already in this computer's tag list when the restore finishes; any other is reported as not restored, and pending entries for tags no longer in the list are dropped. Each one stays off, and the tag human-only, until the dashboard owner confirms it in the tag manager (**Review restored permission**), which shows the permission first; only that confirmation signs a grant, on the restored host. The tag list can be edited by agents, so the check only narrows what is offered: the owner's confirmation is what protects it. The `dashboard` component carries the tag list, and a restore records pending permissions after it installs that list, so restoring both onto a new computer offers the carried tags' permissions there. A merge keeps this computer's own tag list where it has one, so a carried tag missing from that list is reported as not restored. |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
@@ -78,7 +79,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,tag-grants,artifacts,uploads,members,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly

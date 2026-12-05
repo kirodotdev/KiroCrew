@@ -1,0 +1,544 @@
+"""A restore carries agent tag write grants as PENDING; only the owner's confirm signs one.
+
+Each grant-store row is signed with a key the source install's own secret certifies, so a
+copied store never verifies on another host, and signing it at restore would mint agent
+authority from a bundle. The snapshot carries each custom grant's content unsigned, the
+restore records it in a pending list inside the protected ``tag-grants/`` leaf, and the
+tag stays human-only until the dashboard owner confirms it in the tag manager.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tarfile
+from pathlib import Path
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_state, _make_tags_app
+from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
+
+from kiro_crew import snapshot as snap
+from kiro_crew.dashboard import chat_tag_grants, token_secret
+from kiro_crew.dashboard.session_directive_apply import apply_session_directive
+from kiro_crew.dashboard.state import _ChatSlot
+
+ADD_REMOVE = "0a1b2c3d4e5f"
+ADD_ONLY = "abcdef012345"
+TAGS = [
+    {"id": ADD_REMOVE, "name": "Customer", "color": "#6b7280", "order": 0, "status": False},
+    {"id": ADD_ONLY, "name": "Waiting", "color": "#6b7280", "order": 1, "status": True},
+]
+
+
+def _reset_grant_cache() -> None:
+    chat_tag_grants._cache = None
+    chat_tag_grants._degraded = None
+    chat_tag_grants._quarantined_this_boot = False
+    chat_tag_grants._quarantine_repaired = False
+
+
+@pytest.fixture(autouse=True)
+def _per_host_secret(tmp_path, _floor_monkeypatch):
+    """Each fake host signs with its own secret, and no real home is ever read."""
+    _floor_monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
+    _floor_monkeypatch.setattr(
+        token_secret,
+        "_get_secret",
+        lambda: b"host-secret:" + os.environ["KIROCREW_HOME"].encode(),
+    )
+    _floor_monkeypatch.setattr(
+        token_secret,
+        "get_persisted_secret",
+        lambda: b"host-secret:" + os.environ["KIROCREW_HOME"].encode(),
+    )
+    _reset_grant_cache()
+    yield
+    _reset_grant_cache()
+
+
+def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
+    home = tmp_path / name
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _setup_fake_kirocrew(home)
+    _reset_grant_cache()
+    return home
+
+
+def _source_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _host(tmp_path, monkeypatch, "source")
+    assert chat_tag_grants.seed_default_grants([])
+    chat_tag_grants.mint_grant(ADD_REMOVE, policy="add-remove", status=False)
+    chat_tag_grants.mint_grant(ADD_ONLY, policy="add-only", status=True)
+    out = tmp_path / "out"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    return next(out.glob("kirocrew-snapshot-*.tar.gz"))
+
+
+def _restored_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundle: Path, tags: str | None = None
+) -> Path:
+    dst = _host(tmp_path, monkeypatch, "restored")
+    # The vocabulary the restore finds; a permission is kept only for a tag in it.
+    (dst / "tags.json").write_text(json.dumps(TAGS) if tags is None else tags, encoding="utf-8")
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+    return dst
+
+
+def _booted_state(home: Path):
+    state = _make_state(home)
+    state._tags = [dict(t) for t in TAGS]
+    state.save_tags_snapshot([dict(t) for t in TAGS])
+    return state
+
+
+async def _agent_adds(state, tag_id: str) -> tuple[str, list[str]]:
+    caller = _ChatSlot(key="caller")
+    state._slots[caller.key] = caller
+    result = await apply_session_directive(
+        state,
+        caller,
+        "dashboard:caller",
+        "chat_tag",
+        {"add": [tag_id]},
+        producer_is_user_facing=True,
+    )
+    return result, list(caller.tags)
+
+
+def test_the_bundle_carries_grant_contents_and_no_signature(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    with tarfile.open(bundle) as tf:
+        names = [m.name for m in tf.getmembers()]
+        (carried,) = [m for m in tf.getmembers() if m.name.endswith("/tag-grants-carried.json")]
+        document = json.load(tf.extractfile(carried))
+
+    assert not any("/tag-grants/" in n or n.endswith("/tag-grants") for n in names)
+    assert document == {
+        "version": 1,
+        "grants": {
+            ADD_REMOVE: {"policy": "add-remove", "status": False},
+            ADD_ONLY: {"policy": "add-only", "status": True},
+        },
+    }
+
+
+def test_a_restore_without_a_persisted_secret_records_no_pending_grants(
+    tmp_path, monkeypatch, capsys
+):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    def unavailable_secret():
+        raise RuntimeError("persisted secret unavailable")
+
+    monkeypatch.setattr(token_secret, "get_persisted_secret", unavailable_secret)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    output = capsys.readouterr().out
+    assert (
+        "tag-grants: could not record the carried grants (persisted secret unavailable)" in output
+    )
+    assert "agent permission(s) carried as pending" not in output
+
+
+def test_a_forged_source_store_carries_nothing(tmp_path, monkeypatch):
+    src = _host(tmp_path, monkeypatch, "source")
+    assert chat_tag_grants.seed_default_grants([])
+    store = chat_tag_grants._store_path()
+    forged = json.loads(store.read_text())
+    forged["grants"][ADD_REMOVE] = {"policy": "add-remove", "status": False}
+    store.write_text(json.dumps(forged))
+
+    assert chat_tag_grants.carried_grants_from_store(src) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_pending_grant_authorizes_nothing_before_it_is_confirmed(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+
+    # The restore wrote the pending list and signed nothing in the grant store.
+    assert not (dst / "tag-grants" / "agent-tag-policy.json").exists()
+    assert chat_tag_grants.read_pending_grants() == {
+        ADD_REMOVE: ("add-remove", False),
+        ADD_ONLY: ("add-only", True),
+    }
+
+    state = _booted_state(dst)
+    app = _make_tags_app(state)  # boots the store the way the gateway does
+    chat_tag_grants.refresh_cache()
+    for tag_id in (ADD_REMOVE, ADD_ONLY):
+        assert chat_tag_grants.resolve_grant(tag_id) == ("none", False)
+        assert not chat_tag_grants.has_grant_row(tag_id)
+    result, tags = await _agent_adds(state, ADD_REMOVE)
+    assert result.startswith("Error: ")
+    assert tags == []
+
+    async with TestClient(TestServer(app)) as client:
+        listed = {t["id"]: t for t in await (await client.get("/api/chat/tags")).json()}
+    assert listed[ADD_REMOVE]["agent"] == "none"
+    assert listed[ADD_REMOVE]["agent_provenanced"] is False
+    assert listed[ADD_REMOVE]["agent_carried"] == "add-remove"
+
+
+@pytest.mark.asyncio
+async def test_confirming_mints_a_grant_signed_with_this_hosts_key(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    source_key = json.loads((tmp_path / "source" / "tag-grants" / ".signing-key").read_text())
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    async with TestClient(TestServer(app)) as client:
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_REMOVE}/adopt",
+            json={"status": False, "confirm_carried": "add-remove"},
+        )
+        body = await confirmed.json()
+    assert confirmed.status == 200, body
+    assert body["agent"] == "add-remove"
+    assert body["agent_provenanced"] is True
+
+    # Signed with the restored host's own certified key, not the source's.
+    local_key = json.loads((dst / "tag-grants" / ".signing-key").read_text())
+    assert local_key["key"] != source_key["key"]
+    raw = json.loads(chat_tag_grants._store_path().read_text())
+    assert chat_tag_grants._provenance_valid(raw)
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_REMOVE) == ("add-remove", False)
+    assert ADD_REMOVE not in chat_tag_grants.read_pending_grants()
+    result, tags = await _agent_adds(state, ADD_REMOVE)
+    assert tags == [ADD_REMOVE], result
+
+
+@pytest.mark.asyncio
+async def test_a_plain_adoption_declines_the_carried_grant(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    app = _make_tags_app(_booted_state(dst))
+
+    async with TestClient(TestServer(app)) as client:
+        declined = await client.post(f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True})
+        assert declined.status == 200
+        # A confirm after the decline finds nothing to confirm.
+        late = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "confirm_carried": "add-only"}
+        )
+    assert late.status == 409
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("none", True)
+    assert ADD_ONLY not in chat_tag_grants.read_pending_grants()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda doc: doc["grants"][ADD_ONLY].update(policy="add-remove"),
+        lambda doc: doc.update(mac="0" * 64),
+        lambda doc: doc["grants"].update(
+            {"fedcba987654": {"policy": "add-remove", "status": False}}
+        ),
+    ],
+    ids=["policy-raised", "mac-replaced", "row-added"],
+)
+async def test_a_tampered_pending_list_is_refused(tmp_path, monkeypatch, tamper):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    doc = json.loads(pending.read_text())
+    tamper(doc)
+    pending.write_text(json.dumps(doc))
+    app = _make_tags_app(_booted_state(dst))
+
+    assert chat_tag_grants.read_pending_grants() == {}
+    async with TestClient(TestServer(app)) as client:
+        listed = {t["id"]: t for t in await (await client.get("/api/chat/tags")).json()}
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "confirm_carried": "add-only"}
+        )
+    assert listed[ADD_ONLY]["agent_carried"] is None
+    assert confirmed.status == 409
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_ONLY)
+
+
+@pytest.mark.asyncio
+async def test_a_confirm_binds_the_policy_the_owner_was_shown(tmp_path, monkeypatch):
+    """A later restore that widened the pending entry is not confirmed by an older dialog."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    app = _make_tags_app(_booted_state(dst))
+    # The owner was shown add-only; a second restore then carried add-remove.
+    chat_tag_grants.add_pending_grants({ADD_ONLY: ("add-remove", True)})
+
+    async with TestClient(TestServer(app)) as client:
+        stale = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "confirm_carried": "add-only"}
+        )
+    assert stale.status == 409
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_ONLY)
+
+
+@pytest.mark.asyncio
+async def test_a_confirm_uses_the_tags_current_status(tmp_path, monkeypatch):
+    """The owner confirms a policy; a status changed since the snapshot does not block it."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    for tag in state._tags:
+        if tag["id"] == ADD_ONLY:
+            tag["status"] = False  # carried as True
+    app = _make_tags_app(state)
+
+    async with TestClient(TestServer(app)) as client:
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt",
+            json={"status": False, "confirm_carried": "add-only"},
+        )
+    assert confirmed.status == 200, await confirmed.text()
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("add-only", False)
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_tag_drops_its_pending_grant(tmp_path, monkeypatch):
+    """A re-planted id of a deleted tag carries nothing an owner click could confirm."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+        assert deleted.status == 200, await deleted.text()
+        # An agent writes the same id back into its writable vocabulary.
+        state._tags.append(dict(TAGS[0]))
+        state.save_tags_snapshot([dict(t) for t in state._tags])
+        listed = {t["id"]: t for t in await (await client.get("/api/chat/tags")).json()}
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_REMOVE}/adopt",
+            json={"status": False, "confirm_carried": "add-remove"},
+        )
+    assert listed[ADD_REMOVE]["agent_carried"] is None
+    assert confirmed.status == 409
+    assert ADD_REMOVE not in chat_tag_grants.read_pending_grants()
+    assert chat_tag_grants.read_pending_grants() == {ADD_ONLY: ("add-only", True)}
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_REMOVE)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_pending_drop_fails_changes_nothing(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    def _refuse(_entries):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(chat_tag_grants, "_write_pending", _refuse)
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+    assert deleted.status == 500
+    assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_with_an_unreadable_pending_list_changes_nothing(tmp_path, monkeypatch):
+    """A list that could not be read this instant is not "nothing pending"."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    read = chat_tag_grants._read_bounded_json
+    pending_path = chat_tag_grants._pending_path()
+
+    def _pending_unreadable(path, limit):
+        if path == pending_path:
+            raise OSError("I/O error")
+        return read(path, limit)
+
+    with monkeypatch.context() as m:
+        m.setattr(chat_tag_grants, "_read_bounded_json", _pending_unreadable)
+        async with TestClient(TestServer(app)) as client:
+            deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+    assert deleted.status == 500
+    assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+def _rewritten_bundle(tmp_path: Path, bundle: Path, edit) -> Path:
+    work = tmp_path / "unpacked"
+    with tarfile.open(bundle) as tf:
+        tf.extractall(work, filter="data")
+    (root,) = work.iterdir()
+    doc = json.loads((root / "tag-grants-carried.json").read_text())
+    edit(doc)
+    (root / "tag-grants-carried.json").write_text(json.dumps(doc))
+    broken = tmp_path / "broken.tar.gz"
+    with tarfile.open(broken, "w:gz") as tf:
+        tf.add(str(root), arcname=root.name)
+    return broken
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda doc: doc["grants"].update({"review": {"policy": "add-remove", "status": True}}),
+        lambda doc: doc["grants"][ADD_ONLY].update(policy=[]),
+        lambda doc: doc["grants"][ADD_ONLY].update(policy={"x": 1}),
+    ],
+    ids=["default-id", "list-policy", "object-policy"],
+)
+def test_a_damaged_carried_document_restores_no_pending_grants(tmp_path, monkeypatch, capsys, edit):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    broken = _rewritten_bundle(tmp_path, bundle, edit)
+
+    dst = _restored_host(tmp_path, monkeypatch, broken)
+
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    assert "tag-grants: not restored" in capsys.readouterr().out
+
+
+def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, monkeypatch, capsys):
+    """An id an agent could later plant in tags.json carries no confirmable permission."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    capsys.readouterr()
+
+    # The tag is gone by the next restore: neither the bundle's entry nor the one
+    # already pending is kept for it.
+    (dst / "tags.json").write_text(json.dumps(TAGS[:1]), encoding="utf-8")
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {ADD_REMOVE: ("add-remove", False)}
+    output = capsys.readouterr().out
+    assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
+
+
+def test_a_move_to_a_new_computer_keeps_the_carried_grants_pending(tmp_path, monkeypatch):
+    """A move to a new computer: the bundle brings the tag list, so the restore offers its grants."""
+    src = _host(tmp_path, monkeypatch, "source")
+    (src / "tags.json").write_text(json.dumps(TAGS), encoding="utf-8")
+    assert chat_tag_grants.seed_default_grants([])
+    chat_tag_grants.mint_grant(ADD_REMOVE, policy="add-remove", status=False)
+    chat_tag_grants.mint_grant(ADD_ONLY, policy="add-only", status=True)
+    out = tmp_path / "out"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+
+    dst = _host(tmp_path, monkeypatch, "restored")
+    (dst / "tags.json").unlink(missing_ok=True)
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert [t["id"] for t in json.loads((dst / "tags.json").read_text(encoding="utf-8"))] == [
+        t["id"] for t in TAGS
+    ]
+    assert chat_tag_grants.read_pending_grants() == {
+        ADD_REMOVE: ("add-remove", False),
+        ADD_ONLY: ("add-only", True),
+    }
+    assert not (dst / "tag-grants" / "agent-tag-policy.json").exists()
+
+
+def test_a_bundle_carrying_no_grants_still_prunes_gone_tags(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    empty = _rewritten_bundle(tmp_path, bundle, lambda doc: doc["grants"].clear())
+
+    (dst / "tags.json").write_text(json.dumps(TAGS[:1]), encoding="utf-8")
+    assert snap.restore_main([str(empty), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {ADD_REMOVE: ("add-remove", False)}
+
+
+def test_an_unreadable_pending_list_is_kept_not_replaced(tmp_path, monkeypatch, capsys):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    before = pending.read_bytes()
+    real_read = chat_tag_grants._read_bounded_json
+
+    def unreadable(path, limit):
+        if path == pending:
+            raise PermissionError("pending list unreadable")
+        return real_read(path, limit)
+
+    monkeypatch.setattr(chat_tag_grants, "_read_bounded_json", unreadable)
+    capsys.readouterr()
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert pending.read_bytes() == before
+    assert "tag-grants: could not record the carried grants" in capsys.readouterr().out
+
+
+def test_a_non_ascii_pending_mac_is_refused_not_a_crash(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    doc = json.loads(pending.read_text())
+    doc["mac"] = "é"
+    pending.write_text(json.dumps(doc))
+
+    assert chat_tag_grants.read_pending_grants() == {}
+    # A refused list confirms nothing, so the restore replaces it with what it carried.
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+
+
+def test_a_restore_that_keeps_nothing_still_prunes_gone_tags(tmp_path, monkeypatch, capsys):
+    """Every carried id filtered out: entries already pending for gone tags are dropped too."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+
+    # Both tags left this computer's list without the delete route (an edit to tags.json).
+    (dst / "tags.json").write_text("[]", encoding="utf-8")
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {}
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    assert "2 agent permission(s) not restored" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        "\ufeff" + json.dumps(TAGS),
+        json.dumps([*TAGS, {"name": "no id"}, {"id": 1}, {"id": ""}, {"id": [ADD_ONLY]}, "x"]),
+    ],
+    ids=["utf8-bom", "rows-the-tag-store-keeps-but-skips"],
+)
+def test_a_vocabulary_the_tag_store_loads_keeps_the_carried_grants(
+    tmp_path, monkeypatch, capsys, tags
+):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    _restored_host(tmp_path, monkeypatch, bundle, tags=tags)
+
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    assert "2 agent permission(s) carried as pending" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "tags",
+    ["not json", json.dumps({"id": ADD_ONLY}), "\ufeff" + json.dumps({"id": ADD_ONLY})],
+    ids=["not-json", "not-a-list", "bom-not-a-list"],
+)
+def test_an_unreadable_vocabulary_records_no_permission(tmp_path, monkeypatch, capsys, tags):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    dst = _restored_host(tmp_path, monkeypatch, bundle, tags=tags)
+
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    assert "tag-grants: not restored (the tag list" in capsys.readouterr().out

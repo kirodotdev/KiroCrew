@@ -7584,7 +7584,14 @@
       "remove_status_flag_from": "{{name}} থেকে স্টেটাস ফ্ল্যাগ সরাও",
       "rename_tag": "{{name}} ট্যাগের নাম বদলাও",
       "set_color_to_name": "রং {{name}} এ সেট করুন",
-      "status_tag_mutually_exclusive_on_cards_click_to": "স্টেটাস ট্যাগ (কার্ডে একসাথে একটিই) — সাধারণ করতে ক্লিক করো"
+      "status_tag_mutually_exclusive_on_cards_click_to": "স্টেটাস ট্যাগ (কার্ডে একসাথে একটিই) — সাধারণ করতে ক্লিক করো",
+      "carried_grant_body": "যে ব্যাকআপ থেকে এই কম্পিউটারটি রিস্টোর করা হয়েছে, তাতে “{{name}}”-এর এই এজেন্ট অনুমতি ছিল: {{policy}}। এই কম্পিউটারে কি এটির অনুমতি দেবে? ততক্ষণ শুধু মানুষই এই ট্যাগ যোগ বা সরাতে পারবে।",
+      "carried_grant_confirm": "এই কম্পিউটারে অনুমতি দাও",
+      "carried_grant_title": "রিস্টোর করা এজেন্ট অনুমতি ব্যবহার করবে?",
+      "review_carried_grant": "রিস্টোর করা অনুমতি দেখো",
+      "carried_grant_pending_add_only": "ব্যাকআপ থেকে রিস্টোর করা: এজেন্টরা এই ট্যাগ যোগ করতে পারত। এই কম্পিউটারে এটি এখনো চালু নয়।",
+      "carried_grant_pending_add_remove": "ব্যাকআপ থেকে রিস্টোর করা: এজেন্টরা এই ট্যাগ যোগ বা সরাতে পারত। এই কম্পিউটারে এটি এখনো চালু নয়।",
+      "carried_grant_decline": "রিস্টোর করা অনুমতি প্রত্যাখ্যান করো"
     },
     "terminalCompletion": {
       "command_completions": "কমান্ড কমপ্লিশন",

@@ -7751,7 +7751,14 @@
       "remove_status_flag_from": "Remover a marcação de status de {{name}}",
       "rename_tag": "Renomear a tag {{name}}",
       "set_color_to_name": "Definir cor como {{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Etiqueta de status (mutuamente exclusiva nos cartões) — clique para torná-la comum"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Etiqueta de status (mutuamente exclusiva nos cartões) — clique para torná-la comum",
+      "carried_grant_body": "No backup a partir do qual este computador foi restaurado, “{{name}}” tinha esta permissão de agente: {{policy}}. Permitir neste computador? Até lá, só pessoas podem adicionar ou remover esta tag.",
+      "carried_grant_confirm": "Permitir neste computador",
+      "carried_grant_title": "Usar a permissão de agente restaurada?",
+      "review_carried_grant": "Revisar a permissão restaurada",
+      "carried_grant_pending_add_only": "Restaurada do backup: os agentes podiam adicionar esta tag. Ainda não está ativa neste computador.",
+      "carried_grant_pending_add_remove": "Restaurada do backup: os agentes podiam adicionar ou remover esta tag. Ainda não está ativa neste computador.",
+      "carried_grant_decline": "Recusar a permissão restaurada"
     },
     "terminalCompletion": {
       "command_completions": "Sugestões de comando",

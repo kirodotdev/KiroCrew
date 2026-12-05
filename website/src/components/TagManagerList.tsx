@@ -238,7 +238,8 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
     select: mutation => mutation.state.variables as PolicySave | undefined,
   })
   const adoptTagMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: boolean }) => api.adoptChatTag(id, status),
+    mutationFn: ({ id, status, confirmCarried }: { id: string; status: boolean; confirmCarried?: 'add-only' | 'add-remove' }) =>
+      confirmCarried ? api.adoptChatTag(id, status, confirmCarried) : api.adoptChatTag(id, status),
     onMutate: ({ id }) => beginMutation(`adopt:${id}`),
     onSuccess: (_data, variables) => {
       // Adoption unmounts the button that had focus and mounts the policy
@@ -334,6 +335,9 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
           const rowPolicySaves = pendingPolicySaves.filter(save => save?.id === t.id)
           const policyPending = rowPolicySaves.length > 0
           const adoptPending = adoptTagMutation.isPending && adoptTagMutation.variables?.id === t.id
+          const adoptDisabled = tagStoreDegraded || adoptPending
+          // A grant a restore carried, shown for the owner to confirm; it grants nothing yet.
+          const carried = !t.agent_provenanced && (t.agent_carried === 'add-only' || t.agent_carried === 'add-remove') ? t.agent_carried : null
           // Show the choice being saved immediately; the server value takes
           // over again when the save settles (success refetches, failure
           // falls back to the unchanged row).
@@ -517,19 +521,55 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                     className="flex flex-wrap items-center gap-1.5 pl-7 pr-1.5 pb-1"
                   >
                     <span id={legacyReasonId} className="text-[12px] text-muted">
-                      {i18nT('components.tagManagerList.legacy_unverified')}
+                      {carried === 'add-only'
+                        ? i18nT('components.tagManagerList.carried_grant_pending_add_only')
+                        : carried === 'add-remove'
+                          ? i18nT('components.tagManagerList.carried_grant_pending_add_remove')
+                          : i18nT('components.tagManagerList.legacy_unverified')}
                     </span>
+                    {carried && (
+                      <Btn
+                        type="button"
+                        aria-disabled={adoptDisabled}
+                        aria-describedby={t.agent_store_degraded ? policyUnavailableId : undefined}
+                        disabled={adoptDisabled}
+                        onClick={async () => {
+                          if (adoptDisabled || confirmOpen) return
+                          const { id, name } = t
+                          if (await confirm({
+                            title: i18nT('components.tagManagerList.carried_grant_title'),
+                            body: i18nT('components.tagManagerList.carried_grant_body', {
+                              name,
+                              policy: policySegments.find(segment => segment.key === carried)?.tooltip ?? carried,
+                            }),
+                            confirmLabel: i18nT('components.tagManagerList.carried_grant_confirm'),
+                            primary: true,
+                            layer: 'dialog',
+                          }) !== true) return
+                          // Confirm only what the dialog showed: a refetch during the
+                          // question may have changed or settled this row.
+                          const current = queryClient.getQueryData<ChatTag[]>(['chat-tags'])?.find(tag => tag.id === id)
+                          if (!current || current.agent_provenanced || current.agent_carried !== carried || current.agent_store_degraded) return
+                          adoptTagMutation.mutate({ id, status: !!current.status, confirmCarried: carried })
+                        }}
+                      >
+                        {i18nT('components.tagManagerList.review_carried_grant')}
+                      </Btn>
+                    )}
                     <Btn
                       type="button"
-                      aria-disabled={!!t.agent_store_degraded || adoptPending}
+                      aria-disabled={adoptDisabled}
                       aria-describedby={t.agent_store_degraded ? policyUnavailableId : undefined}
-                      disabled={!!t.agent_store_degraded || adoptPending}
+                      disabled={adoptDisabled}
                       onClick={() => adoptTagMutation.mutate({ id: t.id, status: !!t.status })}
                     >
-                      <Plus size={11} aria-hidden />
+                      {/* Declining a restored permission adds nothing, so it carries no adopt icon. */}
+                      {!carried && <Plus size={11} aria-hidden />}
                       {adoptPending
                         ? i18nT('components.tagManagerList.adopting_tag')
-                        : i18nT('components.tagManagerList.adopt_tag')}
+                        : carried
+                          ? i18nT('components.tagManagerList.carried_grant_decline')
+                          : i18nT('components.tagManagerList.adopt_tag')}
                     </Btn>
                   </motion.div>
                 )}

@@ -7751,7 +7751,14 @@
       "remove_status_flag_from": "Rimuovi il contrassegno di stato da {{name}}",
       "rename_tag": "Rinomina il tag {{name}}",
       "set_color_to_name": "Imposta il colore su {{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Tag di stato (mutuamente esclusivo sulle card) — clicca per renderlo normale"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Tag di stato (mutuamente esclusivo sulle card) — clicca per renderlo normale",
+      "carried_grant_body": "Nel backup da cui è stato ripristinato questo computer, «{{name}}» aveva questo permesso per gli agenti: {{policy}}. Consentirlo su questo computer? Fino ad allora, solo le persone possono aggiungere o rimuovere questo tag.",
+      "carried_grant_confirm": "Consenti su questo computer",
+      "carried_grant_title": "Usare il permesso per gli agenti ripristinato?",
+      "review_carried_grant": "Rivedi il permesso ripristinato",
+      "carried_grant_pending_add_only": "Dal backup ripristinato: gli agenti potevano aggiungere questo tag. Non ancora attivo su questo computer.",
+      "carried_grant_pending_add_remove": "Dal backup ripristinato: gli agenti potevano aggiungere o rimuovere questo tag. Non ancora attivo su questo computer.",
+      "carried_grant_decline": "Rifiuta il permesso ripristinato"
     },
     "terminalCompletion": {
       "command_completions": "Completamenti dei comandi",

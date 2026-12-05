@@ -47,6 +47,7 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _CARRIED_DOCUMENT_COMPONENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
@@ -336,8 +337,13 @@ def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
     absent = []
     for name in names:
         spec = COMPONENTS[name]
-        carried = any((snap / f).is_file() for f in spec.files) or any(
-            (snap / t).is_dir() for t in spec.trees
+        carried = (
+            any((snap / f).is_file() for f in spec.files)
+            or any((snap / t).is_dir() for t in spec.trees)
+            or (
+                name in _CARRIED_DOCUMENT_COMPONENTS
+                and (snap / _CARRIED_DOCUMENT_COMPONENTS[name]).is_file()
+            )
         )
         if not carried:
             absent.append(name)
@@ -1195,6 +1201,8 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
     spec = COMPONENTS.get(component)
     if spec is None:
         return False  # not a component this function knows how to judge; do not refuse on it
+    if component in _CARRIED_DOCUMENT_COMPONENTS:
+        return not (snap / _CARRIED_DOCUMENT_COMPONENTS[component]).exists()
     for rel in getattr(spec, "files", ()) or ():
         if rel in _DERIVED_INDEXES:
             continue

@@ -390,6 +390,7 @@ _COMPLETE_MEMBERS = [
     ("skills", tarfile.DIRTYPE, 0o755),
     ("skills/my-skill", tarfile.DIRTYPE, 0o755),
     ("skills/my-skill/SKILL.md", tarfile.REGTYPE, 0o644),
+    ("tag-grants-carried.json", tarfile.REGTYPE, 0o644),
     ("telemetry_salt", tarfile.REGTYPE, 0o600),
     ("workspace", tarfile.DIRTYPE, 0o755),
     ("workspace/doc.md", tarfile.REGTYPE, 0o644),
@@ -465,10 +466,12 @@ def test_the_bundle_a_snapshot_writes_is_unchanged(
         assert {(m.uid, m.gid, m.uname, m.gname) for m in infos} == {(0, 0, "", "")}
         for m in infos:
             rel = m.name[len(root) :].lstrip("/")
-            if not m.isfile() or rel == "MANIFEST.json" or rel.endswith(".db"):
+            derived = rel == "MANIFEST.json" or rel in snap._CARRIED_DOCUMENT_COMPONENTS.values()
+            if not m.isfile() or derived or rel.endswith(".db"):
                 continue
             # A database is re-copied through the backup API, so only its presence is
-            # the archive's promise; every other staged file is its live bytes.
+            # the archive's promise; a carried document is written by staging, not
+            # copied; every other staged file is its live bytes.
             assert tf.extractfile(m).read() == (home / rel).read_bytes(), rel
         manifest = json.loads(tf.extractfile(f"{root}/MANIFEST.json").read())
 

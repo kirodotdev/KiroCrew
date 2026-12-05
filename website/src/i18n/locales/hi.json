@@ -7584,7 +7584,14 @@
       "remove_status_flag_from": "{{name}} से स्टेटस फ़्लैग हटाएँ",
       "rename_tag": "टैग {{name}} का नाम बदलें",
       "set_color_to_name": "रंग {{name}} पर सेट करें",
-      "status_tag_mutually_exclusive_on_cards_click_to": "स्टेटस टैग (कार्ड पर एक समय में एक ही) — सामान्य बनाने के लिए क्लिक करें"
+      "status_tag_mutually_exclusive_on_cards_click_to": "स्टेटस टैग (कार्ड पर एक समय में एक ही) — सामान्य बनाने के लिए क्लिक करें",
+      "carried_grant_body": "जिस बैकअप से यह कंप्यूटर रीस्टोर हुआ, उसमें “{{name}}” के पास यह एजेंट अनुमति थी: {{policy}}। क्या इस कंप्यूटर पर इसकी अनुमति देनी है? तब तक सिर्फ़ लोग ही यह टैग जोड़ या हटा सकते हैं।",
+      "carried_grant_confirm": "इस कंप्यूटर पर अनुमति दो",
+      "carried_grant_title": "रीस्टोर की गई एजेंट अनुमति इस्तेमाल करनी है?",
+      "review_carried_grant": "रीस्टोर की गई अनुमति देखो",
+      "carried_grant_pending_add_only": "बैकअप से रीस्टोर किया गया: एजेंट इस टैग को जोड़ सकते थे। यह अनुमति इस कंप्यूटर पर अभी चालू नहीं है।",
+      "carried_grant_pending_add_remove": "बैकअप से रीस्टोर किया गया: एजेंट इस टैग को जोड़ या हटा सकते थे। यह अनुमति इस कंप्यूटर पर अभी चालू नहीं है।",
+      "carried_grant_decline": "रीस्टोर की गई अनुमति अस्वीकार करो"
     },
     "terminalCompletion": {
       "command_completions": "कमांड सुझाव",

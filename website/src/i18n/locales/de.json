@@ -7584,7 +7584,14 @@
       "remove_status_flag_from": "Status-Markierung von {{name}} entfernen",
       "rename_tag": "Tag {{name}} umbenennen",
       "set_color_to_name": "Farbe auf {{name}} setzen",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Status-Tag (auf Karten exklusiv) — klicken, um ihn normal zu machen"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Status-Tag (auf Karten exklusiv) — klicken, um ihn normal zu machen",
+      "carried_grant_body": "In der Sicherung, aus der dieser Computer wiederhergestellt wurde, hatte „{{name}}“ diese Agentenberechtigung: {{policy}}. Auf diesem Computer erlauben? Bis dahin können nur Menschen diesen Tag hinzufügen oder entfernen.",
+      "carried_grant_confirm": "Auf diesem Computer erlauben",
+      "carried_grant_title": "Wiederhergestellte Agentenberechtigung verwenden?",
+      "review_carried_grant": "Wiederhergestellte Berechtigung prüfen",
+      "carried_grant_pending_add_only": "Aus der Sicherung wiederhergestellt: Agenten konnten diesen Tag hinzufügen. Auf diesem Computer noch nicht aktiv.",
+      "carried_grant_pending_add_remove": "Aus der Sicherung wiederhergestellt: Agenten konnten diesen Tag hinzufügen oder entfernen. Auf diesem Computer noch nicht aktiv.",
+      "carried_grant_decline": "Wiederhergestellte Berechtigung ablehnen"
     },
     "terminalCompletion": {
       "command_completions": "Befehlsvervollständigungen",

@@ -58,8 +58,10 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.snapshot_components",
             "kiro_crew.snapshot_archive",
             "kiro_crew.snapshot_scratch",
+            "kiro_crew.snapshot_tag_grants",
         }
     ),
+    "kiro_crew.snapshot_tag_grants": frozenset({"kiro_crew.snapshot_components"}),
     "kiro_crew.snapshot_merge_driver": frozenset(
         {
             "kiro_crew.snapshot_components",

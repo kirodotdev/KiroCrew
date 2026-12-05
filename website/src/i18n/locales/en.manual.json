@@ -3474,7 +3474,14 @@
       "remove_status_flag_from": "Remove status flag from {{name}}",
       "rename_tag": "Rename tag {{name}}",
       "set_color_to_name": "Set color to {{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Status tag (mutually exclusive on cards) — click to make regular"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Status tag (mutually exclusive on cards) — click to make regular",
+      "carried_grant_body": "In the backup this computer was restored from, “{{name}}” had this agent permission: {{policy}}. Allow it on this computer? Until you do, only people can add or remove this tag.",
+      "carried_grant_confirm": "Allow on this computer",
+      "carried_grant_title": "Use the restored agent permission?",
+      "review_carried_grant": "Review restored permission",
+      "carried_grant_pending_add_only": "Restored from backup: agents could add this tag. Not active on this computer yet.",
+      "carried_grant_pending_add_remove": "Restored from backup: agents could add or remove this tag. Not active on this computer yet.",
+      "carried_grant_decline": "Decline restored permission"
     },
     "terminalCompletion": {
       "use_this_folder": "use this folder",
