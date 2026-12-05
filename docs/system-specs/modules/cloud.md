@@ -752,7 +752,10 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   `env_credentials_hint()` detects that and prints an actionable message. The
   preflight also returns `env_credentials`, set when the check fails without a
   profile and those variables are present, and the dashboard's credentials row
-  then says it in the reader's language with the CLI's own error under it.
+  then says it in the reader's language with the CLI's own error under it. When
+  `AWS_SESSION_TOKEN` is among them it also returns `env_session_token`, and both
+  the hint and the row add `aws configure set aws_session_token`, because the
+  interactive `aws configure` never asks for the token.
 - **The credential recipient is confirmed at launch.** `cloud.json` is dangerous
   only because of what it decides: `fargate.image` chooses the container a launch
   runs, and the task's execution role delivers the model credential into it. So the

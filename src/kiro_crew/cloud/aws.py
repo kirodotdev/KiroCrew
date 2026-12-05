@@ -424,7 +424,18 @@ def env_credentials_hint() -> str:
     env-var-only auth cannot work through the launcher. Detect that setup and
     say so explicitly instead of a generic "could not resolve credentials".
     """
-    if os.environ.get("AWS_SECRET_ACCESS_KEY") or os.environ.get("AWS_SESSION_TOKEN"):
+    if os.environ.get("AWS_SESSION_TOKEN"):
+        # Temporary credentials: the interactive `aws configure` never asks for
+        # the token, so a profile made with it alone cannot authenticate.
+        return (
+            "Detected temporary AWS credentials in environment variables — the "
+            "launcher's sandbox does not pass those through. Use a profile instead: "
+            "`aws configure --profile <name>`, then store the session token too with "
+            "`aws configure set aws_session_token <token> --profile <name>` (or use "
+            "`aws configure sso` if they come from IAM Identity Center), then rerun "
+            "with --profile <name>."
+        )
+    if os.environ.get("AWS_SECRET_ACCESS_KEY"):
         return (
             "Detected AWS credentials in environment variables — the launcher's "
             "sandbox does not pass those through. Use a profile instead: "

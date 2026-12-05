@@ -199,7 +199,7 @@ export function PrereqCard({
                 // for anything the sentence misses.
                 ? credentialHelperMissingSentence(preflight.credential_helper_missing)
               : preflight.env_credentials
-                ? envCredentialsSentence()
+                ? envCredentialsSentence(!!preflight.env_session_token)
                 : (preflight.detail || i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
             failureDetail={preflight.reachable && preflight.account
               ? undefined
