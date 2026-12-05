@@ -23,6 +23,7 @@ import kiro_crew.dashboard.handlers.kas_workflows as kas_handlers
 from kiro_crew.dashboard import server
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
+from kiro_crew.testing.links import make_dir_link
 
 pytestmark = pytest.mark.asyncio
 
@@ -159,7 +160,7 @@ async def test_create_refuses_a_symlinked_kiro_that_escapes_the_project(kas, tmp
     outside.mkdir()
     project = tmp_path / "proj"
     project.mkdir()
-    (project / ".kiro").symlink_to(outside, target_is_directory=True)
+    make_dir_link(project / ".kiro", outside)
     async with TestClient(TestServer(_app())) as client:
         resp = await client.post(
             "/api/workflows/kas/recipes",
@@ -210,7 +211,7 @@ async def test_delete_refuses_a_listed_file_behind_a_symlinked_kiro(kas, tmp_pat
     victim.write_text("{}")
     project = tmp_path / "proj"
     project.mkdir()
-    (project / ".kiro").symlink_to(outside, target_is_directory=True)
+    make_dir_link(project / ".kiro", outside)
     listed = project / ".kiro" / "workflows" / "r.workflow.json"
     kas.reader.answers[wire.METHOD_LIST_RECIPES] = {
         "recipes": [{"name": "r", "source": str(listed)}]
