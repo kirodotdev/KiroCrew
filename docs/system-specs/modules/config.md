@@ -1978,7 +1978,7 @@ deleted in memory stays deleted — restore fills into existing records only.
 
 A top-level key the core does not model is captured into `_extra_sections` and
 round-tripped, and by default also reported as `Config: unrecognized top-level
-keys`. Three exclusions from that warning are named in code:
+keys`. Four exclusions from that warning are named in code:
 
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
@@ -2009,8 +2009,15 @@ keys`. Three exclusions from that warning are named in code:
   reads it in every process that trims the log.
   A separate set from `_APP_OWNED_TOP_KEYS` because the owner is core, not an
   app: it has no app to declare it through host grants.
-  Both sets exempt only the shape the reader keeps — a JSON object — so a scalar
-  value still warns.
+- `validation._CORE_OWNED_TOP_LIST_KEYS` (`channel_presets`) — a key this core
+  reads as a JSON list: the operator writes the channel preset list by hand
+  (`persistent-agent-channels.md`) and `dashboard/handlers_channel.py::_load_presets`
+  reads it back for `GET /api/channels/presets`. A separate set from
+  `_CORE_OWNED_TOP_KEYS` because its reader keeps a list, not an object.
+
+  Each of the last three sets exempts only the shape its reader keeps — a JSON
+  object, or a list for `_CORE_OWNED_TOP_LIST_KEYS` — so a value of another
+  shape still warns.
 
 A deprecated field is announced only when it holds something: `null` and an
 empty map, list or string carry nothing to migrate, so `validation` stays
