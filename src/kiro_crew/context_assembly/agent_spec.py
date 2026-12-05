@@ -138,7 +138,7 @@ def harness_reads_agents_md(
 ) -> bool:
     """Whether the session's harness reads ``<project>/AGENTS.md`` itself.
 
-    Codex, OpenCode and Pi do, by label. Claude Code does only when both hold:
+    Codex, OpenCode, Pi and MiMo Code do, by label. Claude Code does only when both hold:
     *loads_project_memory*, the live provider's own record that this session loads
     the project's memory files (``LLMProvider.loads_project_memory``), and the
     project's ``CLAUDE.md`` or ``.claude/CLAUDE.md`` bringing that file, read from
@@ -877,7 +877,7 @@ def _crewmate_worker_prompt(
     out against the on-disk worker base, the literal base KAS hands the seam, so a
     crewmate file whose prompt repeats that base adds nothing here either. Only a worker whose
     backend gets its prompt from this block alone
-    (``ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT``: claude, codex, pi)
+    (``ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT``: claude, codex, pi, mimocode)
     carries both here; KAS's wire spec already does, so its block keeps the base.
     Any other agent, or no session, keeps the base too. *mounted* is whether the live
     session's start mounted session control (its ``member_dispatch_mounted``), so the
