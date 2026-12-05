@@ -24,6 +24,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
     OutboundFile,
@@ -136,7 +137,9 @@ class FeishuRenderer(Renderer):
             body, images = await self._extract_uploads(body)
         content = self.redact_for_target(body)
         if not content and not images:
-            content = self.empty_turn_notice or ("…" if ok else "⚠️ 出错了，请重试")
+            content = empty_turn_notice_zh(self.empty_turn_notice) or (
+                "…" if ok else "⚠️ 出错了，请重试"
+            )
         # An answer that was nothing but images sends only the images.
         if content and not await self._client.send_reply(self._message_id, content):
             # A dropped reply must NOT be recorded as a delivered turn: the user

@@ -66,6 +66,15 @@ from kiro_crew.cron import (
     never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.messaging.empty_turn_copy import (
+    EMPTY_TURN_NOTICE,
+    EMPTY_TURN_NOTICE_AFTER_WORK,
+    EMPTY_TURN_NOTICE_ERROR,
+    EMPTY_TURN_NOTICE_ERROR_AFTER_WORK,
+    EMPTY_TURN_NOTICE_REFUSAL,
+    EMPTY_TURN_NOTICE_UNCLOSED,
+    EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+)
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
@@ -786,6 +795,53 @@ COMPACT_ACCOUNT_CHANGED_TEXT = (
 COMPACT_ACCOUNT_CHANGED_REPLY_ZH = (
     "ℹ️ Kiro 账号已变更，这段对话会在你发下一条消息时重新开始，在此之前没有可压缩的内容。"
 )
+
+_EMPTY_TURN_RESEND_ZH = "请重新发送你的消息以继续。"
+_EMPTY_TURN_CONTINUE_ZH = "发一条消息即可从中断处继续，已完成的步骤不会重新运行。"
+#: The empty-turn notices the channel driver can post, for the three
+#: Chinese-language surfaces, keyed by the English sentence it states.
+_EMPTY_TURN_NOTICES_ZH: dict[str, str] = {
+    EMPTY_TURN_NOTICE: f"ℹ 模型这一轮没有返回任何内容。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_AFTER_WORK: f"ℹ 这一轮没有给出最后的回复就结束了。{_EMPTY_TURN_CONTINUE_ZH}",
+    EMPTY_TURN_NOTICE_REFUSAL: "⚠ 模型拒绝了这个请求，没有回复。请换个说法再试。",
+    EMPTY_TURN_NOTICE_UNCLOSED: f"⚠ 这一轮没有回复就结束了。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK: (
+        f"⚠ 这一轮没有给出最后的回复就结束了。{_EMPTY_TURN_CONTINUE_ZH}"
+    ),
+}
+#: The two ``error:``-family templates, each with its ``{reason}`` slot.
+_EMPTY_TURN_ERROR_NOTICES_ZH: dict[str, str] = {
+    EMPTY_TURN_NOTICE_ERROR: f"⚠ 这一轮在给出回复前因出错而结束（{{reason}}）。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_ERROR_AFTER_WORK: (
+        f"⚠ 这一轮在给出最后的回复前因出错而结束（{{reason}}）。{_EMPTY_TURN_CONTINUE_ZH}"
+    ),
+}
+#: The driver's fixed ``{reason}`` labels, keyed by their English words. A label
+#: missing here reads as the generic one.
+_EMPTY_TURN_ERROR_LABELS_ZH: dict[str, str] = {
+    "tool stall": "工具卡住",
+    "compaction failed": "压缩失败",
+    "backend error": "后端错误",
+}
+
+
+def empty_turn_notice_zh(notice: str) -> str:
+    """The driver's empty-turn *notice* for the three Chinese-language surfaces.
+
+    The driver states the verdict once, in English, and the dispatcher records
+    that sentence; only the bubble on these surfaces reads it in Chinese. ``""``
+    stays ``""``, and a sentence with no Chinese copy is returned unchanged
+    rather than dropped.
+    """
+    if notice in _EMPTY_TURN_NOTICES_ZH:
+        return _EMPTY_TURN_NOTICES_ZH[notice]
+    for template, template_zh in _EMPTY_TURN_ERROR_NOTICES_ZH.items():
+        head, tail = template.split("{reason}")
+        if notice.startswith(head) and notice.endswith(tail):
+            label = notice[len(head) : len(notice) - len(tail)]
+            generic = _EMPTY_TURN_ERROR_LABELS_ZH["backend error"]
+            return template_zh.format(reason=_EMPTY_TURN_ERROR_LABELS_ZH.get(label, generic))
+    return notice
 
 
 #: How much of a cron job's message body a list row shows.

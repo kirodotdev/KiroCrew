@@ -438,7 +438,13 @@ like Discord, also lets it past the "earlier segments carried the turn"
 shortcut, because an acked steer seals an empty pre-steer segment. The Teams
 and Webex renderers still show the bare `…`, and adopting it there is the same
 read. The Slack renderer does not read the verdict either; it closes a textless
-turn on its own path.
+turn on its own path. The three Chinese-language renderers (Feishu, WeCom,
+Weixin) post it through `messaging.commands.empty_turn_notice_zh`, the
+hand-written Chinese copy of every sentence the driver can state, kept beside
+the other `_ZH` replies; the driver's verdict and the `notice` row stay
+English, so only the bubble's language differs. A driver sentence with no
+Chinese copy is posted in English rather than dropped, and
+`test_every_driver_notice_has_a_chinese_copy` fails until it gets one.
 
 ### Approval ladder
 
