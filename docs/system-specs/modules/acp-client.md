@@ -4782,6 +4782,21 @@ Its `Stale turn detected`
 WARNING names the request id and the client's session key, because one gateway
 log carries every session and a request id alone maps to none of them.
 
+A silence the provider caused is not a completion. Antigravity retries a provider
+503 ("No capacity available for model ...") inside its own process and reports it
+only on stderr, so the stderr drain notes each line matching a provider-error
+marker (`System step error (HTTP 5xx)`, `No capacity available for model`,
+`RESOURCE_EXHAUSTED`) with its arrival time in `_provider_stderr_errors`
+(`acp/stderr_provider_errors.py`). Only a persistent session does: an incognito
+or temporary one keeps no stderr, so its silent turns end as before. The ring holds 64 entries, each line cut to 300
+characters when it is recorded, and a count read from a ring that evicted an
+entry in the window says "at least". When the reap would fire and one arrived at
+or after the last stdout frame, the client kills the child (so the retry cold-starts rather
+than meeting the abandoned prompt), keeps the session id as `_resume_session_id`
+so the retry's continue reloads the same conversation, and raises a transient `AcpError` naming the
+count and the last line, so the retry ladders and the error tombstone apply
+instead of an empty `end_turn`.
+
 ### Tool-stall watchdog
 
 A JSONL tool result retires its matching active call before dispatch yields the

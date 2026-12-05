@@ -53,6 +53,7 @@ from kiro_crew.acp.raw_sdk_tasks import RawSdkState
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.runtime_process_tree import ChildRecord
 from kiro_crew.acp.skill_reads import SkillReadTracker
+from kiro_crew.acp.stderr_provider_errors import ProviderErrorLog
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -691,6 +692,9 @@ class AcpClient:
         self.accepts_elicitation: bool = False
         self._pending_elicitations: dict[str | int, ElicitationRequest] = {}
         self._stderr_lines: deque[str] = deque(maxlen=20)
+        # Provider errors the adapter printed on stderr, read by the stale-turn
+        # cutoff (see stderr_provider_errors).
+        self._provider_stderr_errors = ProviderErrorLog()
         # Latched on this process's FIRST non-thinking text chunk, tool call or
         # tool result, cleared with the rest of the process state on respawn:
         # the registration-throttle death classification is refused once work
