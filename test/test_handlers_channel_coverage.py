@@ -112,6 +112,22 @@ async def test_list_get_and_close_a_channel(manager, events):
     assert manager.count == 0
 
 
+@pytest.mark.parametrize(
+    "handler", [handlers.api_channels_list, handlers.api_channel_get, handlers.api_channel_close]
+)
+async def test_routes_answer_503_retry_shortly_before_the_manager_is_built(handler):
+    # The listener binds before boot builds the manager; a page opened in that
+    # window must get a retryable 503, never an AssertionError 500.
+    request = _request(None, id="any")  # type: ignore[arg-type]
+    try:
+        await handler(request)
+    except web.HTTPServiceUnavailable as exc:
+        assert exc.headers["Retry-After"] == "2"
+        assert json.loads(exc.text)["code"] == "channels_unavailable"
+    else:
+        pytest.fail("expected a 503 before the channel manager exists")
+
+
 @pytest.mark.parametrize("preset_lead", [True, False])
 async def test_create_adds_the_preset_agents_and_an_orchestrator_when_it_has_none(
     manager, spawned, preset_lead
