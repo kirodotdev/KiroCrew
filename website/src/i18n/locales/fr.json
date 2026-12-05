@@ -21190,6 +21190,8 @@
         "checking_against_no_region": "Vérifié avec le profil {{profile}}, sans région définie.",
         "cloud_crew_name": "{{productName}} Cloud ({{tag}})",
         "hide_launch_card": "Masquer la carte",
+        "show_failure_log": "Afficher le journal",
+        "hide_failure_log": "Masquer le journal",
         "code_ready": "Votre code de connexion est prêt",
         "code_ready_for": "Le code de connexion de {{name}} est prêt",
         "confirm_cancel_remove": "Oui, supprimer « {{tag}} »",

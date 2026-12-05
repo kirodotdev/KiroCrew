@@ -1844,6 +1844,7 @@ when AWS is reachable.
 | `GET /api/cloud/launch` | List launch jobs, in progress and finished. |
 | `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
 | `GET /api/cloud/launch/{id}` | Poll one job: per-step state plus the device-code prompt while signing in. |
+| `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
 | `GET /api/cloud/launch/{id}/task` | The current ECS state of the container task a finished Fargate launch recorded: one `describe-tasks` for that ARN, answered as `{job_id, task_arn, read_at, task}` where `task` is the sighting (cluster, task id, `last_status`, `desired_status`, `started_at`, `stopped_at`, `stopped_reason`) or `null` when ECS does not list the ARN, and `read_at` is when this read happened. Read-only and owner-only; POSIX-gated like every route here that runs the AWS CLI. Refusals name their cause: `launch_job_not_found` (404), `launch_task_not_recorded` and `unknown_provisioner` (400), `provisioner_cannot_describe` (400, a lane without this read, by capability rather than by id), `aws_call_failed` (502). |
 | `POST /api/cloud/launch/{id}/cancel` | Request cancellation; honored between steps and inside the sign-in wait. A cancel during provisioning is acted on when the provision step returns; the EC2 engine ends its deploy within about a second of the cancel (a launch resumed after a restart still waits for its stack), and the stack it created is rolled back. It also stops the remote `kiro-cli login` **before** that rollback and regardless of whether the rollback confirms: teardown can end in `DELETE_FAILED`, and an instance that survives with a login still polling would sign the crew in minutes after the owner cancelled. Stopping the login is deliberately not a `logout` — the box may hold an older session the cancelled attempt never touched. The job is saved `cancelled` at once with the provision step `active` and "Removing <tag>…" until the delete confirms, then `done` with "Removed <tag> after cancellation.", or `failed` with the error on the job; the dashboard keeps polling a cancelled job while that step is active. The cancel is written to the job file before the `200`, so a gateway restart before the worker acts on it still rolls the stack back (the `launch_job.py` row of [cloud.md](cloud.md)). |
 | `POST /api/cloud/launch/{id}/signin` | Acknowledge the device-code prompt (`409` when none is pending). |
@@ -1874,6 +1875,20 @@ saves `never_created: true`. The built-in `aws_ec2` Set up form treats that job
 like a failure before provisioning: its line says how to retry and Launch itself
 is the retry. Any other failure from provisioning on keeps its same-settings
 guard, so repeating the settings takes "Launch another crew".
+
+**A launch that did not start keeps the end of its machine's output.** An
+exception from `provision` may carry `failure_log`, the machine's last output
+before it was removed; `run_launch` stores it on the job as `failure_log`
+(`cloud/launch_failure_log.py`: credentials redacted through
+`redact_via_context`, the user name in a home path replaced by `~`, the last 60
+lines of at most 400 characters). The managed-environment lane passes the output
+of the install step that stopped. The failed launch card shows it behind
+**Show log** / **Hide log**, drops the "runs on the gateway" line, and can be
+closed: closing a `left_nothing` job deletes its record (`DELETE
+/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. The
+card stays when the person leaves the page, and the next launch replaces it.
+`LaunchJobStore.create` deletes every earlier `left_nothing` record, so at most one
+such record waits on disk.
 
 **A skip during sign-in startup is honored when startup returns**, even if it
 returns no device-code URL. An unconfirmed login is stopped and marked skipped;

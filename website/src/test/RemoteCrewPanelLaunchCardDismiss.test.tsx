@@ -4,8 +4,9 @@
  * The card of the newest persisted launch used to stay on the setup tab for good, after every
  * reload, once the launch had finished ("Done — your new crew is ready"). Now a launch that
  * needs nothing more has a close button, closes by itself about 2 minutes after its last write,
- * and stays closed after a reload (the ids are kept in this browser). A failed or running
- * launch, and one still waiting on its sign-in, keep their card as before.
+ * and stays closed after a reload (the ids are kept in this browser). A failed launch has a
+ * close button too but never closes by itself; closing one that left nothing deletes its
+ * record. A running launch, and one still waiting on its sign-in, keep their card as before.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
@@ -37,6 +38,7 @@ vi.mock('../api/client', () => {
       cloudLaunch: vi.fn(),
       cloudLaunchStatus: vi.fn(),
       cloudLaunchCancel: vi.fn(),
+      cloudLaunchDelete: vi.fn(),
       cloudLaunchSignin: vi.fn(),
       cloudLaunchSigninRestart: vi.fn(),
     },
@@ -151,9 +153,63 @@ describe('a finished launch card', () => {
   })
 })
 
+const FAILED = {
+  status: 'failed', error: 'The machine did not start.', signin_detected: false, instance_id: '',
+  steps: STEPS_DONE.map(s => (s.key === 'preflight' ? s : { ...s, state: (s.key === 'provision' ? 'failed' : 'pending') as 'failed' | 'pending', detail: '' })),
+}
+
+describe('a failed launch card', () => {
+  it('can be closed but does not close by itself, and says nothing keeps running', async () => {
+    useJob(job({ ...FAILED, updated_at: nowS() - 3600 }))
+    await withCardClock(async pass => {
+      const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderWithProviders(<RemoteCrewPanel />)
+      await openSetup(u)
+      await screen.findByText('Kiro Crew Cloud (kc-00fcd1)')
+      await pass()
+      expect(screen.getByText('Kiro Crew Cloud (kc-00fcd1)')).toBeInTheDocument()
+      expect(screen.getByTestId('launch-card-dismiss')).toBeInTheDocument()
+      expect(screen.queryByText(/This runs on the gateway/)).toBeNull()
+    })
+  })
+
+  it('closing one that left nothing deletes its record', async () => {
+    useJob(job({ ...FAILED, left_nothing: true }))
+    vi.mocked(api.cloudLaunchDelete).mockResolvedValue({ deleted: 'aaaaaaaaaaaa' } as never)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(api.cloudLaunchDelete).toHaveBeenCalledWith('aaaaaaaaaaaa'))
+    await waitFor(() => expect(screen.queryByTestId('launch-card-dismiss')).toBeNull())
+  })
+
+  it('closing one that may have left a machine only hides it here', async () => {
+    useJob(job({ ...FAILED, left_nothing: false }))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(screen.queryByTestId('launch-card-dismiss')).toBeNull())
+    expect(api.cloudLaunchDelete).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(LAUNCH_DISMISSED_KEY) ?? '[]')).toEqual(['aaaaaaaaaaaa'])
+  })
+
+  it('shows the kept log behind Show log', async () => {
+    useJob(job({ ...FAILED, failure_log: 'NOT_READY gateway not answering' }))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    expect(screen.queryByTestId('launch-failure-log')).toBeNull()
+    await u.click(await screen.findByRole('button', { name: 'Show log' }))
+    expect(screen.getByTestId('launch-failure-log')).toHaveTextContent('NOT_READY gateway not answering')
+    await u.click(screen.getByRole('button', { name: 'Hide log' }))
+    expect(screen.queryByTestId('launch-failure-log')).toBeNull()
+  })
+})
+
 describe('every other launch card is as before', () => {
   it.each([
-    ['a failed launch', { status: 'failed', error: 'boom', signin_detected: false }],
     ['a launch still waiting on its sign-in', { signin_detected: false }],
   ])('%s has no close button and does not time out', async (_name, over) => {
     useJob(job({ ...over, updated_at: nowS() - 3600 }))

@@ -20679,6 +20679,8 @@
         "checking_against_no_region": "Mit Profil {{profile}} geprüft, ohne festgelegte Region.",
         "cloud_crew_name": "{{productName}} Cloud ({{tag}})",
         "hide_launch_card": "Karte ausblenden",
+        "show_failure_log": "Log anzeigen",
+        "hide_failure_log": "Log ausblenden",
         "code_ready": "Dein Anmeldecode ist bereit",
         "code_ready_for": "Der Anmeldecode für {{name}} ist bereit",
         "confirm_cancel_remove": "Ja, „{{tag}}“ entfernen",

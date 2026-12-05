@@ -86,6 +86,13 @@ export const launchCardDismissable = (j: LaunchJob) =>
   j.status === 'done' && isRegistered(j) && !j.error &&
   j.signin_detected === true && !j.signin && !needsSignin(j)
 
+/** A card with a close control: a finished card that needs nothing more, or a
+ *  failed one. Only the first closes by itself (`LAUNCH_CARD_SHOWN_MS`); a failed
+ *  card stays, across leaving the page, until it is closed or the next launch
+ *  replaces it. Closing a failed launch that left nothing (`left_nothing`) also
+ *  deletes its record on the gateway. */
+export const launchCardClosable = (j: LaunchJob) => launchCardDismissable(j) || j.status === 'failed'
+
 export function readDismissedLaunches(): string[] {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(LAUNCH_DISMISSED_KEY) ?? '[]')

@@ -20168,6 +20168,8 @@
         "checking_against_no_region": "プロファイル {{profile}} で確認しました。リージョンは未設定です。",
         "cloud_crew_name": "{{productName}} Cloud ({{tag}})",
         "hide_launch_card": "カードを隠す",
+        "show_failure_log": "ログを表示",
+        "hide_failure_log": "ログを非表示",
         "code_ready": "サインインコードの準備ができました",
         "code_ready_for": "{{name}} のサインインコードの準備ができました",
         "confirm_cancel_remove": "はい、「{{tag}}」 を削除",

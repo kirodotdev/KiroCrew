@@ -101,7 +101,7 @@ import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
-  LAUNCH_CARD_SHOWN_MS, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
 } from './remoteCrewPanelModel'
 import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
@@ -1105,7 +1105,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     })
   }, [])
   const cardJob =
-    activeJob && launchCardDismissable(activeJob) && dismissedLaunches.includes(activeJob.id) ? null : activeJob
+    activeJob && launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id) ? null : activeJob
+  // Closing a failed launch that left nothing also drops its record, so a reload
+  // does not bring it back. A delete that fails leaves the record for the next
+  // launch's own cleanup; the card is closed either way.
+  const closeLaunchCard = useCallback((id: string) => {
+    dismissLaunch(id)
+    if (cardJob?.id === id && cardJob.left_nothing) {
+      api.cloudLaunchDelete(id).catch(() => undefined).finally(reloadLaunches)
+    }
+  }, [cardJob, dismissLaunch, reloadLaunches])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {
@@ -1438,7 +1447,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         {cardJob && (
           <LaunchProgressCard
             job={cardJob}
-            onDismiss={dismissLaunch}
+            onDismiss={closeLaunchCard}
             cancelling={cancelMutation.isPending && cancelMutation.variables === cardJob.id}
             onCancel={id => cancelMutation.mutate(id)}
             onRestartSignin={id => signinRestartMutation.mutate(id)}
