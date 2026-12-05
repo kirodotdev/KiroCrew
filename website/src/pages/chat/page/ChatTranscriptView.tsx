@@ -62,6 +62,9 @@ interface ChatTranscriptViewProps {
   titleInTopbar: boolean
   /** A worker breadcrumb sits under the phone's shell bar, so the spacer stays. */
   workerBreadcrumb?: boolean
+  /** Something above the transcript already clears the title row (the run-links
+   *  notice of `KasRunLinkScope`), so the scroller leaves out its own spacer. */
+  headerClearedAbove?: boolean
   activityOpen: boolean
   completedTurnCount: number
   cursorIsForActiveSlot: boolean
@@ -130,7 +133,7 @@ interface ChatTranscriptViewProps {
  * The transcript column: the welcome hero, or the turn minimap and the scroll shell with its rows, the earlier-messages bar, the measurement farm, the footer, the pulse survey and the tail spacer; and the restore skeleton.
  */
 export default function ChatTranscriptView({
-  embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
+  embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, headerClearedAbove = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
   slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
   onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, liveFoot, toggleAct, renderedDisplayItems, stableMsgKey, virtualKey, handleLoadEarlier,
   spinnerNearTop, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
@@ -216,7 +219,8 @@ export default function ChatTranscriptView({
         // the shell's bar (phone) the transcript starts at the top of the
         // column and the spacer would be a blank band under the bar. A worker
         // breadcrumb still overlays the column there, so it keeps the spacer.
-        headerSpacer={!titleInTopbar || workerBreadcrumb}
+        // A notice above the transcript that clears the row holds that space.
+        headerSpacer={(!titleInTopbar || workerBreadcrumb) && !headerClearedAbove}
         scrollerRef={scrollerRef}
         onScrollerElement={bindScroller}
         onScroll={onScrollPin}

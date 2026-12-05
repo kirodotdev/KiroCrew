@@ -838,7 +838,9 @@ Stop only.
   while the shared state read or the chat's run listing fails, a transcript
   that names a run id in backticks shows the notice "Couldn't load the workflow
   runs" with the read's reason and Ask the agent above it, under the title row,
-  since its ids stay copy chips, and a transcript that names none shows nothing;
+  since its ids stay copy chips, and a transcript that names none shows nothing
+  (while that notice clears the title row the transcript leaves out its own
+  64 px header spacer, `headerClearedAbove`, so the row is cleared once);
   and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).

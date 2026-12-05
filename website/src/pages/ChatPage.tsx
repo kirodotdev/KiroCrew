@@ -1327,10 +1327,12 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             />
             <ChatDropOverlay active={dragOver} />
             {/* A run id in the chat's text opens that run (`RunChip`). The
-                header band is the transcript's `headerSpacer` rule. */}
+                header band is the transcript's `headerSpacer` rule; while the
+                scope's notice clears the title row, the transcript drops its spacer. */}
             <KasRunLinkScope slotKey={activeSlot} messages={messages} headerBand={!titleInTopbar || workerBreadcrumb}>
+            {(noticeClearsHeader: boolean) => (
             <ChatTranscriptView
-              embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
+              embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} headerClearedAbove={noticeClearsHeader} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
               setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
               slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
@@ -1344,6 +1346,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            )}
             </KasRunLinkScope>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}

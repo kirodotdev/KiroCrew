@@ -5,6 +5,8 @@
  * side panel's Workflows tab (`RunChip`); every other id stays a copy chip.
  * While either read fails, a transcript that names a run id says so above it,
  * since its ids stay copy chips; a transcript that names none says nothing.
+ * Where the chat's title row lies over the column, that notice clears the row,
+ * and the transcript below it is told so and leaves out its own header spacer.
  */
 import { useCallback, useMemo, type ReactNode } from 'react'
 
@@ -25,7 +27,9 @@ const RUN_ID_SPAN = /`wf_[^`\s]+`/
  *  Workflows off, or no chat, it provides nothing and every id stays a copy chip.
  *  `messages` is the transcript as the chat page holds it, read only while a
  *  read fails; `headerBand` is true where the chat's title row lies over the
- *  top of the column, as the transcript's own header spacer is. */
+ *  top of the column, as the transcript's own header spacer is. A function
+ *  child is called with `true` while the notice shows on such a column, the
+ *  one case where the notice already holds the title row's space. */
 export function KasRunLinkScope({
   slotKey,
   messages,
@@ -35,7 +39,7 @@ export function KasRunLinkScope({
   slotKey: string | null
   messages: readonly Pick<ChatMessage, 'content'>[]
   headerBand: boolean
-  children: ReactNode
+  children: ReactNode | ((noticeClearsHeader: boolean) => ReactNode)
 }) {
   const { enabled } = useKasWorkflowsEnabled()
   const on = enabled && !!slotKey
@@ -64,9 +68,10 @@ export function KasRunLinkScope({
   // The transcript is searched only while a read fails, so a streaming reply
   // costs nothing here otherwise.
   const namesRun = useMemo(() => !!readError && messages.some(m => RUN_ID_SPAN.test(m.content)), [readError, messages])
+  const noticeShown = !!readError && namesRun
   return (
     <WorkflowRunLinkCtx.Provider value={value}>
-      {readError && namesRun ? (
+      {noticeShown ? (
         // Above the transcript, clear of the title row, and over the pinned
         // prompt where both show, so the reason is never hidden.
         <div
@@ -83,7 +88,7 @@ export function KasRunLinkScope({
           />
         </div>
       ) : null}
-      {children}
+      {typeof children === 'function' ? children(noticeShown && headerBand) : children}
     </WorkflowRunLinkCtx.Provider>
   )
 }

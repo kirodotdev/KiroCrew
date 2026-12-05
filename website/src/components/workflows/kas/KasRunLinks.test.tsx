@@ -75,6 +75,38 @@ describe('KasRunLinkScope', () => {
     expect(screen.getByText('wf_80c2030b6116f322')).toHaveAttribute('data-chip-action', 'copy')
   })
 
+  it('tells the transcript below that its notice holds the title row, so the row is cleared once', async () => {
+    // Given: the chat's title row over the column, a chat whose text names a run, and a live state read that fails
+    failingStateRead()
+    const text = 'Started `wf_80c2030b6116f322`.'
+    // When: the transcript renders under the scope
+    renderWithProviders(
+      <KasRunLinkScope slotKey="chat-1" messages={transcript(text)} headerBand>
+        {noticeClearsHeader => <div data-testid="transcript" data-header-spacer={String(!noticeClearsHeader)} />}
+      </KasRunLinkScope>,
+    )
+    // Then: the notice pads for the title row and the transcript is told to leave out its own spacer
+    const notice = await screen.findByTestId('kas-run-links-error')
+    expect(notice).toHaveClass('pt-16')
+    expect(screen.getByTestId('transcript')).toHaveAttribute('data-header-spacer', 'false')
+  })
+
+  it('leaves the transcript its header spacer while no notice shows', async () => {
+    // Given: the chat's title row over the column, and a chat whose text names no run while the read fails
+    failingStateRead()
+    const text = 'Nothing to run here.'
+    // When: the transcript renders under the scope and the read has failed
+    const { queryClient } = renderWithProviders(
+      <KasRunLinkScope slotKey="chat-1" messages={transcript(text)} headerBand>
+        {noticeClearsHeader => <div data-testid="transcript" data-header-spacer={String(!noticeClearsHeader)} />}
+      </KasRunLinkScope>,
+    )
+    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error'))
+    // Then: no notice shows and the transcript keeps its spacer
+    expect(screen.queryByTestId('kas-run-links-error')).toBeNull()
+    expect(screen.getByTestId('transcript')).toHaveAttribute('data-header-spacer', 'true')
+  })
+
   it('says nothing about a failed run read in a chat whose transcript names no run', async () => {
     // Given: a chat whose text names no run, and a live state read that fails
     failingStateRead()
