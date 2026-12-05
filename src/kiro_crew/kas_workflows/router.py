@@ -1556,7 +1556,7 @@ class KasWorkflowRouter:
         Prompts are redacted and capped.
         """
         runtime = await self._reader()
-        project = _project(cwd)
+        project = await asyncio.to_thread(_project, cwd)
         response = await self._call(
             runtime, wire.METHOD_LIST_RECIPES, {"workspacePaths": [project]}
         )

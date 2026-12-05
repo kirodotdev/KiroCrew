@@ -659,6 +659,144 @@ async def test_an_open_plan_approval_is_asked_again_after_a_restart(tmp_path):
     assert [r["actions"] for r in router.rows() if r["workflowId"] == "w1"] == [["cancel"]]
 
 
+_PLAN_STEP_FRAMES = [
+    {
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "Plan the login fix."},
+        "_meta": {"kiro": {"messageId": "m1"}},
+    },
+    {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Here is the plan: add the retry, then the test."},
+    },
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-plan",
+        "title": "Approve the plan",
+        "kind": "other",
+        "status": "pending",
+        "rawInput": {},
+    },
+]
+
+
+def _plan_waits_after_a_restart(router: KasWorkflowRouter, tmp_path) -> FakeRuntime:
+    """A new Kiro Agent process holding run ``w1`` paused on its kept plan approval.
+
+    Its ``session/load`` of the step session replays the step's history, as
+    Kiro Agent's does.
+    """
+    runtime = FakeRuntime()
+    sink = router.sink_for(runtime)
+    state = {
+        "status": "paused",
+        "workflowName": "w1",
+        "workspacePath": str(tmp_path),
+        "pauseReason": wire.STALE_RUNNING_PAUSE_REASON,
+        "attention": [
+            {
+                "kind": "permission",
+                "nodeId": "create-workflow",
+                "nodePath": ["w1", "create-workflow"],
+                "sessionId": "creator-1",
+                "toolCallId": "tc-plan",
+                "since": "2026-10-17T00:00:00Z",
+            }
+        ],
+        "root": {
+            "nodeId": "w1",
+            "type": "sequence",
+            "status": "paused",
+            "children": [step_node("create-workflow", "paused", "creator-1")],
+        },
+    }
+    runtime.answers[wire.METHOD_LOAD] = {
+        "workflowId": "w1",
+        "state": state,
+        "stepSessions": [
+            {
+                "nodeId": "create-workflow",
+                "nodePath": ["w1", "create-workflow"],
+                "sessionId": "creator-1",
+            }
+        ],
+    }
+
+    def session_load(params):
+        for update in _PLAN_STEP_FRAMES:
+            replayed = {**update, "_meta": {"kiro": {"replay": True}}}
+            sink.on_watched_notification(
+                "session/update", {"sessionId": params["sessionId"], "update": replayed}
+            )
+        return {}
+
+    runtime.answers[wire.METHOD_SESSION_LOAD] = session_load
+    return runtime
+
+
+def _step_chat_lines(body: dict) -> list[str]:
+    return [e.get("text") or e.get("title") for e in body["entries"]]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_step_chat_shows_its_history_once_after_the_plan_is_asked_again(tmp_path):
+    # Given: a step the gateway saw from its start, then a Kiro Agent restart
+    # while the step waits on its plan approval
+    router = make_router()
+    name_chat_session(router)
+    listed_run(router, "w1", "running")
+    old = FakeRuntime()
+    old_sink = router.sink_for(old)
+    old_sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w1", "nodeId": "create-workflow", "sessionId": "creator-1"},
+    )
+    for update in _PLAN_STEP_FRAMES:
+        old_sink.on_watched_notification(
+            "session/update", {"sessionId": "creator-1", "update": update}
+        )
+    old.alive = False
+    new = _plan_waits_after_a_restart(router, tmp_path)
+
+    # When: the chat reattaches, which loads the step session so the plan is asked again
+    await router.reattach("chat-1", new, "acp-parent")
+
+    # Then: the step chat shows the prompt, the reply and the plan row once
+    body = await router.step_transcript("w1", "create-workflow")
+    assert _step_chat_lines(body) == [
+        "Plan the login fix.",
+        "Here is the plan: add the retry, then the test.",
+        "Approve the plan",
+    ]
+    assert body["truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_after_the_plan_is_asked_again_the_step_chat_is_read_with_no_second_load(
+    monkeypatch, tmp_path
+):
+    # Given: a gateway that restarted, so it kept nothing of the step, and a
+    # Kiro Agent holding the run paused on its plan approval, with workflows on
+    monkeypatch.setattr("kiro_crew.kas_workflows.chat.chat_workflows_enabled", lambda: True)
+    router = make_router()
+    name_chat_session(router)
+    listed_run(router, "w1", "paused")
+    new = _plan_waits_after_a_restart(router, tmp_path)
+
+    # When: the chat reattaches, and then the step chat is read
+    await router.reattach("chat-1", new, "acp-parent")
+    body = await router.step_transcript("w1", "create-workflow")
+
+    # Then: the re-ask's load was the only one, and the step chat is whole
+    loads = [m for m, _ in new.calls if m == wire.METHOD_SESSION_LOAD]
+    assert len(loads) == 1, "a second load would make Kiro Agent ask the plan again"
+    assert body["truncated"] is False
+    assert _step_chat_lines(body)[:2] == [
+        "Plan the login fix.",
+        "Here is the plan: add the retry, then the test.",
+    ]
+
+
 def test_resume_is_hidden_only_while_a_plan_card_is_held():
     def acts(**kw):
         base = dict(pause_pending=False, loop_exhausted=False, has_failed_nodes=False)

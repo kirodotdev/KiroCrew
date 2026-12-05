@@ -284,6 +284,25 @@ def test_early_reports_are_capped_oldest_dropped(monkeypatch):
     assert [kept.models(s) is not None for s in ("s1", "s2", "s3")] == [False, True, True]
 
 
+def test_an_early_report_is_held_only_for_a_session_id_the_mirror_could_hold():
+    from kiro_crew.kas_workflows.mirror import MAX_REASON_CHARS
+
+    # Given: early reports for a session id at the mirror's string cap and one over it
+    kept = StepTranscripts()
+    source = FakeRuntime()
+    ref = weakref.ref(source)
+    at_cap, over = "s" * MAX_REASON_CHARS, "t" * (MAX_REASON_CHARS + 1)
+    for session in (at_cap, over):
+        kept.note_early(session, _config("claude-haiku-5.5"), ref)
+
+    # When: both sessions' transcripts open
+    for session in (at_cap, over):
+        kept.open(session, (WID, session[:1]), complete=True, source=source)
+
+    # Then: only the one at the cap starts with that report
+    assert [kept.models(s) is not None for s in (at_cap, over)] == [True, False]
+
+
 @pytest.mark.asyncio
 async def test_a_replayed_steps_reading_comes_from_its_load_answer():
     # Given: a running step this gateway did not see start, whose load answers

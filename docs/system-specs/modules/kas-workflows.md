@@ -322,7 +322,8 @@ transcript (below); that `session/load` takes over no run.
 - Every project directory a request names is confined first
   (`project_root.confine_project_dir`): it must sit under the home directory, the
   gateway's project directory (`KIROCREW_PROJECT_DIR`) or a recent project, checked
-  on the normalized string and again after `realpath`.
+  on the normalized string and again after `realpath`. The check reads the
+  recent-projects file and resolves every root, so it runs off the event loop.
 
 ### Step transcript
 
@@ -347,7 +348,12 @@ until the next frame for it. A `node_start` naming a session no run in the mirro
 knew opens a complete transcript; a session first seen any other way (a step resumed
 after a restart, one the bound dropped) opens as partial. Text is kept as Kiro Agent
 sent it and is neutralized, redacted and capped only when served (`render`, off the
-loop), so a secret split across streamed chunks is redacted as one. Each change
+loop), so a secret split across streamed chunks is redacted as one. A text field is
+kept to twice its shown cap, and so are a tool call's name, title, kind and status
+and an entry's timestamp, which `render` reads no further anyway. An id is never
+cut: a tool call whose id is over `asks.MAX_ID_CHARS` is not kept, a message id over
+it joins no chunks, and an early model report (`note_early`) is held only for a
+session id the mirror could hold (`mirror.MAX_REASON_CHARS`). Each change
 calls `DashboardHooks.transcript_changed(workflow_id, node_id)`, which must return at
 once. A run deleted through the delete control, or found deleted elsewhere by a
 later list of its project (`_forget_deleted`), drops its steps' transcripts
@@ -430,7 +436,10 @@ such a chat's process still expires on `session.timeout_secs`.
   chat's live process. A run KAS reconciled to paused with
   `STALE_RUNNING_PAUSE_REASON` is resumed there, which is where KAS hands that process
   ownership. A run paused on a plan approval KAS kept across the restart is attached,
-  its step session is loaded so KAS asks again, and the run stays paused. A run
+  its step session is loaded so KAS asks again, and the run stays paused. That load
+  replays the step's history, so the step's kept transcript starts over before it and
+  is complete once it answers, under the same one-load-per-step guard as a step chat
+  read. A run
   paused for any other reason is attached and left paused, since that pause is
   someone's decision. A run still `running` belongs to another live process and is
   left for a later try.
