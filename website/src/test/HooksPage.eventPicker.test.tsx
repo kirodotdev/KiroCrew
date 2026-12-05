@@ -78,8 +78,8 @@ describe('hooks page — lifecycle event picker', () => {
 
     // Radix Select: open, then click — a `change` on the trigger does nothing.
     fireEvent.click(trigger)
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(12))
-    // The six the gateway fires, then the six a Kiro Agent session owns. The
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(14))
+    // The eight the gateway fires, then the six a Kiro Agent session owns. The
     // order is asserted whole because the picker's order is the one the hook
     // table sorts rows by.
     //
@@ -91,7 +91,7 @@ describe('hooks page — lifecycle event picker', () => {
         .replace(/not fired yet|never fires|\([^)]*\)/g, '').trim())
     expect(names).toEqual([
       'AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop',
-      'SessionLaneChanged',
+      'SessionLaneChanged', 'ApprovalRequested', 'ApprovalDecided',
       'PreTaskExecution', 'PostTaskExecution', 'FileCreated', 'FileEdited', 'FileDeleted',
       'UserTriggered',
     ])
@@ -347,12 +347,12 @@ describe('hooks page — lifecycle event picker', () => {
     expect(option.getAttribute('aria-label')).toBeNull()
   })
 
-  it('does not mark the six events the gateway fires', async () => {
+  it('does not mark the eight events the gateway fires', async () => {
     renderPage()
     const trigger = await openForm()
     fireEvent.click(trigger)
     await screen.findByRole('option', { name: 'AgentSpawn' })
-    for (const event of ['AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionLaneChanged']) {
+    for (const event of ['AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionLaneChanged', 'ApprovalRequested', 'ApprovalDecided']) {
       const option = screen.getByRole('option', { name: event })
       expect(option).not.toHaveTextContent('not fired yet')
       expect(option).not.toHaveTextContent('never fires')

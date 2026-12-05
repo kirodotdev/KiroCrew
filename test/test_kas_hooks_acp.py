@@ -144,10 +144,13 @@ class TestTriggerSpellings:
         # Body-scope import, as the sibling gates in this tree use: naming it in
         # the module block puts this import beside another, and
         # two additions to one import region conflict on every rebase.
-        from kiro_crew.hooks import HOOK_EVENT_SESSION_LANE_CHANGED
+        # The two approval events (#44088) are Hooks-page only, by decision: a
+        # spec or an agent cannot ask for them, so they have no trigger either.
+        from kiro_crew.hooks import HOOK_EVENT_SESSION_LANE_CHANGED, HOOK_EVENTS_APPROVAL
 
         assert set(kas_wire._CREW_EVENT_TO_ACP_TRIGGER) == set(HOOK_EVENTS) - {
-            HOOK_EVENT_SESSION_LANE_CHANGED
+            HOOK_EVENT_SESSION_LANE_CHANGED,
+            *HOOK_EVENTS_APPROVAL,
         }
 
     @pytest.mark.parametrize("trigger", ["preTaskExecution", "postTaskExecution"])

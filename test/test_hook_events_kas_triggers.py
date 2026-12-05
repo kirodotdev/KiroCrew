@@ -103,7 +103,8 @@ class TestTheVocabulary:
         ``SessionLaneChanged`` is in it because the dashboard's tag writers do call
         ``fire`` -- it is the one member whose call site is not a turn boundary, and
         the order is asserted whole because the doc's event table and the picker
-        both mirror it.
+        both mirror it. ``ApprovalRequested`` and ``ApprovalDecided`` are in it
+        because the dashboard's approval prompt fires them (#44088).
         """
         assert HOOK_EVENTS == (
             "AgentSpawn",
@@ -112,6 +113,8 @@ class TestTheVocabulary:
             "PostToolUse",
             "Stop",
             "SessionLaneChanged",
+            "ApprovalRequested",
+            "ApprovalDecided",
         )
 
     def test_the_kas_only_triggers_are_the_pascal_twins(self) -> None:
@@ -123,7 +126,7 @@ class TestTheVocabulary:
         # site fires it: the dashboard's tag writers do.
         assert HOOK_EVENT_SESSION_LANE_CHANGED in HOOK_EVENTS
         assert HOOK_EVENT_SESSION_LANE_CHANGED not in HOOK_EVENTS_KAS_ONLY
-        assert len(set(HOOK_EVENTS_ALL)) == 12
+        assert len(set(HOOK_EVENTS_ALL)) == 14
 
     def test_the_unfired_group_is_now_exactly_the_six_agent_triggers(self) -> None:
         """There is no third distance to running: an event is fired here or by an agent.
