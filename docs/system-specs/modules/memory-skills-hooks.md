@@ -4086,7 +4086,12 @@ readable Unicode in bounded recall context, including nested values; storage
 escapes do not hide Chinese facts or consume their budget as escape sequences.
 
 Ranking combines cosine and query coverage with weights of 0.7 and 0.3,
-and modest importance weighting. A missing vector contributes zero cosine;
+and modest importance weighting (a V2 fact scores `cosine + coverage`). The
+coverage that ranks is `retrieval.weighted_coverage`: each query term weighs its
+BM25 inverse document frequency over the rows the recall admitted
+(`memory_v2.term_weights`), so a term few of them hold, such as a person's handle
+or a ticket id, outranks terms most of them share. Admission still reads the
+unweighted `query_coverage`. A missing vector contributes zero cosine;
 its lexical contribution still has weight 0.3. Age never
 changes admission, including when the shared V1 decay configuration is
 nonzero. Two opt-in terms can change the score of rows that were already
