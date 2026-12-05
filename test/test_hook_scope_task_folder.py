@@ -261,39 +261,47 @@ def test_run_origin_is_registered_at_mint():
     a second writer is how a key came to be minted before its chat was known.
     """
     import ast
+    from collections import deque
 
-    import kiro_crew
+    import source_corpus
 
-    root = Path(kiro_crew.__file__).parent
+    def _names_the_map(node: ast.AST) -> bool:
+        return isinstance(node, ast.Attribute) and node.attr == "_run_session_keys"
+
+    def _owned_nodes(tree: ast.AST):
+        """Every node of *tree* with the name of the innermost ``def`` holding it."""
+        pending: deque[tuple[ast.AST, str]] = deque([(tree, "")])
+        while pending:
+            node, owner = pending.popleft()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = node.name
+            yield node, owner
+            pending.extend((child, owner) for child in ast.iter_child_nodes(node))
+
+    # A writer spells the attribute, so only the files that hold the name are parsed.
+    root = source_corpus.src_root()
     writers: list[str] = []
-    for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        owner = {
-            id(node): fn.name
-            for fn in ast.walk(tree)
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for node in ast.walk(fn)
-        }
-
-        def _names_the_map(node: ast.AST) -> bool:
-            return isinstance(node, ast.Attribute) and node.attr == "_run_session_keys"
-
-        for node in ast.walk(tree):
-            target = None
-            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-                target = node.value
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("setdefault", "update", "__setitem__"):
-                    target = node.func.value
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(_names_the_map(t) for t in targets) and node.value is not None:
-                    if not (isinstance(node.value, ast.Dict) and not node.value.keys):
-                        target = next(t for t in targets if _names_the_map(t))
-            if target is not None and _names_the_map(target):
-                where = f"{path.relative_to(root).as_posix()}:{owner.get(id(node), '')}"
-                if where != "taskrunner_parts/run_scope.py:_register_run_origin":
-                    writers.append(f"{where} line {node.lineno}")
+    with source_corpus.untraced():
+        candidates = source_corpus.parsed_candidates(
+            require_all=("_run_session_keys",), skip_syntax_errors=False
+        )
+        for path, _text, tree in candidates:
+            for node, owner in _owned_nodes(tree):
+                target = None
+                if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+                    target = node.value
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr in ("setdefault", "update", "__setitem__"):
+                        target = node.func.value
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(_names_the_map(t) for t in targets) and node.value is not None:
+                        if not (isinstance(node.value, ast.Dict) and not node.value.keys):
+                            target = next(t for t in targets if _names_the_map(t))
+                if target is not None and _names_the_map(target):
+                    where = f"{path.relative_to(root).as_posix()}:{owner}"
+                    if where != "taskrunner_parts/run_scope.py:_register_run_origin":
+                        writers.append(f"{where} line {node.lineno}")
     assert writers == []
 
 
