@@ -20,7 +20,7 @@ import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
 import { Btn, Card, CardTitle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
-import { CeilingField, toForm, toWire, type CeilingFormValue } from './appDetailOwnerCeilingFields'
+import { CeilingField, CeilingFormProblem, toForm, toWire, type CeilingFormValue } from './appDetailOwnerCeilingFields'
 
 /** The fragment an app's page links to; the page scrolls here once the ceilings load. */
 export const OWNER_CEILINGS_ANCHOR = 'owner-ceilings'
@@ -48,18 +48,31 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
-  // A new revision (a save here, or the page reading a change made elsewhere) replaces the form.
-  useEffect(() => { setDraft(formOf(ceiling)); setDirty(false) }, [ceiling])
+  // A new revision or declaration (a save here, the page reading a change made elsewhere,
+  // an app update) replaces the form in this same render, so no control ever renders
+  // against a draft made for other fields.
+  const [shownFor, setShownFor] = useState(ceiling)
+  if (shownFor !== ceiling) {
+    setShownFor(ceiling)
+    setDraft(formOf(ceiling))
+    setDirty(false)
+  }
   const editable = ceiling.state === 'ok' || ceiling.state === 'absent'
   const save = async () => {
-    setSaving(true)
     setSaved(false)
     setError('')
     const values: Record<string, unknown> = {}
-    for (const f of ceiling.fields) {
-      const value = toWire(f, draft[f.key])
-      if (value !== undefined) values[f.key] = value
+    try {
+      for (const f of ceiling.fields) {
+        const value = toWire(f, draft[f.key])
+        if (value !== undefined) values[f.key] = value
+      }
+    } catch (e) {
+      if (!(e instanceof CeilingFormProblem)) throw e
+      setError(e.message)
+      return
     }
+    setSaving(true)
     try {
       onSaved(await api.setAppOwnerCeiling(appName, ceiling.file, values, ceiling.revision))
       setSaved(true)

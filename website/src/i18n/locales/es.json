@@ -10746,7 +10746,9 @@
       "owner_ceilings_state_unreadable": "Kiro Crew no puede leer este ajuste ahora mismo, así que no se puede cambiar aquí.",
       "owner_ceilings_state_corrupt": "El archivo de este ajuste está dañado, así que no se puede cambiar aquí.",
       "owner_ceilings_state_outside_shape": "Este ajuste tiene valores que esta página no puede mostrar, así que no se puede cambiar aquí.",
-      "owner_ceilings_state_refused": "Kiro Crew no guarda este ajuste para esta app, así que no se puede cambiar aquí."
+      "owner_ceilings_state_refused": "Kiro Crew no guarda este ajuste para esta app, así que no se puede cambiar aquí.",
+      "owner_ceilings_pair_unnamed": "En {{label}}, una fila tiene valor pero no nombre. Añade un nombre o quita la fila.",
+      "owner_ceilings_pair_duplicate": "En {{label}}, dos filas usan el nombre {{name}}. Dale a cada fila su propio nombre."
     },
     "appPage": {
       "loading_app": "Cargando la app…",

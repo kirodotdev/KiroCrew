@@ -10314,7 +10314,9 @@
       "owner_ceilings_state_unreadable": "Kiro Crew は今この設定を読み取れないため、ここでは変更できません。",
       "owner_ceilings_state_corrupt": "この設定のファイルが壊れているため、ここでは変更できません。",
       "owner_ceilings_state_outside_shape": "この設定にはこのページで表示できない値があるため、ここでは変更できません。",
-      "owner_ceilings_state_refused": "Kiro Crew はこのアプリのためにこの設定を保持していないため、ここでは変更できません。"
+      "owner_ceilings_state_refused": "Kiro Crew はこのアプリのためにこの設定を保持していないため、ここでは変更できません。",
+      "owner_ceilings_pair_unnamed": "「{{label}}」に、値はあるのに名前がない行があります。名前を追加するか、その行を削除してください。",
+      "owner_ceilings_pair_duplicate": "「{{label}}」で 2 つの行が同じ名前 {{name}} を使っています。行ごとに別の名前を付けてください。"
     },
     "appPage": {
       "loading_app": "アプリを読み込み中…",

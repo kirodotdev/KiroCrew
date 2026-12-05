@@ -2483,9 +2483,10 @@ and the owner edits them on your app's page in Kiro Crew
     default, at most 100);
   - `list`: rows of up to 8 `fields` of the four types above, at most `maxItems`.
 - An empty `choice`, `choices`, `text` or `pairs` is stored as its key being absent, and
-  a `list` with no rows as `[]`. A file holding any other empty value, an undeclared key
-  inside a `list` row, or a value that does not fit its field is shown as one the page
-  cannot edit. A save keeps every key you did not declare as it is.
+  a `list` with no rows as `[]`; text is stored trimmed. A file holding any other empty
+  value, text with spaces around it, an undeclared key inside a `list` row, or a value
+  that does not fit its field is shown as one the page cannot edit. A save keeps every key
+  you did not declare as it is, and is refused when the file would grow past 256 KiB.
 - A save sends the revision the page read, and a file that changed in between is not
   overwritten. Every save and every refusal is in the Security Event Log.
 - Your app reads the file at `ctx.data_home / <file>` from in-process hooks

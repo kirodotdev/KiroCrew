@@ -20,7 +20,7 @@ vi.mock('../api/client', () => ({ api }))
 import { ApiError } from '../api/apiError'
 import { i18nT } from '../i18n/t'
 import AppDetailOwnerCeilings, { OWNER_CEILINGS_ANCHOR } from './AppDetailOwnerCeilings'
-import { toForm, toWire } from './appDetailOwnerCeilingFields'
+import { CeilingField, CeilingFormProblem, toForm, toWire } from './appDetailOwnerCeilingFields'
 
 const MODE: AppOwnerCeilingField = {
   key: 'mode',
@@ -119,6 +119,33 @@ describe('AppDetailOwnerCeilings', () => {
     await waitFor(() => expect(within(card).queryAllByTestId('owner-ceiling-row')).toHaveLength(0))
   })
 
+  it('stops a save that would merge two name rows, and sends nothing', async () => {
+    api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ values: { rules: [{ source: 'pager', labels: { env: 'prod' } }] } })] })
+    render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
+    const card = await screen.findByTestId('app-owner-ceiling')
+    const names = within(card).getAllByRole('textbox', { name: i18nT('pages.appDetailPage.owner_ceilings_pair_name') })
+    expect(names).toHaveLength(1)
+    fireEvent.click(within(card).getAllByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_add') })[0])
+    const [, second] = within(card).getAllByRole('textbox', { name: i18nT('pages.appDetailPage.owner_ceilings_pair_name') })
+    fireEvent.change(second, { target: { value: 'env' } })
+    fireEvent.click(within(card).getByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') }))
+    expect(await within(card).findByText(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'Only with these labels', name: 'env' }))).toBeInTheDocument()
+    expect(api.setAppOwnerCeiling).not.toHaveBeenCalled()
+  })
+
+  it('renders a field a newer declaration adds, with no draft for it yet', async () => {
+    const before = ceiling({ fields: [MODE], values: { mode: 'observe' } })
+    api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [before] })
+    const labels: AppOwnerCeilingField = { key: 'labels', label: 'Labels', type: 'pairs', required: false, maxItems: 4 }
+    api.setAppOwnerCeiling.mockResolvedValue(ceiling({ fields: [MODE, labels], revision: 'rev-2', values: { mode: 'act' } }))
+    render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
+    const card = await screen.findByTestId('app-owner-ceiling')
+    fireEvent.click(within(card).getByRole('radio', { name: 'Act on its own' }))
+    fireEvent.click(within(card).getByRole('button', { name: i18nT('pages.appDetailPage.owner_ceilings_save') }))
+    expect(await within(card).findByText('Labels')).toBeInTheDocument()
+    expect(within(card).getByRole('radio', { name: 'Act on its own' })).toBeChecked()
+  })
+
   it('renders nothing for a session the owner gate refuses', async () => {
     api.getAppOwnerCeilings.mockRejectedValue(Object.assign(new Error('owner authorization required'), {
       status: 403,
@@ -151,5 +178,17 @@ describe('owner ceiling form values', () => {
     expect(toWire(MODE, '')).toBeUndefined()
     expect(toWire(RULES, [])).toEqual([])
     expect(toWire(RULES, toForm(RULES, [{ source: 'pager', actions: [], labels: {} }]))).toEqual([{ source: 'pager' }])
+    expect(() => toWire(labels, [['env', 'a'], [' env', 'b']])).toThrow(CeilingFormProblem)
+    expect(() => toWire(labels, [['', 'orphan']])).toThrow(CeilingFormProblem)
+    // A value of another field's shape reads as the empty value, never as a crash.
+    expect(toWire(labels, undefined)).toBeUndefined()
+    expect(toWire(RULES, 'not rows')).toEqual([])
+  })
+
+  it('renders a control whose value has another shape as empty', () => {
+    const labels: AppOwnerCeilingField = { key: 'labels', label: 'Labels', type: 'pairs', required: false, maxItems: 4 }
+    render(<CeilingField field={labels} value={undefined} id="x" disabled={false} onChange={() => {}} />)
+    expect(screen.getByText('Labels')).toBeInTheDocument()
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0)
   })
 })

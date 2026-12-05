@@ -16008,7 +16008,10 @@ value of a `choice`, `choices`, `text` or `pairs` (`""`, `[]`, `{}`, `null`), an
 absent; a `list` with no rows is `[]`), and an app may read an empty list differently
 from an absent key. Ops Mission Control's act-rules are the case: a rule without
 `actions` grants every action and one with `actions: []` grants none, so reading the
-second and saving it back as the first would widen the grant.
+second and saving it back as the first would widen the grant. A declared value the page
+would save differently is outside the shape too (a text, a pair name or a pair value with
+spaces around it, which the write trims): a save of an unrelated field would rewrite it,
+and an app that compares a label exactly would then match signals it did not before.
 
 **The write** checks the values against the declaration (only declared keys, each of its
 type, under its caps, a listed choice, every required field set, a `list` row never
@@ -16016,7 +16019,9 @@ empty) and then, under one in-process lock per file (the gateway is the only wri
 there is no lock file an agent could hold), reads the file again, refuses a state other
 than `ok` or `absent` (`owner_ceiling_<state>`, 409) and a `revision` that is not the
 file's SHA-256 now (`owner_ceiling_changed`, 409), replaces the declared keys and keeps
-every other key as it is (the file may hold the app's other values), and publishes the
+every other key as it is (the file may hold the app's other values), refuses a result over
+the read's 256 KiB cap (`owner_ceiling_too_large`, 413: escaped text can pass every
+declared cap and still produce one, and the next read would refuse it), and publishes the
 result through `hidden_leaf_staging.publish_through_auth_store_staging`, the masked
 staging directory every HIDDEN root file publishes through, so no temp beside the file
 holds the payload and an unprotectable file is never published.
@@ -16032,7 +16037,11 @@ one card per declared ceiling for an installed app, with a control per field: ra
 buttons for a `choice` (with "Not set" unless required), checkboxes for `choices`, a text
 box, name and value rows, and rows of those for a `list`; never raw JSON. A state other
 than `ok` or `absent` shows why and no form; a stale save says so and reads the file
-again; a session the owner gate refuses sees nothing. An app's own page links to
+again; name and value rows that cannot become one object as entered (two rows with one
+name, a value with no name) stop the save with a message instead of dropping a row; a
+draft is rebuilt in the same render that a new declaration arrives, so no control renders
+against a value of another shape; a session the owner gate refuses sees nothing. An
+app's own page links to
 `/apps/detail/<name>#owner-ceilings`, and the page scrolls there once the ceilings load.
 
 **The app's read.** The app reads its own file and nothing here reads it for the app. An

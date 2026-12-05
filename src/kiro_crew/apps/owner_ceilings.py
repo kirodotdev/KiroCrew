@@ -227,8 +227,9 @@ def write_ceiling(
 
     Raises :class:`CeilingWriteRefused` (nothing written) for a file core does not serve,
     values that do not fit the declaration, a file in a state the page cannot save over,
-    and a *revision* that is not the file's current one; ``OSError`` when the publish
-    fails. *before_publish* is called with the declared keys the write replaces, under the
+    a *revision* that is not the file's current one, and a result over
+    :data:`MAX_FILE_BYTES` (which the next read would refuse); ``OSError`` when the
+    publish fails. *before_publish* is called with the declared keys the write replaces, under the
     lock and after every check: the route's fail-closed audit row, so a raise there
     writes nothing.
     """
@@ -257,6 +258,12 @@ def write_ceiling(
         declared = {f["key"] for f in declaration["fields"]}
         kept = {k: v for k, v in document.items() if k not in declared}
         payload = json.dumps({**kept, **checked}, indent=2, sort_keys=True)
+        if len(payload.encode("utf-8")) > MAX_FILE_BYTES:
+            # The read refuses a file over the cap, so publishing one would leave a
+            # ceiling nobody can edit here again.
+            raise CeilingWriteRefused(
+                "owner_ceiling_too_large", f"the saved file would be over {MAX_FILE_BYTES} bytes"
+            )
         before_publish(sorted(declared))
         publish_through_auth_store_staging(ceiling_path(file), payload)
         written, _document = _read_view(declaration)

@@ -10314,7 +10314,9 @@
       "owner_ceilings_state_unreadable": "Kiro Crew 现在读不到这项设置，所以无法在这里修改。",
       "owner_ceilings_state_corrupt": "这项设置的文件已损坏，所以无法在这里修改。",
       "owner_ceilings_state_outside_shape": "这项设置里有本页无法显示的值，所以无法在这里修改。",
-      "owner_ceilings_state_refused": "Kiro Crew 不为这个应用保存这项设置，所以无法在这里修改。"
+      "owner_ceilings_state_refused": "Kiro Crew 不为这个应用保存这项设置，所以无法在这里修改。",
+      "owner_ceilings_pair_unnamed": "“{{label}}”中有一行填了值但没有名称。请添加名称或移除这一行。",
+      "owner_ceilings_pair_duplicate": "“{{label}}”中有两行都用了名称 {{name}}。请给每一行不同的名称。"
     },
     "appPage": {
       "loading_app": "加载应用…",
