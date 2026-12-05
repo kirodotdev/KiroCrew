@@ -392,8 +392,12 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback((g?: Guide) => claim(false, g), [claim])
 
+  // The latest press wins: an answer to an earlier one neither navigates nor
+  // starts its guide.
+  const linkPress = useRef(0)
   const openLink = useCallback((href: string, opts?: { replace?: boolean }) => {
     const replace = opts?.replace === true
+    const press = ++linkPress.current
     const res = resolveGuideLink(href)
     if (!res.ok) {
       announceGuideLinkNotice(res.reason)
@@ -411,9 +415,15 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       try {
         const next = await guideApi.open(res.action, here.placements)
         store(next)
+        if (press !== linkPress.current) {
+          // A later press superseded this one: end the guide this answer opened.
+          if (next && next.owner_tab === TAB_ID) guideApi.cancel(next).then(store, () => undefined)
+          return
+        }
         if (next && next.owner_tab === TAB_ID && (next.status === 'active' || next.status === 'target_missing')) guardedLeave(() => enter(next, false, replace))
         else guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
       } catch (err) {
+        if (press !== linkPress.current) return
         // The gateway said this place is not one a link opens: say so, and
         // never open its route instead (B3). Any other failure (an older
         // gateway without the route, a dropped connection) opens the plain

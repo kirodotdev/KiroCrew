@@ -14,7 +14,8 @@ import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import '../api/client'
 import { store } from '../store'
-import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected, sseSlots } from '../store/dashboardSlice'
+import type { ChatSlot } from '../types'
 import { TAB_ID } from '../api/tabId'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -30,7 +31,7 @@ import GoLink from './GoLink'
 import { guideLinkPath, isGuideLinkHref, parseGuideLink, resolveGuideLink } from './guideLinks'
 import { isSensitiveSetting, isTrustRootLocationId } from './findTargetPolicy'
 import { LocationProbe } from '../test/GuideLayerTestUtils'
-import { Route, Routes, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { announceGuideLinkNotice } from './guideLinkEvents'
 
 const guidable = SETTINGS_REGISTRY.find(e => e.guidable === true && e.tab === 'browser')!
@@ -243,6 +244,49 @@ describe('a link outside the provider', () => {
   })
 })
 
+describe('review fixes', () => {
+  it('a backticked label still opens the link', async () => {
+    renderWith(<MarkdownRenderer content={`See [\`Which browser\`](${guideLinkPath('setting', guidable.id)}).`} />)
+    const link = await screen.findByRole('link')
+    fireEvent.click(link.querySelector('code') ?? link)
+    await waitFor(() => expect(opens).toHaveLength(1))
+  })
+
+  it('the latest press wins over a slower earlier answer', async () => {
+    const other = SETTINGS_REGISTRY.find(e => e.guidable === true && e.tab === 'about')!
+    let release: () => void = () => undefined
+    const gate = new Promise<void>(r => { release = r })
+    const cancels: unknown[] = []
+    server.use(
+      http.post('/api/guide/open', async ({ request }) => {
+        opens.push((await request.json()) as Record<string, unknown>)
+        await gate
+        return HttpResponse.json(opened(guidable.id))
+      }),
+      http.post('/api/guide/cancel', async ({ request }) => {
+        cancels.push(await request.json())
+        return HttpResponse.json({ ...opened(guidable.id), status: 'cancelled', owner_tab: null })
+      }),
+    )
+    renderWith(<MarkdownRenderer content={`[first](${guideLinkPath('setting', guidable.id)}) [second](${guideLinkPath('setting', other.id)})`} />)
+    fireEvent.click(await screen.findByRole('link', { name: 'first' }))
+    await waitFor(() => expect(opens).toHaveLength(1))
+    fireEvent.click(screen.getByRole('link', { name: 'second' }))
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(other)))
+    release()
+    await waitFor(() => expect(cancels).toHaveLength(1))
+    expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(other))
+  })
+
+  it('the notice survives the automatic redirects of a direct load', async () => {
+    store.dispatch(sseConnected())
+    store.dispatch(sseSlots([{ key: 'slot-A', title: 'A' } as unknown as ChatSlot]))
+    renderWith(<Routes><Route path="/go/:kind/:id" element={<GoLinkPage />} /><Route path="/" element={<Navigate to="/chat" replace />} /><Route path="*" element={null} /></Routes>, '/go/setting/no.such-setting')
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat'))
+    expect(screen.getByTestId('guide-link-notice').textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
+  })
+})
+
 describe('the notice leaves', () => {
   function Nav() {
     const navigate = useNavigate()
@@ -276,6 +320,11 @@ describe('the /go page', () => {
     await act(async () => {})
     expect(opens).toEqual([])
     store.dispatch(sseConnected())
+    await act(async () => {})
+    // Connected, but the gateway has not registered the socket until its
+    // first snapshot: still nothing asked.
+    expect(opens).toEqual([])
+    store.dispatch(sseSlots([{ key: 'slot-A', title: 'A' } as unknown as ChatSlot]))
     await waitFor(() => expect(opens).toHaveLength(1))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(guidable)))
   })

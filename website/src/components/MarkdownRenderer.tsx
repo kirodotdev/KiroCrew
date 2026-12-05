@@ -166,7 +166,9 @@ function MdAnchor(props: MdAnchorProps) {
   const override = useContext(LinkOverrideCtx)
   const { href, children } = props
   const claimed = href && override ? override({ href, children }) : null
-  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}>{children}</GoLink>
+  // `InsideLinkCtx`: a code span in the label renders as text, so the press
+  // reaches the link instead of copying the label.
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
   return <MdAnchorBody {...props} />
 }
 

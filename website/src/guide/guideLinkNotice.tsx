@@ -8,10 +8,10 @@
  * (`notificationSheet.tsx`); a press anywhere announces it through one window
  * event, so the press and the notice need no shared state. One notice at a
  * time: the next press replaces it. It leaves when the person closes it or
- * leaves the page it appeared on.
+ * moves to another page; an automatic redirect that replaces the page keeps it.
  */
-import { useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { X } from 'lucide-react'
 import Glass from '../components/Glass'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
@@ -27,6 +27,7 @@ export default function GuideLinkNotice() {
   const navigate = useNavigate()
   const guardedLeave = useGuardedLeave()
   const { pathname } = useLocation()
+  const navigationType = useNavigationType()
   // The page the notice appeared on, read once it has rendered there: a press
   // that also moved (the `/go` page going home) shows it on the page it lands on.
   const shownOn = useRef<{ seq: number; path: string } | null>(null)
@@ -34,9 +35,16 @@ export default function GuideLinkNotice() {
   useEffect(() => {
     if (!notice) return
     if (shownOn.current?.seq !== notice.seq) shownOn.current = { seq: notice.seq, path: pathname }
-    else if (shownOn.current.path !== pathname) setNotice(null)
-  }, [notice, pathname])
-  useEffect(() => {
+    else if (shownOn.current.path !== pathname) {
+      // A replacing redirect (the `/go` page going home, home going to chat)
+      // carries the notice along; the person's own move to another page ends it.
+      if (navigationType === 'REPLACE') shownOn.current = { seq: notice.seq, path: pathname }
+      else setNotice(null)
+    }
+  }, [notice, pathname, navigationType])
+  // A layout effect, so the listener is in place before any page's own effect
+  // (the `/go` page's press) can announce.
+  useLayoutEffect(() => {
     const receive = (event: Event) => {
       const r = (event as CustomEvent).detail?.reason
       // One at a time: a new notice replaces the one on screen.
