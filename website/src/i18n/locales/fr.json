@@ -8784,6 +8784,7 @@
       "terminal_exits": "Redémarrer surveille de nouveau la même pull request. Supprimer le moniteur arrêté l’efface définitivement et libère cette session pour autre chose.",
       "restart_skips_also_wake": "Redémarrer ne surveille pas les autres pull requests listées ci-dessus.",
       "clear_monitor_question": "Supprimer définitivement ce moniteur ?",
+      "provider_setup_hint": "{{productName}} n’a pas pu trouver ni exécuter l’outil en ligne de commande {{tool}} sur cet ordinateur, ou ne fait pas confiance à la copie trouvée. Installe-le ou vérifie où il est installé, connecte-toi avec {{command}}, puis redémarre le moniteur.",
       "also_wakes_on": "Réveille aussi pour",
       "also_wake_states": {
         "open": "En attente",

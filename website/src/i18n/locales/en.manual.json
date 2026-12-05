@@ -4154,6 +4154,7 @@
       "terminal_exits": "Restart watches the same pull request again. Clear stopped monitor removes this monitor for good and lets this session watch something else.",
       "restart_skips_also_wake": "Restart does not watch the other pull requests listed above.",
       "clear_monitor_question": "Remove this monitor for good?",
+      "provider_setup_hint": "{{productName}} could not find or run the {{tool}} command-line tool on this computer, or does not trust the copy it found. Install it or check where it is installed, sign in with {{command}}, then restart the monitor.",
       "also_wakes_on": "Also wakes on",
       "also_wake_states": {
         "open": "Waiting",

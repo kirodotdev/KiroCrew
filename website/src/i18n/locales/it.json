@@ -8784,6 +8784,7 @@
       "terminal_exits": "Riavvia continua a seguire la stessa pull request. Elimina monitor interrotto lo rimuove definitivamente e libera questa sessione per altro.",
       "restart_skips_also_wake": "Riavvia non segue le altre pull request elencate sopra.",
       "clear_monitor_question": "Eliminare definitivamente questo monitor?",
+      "provider_setup_hint": "{{productName}} non è riuscito a trovare o eseguire lo strumento a riga di comando {{tool}} su questo computer, oppure non si fida della copia trovata. Installalo o controlla dove è installato, accedi con {{command}} e poi riavvia il monitor.",
       "also_wakes_on": "Si risveglia anche per",
       "also_wake_states": {
         "open": "In attesa",
