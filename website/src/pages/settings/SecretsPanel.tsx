@@ -725,7 +725,7 @@ function WakatimeOAuthTokensPane({ secret }: { secret: ManagedSecret }) {
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} />
       <p className="text-[13px] text-muted">{i18nT('settings.secrets.wakatime_oauth_tokens_description')}</p>
       <Link
-        to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+        to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
         className="self-start text-[13px] text-accent hover:underline"
       >
         {i18nT('settings.secrets.wakatime_oauth_tokens_manage')}

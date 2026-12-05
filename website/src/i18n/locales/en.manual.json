@@ -9924,7 +9924,6 @@
         "custom_font_ligatures": "Enable ligatures",
         "custom_font_ligatures_desc": "Render programming ligatures (=>, !=, ->) when the custom font has them. Code and diffs in messages are unaffected.",
         "translucent_panels": "Translucent panels",
-        "translucent_panels_desc": "Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them. Off, they are solid cards.",
         "show_topbar_search": "Show search in the top bar",
         "show_topbar_search_desc": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
         "reopen_last_page": "Reopen where I left off",
@@ -11783,10 +11782,6 @@
         "description": "Zoom, font, and color theme preferences",
         "label": "Display"
       },
-      "imports": {
-        "description": "Bring data from another AI agent, and back up or restore {{productName}} configuration",
-        "label": "Import / Export"
-      },
       "kiroAccount": {
         "description": "Sign in to Kiro, switch account or sign out",
         "go_to": "Go to Kiro account",
@@ -11804,9 +11799,13 @@
         "description": "Sound effects and per-source alert preferences",
         "label": "Notifications"
       },
-      "overview": {
-        "description": "System health, activity, and usage & memory at a glance",
-        "label": "Overview"
+      "usage": {
+        "label": "Usage",
+        "description": "Sessions, messages and coding time"
+      },
+      "general": {
+        "label": "General",
+        "description": "Language, shortcuts, import and export"
       },
       "security": {
         "description": "Security posture, defense layers, and certifications",

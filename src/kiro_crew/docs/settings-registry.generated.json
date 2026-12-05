@@ -703,6 +703,13 @@
       "hint": "'Auto' lets the provider pick — it does not inherit your Default Model. Pin a model to run this work on it."
     },
     {
+      "id": "chat.color-the-thread-header",
+      "label": "Color the thread header",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.color-the-thread-header",
+      "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot."
+    },
+    {
       "id": "chat.compact-empty-folders",
       "label": "Compact Empty Folders",
       "tab": "chat",
@@ -770,6 +777,13 @@
       "hint": "Copy text to the clipboard as soon as you select it in the conversation with the mouse. The Quote, Ask about this and Copy row still opens."
     },
     {
+      "id": "chat.default-for-new-sessions",
+      "label": "Default for New Sessions",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.default-for-new-sessions",
+      "description": "None, auto-cycle, or pick a fixed color."
+    },
+    {
       "id": "chat.default-memory-mode",
       "label": "Default Memory Mode",
       "tab": "chat",
@@ -813,6 +827,13 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.dim-inactive-panes",
       "hint": "In split view, fade every pane that does not have keyboard focus. When off, all panes stay at full brightness and the accent border marks the focused one."
+    },
+    {
+      "id": "chat.display-mode",
+      "label": "Display Mode",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.display-mode",
+      "hint": "How the session color is applied to the row."
     },
     {
       "id": "chat.double-click-to-edit-your-messages",
@@ -871,6 +892,13 @@
       "hint": "In List view, folders with no open sessions stay hidden until a session is created or moved into them, and show while you drag a session"
     },
     {
+      "id": "chat.highlight-recent-sessions",
+      "label": "Highlight recent sessions",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.highlight-recent-sessions",
+      "hint": "Highlight the N most-recently-active sessions with a graded accent stripe (0 = off). Saved to your Kiro Crew config."
+    },
+    {
       "id": "chat.history-expanded",
       "label": "History Expanded",
       "tab": "chat",
@@ -890,6 +918,20 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.include-subfolder-contents-in-folder-counts",
       "hint": "A folder's count adds up everything inside its subfolders too, so a collapsed folder shows how much it holds"
+    },
+    {
+      "id": "chat.intensity",
+      "label": "Intensity",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.intensity",
+      "hint": "How visible the color tint is on sidebar rows."
+    },
+    {
+      "id": "chat.interface",
+      "label": "Interface",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=chat.interface",
+      "hint": "Chat bubbles or CLI-style line-by-line output"
     },
     {
       "id": "chat.jump-to-the-bottom-when-you-send",
@@ -985,6 +1027,13 @@
       "tab": "chat",
       "route": "/settings/chat/composer?highlight=chat.optimize-prompt-model",
       "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it."
+    },
+    {
+      "id": "chat.palette",
+      "label": "Palette",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.palette",
+      "hint": "Choose a color palette for your sidebar sessions."
     },
     {
       "id": "chat.paste-code-as-a-code-block",
@@ -1181,6 +1230,14 @@
       "hint": "While you scroll the session list, cut-off titles show in full"
     },
     {
+      "id": "chat.show-linked-items-expanded-on-session-cards",
+      "label": "Show linked items expanded on session cards",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.expand_linked_items",
+      "hint": "Each session card starts with its linked pull requests and issues shown under it. Pressing the count on a card still folds or opens that card.",
+      "configKey": "dashboard.expand_linked_items"
+    },
+    {
       "id": "chat.show-optimize-prompt",
       "label": "Show Optimize Prompt",
       "tab": "chat",
@@ -1206,6 +1263,13 @@
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-timestamps",
       "hint": "Display time on each message"
+    },
+    {
+      "id": "chat.show-unread-dot-on-session-cards",
+      "label": "Show unread dot on session cards",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.show_unread_dot",
+      "configKey": "dashboard.show_unread_dot"
     },
     {
       "id": "chat.simplified-tool-call-names",
@@ -1736,13 +1800,6 @@
       "hint": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy."
     },
     {
-      "id": "display.color-the-thread-header",
-      "label": "Color the thread header",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.color-the-thread-header",
-      "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot."
-    },
-    {
       "id": "display.command-completion",
       "label": "Command completion",
       "tab": "display",
@@ -1775,23 +1832,16 @@
       "id": "display.custom-font",
       "label": "Custom font",
       "tab": "display",
-      "route": "/settings/display/zoom?highlight=display.custom-font",
+      "route": "/settings/display/appearance?highlight=display.custom-font",
       "hint": "The font the whole dashboard uses, including chat, the composer, and sidebar session and folder names. Pick one installed on the machine you view the dashboard from, or type any font name — a Nerd Font renders its glyphs and a programming font shows its ligatures."
     },
     {
       "id": "display.dark-from",
       "label": "Dark from",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=key%3Adashboard.theme_schedule_dark",
+      "route": "/settings/display/appearance?highlight=key%3Adashboard.theme_schedule_dark",
       "hint": "Scheduled mode switches to dark at this time, in this device's time zone.",
       "configKey": "dashboard.theme_schedule_dark"
-    },
-    {
-      "id": "display.default-for-new-sessions",
-      "label": "Default for New Sessions",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.default-for-new-sessions",
-      "description": "None, auto-cycle, or pick a fixed color."
     },
     {
       "id": "display.default-shell",
@@ -1801,13 +1851,6 @@
       "description": "An absolute path or a command on PATH. Leave empty to use the system default ($SHELL).",
       "hint": "The shell the built-in terminal launches.",
       "configKey": "dashboard.terminal.shell"
-    },
-    {
-      "id": "display.display-mode",
-      "label": "Display Mode",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.display-mode",
-      "hint": "How the session color is applied to the row."
     },
     {
       "id": "display.editor",
@@ -1821,16 +1864,8 @@
       "id": "display.enable-ligatures",
       "label": "Enable ligatures",
       "tab": "display",
-      "route": "/settings/display/zoom?highlight=display.enable-ligatures",
+      "route": "/settings/display/appearance?highlight=display.enable-ligatures",
       "hint": "Render programming ligatures (=>, !=, ->) when the custom font has them. Code and diffs in messages are unaffected."
-    },
-    {
-      "id": "display.explore",
-      "label": "Explore",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=key%3Adashboard.milestones_enabled",
-      "hint": "Show Explore in the top bar and a Try today card on a new chat.",
-      "configKey": "dashboard.milestones_enabled"
     },
     {
       "id": "display.external-terminal-app",
@@ -1850,7 +1885,7 @@
       "id": "display.font-family",
       "label": "Font Family",
       "tab": "display",
-      "route": "/settings/display/zoom?highlight=display.font-family",
+      "route": "/settings/display/appearance?highlight=display.font-family",
       "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own."
     },
     {
@@ -1861,52 +1896,17 @@
       "hint": "Text size in the built-in terminal, measured in pixels."
     },
     {
-      "id": "display.highlight-recent-sessions",
-      "label": "Highlight recent sessions",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.highlight-recent-sessions",
-      "hint": "Highlight the N most-recently-active sessions with a graded accent stripe (0 = off). Saved to your Kiro Crew config."
-    },
-    {
-      "id": "display.intensity",
-      "label": "Intensity",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.intensity",
-      "hint": "How visible the color tint is on sidebar rows."
-    },
-    {
-      "id": "display.interface",
-      "label": "Interface",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.interface",
-      "hint": "Chat bubbles or CLI-style line-by-line output"
-    },
-    {
-      "id": "display.keep-running-in-the-background-after-closing-the-window",
-      "label": "Keep running in the background after closing the window",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.keep-running-in-the-background-after-closing-the-window",
-      "hint": "Closing the window hides Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button quit the app. A gateway this app started stops with it, and a gateway it only connects to keeps running."
-    },
-    {
-      "id": "display.language",
-      "label": "Language",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.language",
-      "hint": "Language for the dashboard interface."
-    },
-    {
       "id": "display.latitude",
       "label": "Latitude",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.latitude",
+      "route": "/settings/display/appearance?highlight=display.latitude",
       "hint": "Decimal degrees, north positive, from -90 to 90."
     },
     {
       "id": "display.light-from",
       "label": "Light from",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=key%3Adashboard.theme_schedule_light",
+      "route": "/settings/display/appearance?highlight=key%3Adashboard.theme_schedule_light",
       "hint": "Scheduled mode switches to light at this time, in this device's time zone.",
       "configKey": "dashboard.theme_schedule_light"
     },
@@ -1914,48 +1914,26 @@
       "id": "display.longitude",
       "label": "Longitude",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.longitude",
+      "route": "/settings/display/appearance?highlight=display.longitude",
       "hint": "Decimal degrees, east positive, from -180 to 180."
-    },
-    {
-      "id": "display.minimize-to-tray",
-      "label": "Minimize to tray",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.minimize-to-tray",
-      "hint": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again."
     },
     {
       "id": "display.mode",
       "label": "Mode",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.mode",
-      "hint": "Light or dark appearance for the dashboard"
+      "route": "/settings/display/appearance?highlight=display.mode"
     },
     {
       "id": "display.overlays",
       "label": "Overlays",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.overlays"
-    },
-    {
-      "id": "display.palette",
-      "label": "Palette",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=display.palette",
-      "hint": "Choose a color palette for your sidebar sessions."
+      "route": "/settings/display/appearance?highlight=display.overlays"
     },
     {
       "id": "display.persona",
       "label": "Persona",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.persona"
-    },
-    {
-      "id": "display.reopen-where-i-left-off",
-      "label": "Reopen where I left off",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.reopen-where-i-left-off",
-      "hint": "Opening the installed app from its icon returns to the last page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or notification that names a page still opens that page."
+      "route": "/settings/display/appearance?highlight=display.persona"
     },
     {
       "id": "display.reuse-the-current-terminal",
@@ -1967,17 +1945,10 @@
       "configKey": "dashboard.terminal.reuse_current"
     },
     {
-      "id": "display.reverse-trackpad-swipe",
-      "label": "Reverse trackpad swipe",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.reverse-trackpad-swipe",
-      "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own, so there this switch changes nothing."
-    },
-    {
       "id": "display.show-channels",
       "label": "Show Channels",
       "tab": "display",
-      "route": "/settings/display/view?highlight=key%3Adashboard.channels_enabled",
+      "route": "/settings/display/dock?highlight=key%3Adashboard.channels_enabled",
       "description": "Off takes Channels off the left rail and out of Search Everywhere. Nothing is deleted or stopped: your channels and the agents working in them are kept.",
       "configKey": "dashboard.channels_enabled"
     },
@@ -1985,51 +1956,22 @@
       "id": "display.show-discover-in-the-sidebar",
       "label": "Show Discover in the sidebar",
       "tab": "display",
-      "route": "/settings/display/view?highlight=display.show-discover-in-the-sidebar",
+      "route": "/settings/display/dock?highlight=display.show-discover-in-the-sidebar",
       "hint": "Off takes Discover off the left rail in this browser. Open it with Discover apps on the Library page or from Search Everywhere. While it’s off, the count of app updates shows on Library."
-    },
-    {
-      "id": "display.show-linked-items-expanded-on-session-cards",
-      "label": "Show linked items expanded on session cards",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=key%3Adashboard.expand_linked_items",
-      "hint": "Each session card starts with its linked pull requests and issues shown under it. Pressing the count on a card still folds or opens that card.",
-      "configKey": "dashboard.expand_linked_items"
-    },
-    {
-      "id": "display.show-search-in-the-top-bar",
-      "label": "Show search in the top bar",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.show-search-in-the-top-bar",
-      "hint": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown."
     },
     {
       "id": "display.show-task-runner",
       "label": "Show Task Runner",
       "tab": "display",
-      "route": "/settings/display/view?highlight=key%3Ataskrunner.enabled",
+      "route": "/settings/display/dock?highlight=key%3Ataskrunner.enabled",
       "description": "Off takes Task Runner off the left rail and out of Search Everywhere and stops new task runs. Nothing is deleted: your plans, past runs and runs already going are kept.",
       "configKey": "taskrunner.enabled"
-    },
-    {
-      "id": "display.show-tray-icon",
-      "label": "Show tray icon",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.show-tray-icon",
-      "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS, so you can open its window or quit from there."
-    },
-    {
-      "id": "display.show-unread-dot-on-session-cards",
-      "label": "Show unread dot on session cards",
-      "tab": "display",
-      "route": "/settings/display/sidebar?highlight=key%3Adashboard.show_unread_dot",
-      "configKey": "dashboard.show_unread_dot"
     },
     {
       "id": "display.sounds",
       "label": "Sounds",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.sounds"
+      "route": "/settings/display/appearance?highlight=display.sounds"
     },
     {
       "id": "display.ssh-host",
@@ -2043,42 +1985,99 @@
       "id": "display.switch-at",
       "label": "Switch at",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.switch-at"
+      "route": "/settings/display/appearance?highlight=display.switch-at"
     },
     {
       "id": "display.theme",
       "label": "Theme",
       "tab": "display",
-      "route": "/settings/display/theme?highlight=display.theme",
-      "hint": "Select a theme for the dashboard"
-    },
-    {
-      "id": "display.touch-screen-layout",
-      "label": "Touch screen layout",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=display.touch-screen-layout",
-      "hint": "Use this if your browser has no Request desktop site option. Automatic follows the browser's mobile or desktop site mode. The desktop layout applies from 768px up; below that the phone layout stays. Saved on this browser only."
+      "route": "/settings/display/appearance?highlight=display.theme",
+      "description": "Select a theme for the dashboard"
     },
     {
       "id": "display.translucent-panels",
       "label": "Translucent panels",
       "tab": "display",
-      "route": "/settings/display/view?highlight=display.translucent-panels",
-      "hint": "Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them. Off, they are solid cards."
-    },
-    {
-      "id": "display.use-command-bar",
-      "label": "Use Command Bar",
-      "tab": "display",
-      "route": "/settings/display/view?highlight=key%3Adashboard.command_bar_enabled",
-      "description": "Cmd+K or Ctrl+K opens the Command Bar: type a command to jump to an app, a setting or a session. Off, the shortcut opens the search palette, which also searches knowledge, skills and prompts.",
-      "configKey": "dashboard.command_bar_enabled"
+      "route": "/settings/display/appearance?highlight=display.translucent-panels",
+      "description": "Let content show through the top bar and the message box, like frosted glass."
     },
     {
       "id": "display.zoom-level",
       "label": "Zoom Level",
       "tab": "display",
-      "route": "/settings/display/zoom?highlight=display.zoom-level"
+      "route": "/settings/display/appearance?highlight=display.zoom-level"
+    },
+    {
+      "id": "general.explore",
+      "label": "Explore",
+      "tab": "general",
+      "route": "/settings/general?highlight=key%3Adashboard.milestones_enabled",
+      "hint": "Show Explore in the top bar and a Try today card on a new chat.",
+      "configKey": "dashboard.milestones_enabled"
+    },
+    {
+      "id": "general.keep-running-in-the-background-after-closing-the-window",
+      "label": "Keep running in the background after closing the window",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.keep-running-in-the-background-after-closing-the-window",
+      "hint": "Closing the window hides Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button quit the app. A gateway this app started stops with it, and a gateway it only connects to keeps running."
+    },
+    {
+      "id": "general.language",
+      "label": "Language",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.language",
+      "hint": "Language for the dashboard interface."
+    },
+    {
+      "id": "general.minimize-to-tray",
+      "label": "Minimize to tray",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.minimize-to-tray",
+      "hint": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again."
+    },
+    {
+      "id": "general.reopen-where-i-left-off",
+      "label": "Reopen where I left off",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.reopen-where-i-left-off",
+      "hint": "Opening the installed app from its icon returns to the last page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or notification that names a page still opens that page."
+    },
+    {
+      "id": "general.reverse-trackpad-swipe",
+      "label": "Reverse trackpad swipe",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.reverse-trackpad-swipe",
+      "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own, so there this switch changes nothing."
+    },
+    {
+      "id": "general.show-search-in-the-top-bar",
+      "label": "Show search in the top bar",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.show-search-in-the-top-bar",
+      "hint": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown."
+    },
+    {
+      "id": "general.show-tray-icon",
+      "label": "Show tray icon",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.show-tray-icon",
+      "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS, so you can open its window or quit from there."
+    },
+    {
+      "id": "general.touch-screen-layout",
+      "label": "Touch screen layout",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.touch-screen-layout",
+      "hint": "Use this if your browser has no Request desktop site option. Automatic follows the browser's mobile or desktop site mode. The desktop layout applies from 768px up; below that the phone layout stays. Saved on this browser only."
+    },
+    {
+      "id": "general.use-command-bar",
+      "label": "Use Command Bar",
+      "tab": "general",
+      "route": "/settings/general?highlight=key%3Adashboard.command_bar_enabled",
+      "description": "Cmd+K or Ctrl+K opens the Command Bar: type a command to jump to an app, a setting or a session. Off, the shortcut opens the search palette, which also searches knowledge, skills and prompts.",
+      "configKey": "dashboard.command_bar_enabled"
     },
     {
       "id": "instances.auto-connect-crews",

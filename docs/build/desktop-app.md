@@ -1086,7 +1086,7 @@ Settings > WakaTime's **Connect with WakaTime** rides the same gate.
 `window.wakatimeConnectAPI.openInBrowser()` takes no argument and invokes
 `wakatime:open-in-browser`, which runs the three checks above (a refusal rejects
 and opens nothing) and then hands one fixed URL to `shell.openExternal`: the
-window's own dashboard origin plus `/settings/overview?view=wakatime`, built in
+window's own dashboard origin plus `/settings/usage?view=wakatime`, built in
 the main process. It answers `true` when the OS took the URL and `false`, with
 one log line, when it did not. The sign-in then finishes in the system browser,
 because the WakaTime callback needs the state cookie of the browser that

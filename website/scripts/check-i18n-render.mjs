@@ -74,7 +74,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
-import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
+import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces, expandBaseUrls } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
 import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
 import { exportBaseTree } from './lib/export-base-tree.mjs'
@@ -382,6 +382,22 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ builtins: [], user_added: [], policy_pinned: [] })
   }
   if (path === '/api/security/posture') return done({ posture: {} })
+  // Kiro account is the first Settings tab, so every Settings address paints it
+  // for a frame before its own tab (or a moved page's forward) takes over, and
+  // its panel reads `sources.kiro_cli.email` with no guard. The `[]` fallback
+  // throws there whenever the read lands before the panel unmounts. This is the
+  // `KasLoginSources` shape (src/api/client/onboarding.ts) for nothing stored.
+  if (path === '/api/kas-login/sources') {
+    return done({
+      active: 'none',
+      kiro_crew: { stored: false },
+      kiro_cli: { stored: false },
+      name_pending: false,
+      name_unreadable: false,
+      same_account: null,
+      can_use_kiro_cli: false,
+    })
+  }
   // The speech-to-text panel's model rows and its download line come from here.
   // The fallback `{}` renders neither, so the surface would be scanned without the
   // model names, the byte units and the availability sentence that are most of its
@@ -841,10 +857,29 @@ async function main() {
       // they come from this checkout, not from the base tree. Only the BUNDLE is
       // base's. If the base tree's own scanner were used instead, any change to the
       // detector would read as a product regression (or mask one).
+      // A surface with `baseUrls` is measured at the base pages it replaced, each
+      // under the surface's own id, so the tally and the added list compare the
+      // merged page against those pages (lib/i18n-surfaces.mjs header).
+      let basePages
+      try {
+        basePages = expandBaseUrls(basePlan.measurable)
+      } catch (err) {
+        die(`lib/i18n-surfaces.mjs: ${err.message}`)
+      }
       const baseSweep = await sweep(browser, baseDist, {
-        scanScript, dnt, surfaces: basePlan.measurable, locales, label: `base ${scope.sha.slice(0, 8)}`,
+        scanScript, dnt, surfaces: basePages, locales, label: `base ${scope.sha.slice(0, 8)}`,
       })
       baseAll = baseSweep.all
+      const merged = basePlan.measurable.filter(s => s.baseUrls)
+      const lost = merged.filter(s => baseSweep.unresolved.has(s.id)).map(s => s.id)
+      if (lost.length) {
+        die(`[vs-base] a baseUrls page of ${lost.join(', ')} redirected on the base, so it is not `
+          + 'a page the base had. List only real base pages, in the path form the base renders.')
+      }
+      if (merged.length) {
+        out(`[i18n-render] [vs-base] ${merged.length} surface(s) are measured on the base at the pages they replaced: `
+          + merged.map(s => `${s.id} <- ${s.baseUrls.join(' + ')}`).join('; '))
+      }
       // A surface is NEW — base 0 — only when the base bundle had no route for its
       // URL. Being absent from the base REGISTRY is not the same thing, and
       // conflating the two is a bug worth naming: adding 34 URL-reachable surfaces

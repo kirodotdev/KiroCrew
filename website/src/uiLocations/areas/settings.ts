@@ -19,7 +19,7 @@ export const LOCATIONS = {
       ],
       'zh-CN': ['备份设置', '备份', '导出数据', '导出设置', '导出配置', '下载备份', '迁移到新电脑'],
     },
-    placements: [{ surface: 'settings', parent: 'settings.tab.imports', entry: 'content' }],
+    placements: [{ surface: 'settings', parent: 'settings.tab.general', entry: 'content' }],
   },
   // The same card's import half: "Choose file" picks an export zip, then Import
   // (Merge or Replace) restores it.
@@ -32,7 +32,7 @@ export const LOCATIONS = {
       ],
       'zh-CN': ['恢复备份', '从备份恢复', '导入备份', '导入设置', '导入配置', '还原设置'],
     },
-    placements: [{ surface: 'settings', parent: 'settings.tab.imports', entry: 'content' }],
+    placements: [{ surface: 'settings', parent: 'settings.tab.general', entry: 'content' }],
   },
   'memory.more-actions': {
     kind: 'button',

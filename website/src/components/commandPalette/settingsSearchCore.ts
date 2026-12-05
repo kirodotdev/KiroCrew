@@ -164,9 +164,9 @@ const MANAGED_ENV_PREVIEW_SETTING_ID = 'developer.kiro-managed-environments'
 export const AUTO_CONNECT_CREWS_SETTING_ID = 'instances.auto-connect-crews'
 
 /** Registry id of "Reopen where I left off", which DisplayPanel draws only in the installed app. */
-export const REOPEN_LAST_PAGE_SETTING_ID = 'display.reopen-where-i-left-off'
+export const REOPEN_LAST_PAGE_SETTING_ID = 'general.reopen-where-i-left-off'
 /** Registry id of "Touch screen layout", which DisplayPanel draws only on a touch-first device. */
-export const TOUCH_LAYOUT_SETTING_ID = 'display.touch-screen-layout'
+export const TOUCH_LAYOUT_SETTING_ID = 'general.touch-screen-layout'
 /** Registry id of the terminal's Ctrl+C / Ctrl+V switch, which DisplayPanel draws only off macOS. */
 export const TERMINAL_CTRL_COPY_PASTE_SETTING_ID = 'display.ctrl-c-and-ctrl-v-copy-and-paste'
 /** Registry id of "Show cursor motion", which ComputerUsePanel draws only while Computer Use

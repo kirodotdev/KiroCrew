@@ -3,7 +3,7 @@ import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
 /**
- * Settings → Display → View: the Command Bar toggle.
+ * Settings → General → Controls: the Command Bar toggle.
  *
  * Server-persisted (dashboard.command_bar_enabled) and read by the shell to pick
  * what the quick-search shortcut opens. Default ON, as the Command Bar app was;
@@ -31,70 +31,15 @@ vi.mock('../api/client', () => {
     api: {
       kirocrewConfig: kirocrewConfigMock,
       patchConfig: patchConfigMock,
-      installTheme: vi.fn(() => Promise.resolve({ ok: true })),
     },
     ApiError,
   }
 })
 
-const zoomCtx = {
-  zoom: 100,
-  zoomSupported: true,
-  zoomIn: vi.fn(),
-  zoomOut: vi.fn(),
-  reset: vi.fn(),
-  family: 'sans',
-  setFontFamily: vi.fn(),
-  cycleFamily: vi.fn(),
-}
-vi.mock('../hooks/ZoomProvider', () => ({
-  useZoomCtx: () => zoomCtx,
-}))
-
-vi.mock('../hooks/useTheme', () => ({
-  useTheme: () => ({
-    preference: 'dark',
-    setTheme: vi.fn(),
-    colorTheme: 'default',
-    setColorTheme: vi.fn(),
-    allThemes: [{ value: 'default', label: 'Default', custom: false }],
-    theme: 'dark',
-    themeVersion: 0,
-    themeSwitching: false,
-    addCustomTheme: vi.fn(),
-    deleteCustomTheme: vi.fn(),
-    loadCustomThemes: vi.fn(),
-  }),
-  ThemeProvider: ({ children }: { children: React.ReactNode }) => children,
-  CUSTOM_THEMES_CHANGED_EVENT: 'custom-themes-changed',
-}))
-
-vi.mock('../hooks/useUIMode', () => ({
-  useUIMode: () => ({
-    uiMode: 'chat',
-    setUIMode: vi.fn(),
-    toggleUIMode: vi.fn(),
-  }),
-  UIModeProvider: ({ children }: { children: React.ReactNode }) => children,
-}))
-
-vi.mock('../hooks/useSessionPalette', () => ({
-  useSessionPalette: () => ({
-    paletteColors: ['#ff0000', '#00ff00', '#0000ff'],
-    colorMode: 'tint' as const,
-    paletteName: 'trailhead',
-    intensity: 'clear',
-    boost: {
-      activePct: [60, 60, 60],
-      idlePct: [30, 30, 30],
-    },
-  }),
-}))
-
-import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { GeneralSettings } from '../pages/settings/GeneralSettings'
 
 const KEY = 'dashboard.command_bar_enabled'
-const ROUTE = '/settings?tab=display&sub=view'
+const ROUTE = '/settings/general'
 
 function seed(value: unknown) {
   kirocrewConfigMock.mockImplementation(() =>
@@ -104,7 +49,7 @@ function seed(value: unknown) {
 
 const toggle = () => screen.findByRole('switch', { name: 'Use Command Bar' })
 
-describe('DisplayPanel → View Command Bar', () => {
+describe('GeneralSettings → Controls Command Bar', () => {
   beforeEach(() => {
     patchConfigMock.mockReset()
     patchConfigMock.mockImplementation(() => Promise.resolve({}))
@@ -112,19 +57,19 @@ describe('DisplayPanel → View Command Bar', () => {
   })
 
   it('reads as ON when the key is absent (the default keeps the launcher)', async () => {
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     await waitFor(async () => expect(await toggle()).toHaveAttribute('aria-checked', 'true'))
   })
 
   it('reads as OFF only for a literal false', async () => {
     seed(false)
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     await waitFor(async () => expect(await toggle()).toHaveAttribute('aria-checked', 'false'))
   })
 
   it('PATCHes false on click, flipping optimistically', async () => {
     patchConfigMock.mockImplementation(() => new Promise(() => {}))
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     const sw = await toggle()
     await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(sw)
@@ -134,7 +79,7 @@ describe('DisplayPanel → View Command Bar', () => {
 
   it('PATCHes true on click when it is off', async () => {
     seed(false)
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     const sw = await toggle()
     await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
     await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled'))
@@ -144,7 +89,7 @@ describe('DisplayPanel → View Command Bar', () => {
 
   it('surfaces a catalog message and rolls back when the save fails', async () => {
     patchConfigMock.mockImplementation(() => Promise.reject(new Error('boom')))
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     const sw = await toggle()
     await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(sw)

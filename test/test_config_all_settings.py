@@ -106,8 +106,8 @@ _PANEL_WRITTEN_LINKS = {
     # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
     "agent.strands_provider": {"tab": "agent"},
     "agent.strands_model": {"tab": "agent"},
-    # Settings -> Overview -> Memory, the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    # Settings -> Memory, the repeated-failures card's toggle.
+    "memory.repeated_failures_notice": {"tab": "memory"},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -179,7 +179,7 @@ def test_every_owning_page_link_names_a_real_tab_and_control() -> None:
 
     registry = Path(kiro_crew.__file__).parent / "docs" / "settings-registry.generated.json"
     rows = json.loads(registry.read_text(encoding="utf-8"))["settings"]
-    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "overview"}
+    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "memory"}
     ids = {r["id"] for r in rows}
     for path, page in all_settings._OWNING_PAGES.items():
         assert path in _BY_PATH, path
@@ -739,8 +739,8 @@ async def test_patch_refuses_a_key_whose_control_lives_on_another_page(tmp_confi
 #: that route's control. A generic write here would skip the route's rule.
 _ROUTE_OWNED_LINKS = {
     # PUT /api/memory/settings floors these at 7 days and 0.5 hours.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory"},
+    "memory.history_idle_hours": {"tab": "memory"},
     # POST /api/logs/level, from Settings -> Developer -> Logs.
     "agent.log_level": {"tab": "developer", "sub": "logs"},
 }

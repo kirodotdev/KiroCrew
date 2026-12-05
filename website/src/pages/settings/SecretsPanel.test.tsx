@@ -807,7 +807,7 @@ describe('SecretsPanel managed pane', () => {
     expect(await screen.findByText(/Managed in the WakaTime panel/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: M.wakatime_oauth_tokens_manage })).toHaveAttribute(
       'href',
-      '/settings/overview?view=wakatime',
+      '/settings/usage?view=wakatime',
     )
     expect(screen.queryByRole('button', { name: /Delete|Edit|Replace|Save/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/secret:\/\//)).not.toBeInTheDocument()

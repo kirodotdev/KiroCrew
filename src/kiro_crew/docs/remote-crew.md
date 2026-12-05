@@ -531,7 +531,7 @@ signing in resumes hosting without another restart. A Crew with no sign-in, a
 sign-in with no Kiro profile, and a Builder ID or social sign-in are held quietly:
 the log says so once (at INFO when the Crew was never signed in), and the Crew
 checks again every minute. While a personal Crew that is on only by default can't
-host yet, the Overview page shows nothing for it; `/api/tunnel/status` still names
+host yet, the status on Settings → About shows nothing for it; `/api/tunnel/status` still names
 the reason. That covers a gateway bound to one address other than loopback, which
 the relay can't reach: the Crew stays stopped until it restarts on a loopback or
 wildcard bind. While such a Crew waits on its sign-in or on its organization, the
@@ -547,8 +547,8 @@ that. So an expired sign-in, an organization's refusal and a bind the relay
 can't reach still read "on" there. A
 fault on the way, such as a lease service that times out or refuses the
 connection, still shows on the Tunnel tile, and so does a failure it can't recover from by itself, such as a relay that refuses this version. A Crew
-you turned on with `remote-control on` shows every reason on the Overview page's
-Tunnel tile.
+you turned on with `remote-control on` shows every reason on the Tunnel tile in
+Settings → About.
 
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:

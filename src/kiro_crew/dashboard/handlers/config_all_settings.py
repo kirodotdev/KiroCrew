@@ -211,8 +211,8 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
-    # Settings -> Display, Computer Use, Remote Crew, Browser.
-    "dashboard.recent_tint_count": {"tab": "display"},
+    # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
+    "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
         "highlight": "computer-use.max-tree-nodes",
@@ -258,12 +258,12 @@ _OWNING_PAGES: dict[str, dict[str, str]] = {
     # and its width together and re-embeds; a width alone breaks the loaded model.
     "memory.embedding_dim": {"tab": "developer", "sub": "memory"},
     "memory.embed_model_path": {"tab": "developer", "sub": "memory"},
-    # Settings -> Overview -> Memory: PUT /api/memory/settings keeps at least 7 days
+    # Settings -> Memory: PUT /api/memory/settings keeps at least 7 days
     # and 0.5 hours. A generic 0 days would prune every past day's history.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
-    # Settings -> Overview -> Memory: the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory"},
+    "memory.history_idle_hours": {"tab": "memory"},
+    # Settings -> Memory: the repeated-failures card's toggle.
+    "memory.repeated_failures_notice": {"tab": "memory"},
     # Settings -> Developer -> Logs: the level picker (POST /api/logs/level).
     "agent.log_level": {"tab": "developer", "sub": "logs"},
     # Settings -> Agent Harness, the KAS row's engine choice.
@@ -474,7 +474,7 @@ def _dashboard_setting_ids() -> dict[str, str]:
 _THEME_ROUTE_SETTING_IDS = {
     "dashboard.theme_mode": "display.mode",
     "dashboard.translucent_panels": "display.translucent-panels",
-    "dashboard.language": "display.language",
+    "dashboard.language": "general.language",
 }
 
 

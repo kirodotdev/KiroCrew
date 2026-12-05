@@ -28,10 +28,13 @@ import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-rou
 import type { Location, NavigateFunction } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-// These tests assert the URL, not panel internals — stub every panel the two
-// scenarios can render (the pre-translation frame shows the default Overview
-// tab for one tick, then Channels / Security after the segments land).
-vi.mock('../pages/settings/OverviewPanel', () => ({ OverviewPanel: () => <div data-testid="overview-panel" /> }))
+// These tests assert the URL, not panel internals — stub every panel the
+// scenarios can render (the first tab, Kiro account, if the fallback ever
+// flashed; Chat, Display, Channels and Security once the tab resolves). The
+// real ChatPanel also needs a UIModeProvider these tests do not mount.
+vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
+vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
+vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
 vi.mock('../pages/settings/ChannelsPanel', () => ({
   ChannelsPanel: () => <div data-testid="channels-panel" />,
   // SettingsPage's translation reads CHANNEL_KEYS only for the oldest
@@ -40,6 +43,9 @@ vi.mock('../pages/settings/ChannelsPanel', () => ({
   CHANNEL_KEYS: ['slack', 'discord', 'telegram', 'webex', 'wecom', 'teams'],
 }))
 vi.mock('../pages/settings/SecurityPanel', () => ({ SecurityPanel: () => <div data-testid="security-panel" /> }))
+// The moved-row forwards land on General.
+vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-settings" /> }))
+vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => null }))
 vi.mock('../pages/settings/SettingsSearch', () => ({ default: () => null }))
 // The highlight hook strips ?highlight= after applying it (immediately, for an
 // id the registry does not know). The contract under test is the TRANSLATION
@@ -116,16 +122,19 @@ describe('SettingsPage legacy query URL → path translation', () => {
     // regardless of which pane is active.
     const { container } = renderAt(['/settings?tab=chat'])
     expect(container.textContent).toContain('Message behavior, history, timestamps, and context')
-    expect(container.textContent).not.toContain('System health, activity, and usage & memory at a glance')
+    // The first tab (Kiro account) draws its own header, so the rail's
+    // current row is the marker that the default tab did not paint.
+    expect(container.querySelector('[aria-current="page"]')?.textContent).toContain('Chat')
+    expect(container.querySelector('[aria-current="page"]')?.textContent).not.toContain('Kiro account')
   })
 
   it('resolves the tab from a legacy ALIAS link on the first frame too (?tab=channels&channel=slack)', () => {
-    // The channels tab header is up immediately — not the default Overview.
+    // The channels tab header is up immediately — not the default first tab.
     // (The slack PANE's content is data-gated and asserted in the panel's own
     // suite; this pins the shell-level first frame.)
     const { container } = renderAt(['/settings?tab=channels&channel=slack'])
     expect(container.textContent).toContain('Chat platforms the agent can send and receive on')
-    expect(container.textContent).not.toContain('System health, activity, and usage & memory at a glance')
+    expect(container.querySelector('[aria-current="page"]')?.textContent).toContain('Messaging Channels')
   })
 
   it('replace-navigates ?tab=channels&channel=slack&highlight=x to /settings/channels/slack?highlight=x', async () => {
@@ -192,6 +201,26 @@ describe('SettingsPage legacy query URL → path translation', () => {
     renderAt(['/settings/channels/slack?tab=..'])
     await waitFor(() => expect(probe.location?.search).toBe(''))
     expect(probe.location?.pathname).toBe('/settings/channels/slack')
+  })
+
+  it('a legacy query-form link to a moved row translates first, then forwards to the row\'s new page', async () => {
+    // The moved-page forward must wait for the translation: run on the query
+    // form it saw no tab segment, kept ?tab=display, and the translation then
+    // landed on Display with a highlight that is no longer on that page.
+    renderAt(['/settings?tab=display&highlight=display.language'])
+    await waitFor(() => expect(probe.location?.pathname).toBe('/settings/general'))
+    expect(probe.location?.search).toBe('?highlight=general.language')
+  })
+
+  it('a path-form moved address still forwards on its own', async () => {
+    renderAt(['/settings/display/view?highlight=display.language'])
+    await waitFor(() => expect(probe.location?.pathname).toBe('/settings/general'))
+    expect(probe.location?.search).toBe('?highlight=general.language')
+
+    cleanup()
+    renderAt(['/settings?highlight=display.use-command-bar'])
+    await waitFor(() => expect(probe.location?.pathname).toBe('/settings/general'))
+    expect(probe.location?.search).toBe('?highlight=general.use-command-bar')
   })
 
   it('an empty path segment is positional — /settings/channels//slack?tab=channels does not promote slack to sub', async () => {

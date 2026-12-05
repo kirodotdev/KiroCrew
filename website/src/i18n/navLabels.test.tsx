@@ -103,7 +103,7 @@ describe('Settings tab labels', () => {
 
   it('has a label AND description for every tab in both languages', async () => {
     const keys = [
-      'overview', 'imports', 'chat', 'display', 'voice', 'notifications',
+      'general', 'usage', 'chat', 'display', 'voice', 'notifications',
       'shortcuts', 'channels', 'browser', 'instances', 'security', 'developer', 'about',
     ]
     // Derived from the registry, not a hardcoded pair: a newly-shipped language
