@@ -3845,7 +3845,10 @@ alone (`CardChanges.isAddChange`); a real edit shows old → new, and a field th
 names its empty value (an inherited effort) keeps its old side. The decline
 button is a bare verb ("Decline", catalog key `components.changeCards.cancel`)
 unless the kind names its own (`decline` in `cardRegistry`), so it has the same
-short shape as the kind's accept label.
+short shape as the kind's accept label. The decline and dismiss buttons are the
+shared secondary `Btn` with only the 44px height (`min-h-11`) added (bordered,
+its label in the body text colour), so they read as live beside the filled
+accept button.
 
 `kiro_crew/change_card_catalog.py` keeps the evidence, undo and result code
 (`extract_evidence`, `build_undo`, `result_summary`) and the manual-change memory

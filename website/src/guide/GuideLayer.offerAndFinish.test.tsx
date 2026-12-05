@@ -288,6 +288,14 @@ describe('in-chat offer card', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members'))
   })
 
+  it('draws Dismiss as the shared secondary button beside Start, not muted, as on a change card', async () => {
+    pending = [guide()]
+    renderGuide('/chat/slot-A')
+    const classes = (await screen.findByTestId('guide-dismiss')).className.split(/\s+/)
+    expect(classes).not.toContain('text-muted')
+    expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
+  })
+
   it('Dismiss cancels and the card is REPLACED by one result line', async () => {
     pending = [guide()]
     onWrite = (name) => (name === 'cancel' ? guide({ status: 'cancelled', revision: 2, finished_at: 10 }) : null)
