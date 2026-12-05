@@ -936,11 +936,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // another build's are dropped. Leaving keeps this store's tiles for the next return.
   const storeRef = useRef(store)
   storeRef.current = store
+  /** The kept tiles' layout while no overview has landed since the return. */
+  const keptLayoutRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     // One store at a time: another store's kept tiles go as soon as this tab mounts.
     if (keptTiles && keptTiles.store !== storeRef.current) keptTiles = null
     if (firstCache) {
-      if (sameBuild(firstCache.layout, layoutRef.current)) cacheRef.current.markStale()
+      if (layoutRef.current === undefined) {
+        // The overview was dropped while the tab was away: the kept tiles stay drawn and
+        // the first overview to land decides, as a store change does (same build: read
+        // each tile again; another build: drop them).
+        keptLayoutRef.current = firstCache.layout
+        cacheRef.current.markStale()
+      } else if (sameBuild(firstCache.layout, layoutRef.current)) cacheRef.current.markStale()
       else cacheRef.current.clear()
     }
     return () => { keptTiles = { store: storeRef.current, cache: cacheRef.current, layout: layoutRef.current } }
@@ -967,7 +975,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     /** Take this overview; true when it asked the server again before drawing. */
     function read(): boolean {
-      const was = layoutRef.current
+      const kept = overview ? keptLayoutRef.current : undefined
+      if (overview) keptLayoutRef.current = undefined
+      const was = layoutRef.current ?? kept
       const wasRevision = revisionRef.current
       layoutRef.current = overview?.layout
       revisionRef.current = overview?.revision
@@ -1308,6 +1318,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     void api.memoryGraphSearch(store, search, { kinds }).then(r => {
       if (!live) return
       if (!sameBuild(r.layout, layoutRef.current)) { liveFns.current.relayout(); return }
+      // A memory placed since the overview was read: read it again, so the tiles that
+      // hold the hits are read again too and every hit has a dot to open.
+      if (r.layout !== layoutRef.current) void liveFns.current.refetch()
       setLit({ set: litFrom(r.matches), total: r.total })
       // The camera fits what lit up, wherever in the store it is.
       if (r.matches.length) {

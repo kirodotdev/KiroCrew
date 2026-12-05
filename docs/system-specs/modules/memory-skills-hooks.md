@@ -2645,7 +2645,9 @@ full build ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)).
 The tab keeps the last store's tiles while it is
 unmounted (`keptTiles`): a return draws every dot it knew at once and reads each
 tile again in place; a tab that mounts for another store drops them, a new
-build drops them, and a page reload starts empty. A re-read tile that no longer
+build drops them, and a page reload starts empty. When the overview query was
+dropped while the tab was away, the first overview that lands makes that choice
+(same build: read again in place; another build: dropped). A re-read tile that no longer
 holds a row keeps it drawn at its last place until the re-read pass ends, so a
 row that moved to a tile read later never blinks out. When a pass has read again
 every tile the current kind filter and bounds need, every other cached tile that
@@ -3016,8 +3018,10 @@ that counter in the same transaction as its new or moved rows; removals do not
 increment it. A full build starts at zero with its new build time; the reconcile
 before its adoption counts what it places.
 A reply from another build makes the tab drop its cached nodes and box count
-and read the overview again; a node or search reply from a newer placement of
-the same build is used as it is, since every other row kept its place. The build
+and read the overview again; a node reply from a newer placement of
+the same build is used as it is, since every other row kept its place. A search
+reply from a newer placement is lit as it is and the overview is read again, so
+the tiles that hold a hit placed since are read again and every hit has a dot. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`
 and `embeddings_child._child_creationflags()`, and files the vector fingerprint
 of every row that has one, whatever its width, so a mixed-width store is not
