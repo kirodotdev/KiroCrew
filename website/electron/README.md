@@ -16,17 +16,19 @@ The app will:
 1. Reuse an existing gateway if one is already reachable and actually serving
    (`/api/ready` 200) — a gateway draining after `/api/shutdown` still answers
    `/api/live`, so it is never adopted; the app waits for the port to clear
-   and spawns fresh instead. Before reusing a same-family gateway on a fixed-path
-   POSIX install, the app detects whether its sole listener is an older gateway
-   from the current bundled backend path. If so, it warns that updated features
-   may be unavailable and offers Continue or Quit, with instructions to stop the
-   old gateway before reopening the app. When that gateway is a macOS orphan
-   (launchd is its parent but runs no job for it, so nothing restarts it), it
-   also offers Stop and restart, which runs `kirocrew stop --port <port>` and
-   starts the bundled backend. It does not restart or force-stop the gateway
-   without the user's choice. Remote tunnels, separate CLI installs, unknown
-   owners, same or newer versions, Windows, and moved AppImages retain existing
-   behavior
+   and spawns fresh instead. Before reusing a same-family gateway on a packaged
+   POSIX install, the app checks whether it is an older gateway it may
+   replace: the port's sole listener, a plain local Kiro Crew gateway that
+   holds this data folder's `gateway.lock`, with no service manager behind it
+   (whatever path it runs from, a separate CLI install included). It asks that
+   gateway whether work is running. One that stays idle when asked to hold new
+   turns is replaced with no dialog. One that is running work, or cannot say,
+   gets one dialog with two choices: stop the work and update, or keep using
+   the old version. The app never stops a gateway that may be running work
+   without the user's choice. Service-managed older gateways and older gateways
+   that hold no lock for this data folder are reused as they are, with no
+   dialog. Remote tunnels, unknown owners, same or newer versions, and Windows
+   are outside this replacement. Details: `docs/build/desktop-app.md`
 2. When nothing answers the first health check but the port is held by this
    app's own data-folder gateway (`gateway.lock` names its pid and that pid holds
    the lock) and it keeps failing for 15 seconds, offer Stop and restart or Quit

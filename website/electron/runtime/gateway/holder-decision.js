@@ -20,6 +20,14 @@ const { canonicalWindowsPath } = require("../../windows-port");
 // answers first; short enough that a wedged one is not a blank splash.
 const STUCK_GATEWAY_GRACE_MS = 15_000;
 const STUCK_GATEWAY_POLL_MS = 1_000;
+// How long after a commit was sent the app may still start a stop of that
+// gateway with no dialog. The gateway takes new turns again 120 seconds after
+// it took the hold (COMMIT_HOLD_SECS in restart_gate.py). A stop that was
+// started can need 30 seconds to reach its signal
+// (STUCK_GATEWAY_STOP_TIMEOUT_MS); the rest of the 40 seconds left is margin.
+const SILENT_STOP_BUDGET_MS = 80_000;
+// stopOrphanedGateway's answer when that time ran out before a stop was sent.
+const HOLD_OVER = "hold-over";
 // How a Windows gateway proven to serve this data folder is adopted when the
 // user chooses to use it (see provenWindowsHomeGateway): a plain local one.
 const PROVEN_HOME_OWNER = "kirocrew";
@@ -33,9 +41,9 @@ function quotedExecutable(command) {
 
 /**
  * What a launch does about a gateway already holding its port: adopt it, wait
- * out one that is draining, warn about an older one from this app's bundle,
- * offer to stop and restart an older one that nothing restarts or one for
- * this data folder that keeps failing its health check, refuse a holder it
+ * out one that is draining, replace an older one that nothing restarts (asking
+ * first when it is running work), offer to stop and restart one for this data
+ * folder that keeps failing its health check, refuse a holder it
  * cannot attribute, or hand a cross-family holder to the takeover prompt.
  *
  * Each verdict it returns is the supervisor's to act on. The one lifecycle
@@ -46,9 +54,13 @@ function quotedExecutable(command) {
  *        local gateway at all, read at each decision.
  * @param {(ownership: string) => void} deps.setGatewayOwnership  records how
  *        an adopted gateway is owned (see classifyAdoptedGateway).
+ * @param {(options?: {commit?: boolean, release?: boolean}) => Promise<{state: string, turns?: number, background?: number}>} deps.askGatewayIdle
+ *        the gateway's own answer to whether a stop would cut running work
+ *        (gateway-stop.js askGatewayIdle); never rejects.
  * @param {((pid: number) => Promise<boolean|null>)|null} [deps.isLaunchdJob]
  *        macOS only: whether launchd runs a pid as a job (port-holders.js).
  *        Without it no holder is ever an orphan (see orphanedHolderPid).
+ * @param {() => number} [deps.now]  a monotonic clock in milliseconds.
  */
 function createHolderDecision({
   app,
@@ -82,11 +94,17 @@ function createHolderDecision({
   fetchHealthInfo,
   fetchGatewayReadiness,
   resolveFamilyConflict,
+  askGatewayIdle,
   isLaunchdJob = null,
   windowsCommand = null,
   windowsStopPid = null,
+  // A monotonic clock in milliseconds, for the time a commit's hold lasts.
+  now = () => performance.now(),
 }) {
   const portNowFree = async () => (await probeGatewayPortBinding(PORT)) === "free";
+  // The older gateway the person chose to keep, held in memory only: it is
+  // not offered again while this app runs, and the next launch asks again.
+  let keptPid = 0;
 
   async function isCurrentBundleGateway() {
     if (!app.isPackaged || IS_WIN || !path.isAbsolute(processObj.resourcesPath || "")) return false;
@@ -133,8 +151,9 @@ function createHolderDecision({
    * own folder, which the stale check compares against, or "" when the
    * listener is not such a gateway.
    *
-   * Only the stale warning reads this. The update-time stop keeps
-   * isCurrentBundleGatewayForUpdate, so nothing is stopped because of it.
+   * Only the launch-time check for an older gateway reads this, and it stops
+   * such a gateway only when it holds this data folder's lock and no service
+   * runs it. The update-time stop keeps isCurrentBundleGatewayForUpdate.
    */
   async function previousManagedVersionFolder(gatewayVersion) {
     if (!app.isPackaged || IS_WIN || !path.isAbsolute(processObj.resourcesPath || "")) return "";
@@ -185,14 +204,48 @@ function createHolderDecision({
   }
 
   /**
-   * Stop the orphan `judgedPid` the user chose to stop, with the command the
-   * dialog named, and report "spawn" once its port is free, or {stopFailed}
-   * while it still holds the port. The dialog can stay open for minutes, so
-   * the holder is proven again first: a port that emptied meanwhile is spawned
-   * into, and any other holder goes back through the ordinary decision.
+   * The one listener on PORT when it holds this data folder's gateway.lock
+   * (sameHomeGatewayPid), for a packaged app off Windows, else 0. Such a
+   * gateway is this home's whatever path it runs from (another install tree,
+   * a runtime copy), so an older one is treated like a bundled one, and
+   * replaced when no service restarts it. Windows proves its holder
+   * through provenWindowsHomeGateway instead.
+   *
+   * On Linux a systemd user unit's gateway has the per-user manager as its
+   * parent, not PID 1, so the port owner reads it as a plain local one; its
+   * cgroup names the unit, and such a holder (or one whose cgroup cannot be
+   * read) is not this proof's, because the unit would restart it.
+   * shortcut: any cgroup ending in `.service` fails this proof, so a gateway
+   * started from a shell that itself runs as a user service (tmux, a terminal
+   * server) is not replaced through it; match the gateway's own unit
+   * when that is reported.
    */
-  async function stopOrphanedGateway(judgedPid, rebindDepth) {
-    if ((await orphanedHolderPid()) !== judgedPid) {
+  async function homeLockHolderPid() {
+    if (!app.isPackaged || IS_WIN) return 0;
+    const pid = await sameHomeGatewayPid();
+    if (!pid || processObj.platform !== "linux") return pid;
+    let cgroup = "";
+    try { cgroup = String(await fs.promises.readFile(`/proc/${pid}/cgroup`, "utf8")); } catch { return 0; }
+    const inServiceUnit = cgroup.split("\n").some((line) => line.trim().endsWith(".service"));
+    return inServiceUnit || !cgroup.trim() ? 0 : pid;
+  }
+
+  /**
+   * Stop the holder `judgedPid` the app may stop, with the lock-checked port
+   * stop, and report "spawn" once its port is free, or {stopFailed} while it
+   * still holds the port. A dialog before the stop can stay open for minutes,
+   * so the holder is proven again first, by the same `prove` that judged it: a
+   * port that emptied meanwhile is spawned into, and any other holder goes
+   * back through the ordinary decision.
+   *
+   * `holdOver` says whether the answer this stop rests on has run out. It is
+   * read right before the port stop is started, and a true answer starts
+   * nothing and returns HOLD_OVER.
+   */
+  async function stopOrphanedGateway(judgedPid, rebindDepth, prove = orphanedHolderPid, {
+    status = "Stopping the previous gateway…", holdOver = () => false,
+  } = {}) {
+    if ((await prove()) !== judgedPid) {
       if (await portNowFree()) {
         glog(`orphaned gateway: :${PORT} emptied while the dialog was open, starting the bundled backend`);
         return "spawn";
@@ -200,7 +253,8 @@ function createHolderDecision({
       glog(`orphaned gateway: :${PORT} changed holder while the dialog was open, re-validating instead of stopping`);
       return resolveGatewayConflict(rebindDepth + 1);
     }
-    sendStatus("Stopping the previous gateway…");
+    if (holdOver()) return HOLD_OVER;
+    sendStatus(status);
     // The CLI exits non-zero when nothing was left to stop, so only a holder
     // still on the port makes a refused stop a failure.
     if (!(await runPortStop()) && !(await portNowFree())) return { stopFailed: [judgedPid] };
@@ -211,18 +265,13 @@ function createHolderDecision({
   }
 
   /**
-   * The one dialog about a local gateway this app found already holding its
-   * port. `stale` is a same-family gateway older than this app; `stuck` is a
-   * gateway for this app's own data folder that keeps failing its health check.
-   * Both name the same lock-checked command, so the copy is built in one place.
-   * A stale gateway that is `orphaned` (orphanedHolderPid) is also offered the
-   * stop, because nothing would start it again.
+   * The dialog about a gateway for this app's own data folder that keeps
+   * failing its health check. `stuck` offers the stop; `stuck-manual` names
+   * the lock-checked command where the app cannot pin a stop to the process.
    *
-   * @returns {Promise<"continue"|"stop-restart"|"quit">}
+   * @returns {Promise<"stop-restart"|"quit">}
    */
-  async function askAboutExistingGateway(kind, {
-    localOwner, orphaned = false, oldVersion = "", appVersion = app.getVersion(),
-  }) {
+  async function askAboutExistingGateway(kind, { localOwner }) {
     const stopCommand = `kirocrew stop --port ${PORT}`;
     const serviceNote = localOwner === "service"
       ? "\nIf the gateway starts again automatically, stop or update the service that restarts it."
@@ -238,39 +287,122 @@ function createHolderDecision({
       });
       return response === 0 ? "stop-restart" : "quit";
     }
-    if (kind === "stuck-manual") {
-      // No pidfd here to pin the stop to the checked process, so the app
-      // does not stop it. It names the lock-checked command instead.
-      await dialog.showMessageBox({
-        type: "warning",
-        message: "The gateway is not responding.",
-        detail: `A Kiro Crew gateway for this data folder is running on port ${PORT} but has not answered for at least ${Math.round(STUCK_GATEWAY_GRACE_MS / 1000)} seconds.\n\nTo fix it, quit Kiro Crew.\nRun this command in Terminal:\n${stopCommand}${serviceNote}\nThen reopen Kiro Crew.`,
-        buttons: ["Quit"],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      return "quit";
-    }
-    if (orphaned) {
-      const { response } = await dialog.showMessageBox({
-        type: "warning",
-        message: "The gateway is still running an older version.",
-        detail: `This app is version ${appVersion}. The gateway is still running version ${oldVersion}.\n\nStop and restart stops that gateway with ${stopCommand} and starts this version's gateway. Anything the old gateway was still doing is stopped with it.\n\nContinue will try to connect to the existing gateway; updated features may be unavailable.`,
-        buttons: ["Stop and restart", "Continue with existing gateway", "Quit"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      return ["stop-restart", "continue", "quit"][response] || "continue";
-    }
-    const { response } = await dialog.showMessageBox({
+    // stuck-manual: no pidfd here to pin the stop to the checked process, so
+    // the app does not stop it. It names the lock-checked command instead.
+    await dialog.showMessageBox({
       type: "warning",
-      message: "The gateway is still running an older version.",
-      detail: `This app is version ${appVersion}. The gateway is still running version ${oldVersion}.\n\nContinue will try to connect to the existing gateway; updated features may be unavailable.\n\nTo finish the update, quit Kiro Crew.\nRun this command in Terminal:\n${stopCommand}${serviceNote}\nThen reopen Kiro Crew.`,
-      buttons: ["Continue with existing gateway", "Quit"],
+      message: "The gateway is not responding.",
+      detail: `A Kiro Crew gateway for this data folder is running on port ${PORT} but has not answered for at least ${Math.round(STUCK_GATEWAY_GRACE_MS / 1000)} seconds.\n\nTo fix it, quit Kiro Crew.\nRun this command in Terminal:\n${stopCommand}${serviceNote}\nThen reopen Kiro Crew.`,
+      buttons: ["Quit"],
       defaultId: 0,
       cancelId: 0,
     });
-    return response === 1 ? "quit" : "continue";
+    return "quit";
+  }
+
+  /**
+   * Replace an older gateway the app may stop (`judgedPid`, proven by
+   * `prove`), asking the person only when the gateway says work is running
+   * or cannot say. An idle gateway is asked again with `commit`, so no turn
+   * starts between the answer and the stop; only a committed idle answer
+   * replaces it with no dialog. Every stop here is the lock-checked port stop
+   * (`kirocrew stop --port <port> --keeps-grants`), never POST /api/shutdown,
+   * which has none of the CLI's refusals. A stop with no dialog is started
+   * only while the gateway's hold can still be in force
+   * (SILENT_STOP_BUDGET_MS); past it the app tries to release it, and
+   * the decision runs again when this launch has not rechecked the holder yet,
+   * else the person is asked. An answer, plain or commit, idle or busy, that
+   * carries `heldOff` (a worktree removal or a cutover in progress) stops
+   * nothing and asks nobody: a hold this app may have set is released and the
+   * old gateway is kept until the next launch. Returns a resolveGatewayConflict
+   * outcome, or "keep" to adopt the old gateway.
+   */
+  async function replaceOlderGateway(judgedPid, rebindDepth, prove, { oldVersion, appVersion }) {
+    let answer = await askGatewayIdle({});
+    // Whether the gateway may be holding new turns back for this app: it
+    // promised to, or its answer to the commit never arrived.
+    let mayHold = false;
+    // Until when a stop with no dialog may be sent, or 0 when none may. It is
+    // counted from before the commit is sent, so it can only end too early.
+    let silentStopUntil = 0;
+    if (answer.state === "idle" && !answer.heldOff) {
+      const sentAt = now();
+      answer = await askGatewayIdle({ commit: true });
+      mayHold = answer.state === "idle" || answer.state === "down";
+      if (answer.state === "idle") silentStopUntil = sentAt + SILENT_STOP_BUDGET_MS;
+    }
+    // The gateway takes new turns again when it stays, but only the one that
+    // was asked: a release must not reach a holder that replaced it.
+    const releaseIfStillAsked = async () => {
+      if (!mayHold || (await prove()) !== judgedPid) return;
+      const reply = await askGatewayIdle({ release: true });
+      if (reply.state !== "released") glog(`older gateway: the release was not confirmed (${reply.state})`);
+      else if (reply.released === false) glog("older gateway: the gateway was holding no new turns back when released");
+    };
+    glog(`older gateway: pid ${judgedPid} on :${PORT} answered the idle check with ${answer.state}${mayHold ? " (new turns held)" : ""}`);
+    if (answer.heldOff) {
+      // A stop now would cut the gateway's own work part way through, and
+      // `kirocrew stop` would refuse it anyway.
+      glog(`older gateway: pid ${judgedPid} is held off (${answer.heldOff}), keeping ${oldVersion} on :${PORT} for now`);
+      await releaseIfStillAsked();
+      return "keep";
+    }
+    if (answer.state !== "idle" && (await askAboutOlderGateway(answer, { oldVersion, appVersion })) !== "stop") {
+      glog(`older gateway: keeping ${oldVersion} on :${PORT}`);
+      await releaseIfStillAsked();
+      return "keep";
+    }
+    const stop = (holdOver) => stopOrphanedGateway(judgedPid, rebindDepth, prove, {
+      status: `Updating the gateway to ${appVersion}…`,
+      holdOver,
+    });
+    // Only a stop nobody clicked rests on the gateway's hold.
+    let outcome = await stop(() => silentStopUntil > 0 && now() > silentStopUntil);
+    if (outcome === HOLD_OVER) {
+      // The gateway may be taking turns again, so its idle answer is spent
+      // and it gets its turns back.
+      glog(`older gateway: pid ${judgedPid} was not stopped in time after its idle answer`);
+      await releaseIfStillAsked();
+      mayHold = false;
+      // One fresh try from the start. A launch that has already rechecked
+      // the holder, for this or because the holder changed, asks the person
+      // instead of going round again.
+      if (rebindDepth < 1) return resolveGatewayConflict(rebindDepth + 1);
+      if ((await askAboutOlderGateway({ state: "down" }, { oldVersion, appVersion })) !== "stop") {
+        glog(`older gateway: keeping ${oldVersion} on :${PORT}`);
+        return "keep";
+      }
+      outcome = await stop();
+    }
+    if (outcome !== "spawn") await releaseIfStillAsked();
+    return outcome;
+  }
+
+  /**
+   * The one dialog about an older gateway the app may stop that is running
+   * work (`busy`, with the gateway's counts) or cannot say whether it is.
+   * Stop is the default; Keep, also Escape, adopts the old gateway.
+   *
+   * @returns {Promise<"stop"|"keep">}
+   */
+  async function askAboutOlderGateway(answer, { oldVersion, appVersion }) {
+    const counted = (count, noun) => (count > 0 ? `${count} ${noun}${count === 1 ? "" : "s"}` : "");
+    const running = answer.state === "busy"
+      ? [counted(answer.turns, "chat"), counted(answer.background, "background job")].filter(Boolean).join(", ")
+      : "";
+    // A busy answer with no count to name reads as one that could not tell.
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      message: running
+        ? `Kiro Crew was updated to ${appVersion}, but work is still running on ${oldVersion}`
+        : `Kiro Crew was updated to ${appVersion}, but the gateway is still running ${oldVersion}`,
+      detail: `${running ? `Still running: ${running}.` : "It could not say whether work is running."}\n`
+        + "Chats that are stopped keep their history and a Resume button.",
+      buttons: ["Stop work and update", `Keep using ${oldVersion}`],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return response === 0 ? "stop" : "keep";
   }
 
   /**
@@ -457,11 +589,14 @@ function createHolderDecision({
     const holders = [];
     const localOwner = remoteHost ? "foreign" : await probeGatewayPortOwner(PORT, { holders });
     let bundleVersion = "";
+    // This home's lock holder counts only for a plain local owner: a service
+    // would start the old gateway again, so there is nothing to offer it.
     const bundledGateway = getRunLocalGateway()
       && health?.version !== app.getVersion()
       && (localOwner === "kirocrew" || localOwner === "service")
       && (await isCurrentBundleGateway()
-        || Boolean(bundleVersion = await previousManagedVersionFolder(health?.version)));
+        || Boolean(bundleVersion = await previousManagedVersionFolder(health?.version))
+        || (localOwner === "kirocrew" && Boolean(await homeLockHolderPid())));
     const decision = decideGatewayAction(app.getVersion(), health, {
       localOwner, bundledGateway, bundleVersion, ownEdition: readBakedEdition(),
     });
@@ -510,14 +645,25 @@ function createHolderDecision({
       adoptOwner = PROVEN_HOME_OWNER;
     }
     if (decision.action === "warn-stale") {
-      glog(`bundled gateway ${decision.oldVersion} predates app ${bundleVersion || app.getVersion()} — warning before reuse`);
-      const orphanPid = await orphanedHolderPid();
-      const choice = await askAboutExistingGateway("stale", {
-        localOwner, orphaned: Boolean(orphanPid), oldVersion: decision.oldVersion,
-        appVersion: bundleVersion || app.getVersion(),
-      });
-      if (choice === "quit") return "abort";
-      if (choice === "stop-restart") return stopOrphanedGateway(orphanPid, rebindDepth);
+      const appVersion = bundleVersion || app.getVersion();
+      // The app may stop only this home's lock holder with no service behind
+      // it: nothing would start it again. Any other older gateway is reused
+      // as it is, with no dialog.
+      const plainLocal = localOwner === "kirocrew";
+      const homePid = plainLocal ? await homeLockHolderPid() : 0;
+      if (homePid && homePid === keptPid) {
+        // The person chose to keep this gateway earlier in this app session.
+        glog(`older gateway: pid ${keptPid} on :${PORT} was kept earlier in this session, reusing it`);
+      } else if (homePid) {
+        glog(`older gateway ${decision.oldVersion} predates app ${appVersion} — replacing it`);
+        const outcome = await replaceOlderGateway(homePid, rebindDepth, homeLockHolderPid, {
+          oldVersion: decision.oldVersion, appVersion,
+        });
+        if (outcome !== "keep") return outcome;
+        keptPid = homePid;
+      } else {
+        glog(`bundled gateway ${decision.oldVersion} predates app ${appVersion} — no proof the app may stop it, reusing it`);
+      }
     }
     if (decision.action === "reuse" || decision.action === "warn-stale") {
       // Adopt-or-wait. Only a positive shutting-down verdict refuses adoption;
