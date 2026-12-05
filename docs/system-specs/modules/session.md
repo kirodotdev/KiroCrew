@@ -82,7 +82,14 @@ projects from `turn_running`, and treats the first row reporting false as the
 end of that slot's turn. `settleEndedActiveTurn` in
 `website/src/store/chat/runState.ts` settles the active mirror; background rows
 apply the same `_done`-equivalent settlement to the keyed run and cached
-transcript before recording the turn as ended. The slots row and terminal
+transcript before recording the turn as ended. That settlement, and the
+stand-ins for a `_done` that never came (`settleStopNotRunning` and the
+background idle branch of `syncSlotRunningFromServer`), also mark each tool
+call the turn left unreturned `turn_ended`, which reads finished but not
+returned, so the call keeps the output it streamed and a Stop still rejects
+it: only a user row clears the tool log, so a turn the gateway starts with an
+`inject`, `subagent` or `nudge` row would otherwise show that call running
+again. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
@@ -164,7 +171,7 @@ an owner (`website/src/store/chatSlice.ownership.test.ts`).
 | `website/src/store/chat/slotRefresh.ts` | `refreshSlot` and `warmSlotCache`, the re-reads that do not switch |
 | `website/src/store/chat/lifecycle.ts` | `createSlot`, `forkSlot`, `resumeFromHistory`, `fetchHistory` and `deleteHistorySession`, with the notices a failed attempt leaves |
 | `website/src/store/chat/slotResidue.ts` | teardown of slots that left the authoritative list, and the one list of per-slot maps every teardown clears |
-| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, the tool-call / approval / tool-result frames that fill the log, and `settleToolLogFromRows`, which `refreshSlot`, `switchSlot` and `warmSlotCache` run on each page they apply so a call whose newest row the page marks `done` reads returned (a `tool_result` frame is not replayed to a socket that missed it); an entry made after the read started is left to its own frames |
+| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, the tool-call / approval / tool-result frames that fill the log, and `settleToolLogFromRows`, which `refreshSlot`, `switchSlot` and `warmSlotCache` run on each page they apply so a call whose newest row the page marks `done` reads returned (a `tool_result` frame is not replayed to a socket that missed it); an entry made after the read started is left to its own frames; and `settleUnreturnedToolCalls`, which every turn-end settlement in `runState.ts` runs so no call of an ended turn reads as running (`turn_ended`, read by the pill, the footer's stall notice and the status line) |
 | `website/src/store/chat/composerCards.ts` | the cards above the composer, one per slot: the question card, follow-up suggestions and the folder suggestion |
 | `website/src/store/chat/automations.ts` | monitor and goal-loop automations per slot, reconciled from the REST snapshots and upserted from live frames |
 | `website/src/store/chat/workflows.ts` | live dynamic-workflow runs, their reconcile against the authoritative run list, and the sidebar's per-session activity selectors |

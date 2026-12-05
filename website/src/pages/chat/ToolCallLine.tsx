@@ -286,7 +286,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const e = lookupLogEntry(index, toolCallId, label)
   if (e) {
     const rejected = !!e.rejected || wasRejectedByPerm()
-    const isDone = toolReturned(e) || rejected || autoDenied || !slotRunning
+    const isDone = toolReturned(e) || !!e.turn_ended || rejected || autoDenied || !slotRunning
     // A log entry seeded from `tool_status` (a slot this tab did not watch)
     // has no input or output. The persisted row carries both, and for a call
     // that still runs it holds the progress the watch-ack catch-up restored.
@@ -443,7 +443,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
   const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
     const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.rejected
+    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
   })
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
