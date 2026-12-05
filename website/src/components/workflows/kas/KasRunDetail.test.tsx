@@ -188,6 +188,16 @@ describe('KasRunDetail', () => {
     expect(screen.getByText('Plan').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
   })
 
+  it("opens a loop step named by its id alone on the pass that ran it, not the loop's definition row", async () => {
+    // Given: a loop in its second pass, and a selection that names its Fix step by id only, as a step's note does
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'fix' }))
+    // When: the run view opens on that selection
+    renderDetail(kasLoopRow(), { selectedNodeId: 'fix' })
+    // Then: it reads the first pass's Fix, the one instance with a session
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'fix', 'loop/iter-0/fix'))
+    expect(api.kasStepTranscript).not.toHaveBeenCalledWith('wf-1', 'fix', 'loop/fix')
+  })
+
   it('names the parent chat in the breadcrumb, from the store', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const store = createTestStore()
