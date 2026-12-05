@@ -11,7 +11,6 @@ owner's dashboard only and leave a Security Event Log row for every refusal and 
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -324,15 +323,39 @@ def test_a_floor_that_cannot_be_read_refuses(monkeypatch) -> None:
 # ── read and write ──────────────────────────────────────────────────────────
 
 
+def _revision() -> str:
+    return owner_ceilings.read_ceiling(APP, _declared()).revision
+
+
 def test_an_absent_file_is_the_empty_ceiling_and_a_save_creates_it() -> None:
     view = owner_ceilings.read_ceiling(APP, _declared())
-    assert (view.state, view.values, view.revision) == ("absent", {}, "")
+    assert (view.state, view.values) == ("absent", {})
     written = owner_ceilings.write_ceiling(
-        APP, _declared(), {"mode": "propose"}, "", before_publish=_publish_nothing
+        APP, _declared(), {"mode": "propose"}, view.revision, before_publish=_publish_nothing
     )
     assert written.state == "ok" and written.values == {"mode": "propose"}
     assert json.loads(_path().read_text(encoding="utf-8")) == {"mode": "propose"}
-    assert written.revision == hashlib.sha256(_path().read_bytes()).hexdigest()
+    assert written.revision == _revision() != view.revision
+
+
+def test_the_revision_binds_the_declaration_as_well_as_the_file() -> None:
+    """A form opened before an app update must not save against the newer fields.
+
+    The update below declares ``autonomy_rules`` for a file that already holds rules; a
+    save of the older form names only ``mode``, so it would delete the stored rules.
+    """
+    rules = [{"source": "pagerduty", "mode": "act", "resource_glob": "db-*"}]
+    _path().write_text(json.dumps({"mode": "observe", "autonomy_rules": rules}), encoding="utf-8")
+    older = _manifest([{**DECLARATION[0], "fields": [MODE]}]).ownerCeilings[0]
+    shown = owner_ceilings.read_ceiling(APP, older)
+    assert shown.values == {"mode": "observe"}
+    assert shown.revision != _revision()
+    with pytest.raises(owner_ceilings.CeilingWriteRefused) as refused:
+        owner_ceilings.write_ceiling(
+            APP, _declared(), {"mode": "act"}, shown.revision, before_publish=_publish_nothing
+        )
+    assert refused.value.code == "owner_ceiling_changed"
+    assert json.loads(_path().read_text(encoding="utf-8"))["autonomy_rules"] == rules
 
 
 def test_a_save_replaces_only_the_declared_keys() -> None:
@@ -379,6 +402,8 @@ def test_a_stale_revision_writes_nothing() -> None:
         (b'{"mode": "everything"}', "outside_shape"),
         (b" " * (owner_ceilings.MAX_FILE_BYTES + 1), "unreadable"),
     ],
+    # Explicit ids: the oversized file's bytes would otherwise be the test's node id.
+    ids=["not-json", "not-utf8", "not-an-object", "stored-empty", "unlisted-choice", "oversized"],
 )
 def test_a_state_it_cannot_show_refuses_the_write(content: bytes, state: str) -> None:
     _path().write_bytes(content)
@@ -399,6 +424,33 @@ def test_a_file_with_a_second_name_is_unreadable(tmp_path: Path) -> None:
     assert owner_ceilings.read_ceiling(APP, _declared()).state == "unreadable"
 
 
+def test_a_required_field_the_file_lacks_is_shown_and_required_on_save() -> None:
+    """The file may hold the app's other values before the owner sets the field."""
+    required_mode = {**MODE, "required": True}
+    declaration = {
+        **_declared(),
+        "fields": _manifest([{**DECLARATION[0], "fields": [required_mode, RULES]}]).ownerCeilings[
+            0
+        ]["fields"],
+    }
+    _path().write_text(
+        json.dumps({"slack_channel": "C1", "autonomy_rules": [{"mode": "act"}]}), encoding="utf-8"
+    )
+    view = owner_ceilings.read_ceiling(APP, declaration)
+    assert (view.state, view.values) == ("ok", {"autonomy_rules": [{"mode": "act"}]})
+    with pytest.raises(owner_ceilings.CeilingWriteRefused, match="is required"):
+        owner_ceilings.write_ceiling(
+            APP, declaration, {"autonomy_rules": []}, view.revision, before_publish=_publish_nothing
+        )
+    owner_ceilings.write_ceiling(
+        APP, declaration, {"mode": "observe"}, view.revision, before_publish=_publish_nothing
+    )
+    assert json.loads(_path().read_text(encoding="utf-8")) == {
+        "mode": "observe",
+        "slack_channel": "C1",
+    }
+
+
 def test_a_save_the_read_would_refuse_is_not_published() -> None:
     """Within every declared cap, escaped text can still pass the read's size cap."""
     labels = {f"k{i}": "界" * shape.PAIR_VALUE_MAX_CHARS for i in range(shape.ROWS_DEFAULT_MAX)}
@@ -406,7 +458,7 @@ def test_a_save_the_read_would_refuse_is_not_published() -> None:
     keys: list[list[str]] = []
     with pytest.raises(owner_ceilings.CeilingWriteRefused) as refused:
         owner_ceilings.write_ceiling(
-            APP, _declared(), {"autonomy_rules": rules}, "", before_publish=keys.append
+            APP, _declared(), {"autonomy_rules": rules}, _revision(), before_publish=keys.append
         )
     assert refused.value.code == "owner_ceiling_too_large"
     assert keys == [] and not _path().exists()
@@ -417,7 +469,9 @@ def test_a_raising_audit_writes_nothing() -> None:
         raise OSError("audit log unwritable")
 
     with pytest.raises(OSError, match="audit log unwritable"):
-        owner_ceilings.write_ceiling(APP, _declared(), {"mode": "act"}, "", before_publish=refuse)
+        owner_ceilings.write_ceiling(
+            APP, _declared(), {"mode": "act"}, _revision(), before_publish=refuse
+        )
     assert not _path().exists()
 
 
@@ -528,7 +582,10 @@ async def test_the_owner_reads_and_saves_and_each_save_is_audited(
     (ceiling,) = body["ceilings"]
     assert (ceiling["file"], ceiling["state"], ceiling["values"]) == (FILE, "absent", {})
     status, body = await _call(
-        "owner", "PUT", f"{_URL}/{FILE}", {"values": {"mode": "act"}, "revision": ""}
+        "owner",
+        "PUT",
+        f"{_URL}/{FILE}",
+        {"values": {"mode": "act"}, "revision": ceiling["revision"]},
     )
     assert status == 200 and body["values"] == {"mode": "act"}
     (allowed,) = rows
@@ -540,7 +597,10 @@ async def test_the_owner_reads_and_saves_and_each_save_is_audited(
     # The row names the keys the save replaced, never their values.
     assert allowed["resources"] == f"name={APP!r} file={FILE!r} keys=['autonomy_rules', 'mode']"
     status, body = await _call(
-        "owner", "PUT", f"{_URL}/{FILE}", {"values": {"mode": "observe"}, "revision": ""}
+        "owner",
+        "PUT",
+        f"{_URL}/{FILE}",
+        {"values": {"mode": "observe"}, "revision": ceiling["revision"]},
     )
     assert (status, body["code"]) == (409, "owner_ceiling_changed")
     assert rows[-1]["outcome"] == "denied" and rows[-1]["error"] == "owner_ceiling_changed"
@@ -595,7 +655,7 @@ async def test_a_save_the_audit_cannot_record_is_not_made(
 
     monkeypatch.setattr(owner_ceilings_routes, "sel", lambda: _Unwritable())
     status, body = await _call(
-        "owner", "PUT", f"{_URL}/{FILE}", {"values": {"mode": "act"}, "revision": ""}
+        "owner", "PUT", f"{_URL}/{FILE}", {"values": {"mode": "act"}, "revision": _revision()}
     )
     assert (status, body["code"]) == (500, "owner_ceiling_not_saved")
     assert not _path().exists()

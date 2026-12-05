@@ -2475,7 +2475,8 @@ and the owner edits them on your app's page in Kiro Crew
   as a credential is refused too.
 - At most 4 ceilings, each with a `title`, an optional `description` and 1 to 16
   `fields`. A field has a `key`, a `label`, a `type`, an optional `help` line and an
-  optional `required` flag:
+  optional `required` flag (the owner fills the field in to save; a file without it still
+  shows):
   - `choice`: one of `choices` (1 to 32 `{value, label}`), shown as radio buttons;
   - `choices`: any of `choices`, stored as a list, shown as checkboxes;
   - `text`: one line, at most `maxLength` characters (256 by default, at most 1,024);
@@ -2487,8 +2488,9 @@ and the owner edits them on your app's page in Kiro Crew
   value, text with spaces around it, an undeclared key inside a `list` row, or a value
   that does not fit its field is shown as one the page cannot edit. A save keeps every key
   you did not declare as it is, and is refused when the file would grow past 256 KiB.
-- A save sends the revision the page read, and a file that changed in between is not
-  overwritten. Every save and every refusal is in the Security Event Log.
+- A save sends the revision the page read, and is refused when the file or your
+  declaration changed in between, so an update that adds a field never lets an older
+  form save without it. Every save and every refusal is in the Security Event Log.
 - Your app reads the file at `ctx.data_home / <file>` from in-process hooks
   (`backend.hooks`). A spawned backend runs in the sandbox, which hides the file from it.
 - Hosts at App Kit seam level 59 or later honour the field.

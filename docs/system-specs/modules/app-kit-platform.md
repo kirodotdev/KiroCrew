@@ -15982,7 +15982,9 @@ that starts with the app's name, `-` as `_`, then `_` (`my_app_policy.json` for
 256 by default), `pairs` (name and value rows, stored as an object, `maxItems` up to 100)
 or `list` (rows of up to 8 fields of the other four types, `maxItems` up to 100). `key`,
 `label` and `type` are required; `help` and `required` are optional; a field takes only
-the options of its type. Labels, help and choice names are the app's own text, shown as
+the options of its type. `required` binds what the owner saves, not what the file holds: a
+file that lacks the field (it may already hold the app's other values) still shows, and
+the owner fills the field in to save. Labels, help and choice names are the app's own text, shown as
 written. Any error refuses the whole declaration, and the manifest, at install.
 
 **Which file core serves** (`apps/owner_ceilings.serving_refusal`). A declaration only
@@ -16027,7 +16029,10 @@ is admitted here too, as on the built-in's own settings route.
 
 **The read** fails closed. The file is opened without following a link at its name
 (`platform_compat.open_file_no_reparse`) and must be a regular file with one name, under
-256 KiB. Its states: `absent` (no file: the empty ceiling, `revision` `""`), `ok`,
+256 KiB. Its `revision` is a SHA-256 over the declaration and the file's bytes (or their
+absence), so a save is refused when either changed since the page read it: a form opened
+before an app update that declares one more field would otherwise save without that field
+and delete its stored value. Its states: `absent` (no file: the empty ceiling), `ok`,
 `unreadable` (any error, a link, a second name, too large), `corrupt` (not UTF-8 JSON, or
 not an object at its root), `outside_shape` (a declared field holds a value that does not
 fit it) and `refused` (core does not serve the file). Only `ok` and `absent` carry values
@@ -16047,7 +16052,7 @@ type, under its caps, a listed choice, every required field set, a `list` row ne
 empty) and then, under one in-process lock per file (the gateway is the only writer, so
 there is no lock file an agent could hold), reads the file again, refuses a state other
 than `ok` or `absent` (`owner_ceiling_<state>`, 409) and a `revision` that is not the
-file's SHA-256 now (`owner_ceiling_changed`, 409), replaces the declared keys and keeps
+current one (`owner_ceiling_changed`, 409), replaces the declared keys and keeps
 every other key as it is (the file may hold the app's other values), refuses a result over
 the read's 256 KiB cap (`owner_ceiling_too_large`, 413: escaped text can pass every
 declared cap and still produce one, and the next read would refuse it), and publishes the

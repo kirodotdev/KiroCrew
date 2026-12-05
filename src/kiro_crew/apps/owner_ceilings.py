@@ -34,8 +34,9 @@ each read as a state that shows no form and refuses a write.
 
 **Write.** One read-modify-write per file under an in-process lock (the gateway is the
 only writer, so no lock file an agent could hold): the file is read again, its
-``revision`` (the SHA-256 of its bytes, ``""`` when absent) must equal the one the
-owner's page was showing, the declared keys are replaced with the checked values and
+``revision`` must equal the one the owner's page was showing (:func:`_revision`: the
+file's bytes, or their absence, together with the declaration the page was given, so an
+app update that changes the declaration under an open form refuses that form's save too), the declared keys are replaced with the checked values and
 every other key is kept as it is, and the result is published through the masked
 staging directory (``hidden_leaf_staging.publish_through_auth_store_staging``), so no
 temp beside the file ever holds the payload. A state the read refuses refuses the
@@ -167,22 +168,33 @@ def _read_bytes(path: Path) -> bytes | None:
     return data
 
 
-def _read_document(path: Path) -> tuple[str, dict[str, Any], str, str]:
-    """``(state, document, revision, error)`` for the file at *path*."""
+def _revision(declaration: dict[str, Any], data: bytes | None) -> str:
+    """What a save must name: the file's bytes (or their absence) and the declaration.
+
+    A save replaces every declared key, so it is only right against the fields the page
+    showed; with the bytes alone, a form opened before an app update that declares one
+    more field would save without it and delete that field's stored value.
+    """
+    shape = json.dumps(declaration, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    body = b"absent" if data is None else b"file:" + data
+    return hashlib.sha256(shape + b"\0" + body).hexdigest()
+
+
+def _read_document(path: Path) -> tuple[str, dict[str, Any], bytes | None, str]:
+    """``(state, document, bytes, error)`` for the file at *path* (bytes ``None`` when absent)."""
     try:
         data = _read_bytes(path)
     except OSError as exc:
-        return STATE_UNREADABLE, {}, "", str(exc) or type(exc).__name__
+        return STATE_UNREADABLE, {}, None, str(exc) or type(exc).__name__
     if data is None:
-        return STATE_ABSENT, {}, "", ""
-    revision = hashlib.sha256(data).hexdigest()
+        return STATE_ABSENT, {}, None, ""
     try:
         document = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return STATE_CORRUPT, {}, revision, f"not UTF-8 JSON: {exc}"
+        return STATE_CORRUPT, {}, data, f"not UTF-8 JSON: {exc}"
     if not isinstance(document, dict):
-        return STATE_CORRUPT, {}, revision, "the file's root is not a JSON object"
-    return STATE_OK, document, revision, ""
+        return STATE_CORRUPT, {}, data, "the file's root is not a JSON object"
+    return STATE_OK, document, data, ""
 
 
 def read_ceiling(app_name: str, declaration: dict[str, Any]) -> CeilingView:
@@ -195,7 +207,8 @@ def read_ceiling(app_name: str, declaration: dict[str, Any]) -> CeilingView:
 
 
 def _read_view(declaration: dict[str, Any]) -> tuple[CeilingView, dict[str, Any]]:
-    state, document, revision, error = _read_document(ceiling_path(declaration["file"]))
+    state, document, data, error = _read_document(ceiling_path(declaration["file"]))
+    revision = "" if state == STATE_UNREADABLE else _revision(declaration, data)
     if state != STATE_OK:
         return CeilingView(declaration, state, revision=revision, error=error), {}
     try:
@@ -227,7 +240,7 @@ def write_ceiling(
 
     Raises :class:`CeilingWriteRefused` (nothing written) for a file core does not serve,
     values that do not fit the declaration, a file in a state the page cannot save over,
-    a *revision* that is not the file's current one, and a result over
+    a *revision* that is not the current one (:func:`_revision`), and a result over
     :data:`MAX_FILE_BYTES` (which the next read would refuse); ``OSError`` when the
     publish fails. *before_publish* is called with the declared keys the write replaces, under the
     lock and after every check: the route's fail-closed audit row, so a raise there
@@ -253,7 +266,8 @@ def write_ceiling(
             )
         if view.revision != revision:
             raise CeilingWriteRefused(
-                "owner_ceiling_changed", "the file changed since the page read it"
+                "owner_ceiling_changed",
+                "the file or its declaration changed since the page read it",
             )
         declared = {f["key"] for f in declaration["fields"]}
         kept = {k: v for k, v in document.items() if k not in declared}
