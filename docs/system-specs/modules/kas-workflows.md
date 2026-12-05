@@ -497,12 +497,18 @@ chat's turns to it.
   Kiro Agent backend whose router still holds a run, the reads (the state, a run, a
   project's runs, a chat's runs, a step transcript) and Stop stay open, so a run the
   switch went off under can still be watched and stopped. A project directory a
-  request names is confined first ("Reads and controls"), a launch runs in its
+  request names is confined first ("Reads and controls"), off the event loop like a
+  recipe directory's check, a launch runs in its
   chat's own project, every answer passes the dashboard's recursive redaction, and
   the module is a registered redaction sink.
 - A launch (`POST /api/workflows/kas/runs`) names an open chat. The route registers
   the pending launch (`prepare_launch`), queues the launch marker as that chat's next
   turn and answers 202; the run starts on the chat's own session when that turn runs.
+  Before it queues, it loads the chat's transcript window off the loop
+  (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
+  meanwhile. The observe starter loads it the same way: for a chat restored at
+  gateway start the observe turn is queued once the window is loaded, after the
+  same closed and busy checks, and its token is dropped when it does not start.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
   start a run, so a launched run and one the model starts both find their chat. The
