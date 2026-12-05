@@ -6336,7 +6336,9 @@ pin anything.
   writes; a store that still lacks it refuses pins (`no_identity`). A pin stores the
   token it saw (`incarnation_of`), and a different token at send time means the pinned
   record is gone: a fact deleted and saved again under the same key is a deleted pin,
-  never the new, unrelated value.
+  never the new, unrelated value. Pinning such a record again (`pin`, or
+  `remember_and_pin`) is not `already_pinned`: the live life replaces the old
+  pin in place (`_pin`, `_same_life`).
 - **Sent as it reads now.** `send_block` reads each pinned record by id from the
   chat's own store (the vector tier `ContextBuilder.get_memory_for` holds; no vector
   search) and renders a fact as its key and value, a directive as its rule with its NOT
