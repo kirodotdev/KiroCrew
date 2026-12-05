@@ -3487,8 +3487,10 @@ stamp's `fileServers`: a session-level element would outrank that entry, where
 the block entry does not), when another agent of the batch declares it, when the
 active agent does not reach it whole (its `tools` is not `"*"` and names neither
 `"*"` nor `@<server>`, or an `excludedTools` entry could cover one of its tools:
-`@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, `@powers`
-or any glob), when its entry has a key outside
+`@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, or a
+glob whose text before its first `*` or `?` can begin `@<server>/<tool>` or the
+`@mcp` tag, so `*delete*`, `@<server>/x*` and `@mc?` count and `shell*`, `@other/delete_*` and `@powers`
+do not), when its entry has a key outside
 `command`, `args`, `env`, `type`, `timeout`, `timeoutMs`, `versionNegotiation` (a
 no-op `disabled: false` or `disabledTools: []` aside) or a `versionNegotiation`
 KAS does not know, or when an `env` value holds `${` (KAS expands a reference only
