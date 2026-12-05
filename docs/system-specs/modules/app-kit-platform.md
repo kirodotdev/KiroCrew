@@ -15682,7 +15682,11 @@ not rebuilt every interval. `needs_consent`
 posts one needs-consent note, titled `<name> <version> wants new permissions` with a body
 that starts with the permissions it adds (the feed truncates a row at its end), whose
 "Review update" action (id `review`) only opens the app page, and that version is not
-retried; a newer one is. `failed` posts the error once per version, leaves the old
+retried; a newer one is. `failed` posts one note per version, whose body says the old
+version is still running, that the next check tries again and how many tries there are
+in all, and that the app's source is the thing to check if it stays on that version,
+with the redacted error last (the feed truncates a row at its end; tested by
+`test_a_failure_note_says_what_happens_next_before_the_error`). It leaves the old
 version running and is retried on later checks, up to `MAX_FAILED_ATTEMPTS` (3) tries
 at one published version: each try stops and restarts the app, so a refusal that recurs
 every time (an admission denial, a withdrawn trust grant) settles instead of repeating. A retryable refusal (a startup hook
