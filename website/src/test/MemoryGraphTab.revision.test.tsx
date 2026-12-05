@@ -801,6 +801,48 @@ describe('small fixes of the dots-only review', () => {
     expect(cosmos.instances[2].positions.length).toBe(0)
   })
 
+  it.each([
+    ['the same build', 'B1.1', 3],
+    ['another build', 'B2.0', 0],
+  ])('decides on kept tiles at the first overview when the overview was dropped while away: %s', async (_, layout, kept) => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    const first = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const a = render(<QueryClientProvider client={first}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    await drawn()
+    a.unmount()
+    // The overview query is gone (garbage-collected while the page was away).
+    first.clear()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout, revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    const second = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    onTestFinished(() => second.clear())
+    const again = render(<QueryClientProvider client={second}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    onTestFinished(() => again.unmount())
+    await waitFor(() => expect(cosmos.instances).toHaveLength(2), LAZY_INIT)
+    // The tiles are read again either way; only another build drops what was kept.
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
+    await act(async () => {})
+    expect(cosmos.instances[1].positions.length).toBe(kept * 2)
+  })
+
+  it('reads the overview again when a search answers under a newer placement of the same build', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    renderTab()
+    await drawn()
+    // A bot wrote a memory: the search reconciles and answers under the newer placement.
+    const added = node('dd', 'fact', 10, 10)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'B1.1', matches: [{ id: 'dd', x: 10, y: 10 }], total: 1 } as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(4), layout: 'B1.1', revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', nodes: [...NODES, added], cursor: null } as never)
+    const reads = vi.mocked(api.memoryGraphOverview).mock.calls.length
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'dd' } })
+    // The hit gets its dot: the overview is read again and the tiles with it.
+    await waitFor(() => expect(graph().positions.length).toBe(8), LAZY_INIT)
+    expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(reads + 1)
+  })
+
   it('starts no new pass after the tab unmounted', async () => {
     motion.reduced = true
     const held: (() => void)[] = []
