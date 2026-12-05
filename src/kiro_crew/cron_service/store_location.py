@@ -96,15 +96,14 @@ def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
     if not legacy.is_symlink() and legacy.is_file():
         replace_with_retry(legacy, target)
         return True
-    try:
-        resolved = legacy.resolve(strict=True)
-        if not resolved.is_relative_to(store_dir.resolve()) or not resolved.is_file():
-            logger.warning("Not adopting %s: it does not lead to a file in the data home", legacy)
-            return False
-        text = resolved.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        logger.warning("Not adopting %s: it could not be read as a store", legacy, exc_info=True)
+    # A target that cannot be resolved or read RAISES: the caller's handler then leaves the
+    # link and the layout as they were, so the jobs come back once the target is readable.
+    # Only a target that is positively not a store in the data home is refused.
+    resolved = legacy.resolve(strict=True)
+    if not resolved.is_relative_to(store_dir.resolve()) or not resolved.is_file():
+        logger.warning("Not adopting %s: it does not lead to a file in the data home", legacy)
         return False
+    text = resolved.read_text(encoding="utf-8")
     atomic_write(target, text, fsync=True)
     legacy.unlink()
     return True

@@ -323,3 +323,27 @@ def test_an_async_read_serves_the_cache_when_the_move_could_not_run(
         return sorted(j.name for j in await svc.list_jobs_async(include_disabled=True))
 
     assert asyncio.run(_read()) == ["kept"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink and permission fixture")
+def test_a_linked_store_that_cannot_be_read_is_left_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "elsewhere" / "jobs.json"
+    legacy = _symlinked_legacy(tmp_path, "kept", target, "elsewhere/jobs.json")
+    real_read = Path.read_text
+
+    def unreadable(self: Path, *args: object, **kwargs: object) -> str:
+        if self == target.resolve():
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    migrate_legacy_store(tmp_path)
+
+    assert legacy.is_symlink()
+    assert not (tmp_path / STORE_DIR / MARKER).exists()
+    assert not (tmp_path / _CRONS_FILE).exists()
+    assert not (tmp_path / "cron-history" / "migrated").exists()
+    monkeypatch.undo()
+    assert _job_names(tmp_path) == ["kept"]
