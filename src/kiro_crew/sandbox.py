@@ -271,6 +271,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _app_data_dir_settled,
         _app_declared_leaves,
         _app_declared_readonly_leaves,
+        _declared_dir_files,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
         _hardlink_refused_leaves,
