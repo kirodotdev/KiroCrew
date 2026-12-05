@@ -12767,6 +12767,7 @@
       "mcp_sign_in_message": "{{name}} にサインイン",
       "send_failed_connection": "送信できませんでした — 接続を確認してから、もう一度お試しください。",
       "session_not_found": "セッション「{{name}}」が見つかりません",
+      "address_started_by_other": "「{{title}}」は別の人が開始したため、このアドレスでは開きませんでした。",
       "no_session_named": "{{name}} という名前のセッションはありません。リンクを確認するか、新しいチャットを開始してください。",
       "short_name_also_names": "{{name}} という名前の複数のセッションのうち、最も古い「{{title}}」（{{date}} 開始）を開きました。その他のセッションは以下のとおりです。",
       "short_name_started": "{{date}} 開始",

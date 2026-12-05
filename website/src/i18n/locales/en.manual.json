@@ -6997,6 +6997,7 @@
       "mcp_sign_in_message": "Sign in to {{name}}",
       "send_failed_connection": "Couldn't send — check your connection and try again.",
       "session_not_found": "Session \"{{name}}\" not found",
+      "address_started_by_other": "\"{{title}}\" was started by another person, so this address did not open it.",
       "no_session_named": "No session is named {{name}}. Check the link, or start a new chat.",
       "short_name_also_names": "Opened \"{{title}}\" (started {{date}}), the oldest of several sessions named {{name}}. The others are listed below.",
       "short_name_started": "started {{date}}",
