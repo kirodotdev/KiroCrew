@@ -322,7 +322,8 @@ transcript (below); that `session/load` takes over no run.
 - Every project directory a request names is confined first
   (`project_root.confine_project_dir`): it must sit under the home directory, the
   gateway's project directory (`KIROCREW_PROJECT_DIR`) or a recent project, checked
-  on the normalized string and again after `realpath`.
+  on the normalized string and again after `realpath`. The check reads the
+  recent-projects file and resolves every root, so it runs off the event loop.
 
 ### Step transcript
 
