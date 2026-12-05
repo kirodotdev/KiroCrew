@@ -311,6 +311,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Display
   'display.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
+  'display.contrast': ['high contrast', 'more contrast', 'increase contrast', 'follow system contrast', 'low vision'],
   'display.copy-on-select': ['terminal copy on select', 'select to copy in terminal'],
   'display.ctrl-c-and-ctrl-v-copy-and-paste': ['terminal copy paste', 'paste in terminal', 'ctrl c interrupts'],
   'display.cursor-style': ['block cursor', 'bar cursor', 'underline cursor', 'terminal cursor', 'caret'],
