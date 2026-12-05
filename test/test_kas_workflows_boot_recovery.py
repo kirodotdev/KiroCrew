@@ -346,3 +346,51 @@ async def test_a_turn_started_while_a_cold_chat_reads_its_window_is_left_to_itse
 
     # Then: the window was loaded, the busy check saw the turn and sent nothing
     assert result == [("w1", "chat-1", "False")] and slot.window_pending is False
+
+
+async def test_boot_recovery_starts_once_per_process_and_stops_at_shutdown(monkeypatch):
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Given: a boot pass that waits until it is stopped
+    started: list[object] = []
+    began, release = asyncio.Event(), asyncio.Event()
+
+    async def recover(state):
+        started.append(state)
+        began.set()
+        await release.wait()
+
+    monkeypatch.setattr(handlers, "recover_runs_on_boot", recover)
+    state = SimpleNamespace(_background_tasks=set())
+
+    # When: the gateway starts it twice, then shuts down
+    handlers.start_kas_boot_recovery(state)
+    handlers.start_kas_boot_recovery(state)
+    (task,) = list(state._background_tasks)
+    await await_until(began)
+    handlers.cancel_kas_boot_recovery()
+    await await_until(asyncio.gather(task, return_exceptions=True))
+
+    # Then: one pass ran, tracked with the state's tasks, and the shutdown cancelled it
+    assert started == [state]
+    assert task.cancelled()
+    assert state._background_tasks == set()
+
+
+async def test_a_failed_boot_recovery_ends_its_task_without_raising(monkeypatch):
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Given: a boot pass that fails
+    async def recover(_state):
+        raise RuntimeError("Kiro Agent did not answer")
+
+    monkeypatch.setattr(handlers, "recover_runs_on_boot", recover)
+    state = SimpleNamespace(_background_tasks=set())
+
+    # When: the gateway starts it
+    handlers.start_kas_boot_recovery(state)
+    (task,) = list(state._background_tasks)
+    await await_until(asyncio.gather(task, return_exceptions=True))
+
+    # Then: the task ended without raising, so the failure stops nothing else at startup
+    assert task.done() and not task.cancelled() and task.exception() is None
