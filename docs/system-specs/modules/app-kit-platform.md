@@ -10618,7 +10618,13 @@ declarations, the frozen grants, E9 both ways, the paths the token reaches and t
 neighbours it does not, the two poster commands against the catalog, and `ctx.turns` and
 `ctx.github_cli` on a context built from the frozen `permissions`.
 
-Issue Radar (`issue-radar`) ships no wheel copy. Its pin row's frozen copy declares, beside
+Issue Radar (`issue-radar`) ships no wheel copy: the wheel pins it at
+`KiroCrewCaptain/kirocrew-app-issue-radar` release 0.1.4 with `minAppSdkLevel` 53, whose
+backend reaches the host only through the App Kit context and the backend SDK (§ 40). That
+release declares no `contributes.linkPreviews` (owner ruling D25): the chat hover card's
+`linkPreviewHosts` grant is one the deleted copy never declared, so it returns in a later
+release, which an adopted record takes as an update whose new grant the owner approves.
+Its pin row's frozen copy declares, beside
 its own namespace, its `githubCli` commands (§ 50) and `permissions.workerAutoApprove`
 (§ 36), the public spelling of each host service its repository's backend uses in place
 of the deleted copy's private names: `permissions.chatSlots` (§ 41) for its crews, each an
