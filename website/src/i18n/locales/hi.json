@@ -9289,10 +9289,10 @@
       "owner_ceilings_saved": "सहेज लिया।",
       "owner_ceilings_save_failed": "सहेजा नहीं गया: {{error}}",
       "owner_ceilings_changed": "तुम्हारे बदलाव करते समय यह सेटिंग कहीं और बदल गई, इसलिए तुम्हारा बदलाव सहेजा नहीं गया। अब मौजूदा मान दिख रहे हैं। अपना बदलाव फिर से करो।",
-      "owner_ceilings_state_unreadable": "Kiro Crew अभी यह सेटिंग नहीं पढ़ पा रहा, इसलिए इसे यहाँ नहीं बदला जा सकता।",
+      "owner_ceilings_state_unreadable": "{{productName}} अभी यह सेटिंग नहीं पढ़ पा रहा, इसलिए इसे यहाँ नहीं बदला जा सकता।",
       "owner_ceilings_state_corrupt": "इस सेटिंग की फ़ाइल खराब है, इसलिए इसे यहाँ नहीं बदला जा सकता।",
       "owner_ceilings_state_outside_shape": "इस सेटिंग में ऐसे मान हैं जिन्हें यह पेज नहीं दिखा सकता, इसलिए इसे यहाँ नहीं बदला जा सकता।",
-      "owner_ceilings_state_refused": "Kiro Crew इस ऐप के लिए यह सेटिंग नहीं रखता, इसलिए इसे यहाँ नहीं बदला जा सकता।",
+      "owner_ceilings_state_refused": "{{productName}} इस ऐप के लिए यह सेटिंग नहीं रखता, इसलिए इसे यहाँ नहीं बदला जा सकता।",
       "owner_ceilings_pair_unnamed": "{{label}} में एक पंक्ति में मान है पर नाम नहीं। नाम जोड़ो या पंक्ति हटाओ।",
       "owner_ceilings_pair_duplicate": "{{label}} में दो पंक्तियाँ एक ही नाम {{name}} इस्तेमाल करती हैं। हर पंक्ति को अपना नाम दो।"
     },

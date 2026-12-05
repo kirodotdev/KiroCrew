@@ -4367,10 +4367,10 @@
       "owner_ceilings_saved": "Saved.",
       "owner_ceilings_save_failed": "Not saved: {{error}}",
       "owner_ceilings_changed": "This setting changed while you were editing it, so your edit was not saved. The current values are shown now. Make your change again.",
-      "owner_ceilings_state_unreadable": "Kiro Crew can't read this setting right now, so it can't be changed here.",
+      "owner_ceilings_state_unreadable": "{{productName}} can't read this setting right now, so it can't be changed here.",
       "owner_ceilings_state_corrupt": "This setting's file is damaged, so it can't be changed here.",
       "owner_ceilings_state_outside_shape": "This setting holds values this page can't show, so it can't be changed here.",
-      "owner_ceilings_state_refused": "Kiro Crew doesn't keep this setting for this app, so it can't be changed here.",
+      "owner_ceilings_state_refused": "{{productName}} doesn't keep this setting for this app, so it can't be changed here.",
       "owner_ceilings_pair_unnamed": "In {{label}}, a row has a value but no name. Add a name or remove the row.",
       "owner_ceilings_pair_duplicate": "In {{label}}, two rows use the name {{name}}. Give each row its own name."
     },
