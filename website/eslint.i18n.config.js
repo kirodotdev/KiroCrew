@@ -1010,6 +1010,14 @@ export default [
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
               '^(VS Code|Kiro)$',
+              // The mouse the Logitech mouse haptics row names (`HAPTICS_MOUSE_MODEL`
+              // in pages/settings/NotificationsPanel.tsx), interpolated as
+              // `{{mouseModel}}`: a product name, the same in every language. It
+              // stays in code rather than a catalog because the inclusive-language
+              // gate flags the name's second word, and only a code line can carry
+              // that gate's exemption marker. Whole-value-anchored like the entries
+              // above.
+              '^MX Master 4$', // wokeignore:rule=master
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`
