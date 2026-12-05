@@ -5,8 +5,9 @@ one: ``/kirocrew dashboard`` mints a dashboard token for a channel user the
 install allow-lists, and their sends reach ``api_chat`` as a non-app request
 exactly as the owner's do. The crew-scoped session reads
 (``handlers_instances_crew_reads``) disclose the owner's peer corpus and need the
-narrower fact, so the gateway records ``is_owner_dashboard_request`` for the
-request that dispatched each turn and keeps it for the turn's duration:
+narrower fact, so the gateway records ``is_host_owner_dashboard_request`` (the
+machine owner, never a Shared Crew teammate) for the request that dispatched each
+turn and keeps it for the turn's duration:
 
 * a dashboard send, regenerate or rewind stamps it on the slot immediately
   before dispatch; the turn's outermost entry keeps it only for a user-sent
@@ -37,7 +38,8 @@ from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
 from kiro_crew.stats import Stats
 
 NON_OWNER = "telegram:4242"
-# An admitted Shared Crew teammate passes the owner gate, so its sends carry the mark.
+# An admitted Shared Crew teammate passes the owner gate, but is not the machine
+# owner, so its sends never carry the mark.
 TEAMMATE = "teammate"
 RELAY_TEAMMATE_KIND = "relay-teammate"
 
@@ -472,12 +474,39 @@ def test_editing_a_queued_entry_gives_it_the_editors_mark(tmp_path) -> None:
     assert entry.get("_directive_owner_origin") is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
+)
+async def test_the_queue_edit_route_gives_the_entry_the_editors_mark(
+    tmp_path, monkeypatch, subject: str | None, expected: bool
+) -> None:
+    """A teammate rewriting the owner's queued words takes the owner mark away."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = _busy(state.get_or_create_slot("s1"))
+    qid = slot.queue_append(
+        "owner's words", directive_user_origin=True, directive_owner_origin=True
+    )
+    from kiro_crew.dashboard.chat import api_chat_slot_queue_edit
+
+    app = _app(state, subject)
+    app.router.add_patch("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_edit)
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.patch(f"/api/chat/slots/s1/queue/{qid}", json={"content": "edited"})
+        assert resp.status == 200
+    (entry,) = slot._queue
+    assert entry["content"] == "edited"
+    assert entry.get("_directive_owner_origin", False) is expected
+
+
 # ── api_chat: the three delivery paths, for the owner and for another person ──
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_an_idle_send_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
@@ -500,7 +529,7 @@ async def test_an_idle_send_passes_the_mark_to_its_dispatch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_a_send_into_a_busy_slot_marks_its_queue_entry(
     tmp_path, monkeypatch, subject: str | None, expected: bool
@@ -520,7 +549,7 @@ async def test_a_send_into_a_busy_slot_marks_its_queue_entry(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_a_send_held_behind_sub_agents_marks_its_queue_entry(
     tmp_path, monkeypatch, subject: str | None, expected: bool
@@ -552,7 +581,7 @@ async def test_a_send_held_behind_sub_agents_marks_its_queue_entry(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_a_steer_reports_its_senders_mark_to_the_seam(
     tmp_path, monkeypatch, subject: str | None, expected: bool
@@ -593,7 +622,7 @@ def _conversation(state, key: str = "s1"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_a_regenerate_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
@@ -618,7 +647,7 @@ async def test_a_regenerate_passes_the_mark_to_its_dispatch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "expected"), [(None, True), (TEAMMATE, True), (RELAY_TEAMMATE_KIND, True)]
+    ("subject", "expected"), [(None, True), (TEAMMATE, False), (RELAY_TEAMMATE_KIND, False)]
 )
 async def test_a_rewind_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool

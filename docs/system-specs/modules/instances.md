@@ -4633,8 +4633,9 @@ for the turn's duration, as `_turn_owner_sent` on the slot (`slot_ladder`):
 
 - **passed by the dispatcher on the turn's own call**
   (`_run_chat(_directive_owner_origin=)`), never written onto the slot: `api_chat`'s
-  idle send, `regenerate` and `rewind` each pass `is_owner_dashboard_request(request)`
-  (decided at request time). The mark lives in that one dispatch, so a dispatch that
+  idle send, `regenerate` and `rewind` each pass `is_host_owner_dashboard_request(request)`
+  (decided at request time; a Shared Crew teammate passes the owner gate but is not
+  the owner, so its turn carries no mark). The mark lives in that one dispatch, so a dispatch that
   never starts (a Shared Crew admission that expires or is refused, a task cancelled
   before its first step) takes it with it;
 - **carried on a queued entry** as `_directive_owner_origin`, stamped by the
