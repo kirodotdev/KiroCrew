@@ -764,6 +764,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         cacheRef.current.add(key, rows, epoch)
         if (cacheRef.current.fresh(key)) failedTiles.current.delete(key)
         settleTileNotice()
+        // The last needed tile can land after its pass ended (a lane failed, Retry
+        // ran): the tiles no view needs go then. Before that this keeps every tile.
+        pruneTiles()
         swapIn()
       } catch (error) {
         if (gen === fetchGen.current && !cacheRef.current.fresh(key)) {
