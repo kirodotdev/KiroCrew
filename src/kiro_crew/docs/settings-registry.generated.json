@@ -1699,6 +1699,13 @@
       "description": "People tab, invites and shared sessions"
     },
     {
+      "id": "developer.use-kiro-workflows-when-kiro-agent-server-is-configured",
+      "label": "Use Kiro Workflows when Kiro Agent Server is configured",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.use-kiro-workflows-when-kiro-agent-server-is-configured",
+      "hint": "Turns on Kiro Workflows wherever Kiro Agent runs — the Workflows tab, the Task Runner, workflows started from a chat, and recovery of interrupted runs on boot. Saved on this gateway, not per device; each chat picks it up when its next session starts."
+    },
+    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",

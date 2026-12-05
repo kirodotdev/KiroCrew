@@ -11,6 +11,7 @@ import { inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { type SelectionEndpoints, restoreEndpointToTranscript, rowEndpoints, nextRetainedRange } from '../../../utils/selectionRetention'
 import { useVirtualChat } from '../../../hooks/virtualizer/useVirtualChat'
 import { slashRefusal, type RefusedPressAction } from './turnActions'
+import type { SlashStage } from '../ChatInput'
 
 // The walk's gates and tunings live in pagination.ts so the pane transcript's
 // walk (chat-core/transcript/useEarlierHistoryWalk) reads the same numbers.
@@ -569,7 +570,7 @@ export function useTranscriptPaging({
   }, [activeSlot, setPinExpanded, setPinned])
 
   // Stable: setRefusedPress never changes, so the steer callback is not rebuilt.
-  const reportSlashRefusal = useCallback((res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }) => {
+  const reportSlashRefusal = useCallback((res: { stage?: SlashStage; error?: string }) => {
     setRefusedPress(slashRefusal(res))
   }, [setRefusedPress])
   return {

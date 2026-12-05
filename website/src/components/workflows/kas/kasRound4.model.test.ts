@@ -114,7 +114,7 @@ describe('gap 1 / 23 — step-row lines', () => {
 
   it('nodeWaitLabel reads KAS\u2019s wait flag', () => {
     expect(nodeWaitLabel({ waitingFor: 'approval' })).toBe(i18nT('apps.workflows.kas.needs_approval'))
-    expect(nodeWaitLabel({ waitingFor: 'input' })).toBe(i18nT('apps.workflows.kas.waiting_for_you'))
+    expect(nodeWaitLabel({ waitingFor: 'input' })).toBe(i18nT('apps.workflows.kas.state_needs_you'))
     expect(nodeWaitLabel({ waitingFor: null })).toBeNull()
   })
 

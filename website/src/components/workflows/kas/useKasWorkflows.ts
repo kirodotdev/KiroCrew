@@ -10,10 +10,12 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
-import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
-import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
+import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
+import { queryClient } from '../../../api/queryClient'
+import { safeGetItem } from '../../../utils/safeStorage'
+import { savePrefExplicitly } from '../../../lib/uiPrefs'
 import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
 
 /**
@@ -50,6 +52,17 @@ export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean }
     enabled: engine.data?.engine === 'kas',
     loading: engine.isLoading,
   }
+}
+
+/**
+ * The switch as the engine probe of {@link useKasWorkflowsEnabled} last
+ * answered it, for code that runs outside a component (the composer's
+ * `/workflow-*` intercept). Off until a probe has answered, so a command typed
+ * before then reaches the model, as it does with the switch off; the chat's
+ * transcript runs the probe, so it has answered by the time a chat takes input.
+ */
+export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
+  return client.getQueryData<WorkflowEngineInfo>(KAS_ENGINE_KEY)?.engine === 'kas'
 }
 
 /**
@@ -168,7 +181,7 @@ export function useKasParityActions() {
   return { retry, restart, step, question }
 }
 
-// ── Workflow dock layout: a device-local display preference ──
+// ── Workflow dock layout: a display preference the settings backup carries ──
 
 /** How several live workflows in one chat collapse: stacked cards, or one combined card. */
 export type KasDockMode = 'stack' | 'combined'
@@ -180,7 +193,9 @@ export function readKasDockMode(): KasDockMode {
 }
 
 export function writeKasDockMode(mode: KasDockMode): void {
-  safeSetItem(KAS_DOCK_MODE_KEY, mode)
+  // The settings backup carries this key (DURABLE_PREF_KEYS); the explicit
+  // seam marks the choice so a failed restore does not put an older one over it.
+  savePrefExplicitly(KAS_DOCK_MODE_KEY, mode)
   window.dispatchEvent(new Event(KAS_DOCK_MODE_EVENT))
 }
 
@@ -387,6 +402,23 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
   return enabled ? data : undefined
+}
+
+/**
+ * Whether the shared live state holds a run of chat *slotKey*, finished ones
+ * included: the side panel offers its Workflows tab on it. False, with no
+ * request, until the preview is on and the gateway answers `kas`.
+ */
+export function useKasChatHasRuns(slotKey: string): boolean {
+  const { enabled } = useKasWorkflowsEnabled()
+  const { data } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: enabled && !!slotKey,
+    structuralSharing: keepSameRevision,
+    select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
+  })
+  return enabled && data === true
 }
 
 /**
