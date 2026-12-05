@@ -152,6 +152,8 @@ def first_prompt_brief_wait(
         # A person is waiting: the agent's own servers moved onto the session are
         # left to the first turn as the rest of its own are.
         sent = [element for element in sent if not _moved_onto_session(element)]
+    others = _not_its_own(params, agent)
+    sent = [e for e in sent if not (isinstance(e, dict) and e.get("name") in others)]
     return tuple(name for name in roster_names(sent, STATUS_CAP) if name not in required)
 
 
@@ -182,10 +184,11 @@ def left_to_first_turn(
     }
     own = _own_servers(params, agent)
     servers = params.get("mcpServers")
+    others = _not_its_own(params, agent)
     shared = [
         {"name": element.get("name")}
         for element in (servers if isinstance(servers, list) else [])
-        if _moved_onto_session(element)
+        if _moved_onto_session(element) and element.get("name") not in others
     ]
     deferred = [*own, *shared]
     every = roster_names(deferred, len(deferred))
@@ -240,6 +243,25 @@ def policy_hidden_servers(agent: str, required: tuple[str, ...]) -> frozenset[st
             "managed tool policy of %r unreadable; waiting for every tool", agent, exc_info=True
         )
         return frozenset()
+
+
+def _not_its_own(params: dict[str, Any], agent: str) -> frozenset[str]:
+    """The moved servers *agent*'s entry excludes whole: a registered sub-agent's own.
+
+    The KAS hoist moves those onto the session too
+    (``kas_subagent_session_servers``), so no start waits for them and no first
+    turn is told of them.
+    """
+    active = active_custom_agent(params, agent) or {}
+    excluded = active.get("excludedTools")
+    servers = params.get("mcpServers")
+    return frozenset(
+        element["name"]
+        for element in (servers if isinstance(servers, list) else [])
+        if is_moved_user_element(element)
+        and isinstance(excluded, list)
+        and f"@{element.get('name')}" in excluded
+    )
 
 
 def _moved_onto_session(element: Any) -> bool:
