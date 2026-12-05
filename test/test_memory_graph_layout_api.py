@@ -725,6 +725,25 @@ async def test_the_weights_and_their_key_turn_over_together_at_utc_midnight(
 
 
 @pytest.mark.asyncio
+async def test_refresh_reads_its_clock_while_it_holds_the_store_lock(env, monkeypatch):
+    tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
+    await _ready(env, "default")
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    held: list[bool] = []
+    real = memory_graph_service.datetime
+
+    class Watched(real):  # type: ignore[misc, valid-type]
+        @classmethod
+        def now(cls, tz=None):
+            held.append(graph._lock.locked())
+            return real.now(tz)
+
+    monkeypatch.setattr(memory_graph_service, "datetime", Watched)
+    assert await asyncio.to_thread(graph.refresh, tier) == memory_graph_service.STATUS_READY
+    assert held == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_store_without_a_revision_counter_is_read_again_once_per_reconcile(
     env, monkeypatch
 ):

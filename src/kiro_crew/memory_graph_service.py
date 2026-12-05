@@ -527,9 +527,11 @@ class StoreGraph:
         a full build when one is due, then bring the file up to date with the
         store (place, remove, weights). ``_lock`` is held only for moments."""
         _require_sqlite()
-        now = now or datetime.now(tz=timezone.utc)
         self._last_changed = 0
         with self._lock:
+            # The clock is read with the store lock held, so a pass that read an
+            # older day cannot write its weights after one that read a newer day.
+            now = now or datetime.now(tz=timezone.utc)
             # While a build runs, a usable older file keeps serving and
             # reconciling; the finished build is reconciled before it is adopted.
             building = self._build is not None and not self._finish_build(tier, now)
