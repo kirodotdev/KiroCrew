@@ -525,6 +525,3 @@ The `test/test_kas_workflows_*.py` files pin this module, with
 the observed turn, and `test/test_kas_workflow_markers.py` the channel echo lines.
 `test/test_kas_workflows_live_capture.py` folds the recorded run
 `test/fixtures/acp_frames/kas/workflow-run-live.jsonl` through the mirror.
-`scripts/capture_kas_workflow.py` records a fresh capture from the engine the
-installed `kiro-cli acp --agent-engine v3` runs, and writes that engine's version into
-the capture's header.
