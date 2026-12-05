@@ -1007,7 +1007,10 @@ failures are notices too: a run paused on a temporary error or on a step out of
 retries (the pause line is the title and Kiro Agent's detail the message), a
 rejected plan change ("Plan update rejected", `partial`: the run goes on with
 its plan), a failed step's reason ("Failed") and a retry wait's reason
-("Retrying after an error.") in the steps tree (`minor`), and a step's error
+("Retrying after an error.") in the steps tree (`minor`, the title kept whole
+on one line and the reason cut in a narrow tree, its full text as the tooltip;
+a refused Retry of one step takes a line of its own across the tree under that
+step's row, so it never squeezes the row's cells), and a step's error
 note in the parent chat ("A step in workflow {{name}} failed"). With no reason
 from Kiro Agent the line itself is the message, untitled. Other pause reasons,
 an applied or dropped plan change and other step reasons stay status lines. The

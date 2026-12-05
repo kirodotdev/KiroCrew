@@ -224,32 +224,52 @@ export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { c
   return { chips, failure }
 }
 
-/** The small per-step control in the STEPS tree: Retry on a failed step. A
- *  failed retry's message takes the row's full width under it, so the row that
- *  holds this wraps (`flex-wrap`). */
-export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node: KasRunNode; label?: string }) {
+/** The parts of a STEPS tree row's Retry: the button for the row's last cell,
+ *  and a refused retry's message, which the tree draws on a line of its own
+ *  under the row. Either is null when there is none. */
+export interface KasTreeStepRetryParts {
+  control: ReactNode
+  failure: ReactNode
+}
+
+/** Retry on a failed step in the STEPS tree. `children` places the parts
+ *  (`KasTreeStepRetryParts`): both are null when the step cannot be retried
+ *  on its own, and `failure` stays null until a retry is refused. */
+export function KasTreeStepControls({
+  row,
+  node,
+  label,
+  children,
+}: {
+  row: KasRunRow
+  node: KasRunNode
+  label?: string
+  children: (parts: KasTreeStepRetryParts) => ReactNode
+}) {
   const name = label ?? node.label
   const { retry } = useKasParityActions()
-  if (!stepRetryable(row, node)) return null
+  if (!stepRetryable(row, node)) return <>{children({ control: null, failure: null })}</>
   const busy = retry.isPending && retry.variables?.nodeId === node.id && retry.variables?.workflowId === row.workflowId
-  return (
-    <>
-      <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
-        <IconButton
-          aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
-          title={i18nT('apps.workflows.kas.retry_step')}
-          onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
-          disabled={busy}
-          data-testid="kas-retry-step"
-        >
-          <RotateCcw size={12} aria-hidden="true" />
-        </IconButton>
-      </span>
-      {/* No hand-off: every surface that draws this tree holds a draft beside
-          it: the launch form's inputs (Customize, Task Runner), a question
-          card's picked answers (the run view, the in-chat card) or the step's
-          reply (the run view). */}
-      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(retry.error)} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
-    </>
+  const message = errorText(retry.error)
+  const control = (
+    <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
+      <IconButton
+        aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
+        title={i18nT('apps.workflows.kas.retry_step')}
+        onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
+        disabled={busy}
+        data-testid="kas-retry-step"
+      >
+        <RotateCcw size={12} aria-hidden="true" />
+      </IconButton>
+    </span>
   )
+  // No hand-off: every surface that draws this tree holds a draft beside it:
+  // the launch form's inputs (Customize, Task Runner), a question card's
+  // picked answers (the run view, the in-chat card) or the step's reply (the
+  // run view).
+  const failure = message ? (
+    <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={message} variant="inline" testId="kas-step-control-error" />
+  ) : null
+  return <>{children({ control, failure })}</>
 }

@@ -388,6 +388,22 @@ describe('7b. a refused step or loop control is a titled notice', () => {
     expect(notice).toHaveTextContent('Workflow request failed')
     expect(notice).toHaveTextContent('The run is still running.')
   })
+
+  it("a refused per-step Retry's notice takes a line of its own under the step's row", async () => {
+    // Given: a failed step whose retry is refused
+    retryRun.mockRejectedValue(new Error('The run is still running.'))
+    const row = kasFailedRow()
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    const retry = screen.getByRole('button', { name: /^retry review$/i })
+    // When: the person retries the step
+    fireEvent.click(retry)
+    // Then: the notice spans the tree's full width on a line under the row, outside the row's last cell
+    const notice = await screen.findByTestId('kas-step-control-error')
+    const line = notice.parentElement
+    expect(line?.parentElement).toBe(notice.closest('li'))
+    expect(line).toHaveClass('col-span-full')
+    expect(retry.closest('[data-testid="kas-tree-step-controls"]')?.parentElement?.contains(notice)).toBe(false)
+  })
 })
 
 describe('8. question card', () => {

@@ -35,7 +35,7 @@ import {
   watchOutcomeLabel,
 } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
-import { KasTreeStepControls } from './KasParityControls'
+import { KasTreeStepControls, type KasTreeStepRetryParts } from './KasParityControls'
 import { planTreeRows, type KasTreeLane, type KasTreeRow } from './kasTreeRows'
 
 /** A step row's secondary line: a status, or a failure drawn as the error notice. */
@@ -428,12 +428,15 @@ function TreeRow({
           <span className="min-w-0 overflow-hidden" data-testid={secondary.testid}>
             {/* No hand-off: every surface that draws this tree holds a draft
                 beside it (see KasTreeStepControls). */}
+            {/* The title ("Failed") stays whole on one line; the reason is
+                what gives way in a narrow cell, cut with its full text as
+                the tooltip. */}
             <ErrorNotice
               title={secondary.title}
               message={secondary.text}
               variant="inline"
               impact="minor"
-              className="max-w-full"
+              className="max-w-full [&>strong]:shrink-0 [&>strong]:whitespace-nowrap"
               messageClassName="truncate"
               messageTooltip={secondary.text}
             />
@@ -449,6 +452,18 @@ function TreeRow({
     </>
   )
   const rowClass = `col-span-5 grid grid-cols-subgrid rounded text-left text-[12px] ${selected ? 'bg-accent-subtle text-text-strong' : 'text-text'}`
+  // The row's last cell (the iteration pager, the Retry button), then a
+  // refused retry's message on a line of its own across the whole tree, so the
+  // message never squeezes the row's cells.
+  const lastCell = ({ control, failure }: KasTreeStepRetryParts) => (
+    <>
+      <span className="flex items-center gap-1 min-w-0">
+        {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
+        {control}
+      </span>
+      {failure ? <div className="col-span-full pl-5 pb-1">{failure}</div> : null}
+    </>
+  )
   return (
     <li className="col-span-full grid grid-cols-subgrid">
       {shown.sessionId ? (
@@ -467,10 +482,13 @@ function TreeRow({
           {cells}
         </div>
       )}
-      <span className="flex items-center gap-1 min-w-0">
-        {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
-        {run ? <KasTreeStepControls row={run} node={shown} label={label} /> : null}
-      </span>
+      {run ? (
+        <KasTreeStepControls row={run} node={shown} label={label}>
+          {lastCell}
+        </KasTreeStepControls>
+      ) : (
+        lastCell({ control: null, failure: null })
+      )}
     </li>
   )
 }

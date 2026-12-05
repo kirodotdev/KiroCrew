@@ -837,6 +837,17 @@ describe("KasStepsTree: a step's failure reason", () => {
     expect(within(notice).getByText('Tests still failing')).toBeInTheDocument()
   })
 
+  it("a step failure notice's title stays on one line and the reason gives way", () => {
+    // Given: a run whose Review step failed with a reason, in a narrow tree
+    const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'review' ? { ...n, status: 'failed', reason: 'Tests still failing' } : n)) })
+    // When: its steps tree draws
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // Then: the notice keeps its title whole (no wrap, no shrink) and only the reason is cut
+    const notice = within(screen.getByTestId('kas-step-reason')).getByRole('status')
+    expect(notice).toHaveClass('[&>strong]:whitespace-nowrap', '[&>strong]:shrink-0')
+    expect(within(notice).getByText('Tests still failing')).toHaveClass('truncate')
+  })
+
   it("a step retrying after an error shows Kiro Agent's reason in a notice titled Retrying after an error.", () => {
     // Given: a run whose Review step waits to retry after an error
     const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'review' ? { ...n, retryWait: { reason: 'rate limited', since: 't' } } : n)) })
