@@ -18,18 +18,21 @@ from unittest import mock
 
 import pytest
 from webex_dispatch_helpers import (
+    _EMAIL,
     FakeClient,
     FakeCtx,
     FakeProvider,
     FakeSessions,
+    _cfg_group,
     _dispatcher,
     _inbound,
-    _spin,
 )
 
 from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
 from kiro_crew.messaging.queue_drain import reset_drains
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.webex import transport_dispatch as webex_dispatch
+from kiro_crew.webex.client import WebexInbound
 
 
 @pytest.mark.asyncio
@@ -43,7 +46,7 @@ async def test_a_text_sent_after_a_file_does_not_start_a_turn_before_the_file(
 
     async def _ingest(_client, _inbound):
         started.set()
-        await asyncio.wait_for(scan_done.wait(), 5)
+        await await_until(scan_done, what="the file's scan to finish")
         return SimpleNamespace(temp_paths=[], image_paths=[])
 
     async def _turn(turn, *, sessions, ctx_builder):
@@ -77,11 +80,13 @@ async def test_a_text_sent_after_a_file_does_not_start_a_turn_before_the_file(
                     replace(_inbound("here is the report"), file_urls=("https://x/f",))
                 )
             )
-            await asyncio.wait_for(started.wait(), 5)
+            await await_until(started, what="the file fetch to start")
             text_message = asyncio.create_task(d.handle_message(_inbound(follow_up)))
-            await _spin(lambda: text_message.done() or bool(prompts))
+            await async_wait_until(lambda: text_message.done() or bool(prompts))
             scan_done.set()
-            await asyncio.wait_for(asyncio.gather(file_message, text_message), 5)
+            await await_until(
+                asyncio.gather(file_message, text_message), what="both messages to finish"
+            )
     finally:
         # The queued text schedules a process-wide retry of the drain.
         reset_drains()
@@ -114,10 +119,65 @@ async def test_a_second_attempt_reuses_the_files_it_fetched(
     d = _dispatcher(sessions, FakeCtx(), FakeClient())
 
     with mock.patch("kiro_crew.webex.transport_dispatch.drive_turn", _turn):
-        await asyncio.wait_for(
+        await finished(
             d.handle_message(replace(_inbound("here is the report"), file_urls=("https://x/f",))),
-            5,
+            "the file message",
         )
 
     assert fetches == ["fetch"]
     assert prompts == ["here is the report [file]"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room_type", ["group", "direct"])
+async def test_a_stop_during_the_file_fetch_sends_no_prompt(
+    monkeypatch: pytest.MonkeyPatch, room_type: str
+) -> None:
+    """A Stop sent while the file downloads ends the turn before any prompt."""
+    started = asyncio.Event()
+    scan_done = asyncio.Event()
+    fetches: list[str] = []
+
+    async def _ingest(_client, _inbound):
+        fetches.append("fetch")
+        started.set()
+        await await_until(scan_done, what="the file's scan to finish")
+        return SimpleNamespace(temp_paths=[], image_paths=[])
+
+    monkeypatch.setattr(webex_dispatch, "process_webex_attachments", _ingest)
+    monkeypatch.setattr(
+        webex_dispatch, "append_attachment_context", lambda body, _i: f"{body} [file]"
+    )
+    prompts: list[str] = []
+    provider = FakeProvider([AcpEvent(kind=EVENT_COMPLETE)])
+    real_stream = provider.stream
+
+    def _stream(message: str, **kw):
+        prompts.append(message)
+        return real_stream(message)
+
+    provider.stream = _stream
+    sessions = FakeSessions(provider)
+    stops = [0]
+    sessions.stop_generation = lambda _key: stops[0]
+    sessions.note_stop = lambda _key: stops.__setitem__(0, stops[0] + 1)
+    client = FakeClient()
+    d = _dispatcher(sessions, FakeCtx(), client, cfg=_cfg_group())
+
+    def _message(text: str, **kw) -> WebexInbound:
+        return WebexInbound(
+            person_email=_EMAIL, room_id="SPACE1", text=text, room_type=room_type, **kw
+        )
+
+    file_message = asyncio.create_task(
+        d.handle_message(_message("here is the report", file_urls=("https://x/f",)))
+    )
+    await await_until(started, what="the file fetch to start")
+    await finished(d.handle_message(_message("/stop")), "the /stop message")
+    scan_done.set()
+    await await_until(file_message, what="the file message to finish")
+
+    assert stops[0] == 1, "the Stop was recorded"
+    assert fetches == ["fetch"]
+    assert prompts == [], "the stopped message must not reach the agent"
+    assert sessions.successes == []
