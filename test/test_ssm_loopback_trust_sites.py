@@ -106,6 +106,9 @@ PREDICATE_SITES = {
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/knowledge_sources.py": 1,
     "dashboard/handlers/secrets.py": 1,
+    # The password-manager SDK install route runs a package install, so only the
+    # owner at this computer may start it; the predicate refuses an SSM request.
+    "dashboard/handlers/secret_backends.py": 1,
     "dashboard/handlers/weixin_qr.py": 4,
     "dashboard/handlers/webapp_preview.py": 1,
     "dashboard/handlers/whatsapp_setup.py": 5,
