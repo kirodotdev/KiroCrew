@@ -6299,6 +6299,16 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
+A tree moved into the quarantine (`agent_scratch._quarantine`, one `rename`)
+has its linked git worktrees repointed right after the move
+(`agent_scratch_worktrees.repoint_worktrees`): each `.git` file and
+`worktrees/<id>/gitdir` naming a path in the old tree is rewritten to the new
+one, with no git run. Every step is relative to a directory descriptor opened
+`O_DIRECTORY | O_NOFOLLOW`, so a directory swapped for a link fails to open;
+pointers are read `O_NONBLOCK` and `fstat`-checked, then `renameat`d from an
+`O_EXCL` sibling. Without `dir_fd` (Windows) nothing is rewritten and the
+`git worktree repair` command is logged; a failure leaves that pointer as is.
+
 A user the marker cannot name keeps the tree too. A process that left every
 named group, such as a tool that daemonized out of a runtime (fork, `setsid`,
 fork) and outlived it, is out of reach of the group probe, and of the kill path
