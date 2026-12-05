@@ -731,7 +731,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # and a Crew-owned relay are served by Crew's own sign-in, not kiro-cli's.
         harness_turn, turn_session = turn_gate_target(state, slot.key)
         blocked = await reject_if_kiro_unverified(
-            request, harness_turn=harness_turn, session_key=turn_session
+            request,
+            harness_turn=harness_turn,
+            session_key=turn_session,
+            rewrites_history=False,
         )
         if blocked is not None:
             if freshly_created:
