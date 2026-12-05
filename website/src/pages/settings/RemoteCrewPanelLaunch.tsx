@@ -953,7 +953,8 @@ export function LaunchProgressCard({
                   `detail`), and `job.error` renders through the ErrorNotice below.
                   Painting it red here too would show one failure twice. */}
               {step.detail ? <div className="text-[12px] text-muted mt-0.5 whitespace-pre-wrap">{step.detail}</div> : null}
-              {isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
+              {/* A cancelled job's active provision step is its removal, which the launch's time does not describe. */}
+              {job.status !== 'cancelled' && isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
               {step.key === 'signin' && canSkip && (
                 <Btn className="mt-1.5" onClick={() => onSkipSignin(job.id)} disabled={skippingSignin} data-testid="signin-skip">
                   <SkipForward className="lucide-inline" aria-hidden="true" />{' '}

@@ -255,7 +255,10 @@ failure text or rollback text `run_launch` writes next. The dashboard adds,
 under the running provision step on the launch card and under the "Setting up"
 row's status, the time since Launch (`created_at`, on the shared 1 Hz
 clock); past 6 minutes a built-in (`aws_ec2`) job reads "Past the 6-minute
-estimate, … so far" instead.
+estimate, … so far" instead. A cancelled job's active provision step is its
+removal, so neither place shows that time, only the rollback's "Removing
+`<tag>`…". Once the launch sent from Set up a new Crew is cancelled, the line
+beside the Launch buttons starts "Cancelled." rather than "Launched.".
 
 A launch card closes only when the launch needs nothing more
 (`launchCardDismissable` in `website/src/pages/settings/remoteCrewPanelModel.ts`):

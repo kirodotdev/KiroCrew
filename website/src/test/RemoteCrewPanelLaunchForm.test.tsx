@@ -289,6 +289,30 @@ describe('RemoteCrewPanel launch form', () => {
     expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
   })
 
+  it('after a launch that was cancelled, says it was cancelled, not launched', async () => {
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({
+      ...RUNNING_JOB, status: 'cancelled' as const, instance_id: LAUNCHED_ID, steps: [
+        { key: 'preflight', label: 'Checked your AWS setup', state: 'done' as const },
+        { key: 'provision', label: 'Create the instance', state: 'active' as const, detail: 'Removing kc-4d10…' },
+        { key: 'signin', label: 'Sign in to Kiro', state: 'skipped' as const },
+        { key: 'connect', label: 'Connect', state: 'pending' as const },
+      ],
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+
+    expect(await screen.findByText(
+      'Cancelled. To start a crew with the same settings, choose Launch another crew.',
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/Launched\. Its progress is shown below/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Launch another crew' })).toBeInTheDocument()
+  })
+
   it('offers no launch while a crew setup is still running, which the gateway would refuse', async () => {
     const u = userEvent.setup()
     await openSetup(u)

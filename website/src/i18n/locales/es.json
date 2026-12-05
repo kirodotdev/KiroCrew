@@ -21324,6 +21324,7 @@
         "launch": "Lanzar",
         "launch_another": "Lanzar otro crew",
         "launch_cancelled": "Cancelado",
+        "launch_cancelled_same_settings": "Cancelado. Para iniciar un crew con los mismos ajustes, elige Lanzar otro crew.",
         "launch_done": "Listo — tu nuevo crew está listo y ya aparece en «Mis Crews».",
         "launch_done_unsigned": "El crew está listo y aparece en «Mis Crews», pero Kiro todavía no ha iniciado sesión en él. Completa el inicio de sesión de arriba.",
         "launch_failed_title": "Error al lanzar",

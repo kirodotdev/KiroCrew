@@ -21324,6 +21324,7 @@
         "launch": "Lancer",
         "launch_another": "Lancer une autre crew",
         "launch_cancelled": "Annulé",
+        "launch_cancelled_same_settings": "Annulée. Pour démarrer une crew avec les mêmes réglages, choisis Lancer une autre crew.",
         "launch_done": "Terminé — ta nouvelle crew est prête et apparaît maintenant dans « Mes Crews ».",
         "launch_done_unsigned": "La crew est prête et apparaît dans Mes Crews, mais Kiro n’y est pas encore connecté. Termine la connexion ci-dessus.",
         "launch_failed_title": "Échec du lancement",

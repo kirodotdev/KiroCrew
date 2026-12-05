@@ -10359,6 +10359,7 @@
         "launch": "Launch",
         "launch_another": "Launch another crew",
         "launch_cancelled": "Cancelled",
+        "launch_cancelled_same_settings": "Cancelled. To start a crew with the same settings, choose Launch another crew.",
         "launch_done": "Done — your new crew is ready and now appears in My Crews.",
         "launch_done_unsigned": "The crew is ready and appears in My Crews, but Kiro is not signed in on it yet. Finish the sign-in above.",
         "launch_failed_title": "Launch failed",
