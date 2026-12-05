@@ -215,6 +215,7 @@ from kiro_crew.mcp_gateway.daemon.diagnostics import (  # noqa: F401
     _count_open_fds,
     _emit_backend_acquire_metric,
     _emit_lazy_load_metrics,
+    _emit_reconnect_metric,
     _read_rss_kb,
     _snapshot_state,
     _write_diagnostic,
