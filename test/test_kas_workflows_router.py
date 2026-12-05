@@ -1328,6 +1328,25 @@ def test_observe_messages_are_recognised_only_in_their_own_shape():
 
 
 @pytest.mark.asyncio
+async def test_a_turn_message_must_be_the_whole_text_and_may_end_in_a_newline(tmp_path):
+    # Given: a launch, a reconnect and an observe message this router wrote
+    router, _ = _router()
+    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
+    readers = [
+        (router.launch_token, launch.message("investigate")),
+        (router.reconnect_token, router.prepare_reconnect("chat-1")),
+        (router.observe_token, router.prepare_observe("chat-1", "investigate", "failed", "a")),
+    ]
+    for read, message in readers:
+        # When: each is read as written, with a trailing newline, and with a second line
+        token = read(message)
+        # Then: the newline keeps the token, and a second line makes it ordinary text
+        assert token is not None
+        assert read(message + "\n") == token
+        assert read(message + "\nand more") is None
+
+
+@pytest.mark.asyncio
 async def test_observe_from_turn_admits_only_the_woken_session(monkeypatch):
     from kiro_crew.kas_workflows import router as router_mod
     from kiro_crew.kas_workflows.router import observe_from_turn
