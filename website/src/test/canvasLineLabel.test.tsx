@@ -167,6 +167,24 @@ describe('typing a line label', () => {
     expect(screen.getAllByTestId('conn-seg').length).toBeGreaterThan(0)
   })
 
+  it('a label being typed is already in the document, so the leave guards see it; Escape puts it back, and the edit is one undo step', () => {
+    render(<Harness initial={board('no')} />)
+    selectLine()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    type('m')
+    type('maybe')
+    expect(latest().connectors[0].label).toBe('maybe')
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(latest().connectors[0].label).toBe('no')
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    type('y')
+    type('yes')
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(latest().connectors[0].label).toBe('yes')
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().connectors[0].label).toBe('no')
+  })
+
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()

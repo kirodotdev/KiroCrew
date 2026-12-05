@@ -21,6 +21,8 @@ interface Props {
   zoom: number
   /** The new label, '' to remove it, or null when the edit was cancelled; *byKey* when Enter or Escape ended it. */
   onDone: (text: string | null, byKey: boolean) => void
+  /** Each keystroke, so the draft is held where the page's leave guards can see it. */
+  onType?: (text: string) => void
 }
 
 /** What a finished edit makes of the label: its new text, or undefined for none. */
@@ -29,11 +31,11 @@ export function labelFrom(text: string): string | undefined {
   return t ? t : undefined
 }
 
-export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props) {
+export default function ConnectorLabelEditor({ value, at, zoom, onDone, onType }: Props) {
   const { t } = useTranslation()
   const ime = useImeGuard()
   // A field holds one line; a label written with line breaks is edited as one.
-  const initial = value.replace(/\s*\n\s*/g, ' ')
+  const [initial] = useState(() => value.replace(/\s*\n\s*/g, ' '))
   const [text, setText] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
@@ -59,7 +61,7 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
   }, [at.x, at.y, text, zoom])
   return (
     <input ref={ref} data-canvas-ui data-testid="canvas-connector-label-input" aria-label={t('components.canvas.line_label')}
-      value={text} onChange={e => setText(e.target.value)} {...ime.bindComposition<HTMLInputElement>({ onBlur: () => finish(text) })}
+      value={text} onChange={e => { setText(e.target.value); onType?.(e.target.value) }} {...ime.bindComposition<HTMLInputElement>({ onBlur: () => finish(text) })}
       onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation()

@@ -539,6 +539,27 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     commit({ ...b, shapes: b.shapes.map(s => (carried.has(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s)) })
   }
 
+  // A label being typed is saved as it goes, so the page's leave guards see the
+  // draft; the whole edit is one undo step, taken from where it began.
+  const labelStart = useRef<Canvas | null>(null)
+  const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
+  const typeLabel = (id: string, text: string) => {
+    labelStart.current ??= canvasRef.current
+    const next = withLabel(canvasRef.current, id, labelFrom(text))
+    onChange(next)
+    canvasRef.current = next
+  }
+  const endLabel = (id: string, text: string | null) => {
+    const start = labelStart.current
+    labelStart.current = null
+    if (!start) return
+    const label = text === null ? start.connectors.find(k => k.id === id)?.label : labelFrom(text)
+    if (label === start.connectors.find(k => k.id === id)?.label) { onChange(start); canvasRef.current = start; return }
+    const next = withLabel(start, id, label)
+    commit(next, start)
+    canvasRef.current = next
+  }
+
   const duplicateSelection = () => {
     const b = canvasRef.current
     const copies = b.shapes.filter(s => selected.has(s.id)).map(s => ({ ...s, id: newId(), x: s.x + 24, y: s.y + 24 }))
@@ -653,6 +674,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     liveAlt.current = null
     setEditing(null)
     setLabeling(null)
+    labelStart.current = null
     setDrag(null)
   }, [epoch])
 
@@ -1330,9 +1352,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
             </ToolbarPlace>
             {labeling === c.id && (
               <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points, c.line === 'curve'))} zoom={view.zoom}
+                onType={text => typeLabel(c.id, text)}
                 onDone={(text, byKey) => {
                   setLabeling(null)
-                  if (text !== null && labelFrom(text) !== c.label) updateConn(c.id, { label: labelFrom(text) })
+                  endLabel(c.id, text)
                   // After a click away, focus stays where the click put it.
                   if (byKey) root.current?.focus({ preventScroll: true })
                 }} />
