@@ -5925,7 +5925,12 @@ names the session's stored copy
 ([history](history.md#inline-image-attachments-chat_attachmentspy)), so the read
 (`_turn_reply_segments`) takes each row's text as the agent wrote it
 (`message_entries.text_as_written`) and the gates judge those paths: the
-attachments directory is not a root. Each extracted image goes out through the channel's own
+attachments directory is not a root. Each row also loses kiro-cli's steering acks
+and then the control-tag lines that end it (`strip_control_comments`, which
+matches only at the end of the text) before the rows are joined, so a mid-turn
+row's `<!-- keep-visible -->` cannot end up mid-body. A row that held only a tag
+stays as an empty segment, so when it is the last row an earlier row's
+`[OPTIONS:]` ask is not offered as the final one. Each extracted image goes out through the channel's own
 picture send (`send_outbound_image(conversation_id, file, *, thread_id) -> bool`),
 the call its renderer uses. Every reference that is not sent, because a gate did
 not admit it, extraction refused it, or the upload failed, becomes `Image: <name>` in
