@@ -370,6 +370,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "power.on_battery",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",

@@ -63,6 +63,17 @@ export const IDLE_COMPACTION_MIN_PCT_MIN = 40
 export const IDLE_COMPACTION_MIN_PCT_MAX = 90
 export const IDLE_COMPACTION_MIN_PCT_DEFAULT = 50
 
+// The order of `config.sections.COMPACTION_METHODS`; the backend's PATCH
+// allowlist accepts exactly these values. Each label is one catalog value
+// (Native's carries its own default marker), so no translation is glued together.
+export const COMPACTION_METHOD_OPTIONS = ['native', 'soft']
+export function compactionMethodLabels(): string[] {
+  return [
+    i18nT('pages.settings.chatPanel.compaction_method_native'),
+    i18nT('pages.settings.chatPanel.compaction_method_soft'),
+  ]
+}
+
 // About You — slugs shared with onboarding step 2 and context.py's prompt maps.
 export const ROLE_OPTIONS = ['', ...ROLE_SLUGS]
 export function roleLabels(): string[] {
@@ -215,6 +226,7 @@ export type KirocrewConfigShape = {
     max_per_creator?: number
     idle_compaction?: boolean
     idle_compaction_min_context_pct?: number
+    compaction_method?: string
   }
   session_summary?: { enabled?: boolean }
   agent?: {
