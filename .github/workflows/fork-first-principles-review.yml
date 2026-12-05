@@ -83,7 +83,7 @@ jobs:
       # -- advisory, so it reads as neutral rather than red and the lane silently
       # stops reviewing. Full rationale and exfil analysis: fork-opus-review.yml.
       - name: Harden runner (egress allowlist)
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: block
           disable-telemetry: true
