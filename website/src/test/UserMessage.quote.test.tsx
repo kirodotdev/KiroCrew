@@ -394,10 +394,10 @@ describe('the sent quote card renders its quote as markdown, clamped', () => {
     expect(c.querySelector('iframe')).toBeNull()
   })
 
-  it('a quoted user message keeps its Shift+Enter line breaks; an assistant one does not', () => {
+  it('a quoted message keeps its line breaks, the user\'s and the agent\'s alike', () => {
     expect(card('line one\nline two', 'user').querySelector('br')).not.toBeNull()
     cleanup()
-    expect(card('line one\nline two', 'assistant').querySelector('br')).toBeNull()
+    expect(card('line one\nline two', 'assistant').querySelector('br')).not.toBeNull()
   })
 
   it('an image in the quote never loads: no img, only its alt text', () => {
