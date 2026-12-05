@@ -11,7 +11,8 @@ Body ``{"value": <a value id the chat offers>}``. What a chat offers is the
   before its first prompt (:func:`launch_setting.apply_pick`), and remembers it.
 
 The dashboard owner's alone, so an agent's own pick is never remembered: an app
-token gets 403 ``dashboard_user_required`` and any other caller the owner gate's 403.
+token gets 403 ``dashboard_user_required`` (written to the audit log as denied) and
+any other caller the owner gate's 403.
 Refusals, none of which changes or remembers anything: 404 for an unknown chat, 400
 ``invalid_value`` for a value the chat does not offer, 409
 ``workflow_launch_not_offered`` when the chat offers no such option, 409
@@ -53,6 +54,10 @@ async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows import launch_setting
 
     if request.get("app"):
+        from kiro_crew.dashboard.handlers.workflows import _audit_authorization
+
+        error = "app tokens cannot set a chat's Use workflows value"
+        _audit_authorization(request, _OPERATION, "denied", error=error)
         return _refused("dashboard user required", "dashboard_user_required", 403)
     denied = await require_owner_dashboard_request(request, _OPERATION)
     if denied is not None:

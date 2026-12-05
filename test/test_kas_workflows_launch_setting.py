@@ -312,6 +312,37 @@ async def test_only_the_dashboard_owner_may_pick(monkeypatch, live_reads):
     assert launch_setting.load_remembered() is None
 
 
+@pytest.mark.asyncio
+async def test_an_app_tokens_pick_is_refused_and_written_to_the_audit_log(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import workflows as workflow_handlers
+
+    # Given: an installed app's token picking a value for a chat
+    audited: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        workflow_handlers,
+        "_audit_authorization",
+        lambda _request, operation, outcome, **_kw: audited.append((operation, outcome)),
+    )
+    provider = _provider(ACP_BACKEND_KAS, [_option("when-asked")])
+    request = make_mocked_request(
+        "POST",
+        "/api/chat/slots/test/workflow-launch",
+        app=_app(provider),
+        match_info={"slot": "test"},
+    )
+    request["app"] = "some-app"
+
+    # When: the route reads the request
+    resp = await api_chat_slot_workflow_launch(request)
+
+    # Then: it is refused as before, nothing is written, and the refusal is audited
+    assert resp.status == 403 and b"dashboard_user_required" in resp.body
+    provider._client.set_config_option.assert_not_awaited()
+    assert audited == [("chat.slot_workflow_launch", "denied")]
+
+
 # ── A chat with no session yet ──
 
 

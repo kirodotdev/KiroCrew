@@ -1368,11 +1368,16 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # nothing again, and a continuation would be a REAL prompt nobody
         # asked for. Say so once when nothing at all happened.
         if _turn_tool_calls == 0:
+            from kiro_crew.dashboard import gateway_notice as gn
+
             slot.append(
                 "notice",
                 "ℹ️ Kiro Agent did not reply to the workflow in this chat.",
                 "msg msg-info",
-                meta={"kind": EMPTY_TURN_NOTICE_KIND},
+                meta={
+                    "kind": EMPTY_TURN_NOTICE_KIND,
+                    **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_WORKFLOW_NO_REPLY),
+                },
             )
     elif (
         _stop_reason != STOP_REASON_CANCELLED

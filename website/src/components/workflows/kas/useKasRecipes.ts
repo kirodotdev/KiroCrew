@@ -4,8 +4,8 @@
  * These live apart from `useKasWorkflows.ts` (the run/state hooks) so the
  * recipe list can do three things that file does not: follow KAS's
  * `recipes_changed` push live, offer a manual Refresh, and create / delete
- * recipe files. They REUSE `useKasWorkflows`'s query key (`kasRecipesKey`) and
- * live state, so there is still one recipe cache and one state read — this file
+ * recipe files. They REUSE `useKasWorkflows`'s recipe read (`useKasRecipes`) and
+ * live state, so there is still one recipe query and one state read; this file
  * only adds the invalidation and the mutations around them.
  */
 import { useEffect, useRef } from 'react'
@@ -13,10 +13,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
-import { KAS_QUERY_PREFIX, kasRecipesKey, useKasState } from './useKasWorkflows'
+import { kasRecipesKey, useKasRecipes, useKasState } from './useKasWorkflows'
 
+/** One recipe's steps, kept under its project's list key: the steps and the
+ *  list are read from the same files, so every read of the list again (a
+ *  `recipes_changed` push, Refresh, a socket open) reads the open steps too. */
 export const kasRecipeDetailKey = (cwd: string, source: string) =>
-  [...KAS_QUERY_PREFIX, 'recipeDetail', cwd, source] as const
+  [...kasRecipesKey(cwd), 'detail', source] as const
 
 export interface KasRecipesResult {
   recipes: KasRecipe[]
@@ -35,12 +38,7 @@ export interface KasRecipesResult {
  */
 export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResult {
   const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: kasRecipesKey(cwd),
-    queryFn: () => api.kasRecipes(cwd),
-    enabled: enabled && !!cwd,
-    staleTime: 30_000,
-  })
+  const query = useKasRecipes(cwd, enabled)
 
   // Follow KAS's `recipes_changed` push: the shared live state surfaces the
   // revision, so a change to the recipe set on disk re-reads the list here.
@@ -72,8 +70,9 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
 /**
  * One recipe's steps (prompt text + agent), for the detail view (gap 27). A
  * bundled or YAML recipe answers `definitionAvailable: false` with no steps.
- * Read once and cached per (project, source); only requested for a launchable
- * recipe, since a sourceless one has nothing to read.
+ * Cached per (project, source) and read again with the project's list
+ * (`kasRecipeDetailKey`); only requested for a launchable recipe, since a
+ * sourceless one has nothing to read.
  */
 export function useKasRecipeDetail(cwd: string, source: string | null, enabled: boolean) {
   return useQuery({
@@ -85,11 +84,13 @@ export function useKasRecipeDetail(cwd: string, source: string | null, enabled: 
   })
 }
 
-/** Create / delete recipe files, each re-reading the list on success. */
+/** Create / delete recipe files, each re-reading the list on success. Only the
+ *  list (`exact`): a deleted recipe's open steps would be asked for again from
+ *  a file that is gone. */
 export function useKasRecipeMutations(cwd: string) {
   const queryClient = useQueryClient()
   const invalidate = () => {
-    if (cwd) void queryClient.invalidateQueries({ queryKey: kasRecipesKey(cwd) })
+    if (cwd) void queryClient.invalidateQueries({ queryKey: kasRecipesKey(cwd), exact: true })
   }
   const create = useMutation({
     mutationFn: ({ name, scope }: { name: string; scope: 'workspace' | 'global' }) =>

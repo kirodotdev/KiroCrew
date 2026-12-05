@@ -28,7 +28,10 @@ export const KAS_QUERY_PREFIX = ['kas-workflows'] as const
 /** `GET /api/workflows/engine`: which engine owns workflows on this gateway. */
 export const KAS_ENGINE_KEY = ['workflow-engine'] as const
 export const KAS_STATE_KEY = [...KAS_QUERY_PREFIX, 'state'] as const
-export const kasRecipesKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'recipes', cwd] as const
+/** The prefix of every project's recipe list and the recipe steps kept under it;
+ *  invalidating it re-reads them all. */
+export const KAS_RECIPES_PREFIX = [...KAS_QUERY_PREFIX, 'recipes'] as const
+export const kasRecipesKey = (cwd: string) => [...KAS_RECIPES_PREFIX, cwd] as const
 export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as const
 
 /**
@@ -66,23 +69,19 @@ export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
 }
 
 /**
- * Keep the previous snapshot object when the revision has not moved, so a
- * re-read that brings nothing new (a socket reconnect) re-renders nothing.
+ * The router's live runs and approvals, re-read on each revision frame.
+ *
+ * Every read of `KAS_STATE_KEY` keeps React Query's default structural
+ * sharing, which hands back the previous objects when a re-read brings equal
+ * data, so a socket reconnect that changed nothing re-renders nothing. The
+ * revision is never compared: each gateway process starts it at 0, so after a
+ * restart an equal number can carry other runs and approvals.
  */
-export function keepSameRevision(prev: unknown, next: unknown): unknown {
-  const a = prev as KasRunsSnapshot | undefined
-  const b = next as KasRunsSnapshot | undefined
-  if (a && b && typeof a.revision === 'number' && a.revision === b.revision) return a
-  return next
-}
-
-/** The router's live runs and approvals, re-read on each revision frame. */
 export function useKasState(enabled: boolean) {
   return useQuery({
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled,
-    structuralSharing: keepSameRevision,
   })
 }
 
@@ -400,7 +399,6 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
   return enabled ? data : undefined
@@ -417,7 +415,6 @@ export function useKasChatHasRuns(slotKey: string): boolean {
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
   })
   return enabled && data === true
@@ -452,7 +449,6 @@ export function useKasComposerApprovals(slotKey: string | null | undefined): {
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })
   return { approvals: enabled ? (data ?? []) : [], answer }
@@ -478,7 +474,6 @@ export function useKasStepStatus(
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: on,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
   })
   const listed = useKasChatRuns(slotKey, on)
