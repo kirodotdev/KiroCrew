@@ -2187,6 +2187,10 @@ integer past the safe range are each refused before submission with their own hi
 than sent changed, and every field input carries a per-instance `useId` so two cards on one
 page cannot share a label target; a field's description is the `aria-describedby` of its
 control, since each control's own `aria-label` replaces the label text as its name;
+a plain Enter in a one-line text field answers the card as Submit does (a modified Enter,
+an Enter that commits an IME candidate and a held key's repeats do not), the key never
+reaches the composer behind the card, and one answer is in flight at a time, so an Enter
+and a click landing together send one answer;
 once resolved it retitles ("A tool asked you") and shows the answer that was sent;
 a refused answer renders through the shared `ErrorNotice`, a required-field hint as
 status text.
