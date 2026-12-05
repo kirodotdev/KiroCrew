@@ -41,6 +41,7 @@ import { useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
 import { withBase } from '@/lib/basePath'
+import { dropAllPictures, keepPicturesOf } from '../pages/overview/memoryGraph/pictureStore'
 
 // Refresh `LEAD_MS` before the access cookie's session_exp.
 const LEAD_MS = 60 * 60 * 1000  // 1 hour
@@ -126,6 +127,8 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
         clearTimer()
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn('[refresh] chain revoked; re-auth required')
+        // Signed out for good: the memory graph's stored pictures go with the session.
+        void dropAllPictures()
         const cb = onChainRevokedRef.current
         if (cb) cb()
         else window.location.assign(withBase('/'))
@@ -237,6 +240,14 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
     // failure (chain_revoked / backoff) via its own onSuccess/onError.
     refreshMutation.mutate()
   }
+
+  // ── The memory graph's stored pictures belong to who is signed in ──────
+  // A person named (never "no answer"): another person's records go now,
+  // whether or not the graph is open.
+  const signedIn = meQuery.data?.user_id
+  useEffect(() => {
+    if (signedIn) void keepPicturesOf(signedIn)
+  }, [signedIn])
 
   // ── Schedule the next refresh whenever session_exp changes ────────────
   useEffect(() => {

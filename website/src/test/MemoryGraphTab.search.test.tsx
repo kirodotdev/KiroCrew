@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ApiError } from '../api/apiError'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
@@ -130,7 +131,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
   },
 }))
@@ -138,6 +139,9 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
@@ -154,7 +158,7 @@ const overview = (count = 3) => ({
 })
 
 function renderTab(jump = vi.fn()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
   return jump
 }

@@ -77,6 +77,8 @@ export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphClus
   phase?: GraphBuildPhase; rows?: number; done?: number; total?: number }
 /** A phase of a layout build (memory_graph_progress.PHASES). */
 export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'save' | 'titles'
+/** One dot of a dots page (`fields=dots`): what drawing it needs, no memory text. */
+export type GraphDotRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
@@ -342,6 +344,10 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
     memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
       fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
+    /** The dots in a box: id, kind, place, topic and weight only (`fields=dots`), what the
+     *  graph's stored picture is read from. A view's titles, links and records come from `memoryGraphNodes`. */
+    memoryGraphDots: (store: string, bbox: GraphBbox, opts: { cursor?: string | null; signal?: AbortSignal } = {}) =>
+      fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), fields: 'dots', cursor: opts.cursor || undefined }), { signal: opts.signal }).then(j) as Promise<{ status: string; nodes: GraphDotRow[]; cursor: string | null; layout?: string }>,
     /** What the list lists for `q` in `mode`: a word match scores 1, a meaning match its `match`. */
     memoryGraphSearch: (store: string, q: string, opts: { kinds?: string[]; mode?: 'words' | 'meaning' } = {}) =>
       fetch('/api/memory/graph/search?' + graphParams(store, { q, kind: opts.kinds, mode: opts.mode === 'meaning' ? 'meaning' : undefined })).then(j) as Promise<{ status: string; matches: GraphMatch[]; total: number; meaning?: boolean; layout?: string }>,
