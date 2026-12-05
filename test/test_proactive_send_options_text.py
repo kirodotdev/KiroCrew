@@ -54,6 +54,9 @@ class _Transport:
         self.sent.append(text)
         return "MSG1"
 
+    async def send_markdown(self, conversation_id: str, text: str, thread_id=None) -> str:
+        return await self.send_message(conversation_id, text, thread_id)
+
 
 def _assert_numbered(sent: list[str]) -> None:
     joined = "\n".join(sent)

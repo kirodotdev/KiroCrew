@@ -564,7 +564,7 @@ class TestSubagentChannelTransportDelivery:
             kind, _, value = target_id.partition(":")
             return (value, None) if kind == "user" and value else None
 
-        return SimpleNamespace(
+        transport = SimpleNamespace(
             channel_type=channel_type,
             capabilities=SimpleNamespace(
                 supports_proactive_send=proactive,
@@ -581,6 +581,9 @@ class TestSubagentChannelTransportDelivery:
             # test_channel_transport_outbound_authz owns the refusal path.
             may_send_to=lambda conversation_id, thread_id=None, principal="": True,
         )
+        # The base transport's ``send_markdown`` is the plain send.
+        transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+        return transport
 
     def _make_info(self, parent_key):
         info = MagicMock()
