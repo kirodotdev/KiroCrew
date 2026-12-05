@@ -681,10 +681,18 @@ async def _eager_spawn(
             return  # a real turn owns session creation (and the pending reset)
         if app_agent_binding_applies(slot):
             return  # bound after the debounce: the per-turn check owns resolution
-        if _eager_spawn_sem.locked():
+        if _eager_spawn_sem.locked() and not (
+            focus_resume or start_priority is StartPriority.FOREGROUND
+        ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
         async with _eager_spawn_sem:
+            if (
+                state.get_slot(slot.key) is not slot
+                or slot.running
+                or app_agent_binding_applies(slot)
+            ):
+                return
             await _consume_pending_reset(state, slot)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,

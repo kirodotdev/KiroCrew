@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
     _cfg,
+    _fresh_eager_spawn_sem,
     _isolate_armed_registry,
     _mock_state,
     _native_resume_cfg,
@@ -273,6 +274,146 @@ class TestSlotFocusedFrame:
                 with pytest.raises(asyncio.CancelledError):
                     await again
 
+    @staticmethod
+    async def _hold_every_permit(monkeypatch, slots):
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
+        monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: len(slots))
+        state = _mock_state(slots["t1"])
+        state.get_slot = MagicMock(side_effect=slots.get)
+        state.sessions.has_session = MagicMock(return_value=False)
+        starts: asyncio.Queue[str] = asyncio.Queue()
+        finish = asyncio.Event()
+
+        async def load(session_key, *_args, **_kwargs):
+            starts.put_nowait(session_key)
+            await finish.wait()
+            return MagicMock(), True, True
+
+        state.sessions.get_or_create = AsyncMock(side_effect=load)
+        sem = chat_runner._eager_spawn_sem
+        waiting: list[asyncio.Task] = []
+        acquire = sem.acquire
+
+        async def recording_acquire():
+            if sem.locked():
+                waiting.append(asyncio.current_task())
+            return await acquire()
+
+        monkeypatch.setattr(sem, "acquire", recording_acquire)
+        _prime(True)
+        first = _handle_slot_focused(state, "t1", None, owner=True)
+        await asyncio.wait_for(starts.get(), timeout=30.0)
+        second = _handle_slot_focused(state, "t2", first, owner=True)
+        await asyncio.wait_for(starts.get(), timeout=30.0)
+        assert chat_runner.eager_spawn_is_starting(first)
+        assert chat_runner.eager_spawn_is_starting(second)
+        assert sem.locked()
+        return state, (first, second), second, starts, finish, waiting
+
+    @staticmethod
+    async def _settle(slots, tasks, finish):
+        finish.set()
+        for task in tasks:
+            if task.cancelling():
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=30.0)
+            else:
+                await asyncio.wait_for(task, timeout=30.0)
+        for slot in slots.values():
+            ttl = getattr(slot, "_prefetch_ttl_task", None)
+            if ttl is not None and not ttl.done():
+                ttl.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(ttl, timeout=30.0)
+
+    @pytest.mark.asyncio
+    async def test_kept_starts_holding_every_permit_do_not_skip_the_focused_chat(self, monkeypatch):
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+        from kiro_crew.start_priority import StartPriority
+
+        slots = {key: _ChatSlot(key) for key in ("t1", "t2", "t3", "n")}
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            state, kept, prev, starts, finish, waiting = await self._hold_every_permit(
+                monkeypatch, slots
+            )
+            third = _handle_slot_focused(state, "t3", prev, owner=True)
+            new_chat = chat_runner.schedule_eager_spawn(
+                state, slots["n"], start_priority=StartPriority.FOREGROUND, debounce=0.0
+            )
+            assert third is not None and new_chat is not None
+            try:
+                await async_wait_until(
+                    lambda: len(waiting) == 2 or third.done() or new_chat.done(), timeout=30.0
+                )
+                assert not third.done()
+                assert not new_chat.done()
+                assert set(waiting) == {third, new_chat}
+            finally:
+                await self._settle(slots, (*kept, third, new_chat), finish)
+            assert chat_runner._eager_spawn_sem._value == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+            started = {
+                await asyncio.wait_for(starts.get(), timeout=30.0),
+                await asyncio.wait_for(starts.get(), timeout=30.0),
+            }
+            assert started == {
+                chat_runner.effective_session_key(slots["t3"]),
+                chat_runner.effective_session_key(slots["n"]),
+            }
+
+    @pytest.mark.asyncio
+    async def test_a_focus_waiting_for_a_permit_is_cancelled_by_the_next_focus(self, monkeypatch):
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        slots = {key: _ChatSlot(key) for key in ("t1", "t2", "t3")}
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            state, kept, prev, starts, finish, waiting = await self._hold_every_permit(
+                monkeypatch, slots
+            )
+            third = _handle_slot_focused(state, "t3", prev, owner=True)
+            assert third is not None
+            try:
+                await async_wait_until(lambda: third in waiting or third.done(), timeout=30.0)
+                assert not chat_runner.eager_spawn_is_starting(third)
+                assert _handle_slot_focused(state, None, third, owner=True) is None
+                assert third.cancelling()
+            finally:
+                await self._settle(slots, (*kept, third), finish)
+            assert third.cancelled()
+            assert starts.empty()
+            assert chat_runner._eager_spawn_sem._value == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+
+    @pytest.mark.asyncio
+    async def test_a_focus_after_a_cancelled_waiter_gets_a_permit_and_runs(self, monkeypatch):
+        from kiro_crew.dashboard.ws import _handle_slot_focused
+
+        slots = {key: _ChatSlot(key) for key in ("t1", "t2", "t3", "t4")}
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            state, kept, prev, starts, finish, waiting = await self._hold_every_permit(
+                monkeypatch, slots
+            )
+            third = _handle_slot_focused(state, "t3", prev, owner=True)
+            assert third is not None
+            fourth = None
+            try:
+                await async_wait_until(lambda: third in waiting or third.done(), timeout=30.0)
+                assert not third.done()
+                fourth = _handle_slot_focused(state, "t4", third, owner=True)
+                assert fourth is not None and fourth is not third
+                assert third.cancelling()
+                await async_wait_until(lambda: fourth in waiting or fourth.done(), timeout=30.0)
+                assert not fourth.done()
+            finally:
+                await self._settle(slots, (*kept, third, *([fourth] if fourth else [])), finish)
+            assert third.cancelled()
+            assert not fourth.cancelled()
+            assert await asyncio.wait_for(starts.get(), timeout=30.0) == (
+                chat_runner.effective_session_key(slots["t4"])
+            )
+            assert starts.empty()
+            assert chat_runner._eager_spawn_sem._value == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+
     @pytest.mark.asyncio
     async def test_live_session_schedules_nothing(self):
         from kiro_crew.dashboard.ws import _handle_slot_focused
@@ -510,31 +651,12 @@ class TestSlotFocusedFrame:
 
 
 class TestSocketCloseKeepsStartingPrefetch:
-    @pytest.mark.asyncio
-    async def test_socket_close_after_start_keeps_the_load(
-        self, echo_state, monkeypatch  # noqa: F811
-    ):
+    @staticmethod
+    async def _serve_one_focus(state, slot, monkeypatch, *, close_when):
         from aiohttp import WSMessage, WSMsgType
 
         from kiro_crew.dashboard import ws as dashboard_ws
         from kiro_crew.dashboard.handlers import source_providers
-
-        state = echo_state
-        slot = state.get_slot(_ECHO_SLOT)
-        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
-        started = asyncio.Event()
-        finish = asyncio.Event()
-
-        async def load(*_args, **_kwargs):
-            started.set()
-            await finish.wait()
-            return MagicMock(), True, True
-
-        monkeypatch.setattr(state.sessions, "has_session", MagicMock(return_value=False))
-        monkeypatch.setattr(state.sessions, "resumable_hint", MagicMock(return_value=True))
-        monkeypatch.setattr(state.sessions, "get_or_create", AsyncMock(side_effect=load))
-        monkeypatch.setattr(state.sessions, "release", MagicMock())
-        _prime(True)
 
         class Request(dict):
             def __init__(self) -> None:
@@ -567,7 +689,7 @@ class TestSocketCloseKeepsStartingPrefetch:
             async def __anext__(self):
                 if self.frames:
                     return self.frames.pop(0)
-                await asyncio.wait_for(started.wait(), timeout=30.0)
+                await close_when()
                 raise StopAsyncIteration
 
         monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
@@ -576,13 +698,67 @@ class TestSocketCloseKeepsStartingPrefetch:
         )
         monkeypatch.setattr(source_providers, "schedule_check_refresh", MagicMock())
         monkeypatch.setattr(source_providers, "schedule_visibility_refresh", MagicMock())
+        await asyncio.wait_for(dashboard_ws.api_ws(Request()), timeout=30.0)
+
+    @staticmethod
+    def _resumable(state, monkeypatch, load):
+        monkeypatch.setattr(state.sessions, "has_session", MagicMock(return_value=False))
+        monkeypatch.setattr(state.sessions, "resumable_hint", MagicMock(return_value=True))
+        monkeypatch.setattr(state.sessions, "get_or_create", AsyncMock(side_effect=load))
+        monkeypatch.setattr(state.sessions, "release", MagicMock())
+        _prime(True)
+
+    @pytest.mark.asyncio
+    async def test_socket_close_after_start_keeps_the_load(
+        self, echo_state, monkeypatch  # noqa: F811
+    ):
+        state = echo_state
+        slot = state.get_slot(_ECHO_SLOT)
+        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def load(*_args, **_kwargs):
+            started.set()
+            await finish.wait()
+            return MagicMock(), True, True
+
+        self._resumable(state, monkeypatch, load)
+
+        async def close_when_started():
+            await asyncio.wait_for(started.wait(), timeout=30.0)
 
         with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
-            await asyncio.wait_for(dashboard_ws.api_ws(Request()), timeout=30.0)
+            await self._serve_one_focus(state, slot, monkeypatch, close_when=close_when_started)
             task = slot._eager_spawn_task
             assert task is not None
             assert not task.cancelling()
             await TestSlotFocusedFrame._finish_load(slot, task, finish)
+
+    @pytest.mark.asyncio
+    async def test_socket_close_during_the_debounce_cancels_the_load(
+        self, echo_state, monkeypatch  # noqa: F811
+    ):
+        state = echo_state
+        slot = state.get_slot(_ECHO_SLOT)
+        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 3600)
+        load = AsyncMock(return_value=(MagicMock(), True, True))
+        self._resumable(state, monkeypatch, load)
+
+        async def close_when_armed():
+            await async_wait_until(
+                lambda: getattr(slot, "_eager_spawn_task", None) is not None, timeout=30.0
+            )
+
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            await self._serve_one_focus(state, slot, monkeypatch, close_when=close_when_armed)
+            task = slot._eager_spawn_task
+            assert task is not None
+            assert not chat_runner.eager_spawn_is_starting(task)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=30.0)
+            assert task.cancelled()
+            load.assert_not_awaited()
 
 
 class TestSlotReadFrame:

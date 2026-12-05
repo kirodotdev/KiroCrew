@@ -7,6 +7,7 @@ eager-spawn config and live-watch primers, and the resolved-binding builder.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,6 +29,15 @@ def _isolate_armed_registry():
     chat_runner._armed_prefetches.clear()
     yield
     chat_runner._armed_prefetches.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_eager_spawn_sem(monkeypatch):
+    monkeypatch.setattr(
+        chat_runner,
+        "_eager_spawn_sem",
+        asyncio.Semaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT),
+    )
 
 
 @pytest.fixture(autouse=True)

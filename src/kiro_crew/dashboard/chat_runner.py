@@ -690,9 +690,9 @@ _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
 # Global cap on concurrent speculative spawns. Bounds the process/RSS burst
-# when many slots fire signals at once (bulk restore, slot surfing); a spawn
-# that cannot get a permit simply skips — the first message cold-starts as
-# it does today, so the cap only ever degrades back to current behavior.
+# when many slots fire signals at once (bulk restore, slot surfing); a
+# speculative spawn that cannot get a permit skips and the first message
+# cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 

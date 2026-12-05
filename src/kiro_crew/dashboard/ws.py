@@ -513,14 +513,17 @@ def _handle_slot_focused(
     speculative ``session/load`` (resume prefetch), overlapping the
     multi-second transcript replay with the user reading that history in the
     UI. ``prev_task`` is the prefetch THIS socket's previous focus armed;
-    it is cancelled on every focus change so rapid tab flipping settles into
-    at most one pending prefetch per connection (a repeat frame for the slot
-    whose prefetch is still pending keeps it) — only the task this path
+    it is cancelled on every focus change unless its runtime start has begun,
+    so rapid tab flipping leaves at most one prefetch per connection that is
+    still debouncing or waiting for a start permit (a repeat frame for the
+    slot whose prefetch is still pending keeps it) — only the task this path
     created is touched, never one armed by the slot-create/project-set
     intent signals, and a reload's respawn (a resume start that reports its
     end) is kept as it is. A prefetch whose runtime start has begun is never
     cancelled here: it finishes and the unclaimed-prefetch TTL and
     population cap own the session, and a later focus of its slot keeps it.
+    Starts that were kept can hold every start permit; the focused slot's
+    prefetch then waits for one instead of being skipped.
     ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
     cancel and do nothing else.
 
