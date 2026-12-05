@@ -27,6 +27,7 @@ from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.types import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
@@ -130,6 +131,7 @@ class TestCapabilitySet:
         plain chat rather than mounted-and-refused."""
         assert ACP_BACKENDS_MEMBER_DISPATCH == frozenset(
             {
+                ACP_BACKEND_ANTIGRAVITY,
                 ACP_BACKEND_CLAUDE,
                 ACP_BACKEND_KAS,
                 ACP_BACKEND_CODEX,
@@ -141,6 +143,23 @@ class TestCapabilitySet:
             }
         )
         assert ACP_BACKEND_KIRO not in ACP_BACKENDS_MEMBER_DISPATCH
+
+    def test_antigravity_holds_both_things_membership_needs(self):
+        """The mount it rides, the gate that makes it safe, and the live MCP identity
+        capture ``turn-live-mcp.jsonl``."""
+        assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_MEMBER_DISPATCH
+        assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_SESSION_MCP_ARRAY
+        assert acp_tool_gate.is_enforced(ACP_BACKEND_ANTIGRAVITY) is True
+        corpus = (
+            Path(__file__).parent
+            / "fixtures"
+            / "acp_frames"
+            / "antigravity"
+            / "turn-live-mcp.jsonl"
+        )
+        body = corpus.read_text(encoding="utf-8")
+        assert '"_meta"' in body
+        assert '"echo_probe"' in body
 
     def test_codex_holds_both_things_membership_needs(self):
         """The mount it rides, and the gate that makes the mount safe.

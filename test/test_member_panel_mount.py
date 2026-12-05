@@ -18,6 +18,7 @@ import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.types import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
@@ -460,6 +461,7 @@ class TestPanelBackendSetIsItsOwnDecision:
     @pytest.mark.parametrize(
         "backend",
         [
+            ACP_BACKEND_ANTIGRAVITY,
             ACP_BACKEND_CLAUDE,
             ACP_BACKEND_KAS,
             ACP_BACKEND_CODEX,
