@@ -95,6 +95,17 @@ try {
       await page.getByTestId('pinned-memory-tab').waitFor({ state: 'detached' })
       check(`item in strip ${tag}`, (await page.getByRole('tab', { name: /Pinned memory/ }).count()) === 1)
       await shot(page, `03-closed-${tag}`)
+      // The + menu, where the item's row sits next to Pins.
+      await page.getByRole('button', { name: 'Open side panel tab' }).first().click()
+      const menu = page.getByRole('menu')
+      await menu.waitFor({ state: 'visible' })
+      const rows = await menu.getByRole('menuitem').allTextContents()
+      check(`menu has Pins and Pinned memory ${tag}`, rows.some(r => r.trim() === 'Pins') && rows.some(r => r.trim() === 'Pinned memory'), JSON.stringify(rows))
+      await page.waitForTimeout(300)
+      const menuPath = `${out}/07-add-menu-${tag}.png`
+      await page.screenshot({ path: menuPath, animations: 'disabled' })
+      console.log(menuPath)
+      await page.keyboard.press('Escape')
       await context.close()
 
       ;({ page, context } = await open(theme, width, 'many'))
