@@ -759,7 +759,13 @@ class HarnessSupervisor:
         self._credentials_relay = relay
         # Held before any await, so a cut run leaves the guard reachable to the next.
         self._guard = sign_in_guard.prepare(
-            self._guard, relay, provider, key[1], choice, self._credential_settings
+            self._guard,
+            relay,
+            provider,
+            key[1],
+            choice,
+            self._credential_settings,
+            self.refresh_credentials_if_source_changed,
         )
         _audit_injection(self._credentials, reason)
         if self._guard is not None and not await sign_in_guard.converge(self._guard):
@@ -821,8 +827,9 @@ class HarnessSupervisor:
         )
 
     async def refresh_credentials_if_source_changed(self) -> bool:
-        """Before an agent navigation: re-pull when the source or the settings moved,
-        or a cookie the gateway set has reached its ``expires``.
+        """Before an agent navigation, and when the sign-in guard lets a bounce go on
+        to the sign-in host or sees a main-frame 401: re-pull when the source or the
+        settings moved, or a cookie the gateway set has reached its ``expires``.
 
         Cheap when nothing changed (one bounded ``fingerprint()`` call and a config
         read; nothing at all without a provider). The re-pull is bounded by
