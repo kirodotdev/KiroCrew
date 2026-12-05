@@ -849,11 +849,12 @@ page, never an owner.
 
 The generic artifact page loads `PublishHub` in its own chunk, so the
 dashboard's first load does not carry it. The page fetches that chunk at idle
-once it mounts, so a Publish click renders the panel without a fetch. A fetch
-that fails meets the dashboard's stale-chunk reload while its budget allows,
-just after the page opens; otherwise it shows nothing, Publish loads the chunk
-again, and a chunk that will not load shows a notice in the panel's place with
-Try Again.
+once it mounts (`components/publishPanelLoad.ts`), so a Publish click renders
+the panel without a fetch. A warm-up that fails does not reload the page:
+`main.tsx` skips its stale-chunk reload for it, as for the app registry's
+speculative load. It shows nothing; Publish loads the chunk again and takes the
+normal recovery, and a chunk that will not load shows a notice in the panel's
+place with Try Again.
 
 `PublishHub` posts to the row's declared `endpoint` and must recognize **two**
 response shapes, because two different routes answer that POST:

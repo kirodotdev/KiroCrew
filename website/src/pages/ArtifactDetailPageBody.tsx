@@ -18,6 +18,7 @@ import { CommentThreadPopover } from '../components/CommentThreadPopover'
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from '../components/ArtifactBody'
 import { lazyRetry } from '../components/lazyRetry'
 import type { PublishHub as PublishHubType } from '../components/PublishHub'
+import { loadPublishPanel } from '../components/publishPanelLoad'
 import ArtifactVersionCompare from '../components/ArtifactVersionCompare'
 import { COMPARE_NONE } from '../lib/artifactCompare'
 import { whenIdle } from '../lib/whenIdle'
@@ -47,23 +48,21 @@ import type { ExternalSelectionState } from '../hooks/useSelectionComposerAnchor
 
 // The publish panel's code stays out of the dashboard's first load. The page
 // fetches it at idle once it mounts, so a Publish click renders the panel with
-// no fetch. A chunk an update has removed then fails just after the page opens,
-// not on a later Publish click whose failure would reload the page under a
-// comment draft typed since.
-const loadPublishHub = () => import('../components/PublishHub').then(m => ({ default: m.PublishHub }))
+// no fetch. A warm-up that fails reloads nothing (main.tsx); a Publish click
+// on a chunk an update has removed takes the normal stale-chunk recovery.
 const PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS = 2000
 // No hand-off: the page can hold an unsaved editor buffer and an unsent comment draft.
-const PublishHub = lazyRetry<ComponentProps<typeof PublishHubType>>(loadPublishHub, {
+const PublishHub = lazyRetry<ComponentProps<typeof PublishHubType>>(() => loadPublishPanel(), {
   layout: 'block',
   title: () => i18nT('components.publishHub.panel_load_failed'),
   scope: 'publish-panel',
   askAgent: false,
 })
 
-/** Starts the publish panel's fetch at idle while mounted. A failed fetch is left
- *  to the panel: its own load retries and shows the notice. */
+/** Starts the publish panel's fetch at idle while mounted. A failed fetch reloads
+ *  nothing (main.tsx) and is left to the panel: its own load retries on Publish. */
 function WarmPublishPanel() {
-  useEffect(() => whenIdle(() => { loadPublishHub().catch(() => {}) }, PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS), [])
+  useEffect(() => whenIdle(() => { loadPublishPanel({ demanded: false }).catch(() => {}) }, PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS), [])
   return null
 }
 
