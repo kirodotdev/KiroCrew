@@ -184,8 +184,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     from kiro_crew.cron_service.store_location import writable_store_path
 
     marker = store_dir / MIGRATION_MARKER
-    path = writable_store_path(store_dir)
     try:
+        path = writable_store_path(store_dir)
         if marker.exists():
             return []
         if not path.is_file():

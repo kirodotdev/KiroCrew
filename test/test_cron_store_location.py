@@ -228,6 +228,19 @@ def test_the_store_directory_is_born_owner_only(tmp_path: Path) -> None:
     assert (tmp_path / STORE_DIR).stat().st_mode & 0o077 == 0
 
 
+def _lock_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from kiro_crew.cron_service import store_location
+
+    @contextmanager
+    def _held(*_args: object, **_kwargs: object):
+        raise TimeoutError("the store lock is held")
+        yield
+
+    monkeypatch.setattr(store_location, "cron_store_lock", _held)
+
+
 def _held_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import contextmanager
 
@@ -276,3 +289,37 @@ def test_the_first_write_moves_the_store_and_keeps_its_jobs(tmp_path: Path) -> N
 
     assert not legacy.exists()
     assert _job_names(tmp_path) == ["kept", "new"]
+
+
+def test_the_startup_migrations_return_nothing_when_the_move_could_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.cron_service.identity import (
+        migrate_legacy_member_schedules,
+        migrate_member_named_template_schedules,
+    )
+    from kiro_crew.cron_service.owner_grant import migrate_owner_grants
+
+    legacy = _legacy_store(tmp_path, "kept")
+    before = legacy.read_bytes()
+    _lock_timeout(monkeypatch)
+
+    assert migrate_legacy_member_schedules(tmp_path) == []
+    assert migrate_member_named_template_schedules(tmp_path) == []
+    assert migrate_owner_grants(tmp_path) == []
+    assert legacy.read_bytes() == before
+
+
+def test_an_async_read_serves_the_cache_when_the_move_could_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    _legacy_store(tmp_path, "kept")
+    svc = CronService(base_dir=tmp_path)
+    _lock_timeout(monkeypatch)
+
+    async def _read() -> list[str]:
+        return sorted(j.name for j in await svc.list_jobs_async(include_disabled=True))
+
+    assert asyncio.run(_read()) == ["kept"]

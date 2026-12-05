@@ -41,7 +41,7 @@ from kiro_crew.cron_service.store import (
     decode_store,
     encode_store,
 )
-from kiro_crew.cron_service.store_location import writable_store_path
+from kiro_crew.cron_service.store_location import CronStoreMigrationError, writable_store_path
 from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
     store_extra_for_save,
@@ -116,8 +116,10 @@ def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]
     try:
         with self._file_lock():
             self._sync()
-    except CronStoreBusy:
-        pass  # too contended for a guaranteed-fresh read — use the cache
+    except (CronStoreBusy, CronStoreMigrationError):
+        # Too contended for a guaranteed-fresh read, or the old-location store could
+        # not be moved yet: a read never fails for either, so use the cache.
+        pass
     return self._snapshot(list(self._jobs), include_disabled)
 
 
