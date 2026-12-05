@@ -599,8 +599,11 @@ function DiscoverPageBody() {
                loaded: on a failed registry/apps fetch the count is UNKNOWN —
                a success checkmark there would visually assert "up to date"
                over a dismissed error notice, so the failed state wears the
-               warning glyph and offers a refetch instead of an exit. */
-            registryError || appsError ? (
+               warning glyph and offers a refetch instead of an exit. The
+               offline listing (`catalogUnavailable`) is the same case: it
+               answers 200 without the catalog's rows, so the apps only the
+               catalog lists are missing and the count is incomplete. */
+            registryError || appsError || catalogUnavailable ? (
               <EmptyState
                 icon={<AlertTriangle size={36} />}
                 title={i18nT('pages.discoverPage.updates_check_failed')}

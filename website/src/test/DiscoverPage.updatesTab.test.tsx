@@ -374,4 +374,30 @@ describe('Updates sub-page — empty state', () => {
     expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
     expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
   })
+
+  it('an offline catalog listing never asserts the false all-clear, even after its notice is dismissed', () => {
+    // The listing answered 200 without the catalog's rows: the apps only the
+    // catalog lists are missing, so an empty worklist is not an all-clear.
+    mocks.appsData.mockReturnValue(baseData({
+      installedApps: [], updatables: [], catalogUnavailable: true, registryFetchFailures: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+    expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
+
+    const notice = screen.getByTestId('registry-fetch-notice')
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
+    expect(screen.queryByTestId('registry-fetch-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+
+    fireEvent.click(screen.getByRole('button', { name: 'pages.discoverPage.updates_retry' }))
+    expect(mocks.announce).toHaveBeenCalledTimes(1)
+  })
+
+  it('an offline catalog listing still lists the updates other registries reported', () => {
+    mocks.appsData.mockReturnValue(baseData({ catalogUnavailable: true, registryFetchFailures: [] }))
+    renderDiscover('/apps/-/updates')
+    expect(rowUpdateButtons()).toHaveLength(2)
+    expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
+  })
 })
