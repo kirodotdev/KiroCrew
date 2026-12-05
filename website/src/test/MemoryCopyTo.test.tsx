@@ -70,7 +70,8 @@ const refused = (code: string, extra: object = {}) => Object.assign(new Error(co
 const listed = (job: MemoryCopyJob) => { api.memoryCopyJobsOutgoing.mockResolvedValue(out(job)); return reply(job) }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // A reset, not a clear: an answer one test sets must not reach the next one.
+  vi.resetAllMocks()
   sessionStorage.clear()
   api.memoryRecords.mockResolvedValue({ entries: [LESSON], total: 1, has_more: false, facets: { kind: { directive: 1 } } })
   api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
