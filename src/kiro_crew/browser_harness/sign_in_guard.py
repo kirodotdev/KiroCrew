@@ -16,7 +16,8 @@ the relay adopts for focus emulation, ``CdpRelay._adopt_once``), for the tab's l
 a site's token can run out at any time and the page then sends itself to sign in.
 Two kinds of pattern (:func:`patterns`): every ``Document`` response, to catch a 3xx
 whose ``Location`` is a sign-in host; and every request to a sign-in host, of any
-resource type. Only a main-frame bounce the background signer takes is failed; every
+resource type. Only a main-frame bounce the background signer takes is failed (a
+form the page posts to a sign-in host is none: the signer could not send its body); every
 other request to a sign-in host goes on, so the browser may sign in there with its own
 session (an edition's ``cookies()`` may seed it, and nothing sweeps it). Only a tab's
 main frame is signed; a frame goes on unsigned. A main-frame ``fetch`` or XHR to a
@@ -198,6 +199,14 @@ def _final_document(event: Mapping[str, Any]) -> bool:
         and isinstance(status, int)
         and not 300 <= status < 400
     )
+
+
+def _posted_to_sign_in_host(event: Mapping[str, Any]) -> bool:
+    """The browser's own non-``GET`` request (a form the page posts), not a redirect
+    answer: paused before it is sent, so its body has not reached the host yet."""
+    if event.get("responseStatusCode") is not None:
+        return False
+    return str((event.get("request") or {}).get("method") or "GET").upper() != "GET"
 
 
 def _note_of(outcome: Mapping[str, Any]) -> str:
@@ -484,6 +493,9 @@ class SignInGuard:
             and host_of(sign_in_url) not in self._requested.get(target_id, ())
             # So does a bounce from a sign-in host's own page: no signer signs one.
             and not self._from_sign_in_host(target_id, event)
+            # So does a form the page posts to the sign-in host itself: the signer
+            # gets only its URL, so it could never send what the form carries.
+            and not _posted_to_sign_in_host(event)
         ):
             # Taken now, before any await: an op that starts meanwhile is a move.
             bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
