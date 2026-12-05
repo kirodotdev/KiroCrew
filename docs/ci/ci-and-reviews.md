@@ -5794,11 +5794,13 @@ Two subtleties:
   events are subscribed.
 
   So completions are delivered by `pr-readiness-sweep.yml`, every 5 minutes (GitHub's
-  shortest schedule). It scans every open pull request over GraphQL -- a separate pool
-  from the REST budget the lanes share --
-  and dispatches a recompute for exactly the heads on which a monitored check completed
-  after the current verdict was published: 37 heads in a measured 15-minute window,
-  against 282 completion events. A pending is examined once it is at least the publish
+  shortest schedule). It scans every open pull request over GraphQL, a pool separate
+  from the REST budget the lanes share: 12 pull requests a page, and the rollup pages
+  past a commit's first 100 contexts ten commits a request, about 130 requests for 750
+  open pull requests. It dispatches a recompute for exactly the heads on which a
+  monitored check completed after the current verdict was published: 37 heads in a
+  measured 15-minute window, against 282 completion events. A pending is examined once
+  it is at least the publish
   lag old (180 s), and a check counts as evidence when it completed after the verdict's
   publication minus that same lag; binding the two to one value is what makes a rescue
   self-terminating on the next tick whatever the cadence (`test_pr_readiness_sweep.py`
@@ -5826,8 +5828,12 @@ Two subtleties:
   issue comments). The scan carries both on the query it already makes:
   `StatusContext.description`, and the pull request's most recently updated issue
   comment (`comments(first: 1, orderBy: {field: UPDATED_AT, direction: DESC})`). The
-  sweep classifies a pending from the row's description, and makes the REST comment read
-  only when the newest issue comment is newer than the verdict. A disposition record is
+  sweep classifies a pending from the row's description, and looks for a record only
+  when the newest issue comment is newer than the verdict. For exactly those pull
+  requests the scan reads the most recently updated issue comments after its walk, 20
+  pull requests a request, and answers with the newest disposition record changed after
+  the verdict, so the REST comment read runs only for a row without that answer
+  (`dispositions_read` not true). A disposition record is
   an issue comment and an edit moves its `updatedAt` as creation does, so a record
   created or edited after the verdict always opens that gate; a label, a review or a
   push, which also move the pull request's `updatedAt`, do not. The scan is read
@@ -5843,9 +5849,10 @@ Two subtleties:
   the two fields is asked once without them (`PR_PAGE_QUERY_PLAIN`), and the rest of
   that sweep then scans without them and reads over REST. The job counts its `gh` calls
   and ends with a `rest-calls:` line, like `pr-readiness.yml`.
-  `test_pr_readiness_sweep_scan_reads.py` runs the sweep with and without the scan's
-  answers over the same states and pins that the dispatches are identical and that a
-  record newer than the verdict is always read.
+  `test_pr_readiness_sweep_scan_reads.py` runs the sweep with the scan's answers, with
+  all but the disposition answer, and with none of them, over the same states, and pins
+  that the dispatches are identical and that a record newer than the verdict always
+  re-fires.
 
   One pending is re-fired without check evidence: a re-check hold (`readiness check(s)
   changed since evaluation; re-checking <lane>`) on a head whose check-runs the scan
