@@ -204,6 +204,15 @@ export interface AcpBackendProbe {
   }
 }
 
+/** `GET /api/optimizer/instructions`: the two parts of Optimize prompt's system
+ *  prompt and the length cap on `agent.optimizer_instructions`, which replaces
+ *  `default_instructions`. */
+export interface OptimizerInstructions {
+  framing: string
+  default_instructions: string
+  max_chars: number
+}
+
 export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTransport) {
   const settings = {
     // Agent config
@@ -225,6 +234,8 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
       put('/api/agent-spec-pins/' + encodeURIComponent(agent), { file }).then(j) as Promise<{ ok: boolean; agent: string; file: string }>,
     kirocrewConfig: () => fetch('/api/config/kirocrew').then(j),
     saveKirocrewConfig: (agent: object) => put('/api/config/kirocrew', { agent }).then(j) as Promise<{ ok?: boolean; restart_required?: boolean; error?: string }>,
+    /** Owner-only. */
+    optimizerInstructions: () => fetch('/api/optimizer/instructions').then(j) as Promise<OptimizerInstructions>,
     /** `unset` removes the stored value so the default applies (Settings -> Advanced keys only). */
     patchConfig: (path: string, value: unknown, opts?: { ifUnset?: boolean; unset?: boolean }) => fetch('/api/config/kirocrew', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, value, ...(opts?.ifUnset ? { if_unset: true } : {}), ...(opts?.unset ? { unset: true } : {}) }) }).then(j),
     // Owner-only, and absent (404) on an older gateway. Both of those reach the

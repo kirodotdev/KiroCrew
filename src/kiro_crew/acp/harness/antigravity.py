@@ -16,7 +16,9 @@ itself, so Crew refuses either as a mid-session configuration change. A
 signed-in 1.4.4 turn showed that file reads run without a permission request in
 the default flow, so the adapter does not claim a zero-tool contract. Any other
 call that completes without one stops the harness (``AcpClient._tripwire_pi_gate``,
-armed at spawn); the read-only built-ins are listed in ``HARNESS_UNASKED_TOOL_IDS``.
+armed at spawn); the read-only built-ins are listed in ``HARNESS_UNASKED_TOOL_IDS``,
+and the step that writes an allowed new file under an id of its own is carried from
+its ask by ``acp.antigravity_new_file_ask``.
 """
 
 from __future__ import annotations
@@ -236,9 +238,13 @@ class AntigravityLaunch(ProcessAdapter):
         # before every call. Arm the completed-unasked tripwire
         # (``AcpClient._tripwire_pi_gate``): a call that completes with no permission
         # request ends the session, unless it is one of the read-only built-ins
-        # Antigravity runs unasked by design (its ``HARNESS_UNASKED_TOOL_IDS`` row).
-        # Fail-closed: any other unasked completion, a tool whose name was never
-        # recorded included, stops the harness after that call ran.
+        # Antigravity runs unasked by design (its ``HARNESS_UNASKED_TOOL_IDS`` row),
+        # or the one step an allowed new-file ask vouches for
+        # (``acp.antigravity_new_file_ask``). Fail-closed: any other unasked
+        # completion, a tool whose name was never recorded included, stops the
+        # harness after that call ran. Also, a call Crew allowed may still complete
+        # once after Antigravity reported it ``failed``, as it does for every open
+        # call after a step error.
         session._unasked_shell_tripwire = True
         return SpawnPlan(
             argv=[resolution.server],

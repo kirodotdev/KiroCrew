@@ -363,6 +363,46 @@ def session_category(slot: str, app: str = "") -> str:
     return "bg" if channel in _BACKGROUND_CHANNELS else channel
 
 
+#: The channel a usage reader gives every turn a Bot ran.
+BOT_CHANNEL = "bot"
+
+_THREAD_PREFIX = "thread:"
+
+
+def usage_channel_of(slot: str, agent: str = "") -> str:
+    """The channel a usage reader shows a turn under: ``bot`` for a Bot's own work.
+
+    :func:`telemetry_channel_of` reads a Bot's own chat (``member-<slug>``) as an
+    unrecognised ``other`` key, and a worker the Bot opened (a ``chat-<n>-<ts>``
+    slot) as ``dashboard``. Both are decided here instead, at read time, so every
+    stored row is shown under ``bot`` with no row rewritten: a key under the Bot
+    thread prefix in any layer spelling (the thread itself, or an app's turn for
+    the Bot), a reply thread on such a chat (``thread:<member key>:<mid>``), or a
+    turn whose ``agent`` is one of the two Bot service agents (the conductor a
+    Bot's chat runs on, the worker its tasks run on). Only a Bot thread may hold a
+    ``member-`` slot name (``slot_registry`` refuses it to any other mode).
+    Everything else keeps the telemetry label, so the metric labels and the
+    dispatch callers of that function are unchanged.
+    """
+    # Imported here, not at module level, so the usage facade does not serve them.
+    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.members import DM_SLOT_KEY_PREFIX, _slot_part
+
+    channel = telemetry_channel_of(slot or None)
+    # A sub-agent fragment is not a session and keeps its own label, whoever
+    # spawned it, so it stays one ``subagent`` row everywhere it is reported.
+    if channel in _NON_SESSION_CHANNELS:
+        return channel
+    if is_mate_service_agent(agent):
+        return BOT_CHANNEL
+    key = _slot_part(slot)
+    if key.startswith(_THREAD_PREFIX):
+        key = _slot_part(key[len(_THREAD_PREFIX) :])
+    if key.startswith(DM_SLOT_KEY_PREFIX):
+        return BOT_CHANNEL
+    return channel
+
+
 def _parse_row_dt(raw: Any) -> datetime | None:
     """A row's timestamp as a ``datetime``, or ``None`` when unparseable.
 

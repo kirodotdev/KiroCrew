@@ -12,6 +12,7 @@
  * Crewmates page in its "See what it looks like" dialog. A visible change here
  * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
+import { memo } from 'react'
 import { Plus } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { useTranslation } from 'react-i18next'
@@ -27,6 +28,7 @@ import CrewmateStarButton from './CrewmateStarButton'
 import { type MemberSignals } from './rosterFilter'
 import { useMemberProjection } from '../../state/useMemberProjection'
 import type { RosterView } from '../../state/memberProjectionTypes'
+import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { guidePick } from '../../uiLocations/targetRegistry'
 
@@ -37,8 +39,9 @@ import { guidePick } from '../../uiLocations/targetRegistry'
  *  gateway with no projections block) falls back to the row. Presence
  *  (`running`), the needs-you and unread readings and the on-watch record stay
  *  on live slots in the parent (`signalsOf`, `automationOf`) and are not
- *  projected here. */
-export function MemberRow({
+ *  projected here. Memoized: another member's frame hands this row the same
+ *  props, so it does not render again. */
+export const MemberRow = memo(function MemberRow({
   m,
   activeName,
   openMember,
@@ -72,7 +75,15 @@ export function MemberRow({
   /** This crewmate's face is centre stage in the first Mate's entrance (#23207):
    *  the row keeps its box and holds the face unpainted until it lands. */
   faceOnStage: boolean
+  /** The row's index among the list's drawn entries, team headers included. The
+   *  row never shows it: it is a prop so a row that moves renders, which is when
+   *  framer's `layout` measures it. A memoized row that does not render is not
+   *  measured, so it would jump instead of sliding.
+   *  shortcut: a row whose index holds but whose offset moves (an entry above it
+   *  appears or grows) still jumps; pass a measured offset if that ever shows. */
+  place: number
 }) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Withheld for a colliding slug, exactly as the page's merged list and drawer
   // do: this row shares its slug with another member, so a slug-keyed frame
   // cannot say which of the two it describes.
@@ -177,7 +188,7 @@ export function MemberRow({
         />
       </motion.li>
   )
-}
+})
 
 /** The intentionally-empty roster: one hero, one call to action. Type scale and
  *  tokens follow `EmptyState` in components/ui.tsx; the face is a real avatar at

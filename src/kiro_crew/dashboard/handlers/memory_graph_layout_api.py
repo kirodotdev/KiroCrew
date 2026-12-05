@@ -2,7 +2,9 @@
 
 ``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, and
 the ``revision`` its node pages were read at, or ``{"status": "building"}``
-while the first build runs.
+while the first build runs, with ``progress``, how far that build is from 0
+to below 1, and its ``phase``, ``rows`` and, in a counted phase,
+``done``/``total``, once it wrote its status.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list's default word search finds.
@@ -37,6 +39,7 @@ from kiro_crew.dashboard.handlers._shared import (
 # the memory loop's build pass after boot, not with the dashboard
 # (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
+from kiro_crew.memory_graph_progress import share
 from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
 
 logger = logging.getLogger(__name__)
@@ -163,7 +166,15 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     if status != STATUS_READY:
-        return web.json_response({"status": status})
+        # How far the running build is, as one share from 0 to below 1
+        # (memory_graph_progress.share), or nothing before the build's first write.
+        # Beside it, what the status file says (a phase id, the row count and a
+        # counted phase's done/total: numbers only), for the tab's stage list.
+        state = await asyncio.to_thread(graph.build_progress)
+        done = share(state)
+        return web.json_response(
+            {"status": status} if done is None else {"status": status, "progress": done, **state}
+        )
 
     def read() -> dict:
         clusters = graph.sidecar.clusters()

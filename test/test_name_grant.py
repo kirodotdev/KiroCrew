@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import time
 
 import pytest
@@ -496,7 +497,7 @@ class TestPathFormPrograms:
     def test_absolute_path_outside_the_agent_trees_is_honoured(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} -5 /etc/hosts") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} -5 /etc/hosts") is None
 
     def test_absolute_path_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
         checkout = tmp_path / "checkout"
@@ -504,7 +505,7 @@ class TestPathFormPrograms:
         monkeypatch.setattr(
             name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
         )
-        assert name_grant.name_grant_refusal(f"{planted} --help") is not None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(planted))} --help") is not None
 
     def test_a_nul_bearing_path_refuses_instead_of_raising(
         self, world
@@ -564,8 +565,8 @@ class TestPathFormPrograms:
         env = _program(system_dir, "env")
         alias = user_dir / "runner2"
         alias.symlink_to(env)
-        name_grant.pin_human_approval(f"{alias} --version")
-        refusal = name_grant.name_grant_refusal(f"{alias} /writable/payload")
+        name_grant.pin_human_approval(f"{shlex.quote(str(alias))} --version")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(alias))} /writable/payload")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
@@ -745,7 +746,7 @@ class TestIdentityPin:
     def test_absolute_system_path_needs_no_witness(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} x") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} x") is None
 
     def test_same_name_in_two_directories_is_independent(self, world, tmp_path, monkeypatch):
         # Two projects shipping a same-named tool must not invalidate each other:
@@ -987,7 +988,7 @@ class TestDispatchers:
     def test_absolute_dispatcher_is_refused_too(self, world):
         system_dir, _ = world
         env = _program(system_dir, "env")
-        refusal = name_grant.name_grant_refusal(f"{env} head file")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(env))} head file")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 

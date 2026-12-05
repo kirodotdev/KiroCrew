@@ -1081,6 +1081,8 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     left.write_bytes(b"half a build")
     journal = Path(f"{left}-journal")
     journal.write_bytes(b"j")
+    status = Path(f"{left}{memory_graph_files.PROGRESS_SUFFIX}")
+    status.write_bytes(b'{"phase": "read", "rows": 30}')
     monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
     monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", lambda *_a: _HeldBuild())
 
@@ -1090,6 +1092,7 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     assert memory_graph_service.graph_for(Path(tier._db_path))._build is not None
     assert not left.exists()
     assert not journal.exists()
+    assert not status.exists()
     assert (store_dir / memory_graph_files.GRAPH_LAYOUT_FILE).exists()
 
 
@@ -1174,6 +1177,24 @@ async def test_malformed_queries_are_refused(env, query):
         request(env, query={"store": "member-alice", **query}, owner=True)
     )
     assert response.status == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rowid", [10**20, -(10**20)])
+async def test_a_cursor_row_id_past_the_integer_range_is_refused(env, rowid):
+    _seed(_tier(env, "default"), 30)
+    await _ready(env, "default")
+    first = await _get(env, api.api_memory_graph_nodes, "default", bbox=EVERYWHERE, limit="10")
+    gen, weight, _rowid = first["cursor"].split(":", 2)
+    response = await api.api_memory_graph_nodes(
+        request(
+            env,
+            query={"store": "default", "bbox": EVERYWHERE, "cursor": f"{gen}:{weight}:{rowid}"},
+            owner=True,
+        )
+    )
+    assert response.status == 400
+    assert "cursor is not one this route returned" in response.text
 
 
 @pytest.mark.asyncio

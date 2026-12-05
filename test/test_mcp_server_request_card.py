@@ -623,6 +623,47 @@ def test_a_server_that_is_not_safe_to_share_has_no_box(env, tmp_path, body):
         ("server.py", True),
         ("index.mjs", True),
         ("src/main.ts", True),
+        ("src", False),
+        ("data/db.sqlite", True),
+        ("./foo/*", True),
+        ("../foo/?", True),
+        (".\\foo\\*", True),
+        ("..\\foo\\?", True),
+        ("--root=./x", True),
+        ("${workspaceFolder}", True),
+        ("${workspaceFolder}/foo/*", True),
+        (".", True),
+        ("..", True),
+        ("~", True),
+        ("foo/*", True),
+        ("data/*.json", True),
+        ("foo/?", True),
+        ("foo/[ab].py", True),
+        ("foo/[!a].py", True),
+        ("foo/[[]", True),
+        ("foo/[]]", True),
+        ("foo/[]a].py", True),
+        ("src/**", True),
+        ("a/**/b", True),
+        ("src/*/", True),
+        ("data/*.json/", True),
+        (".*.json", False),
+        ("*.json", False),
+        ("*.{ts,js}", False),
+        ("foo/[!]]", True),
+        ("foo/[!]", True),
+        (r"foo/[\a]", True),
+        (r"foo/[\]]", True),
+        (r"foo/\*", True),
+        (r"foo/\?", True),
+        (r"foo/\[ab]", True),
+        (r"foo/\\*", True),
+        ("foo/[", True),
+        ("[ -f .env ] && . ./.env; exec node dist/server.js", True),
+        ("test $? -eq 0 && node dist/index.js", True),
+        ("cat config/*.env; exec node dist/server.js", True),
+        ("docs/My Notes/*.md", True),
+        pytest.param("[" * 50_000 + "/x", True, id="long-run-of-open-brackets"),
         ("index.cjs", True),
         ("@acme/weather-mcp", False),
         ("weather-mcp@1.0", False),
@@ -647,6 +688,75 @@ def test_relative_scripts_use_the_chat_folder(field, value, uses_folder):
         )
         is not uses_folder
     )
+
+
+@pytest.mark.parametrize(
+    "args,uses_folder",
+    [
+        pytest.param(["-cp", "lib/*", "com.example.McpServer"], True, id="java-classpath"),
+        pytest.param(["src/*"], True, id="positional-src"),
+        pytest.param([".config/*"], True, id="positional-dotdir"),
+        pytest.param(["--include", "src/*"], True, id="include-split"),
+        pytest.param(["--include=src/*"], True, id="include-inline"),
+        pytest.param(["--glob=src/*.{ts,js}"], True, id="glob-braced-extension"),
+        pytest.param(["--glob", "src/**/*.ts"], True, id="glob-recursive"),
+        pytest.param(["--agent-sop-filter", "foo/*"], False, id="filter-split"),
+        pytest.param(["--agent-sop-filter=foo/*"], False, id="filter-inline"),
+        pytest.param(["--PreFilter", "docs/**/*.md"], False, id="mixed-case-recursive-filter"),
+        pytest.param(["--filter=src/*/"], False, id="filter-trailing-slash"),
+        pytest.param(["--filter", "team/?"], False, id="question-mark"),
+        pytest.param(["--filter", "foo/[!]a].py"], False, id="negated-class"),
+        pytest.param(["--filter", "foo/[!]"], True, id="unclosed-class"),
+        pytest.param(["--filter", r"foo/\*"], True, id="escaped-star"),
+        pytest.param(["--filter", "src/main"], True, id="literal-filter-path"),
+        pytest.param(["--filter", "./foo/*"], True, id="explicit-root"),
+        pytest.param(["--filter=${workspaceFolder}/*"], True, id="placeholder"),
+        pytest.param(["--filter", "My Team/*"], True, id="whitespace"),
+        pytest.param(["--filter", "foo/*", "src/*"], True, id="one-operand"),
+        pytest.param(["--filter=foo/*", "src/*"], True, id="inline-consumes-operand"),
+        pytest.param(["--filter", "--include=src/*"], True, id="other-flag-after-filter"),
+        pytest.param(["--", "--filter", "src/*"], True, id="positional-after-double-dash"),
+    ],
+)
+def test_only_a_filter_flag_exempts_a_glob(args, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    assert detects_chat_folder("files", {"command": "java", "args": args}) is uses_folder
+
+
+def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):
+    """A long run of ``[`` with no ``]`` is quadratic to scan, so the class search must see none of it.
+
+    The length passed to the class matcher is counted instead of the clock: the first version of
+    the check handed it all 160,000 characters (8.7 s on one host) and this fails there at once,
+    with no timing bound.
+    """
+    import re as real_re
+
+    from kiro_crew import change_card_mcp_server as mod
+
+    scanned: list[int] = []
+
+    class _CountingRe:
+        def __getattr__(self, name):
+            return getattr(real_re, name)
+
+        def search(self, pattern, text, *args):
+            if "[^]]" in pattern:  # the bracket-class pattern
+                scanned.append(len(text))
+                return None  # the length is the evidence; skip the quadratic scan itself
+            return real_re.search(pattern, text, *args)
+
+    monkeypatch.setattr(mod, "re", _CountingRe())
+
+    for prefix in ("", "]"):
+        value = prefix + "[" * 160_000 + "/x"
+        assert mod.detects_chat_folder("sop", {"args": ["--filter", value]}) is True
+        assert all(length <= len(prefix) for length in scanned)
+        scanned.clear()
+    # Control: the spy still recognizes the matcher, so an empty `scanned` above is not a blind spy.
+    mod.detects_chat_folder("sop", {"args": ["--filter", "foo/[ab]"]})
+    assert any(length > 0 for length in scanned)
 
 
 @pytest.mark.parametrize(
@@ -1465,6 +1575,14 @@ def test_option_operands_use_the_same_chat_folder_check(value, uses_folder):
     from kiro_crew.change_card_mcp_server import detects_chat_folder
 
     assert detects_chat_folder("weather", {"command": "node", "args": [value]}) is uses_folder
+
+
+@pytest.mark.parametrize("value", ["foo/*", "--filter=foo/*"], ids=["plain", "flag-like"])
+def test_an_env_value_never_receives_filter_flag_context(value):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    entry = {"command": "tool", "args": ["--filter"], "env": {"PATTERN": value}}
+    assert detects_chat_folder("pattern", entry) is True
 
 
 def test_an_add_for_kiro_cli_names_its_file_and_writes_both_stores(env, tmp_path):

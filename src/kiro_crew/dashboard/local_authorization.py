@@ -14,6 +14,11 @@ four routes are in :mod:`kiro_crew.dashboard.routes.local_authorization`.
 * :meth:`LocalAuthorization.verify` is the one check a route needs: it answers who the
   app is and what it may do, or ``None``. It reads the grant on every call, so a revoked
   grant is refused on the next request.
+* A grant that becomes revoked, by the owner, by the app or because a code or refresh
+  token came back, is announced as ``grant.revoked`` on the instance stream
+  (``crew_api_instance_events``) once the record that revokes it is written, and after
+  :data:`_LOCK` is let go: the stream's lock and this one are never held together. A
+  grant that expires is not announced.
 
 Requests and grants are one JSON record under ``member-records/local-grants/``, which no
 sandbox can read or write. Codes are stored as SHA-256 digests only, and no refresh token
@@ -30,7 +35,8 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +45,11 @@ from urllib.parse import urlencode, urlsplit
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
+from kiro_crew.dashboard.crew_api_instance_events import (
+    GRANT_REVOKED,
+    InstanceLog,
+    gateway_instance_log,
+)
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
 from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
 from kiro_crew.sel import sel
@@ -308,12 +319,39 @@ def _pending_request(
 class LocalAuthorization:
     """Grant requests, grants and tokens, kept in one record at *path*."""
 
-    def __init__(self, path: Path, signing_key: bytes, clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        path: Path,
+        signing_key: bytes,
+        clock: Callable[[], float] = time.time,
+        instance_events: InstanceLog | None = None,
+    ):
         self._path = path
         self._key = hmac.new(signing_key, TOKEN_TYP.encode(), hashlib.sha256).digest()
         # Its own key, so a refresh MAC can never be read as an access token signature.
         self._refresh_key = hmac.new(self._key, b"refresh-token", hashlib.sha256).digest()
         self._clock = clock
+        #: Where a revoked grant is announced; ``None`` announces nothing.
+        self._instance_events = instance_events
+
+    @contextmanager
+    def _revocations(self) -> Iterator[list[str]]:
+        """Collect the grants a change revokes, and announce each once the change is
+        over. Enter it before :data:`_LOCK` (``with self._revocations() as revoked,
+        _LOCK:``), so the stream is prepared before the lock is taken and written after
+        it is let go. Add a grant's id only after the record that revokes it was written:
+        a change whose write fails announces nothing."""
+        events = self._instance_events
+        revoked: list[str] = []
+        if events is None:
+            yield revoked
+            return
+        with events.change():
+            try:
+                yield revoked
+            finally:
+                for grant_id in revoked:
+                    events.announce(GRANT_REVOKED, None, grant_id=grant_id)
 
     # ── the record ────────────────────────────────────────────────────
 
@@ -669,7 +707,7 @@ class LocalAuthorization:
         when there is none. A grant already revoked stays so: nothing is written or audited."""
         _require_subject(caller)
         now = self._clock()
-        with _LOCK:
+        with self._revocations() as revoked, _LOCK:
             state = self._load()
             grant = state["grants"].get(grant_id)
             if grant is None or grant["expires_at"] <= now:
@@ -687,6 +725,7 @@ class LocalAuthorization:
                 critical=True,
             )
             self._write(serialized)
+            revoked.append(grant_id)
             return True
 
     # ── the app: tokens ───────────────────────────────────────────────
@@ -698,7 +737,7 @@ class LocalAuthorization:
             raise AuthError("invalid_request", "a field is too long")
         now = self._clock()
         presented = _digest(code)
-        with _LOCK:
+        with self._revocations() as revoked, _LOCK:
             state = self._load()
             rec = next(
                 (
@@ -714,8 +753,12 @@ class LocalAuthorization:
                 # A code used twice: whoever holds the tokens it gave may not be the app.
                 grant = state["grants"].get(rec.get("grant_id", ""))
                 if grant is not None:
+                    newly = grant["status"] == "active"
                     _revoke(grant)
                     self._save(state, now)
+                    # A grant past its expiry is dropped from the record, not revoked.
+                    if newly and grant["expires_at"] > now:
+                        revoked.append(rec["grant_id"])
                 raise AuthError("invalid_grant", "the authorization code was already used")
             if rec["code_expires_at"] <= now:
                 raise AuthError("invalid_grant", "the authorization code is wrong or expired")
@@ -755,7 +798,7 @@ class LocalAuthorization:
             raise AuthError("invalid_request", "a field is too long")
         now = self._clock()
         parts = self._refresh_parts(refresh_token)
-        with _LOCK:
+        with self._revocations() as revoked, _LOCK:
             state = self._load()
             grant = state["grants"].get(parts[0]) if parts else None
             if parts is not None and grant is not None and grant["status"] == "active":
@@ -764,6 +807,8 @@ class LocalAuthorization:
                     # A rotated-out token came back: treat the grant as stolen.
                     _revoke(grant)
                     self._save(state, now)
+                    if grant["expires_at"] > now:
+                        revoked.append(grant_id)
                 elif (
                     rotation == grant["refresh_n"]
                     and grant["client_id"] == client_id
@@ -824,7 +869,7 @@ class LocalAuthorization:
         claims = None if parts else self._claims(token)
         grant_id = parts[0] if parts else str(claims.get("grant_id")) if claims else ""
         now = self._clock()
-        with _LOCK:
+        with self._revocations() as revoked, _LOCK:
             state = self._load()
             grant = state["grants"].get(grant_id)
             if grant is None or grant["status"] != "active":
@@ -832,6 +877,9 @@ class LocalAuthorization:
             if parts is None or parts[1] <= grant["refresh_n"]:
                 _revoke(grant)
                 self._save(state, now)
+                # A grant past its expiry is dropped from the record, not revoked.
+                if grant["expires_at"] > now:
+                    revoked.append(grant_id)
                 return True
             return False
 
@@ -931,7 +979,7 @@ def gateway_local_authorization() -> LocalAuthorization:
     from kiro_crew.dashboard.token_secret import _get_secret
 
     path = member_records.records_dir(LOCAL_GRANTS_KIND) / "state.json"
-    return LocalAuthorization(path, _get_secret())
+    return LocalAuthorization(path, _get_secret(), instance_events=gateway_instance_log())
 
 
 __all__ = [

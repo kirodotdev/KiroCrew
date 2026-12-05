@@ -5,12 +5,15 @@
  * This file, MembersPage.test.tsx and the other files that import
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { markSlotUnread, sseSlots } from '../../store/dashboardSlice'
 import { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { PILL_ACTIVITY_MAX_CHARS } from './pillActivity'
+import { i18next } from '../../i18n/all'
+import { timeAgo } from '../../utils/timeAgo'
+import { PATROL_TICK_MS } from './MembersPageThread'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { getViewedThreadSlot, _resetViewedThreadForTests } from '../../lib/viewedThread'
 import { getMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
@@ -237,9 +240,12 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
  * contract is only "mount it with the thread's slot key", so a stub that
  * ECHOES the slot key is the strongest cheap assertion available. */
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
+/** Render counts of the page's heavy parts, for the resting line's age tick. */
+const renders = vi.hoisted(() => ({ chatPane: 0, header: 0, column: 0, rows: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
   function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
+    renders.chatPane += 1
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
@@ -264,6 +270,26 @@ vi.mock('../../components/ChatPane', async () => {
     )
   }
   return { default: ChatPaneStub }
+})
+/* Counters around the real roster row, thread header and thread column: each
+ * renders the real component and only notes that a render happened. They are
+ * this file's own, for the age clock block below, and not part of the shared
+ * stubs above. */
+vi.mock('./CrewmateRowBody', async (orig) => {
+  const actual = await orig<typeof import('./CrewmateRowBody')>()
+  const { createElement } = await import('react')
+  const Real = actual.default
+  return { ...actual, default: (p: Parameters<typeof Real>[0]) => { if (p.surface === 'page') renders.rows += 1; return createElement(Real, p) } }
+})
+vi.mock('./MembersPageThreadHeader', async (orig) => {
+  const actual = await orig<typeof import('./MembersPageThreadHeader')>()
+  const { createElement } = await import('react')
+  return { ...actual, MembersPageThreadHeader: (p: Parameters<typeof actual.MembersPageThreadHeader>[0]) => { renders.header += 1; return createElement(actual.MembersPageThreadHeader, p) } }
+})
+vi.mock('./MembersPageThread', async (orig) => {
+  const actual = await orig<typeof import('./MembersPageThread')>()
+  const { createElement } = await import('react')
+  return { ...actual, MembersPageThreadColumn: (p: Parameters<typeof actual.MembersPageThreadColumn>[0]) => { renders.column += 1; return createElement(actual.MembersPageThreadColumn, p) } }
 })
 
 /** Records every navigate() call AND performs it against the MemoryRouter, so
@@ -907,5 +933,100 @@ describe('MembersPage active task greeting', () => {
     const messages = store.getState().chat.slotMessages['member-oncall']
     expect(messages.slice(-2).map(message => message.role)).toEqual(['assistant', 'assistant'])
     expect(screen.queryByTestId('warm-task-brief-card')).toBeNull()
+  })
+})
+
+describe('MembersPage resting line\'s age clock', () => {
+  const AGE_TICK_MS = PATROL_TICK_MS
+  const TEN_MINUTES_MS = 10 * 60_000
+  const NOW_MS = Date.UTC(2026, 0, 15, 12, 0, 0)
+  /** The open Bot last moved three minutes before NOW_MS, in seconds as the roster sends it. */
+  const SINCE_S = NOW_MS / 1000 - 180
+  const SLOT = 'member-oncall'
+
+  beforeEach(() => {
+    renders.chatPane = 0; renders.header = 0; renders.column = 0; renders.rows = 0
+    // Only Date is faked: the page's waits and React Query keep real timers,
+    // and the age tick is stepped by hand below. The file's afterEach puts
+    // real timers back.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW_MS)
+  })
+
+  /** The live intervals on the age tick's period, by id. The page's other
+   *  15 s clocks are in it too, so firing all of it is a superset of the age
+   *  tick: none of them may re-render the page. */
+  function captureAgeTicks(): Map<number, () => void> {
+    const live = new Map<number, () => void>()
+    const realSet = window.setInterval.bind(window)
+    const realClear = window.clearInterval.bind(window)
+    const set = vi.spyOn(window, 'setInterval').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      const id = realSet(fn, ms, ...rest)
+      if (ms === AGE_TICK_MS) live.set(id, fn)
+      return id
+    }) as typeof window.setInterval)
+    const clear = vi.spyOn(window, 'clearInterval').mockImplementation(((id?: number) => {
+      if (id !== undefined) live.delete(id)
+      realClear(id)
+    }) as typeof window.clearInterval)
+    onTestFinished(() => { set.mockRestore(); clear.mockRestore() })
+    return live
+  }
+
+  /** One tick: the clock moves on by the tick's period and every live tick fires. */
+  function tick(live: Map<number, () => void>) {
+    vi.setSystemTime(Date.now() + AGE_TICK_MS)
+    act(() => { live.forEach((fn) => fn()) })
+  }
+
+  const idleLine = () => i18next.t('pages.membersPage.pill_idle_since', { when: timeAgo(SINCE_S) })
+
+  async function openRestingBot(bots: number) {
+    const others = Array.from({ length: bots - 1 }, (_, i) => row({ name: `bot${i}`, slug: `bot${i}`, kiro_agent: `bot${i}`, starred: true, has_dm_message: true }))
+    const { store } = await renderPage([row({ bound: true, slot_key: SLOT, last_active_ts: SINCE_S }), ...others])
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: false, messages: 0 }] as never)) })
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    const line = await screen.findByTestId('member-pill-activity')
+    expect(line).toHaveAttribute('data-activity', 'idle')
+    expect(line.textContent).toBe(idleLine())
+    return { store, line }
+  }
+
+  it.each([1, 20, 50])('ten idle minutes move the age and re-render nothing else, with %i Bots', async (bots) => {
+    const live = captureAgeTicks()
+    const { line } = await openRestingBot(bots)
+    expect(live.size).toBeGreaterThan(0)
+    const first = line.textContent
+    const before = { ...renders }
+    for (let i = 0; i < TEN_MINUTES_MS / AGE_TICK_MS; i++) {
+      tick(live)
+      expect(line.textContent).toBe(idleLine())
+      expect(screen.getByTestId('member-pill-activity-sr').textContent).toBe(line.textContent)
+    }
+    expect(line.textContent).not.toBe(first)
+    expect(renders).toEqual(before)
+  })
+
+  it('stops while the Bot is busy and starts again once it rests', async () => {
+    const live = captureAgeTicks()
+    const { store, line } = await openRestingBot(1)
+    const resting = live.size
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: true, messages: 1 }] as never)) })
+    expect(line).not.toHaveAttribute('data-activity', 'idle')
+    expect(live.size).toBeLessThan(resting)
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: false, messages: 1 }] as never)) })
+    expect(line).toHaveAttribute('data-activity', 'idle')
+    expect(live.size).toBe(resting)
+    expect(line.textContent).toBe(idleLine())
+  })
+
+  it('re-reads the age in the new language at once', async () => {
+    const { line } = await openRestingBot(1)
+    const english = line.textContent
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await act(async () => { await i18next.changeLanguage('de') })
+    expect(line.textContent).toBe(idleLine())
+    expect(line.textContent).not.toBe(english)
   })
 })

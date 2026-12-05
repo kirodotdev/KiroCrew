@@ -1087,8 +1087,8 @@ Wired sites:
   sites and their `surface`: `_turn_context_usage` (`dashboard/chat_turn/turn_stats.py`,
   `"dashboard"`), `slack/handler_runtime/turn.py` and `slack/transport_dispatch.py`
   (`"slack"`), `subagent_manager/run_turn.py` (`"subagent"`),
-  `slack/gateway_runtime/cron_turn.py` (`"cron"`, once per landed step),
-  `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
+  `slack/gateway_runtime/cron_turn.py` and `cron_turn_sequence.py` (`"cron"`, once
+  per landed step), `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
@@ -1924,14 +1924,20 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin).
+  `navigate`, `renew` or `page_request` (a URL a page or an unlisted host built,
+  run only as the origin's own sign-in, or an empty one for a page's own request:
+  start at the origin).
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
   which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
-  sign-in URL is handed on (a host off them gets an empty one with `page_request`,
+  sign-in URL comes plain (a host off them is marked `page_request`,
   and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
   to or named, so the provider MUST refuse an origin its own sign-in service does
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
-  own cookies for that one origin) or `{"ok": False, "reason": <code>, "message":
+  own cookies for that one origin, plus an optional `landing` URL the tab opens
+  when the sign-in's result is a one-time value in the URL; opened only on the
+  origin's host, a host the op asked for or the page the tab showed, through the
+  caller's URL gate, never
+  written to the audit log) or `{"ok": False, "reason": <code>, "message":
   ...}` with a reason from a fixed generic set (`not_signed_in`,
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
   The agent, the live card and the SEL see the host, the outcome and the code,

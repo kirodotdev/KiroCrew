@@ -815,7 +815,7 @@ async def test_apps_ui_bypass_blocks_unsafe_methods(method: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/apps/code-review-sage",
+        "/apps/issue-radar",
         "/apps/mochi",
         "/apps/system-monitor",
         "/apps/some-app-with-dashes",
@@ -828,7 +828,7 @@ async def test_bare_app_path_is_spa_shell_request(path: str, method: str) -> Non
     refresh (which issues a direct GET to the gateway) returns index.html
     rather than 404.
 
-    Without the shell fallback, GET /apps/code-review-sage on refresh returns 404 because
+    Without the shell fallback, GET /apps/issue-radar on refresh returns 404 because
     SPA_FALLBACK_EXCLUDED_PREFIXES included '/apps/' wholesale, causing the
     spa_fallback middleware to re-raise HTTPNotFound instead of serving shell.
     """
@@ -864,7 +864,7 @@ def test_apps_sub_paths_are_not_spa_shell(path: str) -> None:
     "path",
     [
         "/apps/detail/task-runner",
-        "/apps/detail/code-review-sage",
+        "/apps/detail/issue-radar",
         "/apps/migrate/legacy-app",
         # An app whose name collides with a sub-namespace verb. The app name and
         # the router's detail/migrate verbs share a segment position, so these

@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+# From the owners, not the ``kiro_crew.validation`` facade: the facade loads every
+# owner (cron schemas, croniter, pytz, dateutil), about 2.7 MB in mcp-dashboard.
+from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
+from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 #: What a trimmed reply is cut down to, short of the cut so the reply keeps room
 #: for anything the tool layer adds after it.

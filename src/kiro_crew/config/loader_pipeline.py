@@ -149,7 +149,11 @@ from kiro_crew.config.sections import (
     _validate_activation,
     coerce_effort,
 )
-from kiro_crew.config.superseded_defaults import SupersededDefault, auto_adoptable
+from kiro_crew.config.superseded_defaults import (
+    SupersededDefault,
+    adoption_held,
+    auto_adoptable,
+)
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
@@ -1549,7 +1553,11 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # deferral, the degraded-sections branch below, an exception caught by
         # the handler at the end -- leaves it False and drops the cache in the
         # ``finally``.
-        if needs_migration and not cfg._degraded_sections:
+        if needs_migration and adoption_held():
+            # ``kirocrew config defaults`` reviews the file as stored: any write
+            # restamps it, and the old stamp is what an ``applies`` row reads.
+            persisted = False
+        elif needs_migration and not cfg._degraded_sections:
             persisted = _persist_config_migration(
                 path,
                 frozenset(pending),

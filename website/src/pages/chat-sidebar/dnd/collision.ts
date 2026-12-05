@@ -3,6 +3,7 @@
  *  reorder. */
 import { type CollisionDetection, type Collision, type DroppableContainer, type ClientRect, closestCenter, pointerWithin } from '@dnd-kit/core'
 import { pointerWithinDeepest, closestEdge } from '../../../components/dnd'
+import { withPinPlace, withoutFarPinDrops } from './pinDrop'
 
 /**
  * Whether the pointer sits in the nest band of a collided folder's HEADER.
@@ -309,8 +310,10 @@ export const sidebarCollision: CollisionDetection = (input) => {
   const sidebarContainers = args.droppableContainers.filter(c => {
     const d = c.data?.current as { type?: string; container?: string } | undefined
     if (d?.type === CHAT_PANE_DROP_TYPE || d?.type === SPLIT_PANE_DROP_TYPE) return false
+    // A pinned row takes any session drag from its own container: a pinned one
+    // moves in the pinned order, an unpinned one joins it there (pinDrop.ts).
     if (d?.type === 'pinned-session') {
-      return activeData?.pinned === true && d.container === activeData.container
+      return !!activeData?.container && d.container === activeData.container
     }
     // An unpinned row is a manual-order target for unpinned drags in its own
     // container only: over another folder's rows the drag resolves to that
@@ -328,7 +331,7 @@ export const sidebarCollision: CollisionDetection = (input) => {
   const headerHit = folderDropHeaderHit(args, sidebarContainers)
   if (headerHit) return [headerHit]
   const within = pointerWithinDeepest({ ...args, droppableContainers: sidebarContainers })
-  if (within.length) return within
+  if (within.length) return withPinPlace(within, activeData, args.pointerCoordinates, args.droppableRects)
   const paneWithin = pointerWithinDeepest(args)
   if (paneWithin.length) return paneWithin
   // No pointer coordinates (keyboard / synthetic) and no sidebar droppable at
@@ -343,8 +346,13 @@ export const sidebarCollision: CollisionDetection = (input) => {
   // measured to the rect's EDGE (closestEdge), not its center: a pointer a
   // fraction of a px outside a tall expanded folder is half that folder's
   // height from its center, so closestCenter would hand the drop to a small
-  // sibling instead.
-  return closestEdge({ ...args, droppableContainers: sidebarContainers })
+  // sibling instead. A pinned row the drop would pin onto stays a candidate only
+  // within one row height (withoutFarPinDrops), so a release far from the
+  // pinned rows does not pin the session.
+  return withPinPlace(
+    withoutFarPinDrops(closestEdge({ ...args, droppableContainers: sidebarContainers }), activeData, args.droppableRects),
+    activeData, args.pointerCoordinates, args.droppableRects,
+  )
 }
 
 /** True when the droppable's node sits under an `[inert]` ancestor, the

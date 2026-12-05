@@ -23,9 +23,11 @@ import {
 import { i18nT } from '../../i18n/t'
 import { deriveLoadedMcpTools } from '../../lib/mcpLoadedTools'
 import { useAppSelector } from '../../store'
-import type { McpServer } from '../../types'
+import type { ChatMessage, McpServer } from '../../types'
 import InitialPromptSubmenu from './InitialPromptSubmenu'
 import McpToolsPanel from './McpToolsPanel'
+
+const NO_MESSAGES: ChatMessage[] = []
 
 /** The session header's dropdown: reveal, rename, auto-title, mode, the MCP
  *  servers and initial-prompt submenus and the rest of SessionActionsMenu. Header chrome, so it
@@ -117,7 +119,9 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
     () => Object.fromEntries(fullServers.map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
     [fullServers],
   )
-  const sessionMessages = useAppSelector(s => s.chat.messages)
+  // Only the open MCP submenu draws this set. Closed, the selection is a constant,
+  // so a streamed chunk neither re-renders this always-mounted menu nor rescans.
+  const sessionMessages = useAppSelector(s => (mcpOpen ? s.chat.messages : NO_MESSAGES))
   const loadedTools = useMemo(() => deriveLoadedMcpTools(sessionMessages), [sessionMessages])
   // What this slot's session actually reported about its MCP servers. Pushed by
   // the gateway onto the same `slots` array the snapshot rehydrates, so it needs

@@ -12,13 +12,13 @@ adds to it:
   judged landing (the URL gate, the commit wait) rather than the aborted first one;
   again after each re-open during which a new host signed, at most
   :data:`REOPENS_MAX` times within the route's sign-in budget.
-- Every op, once it ends, waits for a sign in flight on the caller's tab, deletes
-  any cookie a sign-in host managed to set (:meth:`SignInGuard.sweep`), and puts the
+- Every op, once it ends, waits for a sign in flight on the caller's tab and puts the
   last outcome on the result as ``sign_in: {outcome, reason, provider, host, note}``.
   A renewal the page did by itself between ops shows on the tab's next op.
 
-The URL never leaves: the agent sees the host, a fixed reason code and a fixed note
-(or the provider's own short message).
+The ``sign_in`` block never carries a URL: the agent sees the host, a fixed reason code
+and a fixed note (or the provider's own short message). A landing the op opens is the
+tab's committed URL like any page's, one-time value included (an owner decision).
 """
 
 from __future__ import annotations
@@ -100,7 +100,6 @@ async def run_op(
         new_tabs += guard.take_new()
         for tab in ([target] if target else []) + new_tabs:
             guard.end(tab)
-    await guard.sweep()
     block = sign_in_guard.told(earlier + outcomes)
     if block is None or not isinstance(result, dict):
         return result
@@ -120,12 +119,26 @@ async def _late_signs(guard: Any, target: str, loaded: float, seen: int, deadlin
         await guard.settle(target, max(0.0, deadline - loop.time()))
 
 
+def _signed_key(outcome: dict[str, Any]) -> str:
+    """A signed host, and which of its sign-ins in the window this was: a host whose
+    own sign-in sits behind a sign-in proxy signs twice, and the second counts as new.
+    A fallback to the browser's own session is its own key: one after a sign of that
+    host still re-runs the navigate once."""
+    host = str(outcome.get("host"))
+    if outcome.get("native"):
+        return f"{host}#native"
+    return f"{host}#{outcome['round']}" if outcome.get("round") else host
+
+
 def _reruns(outcomes: list[dict[str, Any]]) -> set[str]:
-    """The hosts a sign during the agent's navigate (or its re-open) signed in."""
+    """The hosts (:func:`_signed_key`) a sign during the agent's navigate (or its
+    re-open) signed in, or left to the browser's own session (``native``): each
+    re-runs the navigate."""
     return {
-        str(o.get("host"))
+        _signed_key(o)
         for o in outcomes
-        if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and o.get("during_navigate")
+        if o.get("during_navigate")
+        and (o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN or o.get("native"))
     }
 
 
@@ -143,16 +156,17 @@ async def _reopen(
     before *deadline*. A sign the last re-open got is reported ``nav_failed``."""
     loop = asyncio.get_running_loop()
     host = sign_in_guard.host_of(url)
-    seen = {
-        str(o.get("host")) for o in outcomes if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN
-    }
+    seen = {_signed_key(o) for o in outcomes if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN}
     outcomes = list(outcomes)
     result: dict[str, Any] = {}
+    landing = _landing(outcomes)
     for count in range(1, REOPENS_MAX + 1):
         guard.restart_chain(target)
         try:
+            # A sign whose result is in the URL opens that URL once (the guard judged
+            # it for this tab); every other re-open opens the URL the agent asked for.
             result = await asyncio.wait_for(
-                harness_ops.navigate_to(ctx, url, label=f"Open {host} signed in"),
+                harness_ops.navigate_to(ctx, landing or url, label=f"Open {host} signed in"),
                 SIGN_IN_NAV_S,
             )
         except asyncio.TimeoutError:
@@ -180,7 +194,17 @@ async def _reopen(
         if not again:
             break
         seen |= fresh
+        landing = _landing(got)
     return result, outcomes
+
+
+def _landing(outcomes: list[dict[str, Any]]) -> str:
+    """The landing of the last sign during the navigate that named one, else ``""``."""
+    for o in reversed(outcomes):
+        if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and o.get("during_navigate"):
+            if o.get("landing"):
+                return str(o["landing"])
+    return ""
 
 
 def _not_reopened(outcome: dict[str, Any], capped: Collection[str] = ()) -> dict[str, Any]:
@@ -189,7 +213,7 @@ def _not_reopened(outcome: dict[str, Any], capped: Collection[str] = ()) -> dict
     A new host that signed only after :data:`REOPENS_MAX` re-opens is told as
     ``reopen_cap``, naming that host."""
     if outcome.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and outcome.get("during_navigate"):
-        cap = sign_in_guard.REOPEN_CAP if outcome.get("host") in capped else "nav_failed"
+        cap = sign_in_guard.REOPEN_CAP if _signed_key(outcome) in capped else "nav_failed"
         return {**outcome, "reason": outcome.get("reason") or cap}
     return outcome
 

@@ -152,13 +152,13 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # denial drops nothing, and the steer is reported consumed when the turn ends
 # with ``end_turn``; a cancelled or failed turn queues it. claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
-# advertised it. A LIVE capture against claude-agent-acp 0.107.0, driven through
+# advertised it. A LIVE capture against claude-agent-acp 0.113.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
 # while a Bash call ran was held until the call completed, then sent and answered
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.34 over pi 1.4.0, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.6.1, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -208,7 +208,7 @@ ACP_BACKENDS_STEERING_REQUEST = frozenset(
 # That makes membership here mean ``steer_needs_loss_recovery`` as well, like
 # codex.
 #
-# The live measurement was first taken on 1.19.0, and is captured on 1.19.1, the
+# The live measurement was first taken on 1.19.0, and is captured on 1.19.6, the
 # Real Adapter Contract lane's pin (``test/real_adapters/package.json``):
 # ``test/fixtures/acp_frames/opencode/concurrent-prompt-steer-live.jsonl``. A
 # second ``session/prompt`` sent while the turn's bash ran reached the model in
@@ -276,10 +276,10 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 #
 # opencode is a member on a LIVE capture although its ``available_commands_update``
 # lists no ``compact``: it serves ``/compact`` from its PROMPT handler, so the command
-# list cannot answer the question. On 1.19.1, the Real Adapter Contract lane's pin,
-# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7566 -> 12528 over
-# seven turns, reads ``used: 3720`` on the ``/compact`` turn, ends it ``end_turn``
-# with no status frame -- the ABSENCE this membership rests on -- and reads 10135 on
+# list cannot answer the question. On 1.19.6, the Real Adapter Contract lane's pin,
+# ``test/fixtures/acp_frames/opencode/compact-live.jsonl`` climbs 7638 -> 12528 over
+# seven turns, reads ``used: 3672`` on the ``/compact`` turn, ends it ``end_turn``
+# with no status frame -- the ABSENCE this membership rests on -- and reads 10276 on
 # the next ordinary turn.
 #
 # codex is a member on a capture. codex-acp advertises ``compact`` in its
@@ -294,22 +294,22 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.50.1. Driven over three turns,
-# its ``usage_update.used`` climbed 1529 -> 1991 -> 2453. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 224``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.61.1. Driven over four turns,
+# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 69``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1749, below the pre-compact peak. The drive is committed as evidence:
+# 1274, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.34 over pi 1.4.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.6.1, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13484 -> 25572 -> 37611 -> 49649. A ``/compact`` prompt then answered pi's own
+# 13380 -> 25420 -> 37461 -> 49501. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13597, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13443, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -335,12 +335,12 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # ``contextUsagePercentage`` read 21.99 -> 30.40 -> 38.82, and the next ordinary
 # turn read 30.47. The one metadata frame right after ``completed`` read 81.03.
 #
-# claude is a member on a LIVE capture against claude-agent-acp 0.107.0:
+# claude is a member on a LIVE capture against claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/compact-live.jsonl``. After two ordinary turns
-# (``used`` 33098), the ``/compact`` turn is one ``tool_call`` stamped
+# (``used`` 31818), the ``/compact`` turn is one ``tool_call`` stamped
 # ``_meta.claudeCode.toolName: compact``, completed inside the same
-# ``session/prompt`` with ``rawOutput`` ``preTokens`` 33098 -> ``postTokens`` 2812,
-# then ``end_turn`` with no status frame. The next ordinary turn read 17075.
+# ``session/prompt`` with ``rawOutput`` ``preTokens`` 31818 -> ``postTokens`` 2685,
+# then ``end_turn`` with no status frame. The next ordinary turn read 14270.
 #
 # copilot is a member on a LIVE drive against Copilot CLI 1.0.100. Over three large
 # turns its ``usage_update.used`` climbed 22058 -> 30579 -> 39041. A ``/compact``
@@ -403,7 +403,7 @@ ACP_BACKENDS_COMPACT = frozenset(
 # show no compaction on its ACP surface: no ``available_commands_update``,
 # ``session/load`` answers ``"Method not found"``, and no compaction capability is
 # advertised. Whether it summarizes for itself behind that surface is claimed in
-# neither direction (the capture stops at ``used`` 5620 of ``size`` 1000000); the
+# neither direction (the capture stops at ``used`` 6160 of ``size`` 1000000); the
 # membership rests on what Crew can act on, which is no status to wait for and no
 # command to send. Because this is an ABSENCE, the frames are enough; a positive
 # claim in ``ACP_BACKENDS_COMPACT`` needs a harness DRIVEN.
@@ -428,7 +428,7 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # deepseek is the one member. Its ACP surface emits no
 # ``available_commands_update`` at all (``session/load`` is already
 # ``Method not found``) and its ``session/update`` vocabulary carries no compaction
-# status, while its ``usage_update`` reports a real meter (``used`` 5487 -> 5620 of
+# status, while its ``usage_update`` reports a real meter (``used`` 6040 -> 6160 of
 # ``size`` 1000000 in one captured turn) — a reading with nowhere to go.
 #
 # A harness in NONE of the three sets is not a member: granting this by exclusion
@@ -475,7 +475,7 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
 
 # Inline-compaction members whose compaction pair may arrive UNMARKED, and so are
 # read by ``_dispatch.CODEX_COMPACTION_TITLE`` on a ``think`` call plus the start's
-# ``toolCallId``. codex is the member: codex-acp 2.3.0 sends the pair with no
+# ``toolCallId``. codex is the member: codex-acp 2.12.1 sends the pair with no
 # ``_meta``, captured in ``test/fixtures/acp_frames/codex/compact-live.jsonl``.
 # Every other member is read by the marker alone, so its own ``think`` call with
 # that title is never taken for a compaction.
@@ -647,7 +647,7 @@ ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 # Task* task list as a legacy ``plan`` (``content``, ``status``, ``priority``
 # entries, the whole list each time, an empty list when it is gone) to a client
 # that declares no ``clientCapabilities.plan``, which Crew does not (claude-agent-acp
-# 0.107.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
+# 0.113.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
 # checklist tools on (``acp.harness.claude.CLAUDE_TODO_TOOLS_ENV``). The shapes are
 # pinned by ``test/fixtures/acp_frames/claude/plan-checklist.jsonl`` (TodoWrite) and
 # ``plan-checklist-tasks.jsonl`` (the Task* tools). kiro-cli never sends ``plan``
@@ -662,7 +662,7 @@ ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
 # by the name the session advertised for it. A ``notice`` read between prompts
 # starts an agent-started turn, as an ``agent_message_chunk`` does
 # (``client_transport._starts_agent_turn``), and a native child's reaches its card
-# as the child's text. claude is the member: claude-agent-acp 0.107.0 sends a client
+# as the child's text. claude is the member: claude-agent-acp 0.113.0 sends a client
 # with the capability its advisories (a hook's informational message, a model
 # fallback, an MCP server that did not start, Auto mode falling back) as ``notice``
 # updates and a client without it each advisory as a blockquote
@@ -698,7 +698,7 @@ ACP_BACKENDS_RAW_SDK_TASKS = frozenset({ACP_BACKEND_CLAUDE})
 # (``acp.read_path_arg``, ``AcpEvent.read_path_arg``), the dashboard keeps the mark on
 # the call's tool row (``meta.read_path_arg``), and the row's thumbnail strip previews
 # the file when its name is an image's, as it previews kiro-cli's image-mode read.
-# claude is the member: claude-agent-acp 0.107.0 reports Claude Code's Read as kind
+# claude is the member: claude-agent-acp 0.113.0 reports Claude Code's Read as kind
 # ``read`` with ``rawInput`` ``{file_path, offset?, limit?}``
 # (``tool-calls/reporters/read.js`` ``ReadReporter.toolUse``), the kind on the first
 # ``tool_call`` and the arguments on the ``tool_call_update`` after it; its other
@@ -776,7 +776,7 @@ ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
 # API's compaction block as ``compaction_summary_chunk`` updates ``{compactionId,
 # content: {type: "text", text}}`` and sends Claude Code's PostCompact summary on the
 # first ``completed`` ``compaction_update`` as ``summary: [{type: "text", text}]``,
-# leaving it out when the chunks carried that same text (0.107.0
+# leaving it out when the chunks carried that same text (0.113.0
 # ``context-compaction.js`` ``heartbeat`` 231-243, ``recordSummary`` 264-280,
 # ``finish`` 281-313). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/compaction-summary.jsonl``. codex stays out: its
@@ -909,7 +909,7 @@ ACP_BACKENDS_LOCAL_HARNESS_COMMANDS = frozenset({ACP_BACKEND_KAS, ACP_BACKEND_ST
 #   model. Of Crew's harness commands ``/compact`` and ``/changelog`` are in it.
 # - deepseek: the ``dsh-acp`` bridge parses no slash; every prompt is a user message.
 #   ``/compact`` goes through its own gate first, which answers it here.
-# - goose: 1.50.1's ``execute_command`` runs prompts, prompt, compact, clear, skills,
+# - goose: 1.61.1's ``execute_command`` runs prompts, prompt, compact, clear, skills,
 #   doctor, goal, grind and status. Of Crew's harness commands ``/clear`` and
 #   ``/compact`` are in it (``/goal`` and ``/prompts`` are answered by the dashboard
 #   first).
@@ -1002,7 +1002,7 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # turn_completion promptTurnSummaries unit=credit entry (acp_frames/kas/turn-usage-live.jsonl);
 # claude, opencode, goose and codex as token counts on the ``session/prompt`` result's ``usage``
 # (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
-# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl). codex-acp 2.3.0
+# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl). codex-acp 2.12.1
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(

@@ -23,19 +23,30 @@ sends it to the engine as ``_kiro/mcp/callTool``:
 
 A call the dashboard stops waiting for is cancelled on the engine
 (``kas_mcp_apps.call_tool``). Every decision leaves an SEL record.
+
+An MCP elicitation the server raises during the call reaches no turn: KAS names
+it by the card's tool call id, and the reader loop hands it here
+(``AppChannel.ask_route``) instead of queueing it. It is drawn as the chat's
+ordinary elicitation card and answered through the same route
+(``chat_turn/elicitation_prompt.py``), bounded by the chat's approval window, and
+cancelled when the card's last open call ends first (:class:`_CardAsks`). While it
+is open the calls' own bound does not run (``kas_mcp_apps.AskHold``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hmac
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from aiohttp import web
 
 from kiro_crew.agent_sdk import kas_mcp_apps
+from kiro_crew.agent_sdk.elicitation import ELICITATION_CANCEL, ELICITATION_DECLINE
+from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.sel import SecurityEventLog
 
 logger = logging.getLogger(__name__)
@@ -50,6 +61,9 @@ AGENT_NOT_RUNNING_MESSAGE = (
 
 _OPERATION = "mcp-apps.call"
 
+#: The SEL reason of an ask cancelled because its view's call ended first.
+ASK_CALL_ENDED = "app_call_ended"
+
 
 def _audit(outcome: str, caller: str, spool_id: str, server: str, tool: str, reason: str) -> None:
     try:
@@ -62,6 +76,138 @@ def _audit(outcome: str, caller: str, spool_id: str, server: str, tool: str, rea
         )
     except Exception:  # pragma: no cover -- audit must never break the handler
         logger.debug("SEL audit for a KAS app call failed", exc_info=True)
+
+
+def _audit_ask(session_key: str, agent: str, request_id: Any, outcome: str, reason: str) -> None:
+    """SEL record for a decision on a view call's ask taken before any card existed."""
+    try:
+        from kiro_crew.dashboard.chat_runner import ELICITATION_AUDIT_TOOL
+        from kiro_crew.sel import sel
+
+        sel().log_tool_invocation(
+            session_key=session_key,
+            agent=agent or "kirocrew",
+            source="dashboard",
+            tool_name=ELICITATION_AUDIT_TOOL,
+            outcome=outcome,
+            request_id=request_id if isinstance(request_id, (str, int)) else "",
+            metadata={"reason": reason, "initiator": "app"},
+        )
+    except Exception:  # pragma: no cover -- audit must never break the handler
+        logger.debug("SEL audit for a KAS app call's ask failed", exc_info=True)
+
+
+def _clear_turn_budget() -> None:
+    """Clear the turn deadline and limit in the current context (``turn_dispatch._bounded_turn``)."""
+    from kiro_crew.dashboard.turn_dispatch import _TURN_DEADLINE
+    from kiro_crew.turn_limit import TURN_LIMIT_SECS
+
+    _TURN_DEADLINE.set(None)
+    TURN_LIMIT_SECS.set(None)
+
+
+def _runner_put_elicitation() -> Any:
+    """The chat runner's elicitation card, which only the runner may import."""
+    from kiro_crew.dashboard.chat_runner import _put_elicitation
+
+    return _put_elicitation
+
+
+class _CardAsks:
+    """The elicitations every open view call of one card raises (``AppChannel.ask_route``).
+
+    One per card, not per call: KAS names the ask by the card's tool call id and
+    not by the call, so a card with two calls open cannot tell which one asked.
+    Every call of the card then waits on the same :class:`~kas_mcp_apps.AskHold`,
+    and an ask is cancelled only when the card's last call ends. The card names
+    the tool the view called while every open call is of one tool, and the server
+    alone otherwise. The hold opens on the reader loop, before the ask's task runs, so
+    a call bound running out in the same loop pass still sees the ask.
+    """
+
+    def __init__(self, state: Any, slot_key: str, session_key: str, channel: Any, server: str):
+        self.state = state
+        self.slot_key = slot_key
+        self.session_key = session_key
+        self.runtime = channel.runtime
+        self.server = server
+        self.hold = kas_mcp_apps.AskHold(lambda: channel.signing_in(server))
+        #: The tool of each open call of the card.
+        self.callers: list[str] = []
+        self._tasks: set[asyncio.Task[None]] = set()
+        #: The asks whose task has not started yet, by request id.
+        self._unstarted: dict[Any, Any] = {}
+
+    def __call__(self, msg: Any) -> None:
+        self.hold.begin()
+        self._unstarted[msg.id] = msg
+        # This runs on the reader loop, whose context may carry the deadline of
+        # the turn that spawned the runtime; the ask belongs to no turn, so its
+        # approval window must not be cut by that deadline.
+        context = contextvars.copy_context()
+        context.run(_clear_turn_budget)
+        task = context.run(asyncio.get_running_loop().create_task, self._ask(msg))
+        self._tasks.add(task)
+        task.add_done_callback(self._settled)
+
+    def _settled(self, task: "asyncio.Task[None]") -> None:
+        self.hold.end()
+        self._tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("mcp-apps: a KAS app call's ask failed", exc_info=task.exception())
+
+    def _agent(self) -> str:
+        return str(getattr(self.state._slots.get(self.slot_key), "agent", "") or "")
+
+    async def _ask(self, msg: Any) -> None:
+        """Put one elicitation to the person, and see it answered."""
+        self._unstarted.pop(msg.id, None)
+        slot = self.state._slots.get(self.slot_key)
+        agent = self._agent()
+        ask = await kas_mcp_apps.open_app_ask(self.runtime, msg)
+        if ask is None:
+            _audit_ask(self.session_key, agent, msg.id, ELICITATION_DECLINE, "unrenderable_request")
+            return
+        request_id = ask.request.request_id
+        if slot is None:
+            # No open chat can draw the card: the server hears nobody was asked.
+            _audit_ask(self.session_key, agent, request_id, ELICITATION_CANCEL, "no_open_chat")
+            await ask.answer_elicitation(request_id, ELICITATION_CANCEL, person=False)
+            return
+        tools = set(self.callers)
+        identity = (self.server, tools.pop() if len(tools) == 1 else "")
+        try:
+            await _runner_put_elicitation()(
+                self.state,
+                slot,
+                self.session_key,
+                ask,
+                ask.event(),
+                identity,
+                cancelled_reason=ASK_CALL_ENDED,
+            )
+        finally:
+            if not ask.answered:
+                # The card failed before its own answer; never leave the call waiting.
+                _audit_ask(self.session_key, agent, request_id, ELICITATION_CANCEL, "card_failed")
+                await ask.answer_elicitation(request_id, ELICITATION_CANCEL, person=False)
+
+    async def close(self) -> None:
+        """Cancel every ask still open: the card's last call ended."""
+        for task in list(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        # A task cancelled before it ran never answered its ask.
+        for request_id, msg in list(self._unstarted.items()):
+            self._unstarted.pop(request_id, None)
+            _audit_ask(
+                self.session_key, self._agent(), request_id, ELICITATION_CANCEL, ASK_CALL_ENDED
+            )
+            try:
+                await kas_mcp_apps.cancel_unopened_ask(self.runtime, msg)
+            except Exception:  # noqa: BLE001 -- the engine may be gone with its call
+                logger.info("mcp-apps: an unopened ask was not cancelled", exc_info=True)
 
 
 def _refused(status: int, code: str, message: str, audit: Callable[[str], None]) -> web.Response:
@@ -126,6 +272,15 @@ async def kas_app_call(
     if not isinstance(channel, kas_mcp_apps.AppChannel) or channel.session_id != kas_session_id:
         return _refused(409, "agent_not_running", AGENT_NOT_RUNNING_MESSAGE, denied)
 
+    slot_key = dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    # The route is a _CardAsks: only this handler makes one for a card.
+    asks = cast(
+        _CardAsks,
+        channel.ask_route(
+            app_tool_call_id, lambda: _CardAsks(state, slot_key, session_key, channel, server)
+        ),
+    )
+    asks.callers.append(tool)
     try:
         result = await kas_mcp_apps.call_tool(
             channel.send_for_answer,
@@ -136,6 +291,7 @@ async def kas_app_call(
             arguments=arguments,
             app_tool_call_id=app_tool_call_id,
             timeout=KAS_CALL_TIMEOUT_SECS,
+            hold=asks.hold,
         )
     except asyncio.TimeoutError:
         return _refused(504, "agent_timeout", "the app's call timed out", denied)
@@ -160,5 +316,11 @@ async def kas_app_call(
             f"gate={gate}" if gate else f"code={error['code']}",
         )
         return web.json_response({"error": await asyncio.to_thread(redact, error)})
+    finally:
+        asks.callers.remove(tool)
+        if not asks.callers:
+            # An ask still open outlived the card's last call: it is cancelled.
+            channel.drop_ask_route(app_tool_call_id, asks)
+            await asks.close()
     _audit("success", caller_session, spool_id, server, tool, "ok")
     return web.json_response({"result": await asyncio.to_thread(redact, result)})

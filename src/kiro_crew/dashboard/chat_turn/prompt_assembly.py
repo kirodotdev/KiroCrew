@@ -48,6 +48,7 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1219,6 +1220,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
+                **_context_scope_kwargs(slot),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),

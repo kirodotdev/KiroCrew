@@ -278,6 +278,38 @@ class TestBootPathReads:
         _write_file(data_home / "config.json", {"registries": [{"name": "team", "repo": moved}]})
         assert [reg.repo for reg in _effective_registries()] == [moved]
 
+    def test_execution_grants_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps import execution
+
+        repo = "https://github.com/example/app-one.git"
+        grants = {
+            "apps_allow_third_party": True,
+            "apps_trusted": ["app-one", "app-two"],
+            "apps_trusted_repositories": {"app-one": repo},
+            "apps_trusted_local": ["app-two"],
+        }
+        _write_file(data_home / "config.json", {"agent": grants})
+
+        def answers() -> tuple:
+            return (
+                execution.third_party_execution_allowed(),
+                execution.trusted_app_names(),
+                execution.trusted_app_repository("app-one"),
+                execution.trusted_local_app_names(),
+            )
+
+        expected = (True, frozenset({"app-one", "app-two"}), repo, frozenset({"app-two"}))
+        for _ in range(2):
+            assert answers() == expected
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            assert answers() == expected
+        assert rebuilds == []
+        execution._trust_settings()["names"].clear()  # stays this caller's
+        assert answers() == expected
+        _write_file(data_home / "config.json", {"agent": {"apps_trusted": ["app-two"]}})
+        assert answers() == (False, frozenset({"app-two"}), "", frozenset())
+
 
 def _skill(root: Path, key: str) -> None:
     path = root / key / "SKILL.md"

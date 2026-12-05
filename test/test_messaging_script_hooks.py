@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -440,13 +441,14 @@ def test_a_timed_out_hook_with_a_detached_child_does_not_hang_the_turn(tmp_path,
 
     monkeypatch.setattr(asyncio, "wait_for", _recording_wait_for)
     pidfile = tmp_path / "detached.pid"
+    detached = f"echo $$ > {shlex.quote(str(pidfile))}; exec sleep 60"
     store = ScriptHookStore(load=False)
     store._path = tmp_path / "hooks.json"
     hook = ScriptHook(
         id="h1",
         name="stuck",
         event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-        command=f"setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' & sleep 60",
+        command=f"setsid sh -c {shlex.quote(detached)} & sleep 60",
         timeout=1,
     )
     store._hooks[hook.id] = hook
