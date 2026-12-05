@@ -3,6 +3,7 @@
  *
  *   - a parked run's reason line (transient error, retries used up, loop used
  *     up, waiting for a reply, waiting on plan approval);
+ *   - the run's latest plan change (applied, rejected, dropped);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
  *   - per step: Mark done / Mark failed on a paused step, each confirmed
@@ -23,7 +24,18 @@ import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
 import { i18nT } from '../../../i18n/t'
-import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
+import {
+  GRANT_DEFAULT,
+  GRANT_MAX,
+  exhaustedLoop,
+  nodeCan,
+  parseGrantCount,
+  pauseLine,
+  planUpdateIsWarning,
+  planUpdateLine,
+  stepAwaitsReply,
+  stepRetryable,
+} from './kasModel'
 import { useKasStepMarkConfirm, type KasStepMark } from './KasStepMarkConfirm'
 import { useKasParityActions } from './useKasWorkflows'
 
@@ -33,10 +45,28 @@ function errorText(error: unknown): string | null {
 }
 
 
-/** Why the run is parked, with KAS's own detail muted after it. */
+/** The pause reasons that mean something failed. */
+const FAILURE_PAUSES: ReadonlySet<string> = new Set(['transient_error', 'retries_exhausted'])
+
+/**
+ * Why the run is parked. A failure (a temporary error, a step out of retries)
+ * is the error notice: the reason line its title and KAS's own detail its
+ * message, or the line alone when KAS gave none. Any other reason is a status
+ * line with that detail muted after it.
+ */
 export function KasPauseReasonLine({ row }: { row: KasRunRow }) {
   const line = pauseLine(row)
   if (!line) return null
+  if (FAILURE_PAUSES.has(line.reason)) {
+    return (
+      <div className="min-w-0" data-testid="kas-pause-reason" data-reason={line.reason}>
+        {/* No hand-off: every surface that draws this line holds a draft beside
+            it: the in-chat card's question forms, the run view's step reply,
+            or the launch form's inputs (Customize, Task Runner). */}
+        <ErrorNotice title={line.detail ? line.text : undefined} message={line.detail ?? line.text} variant="inline" />
+      </div>
+    )
+  }
   const warn = line.reason !== 'user'
   return (
     <p
@@ -50,6 +80,38 @@ export function KasPauseReasonLine({ row }: { row: KasRunRow }) {
         {line.detail ? <span className="text-muted"> · {line.detail}</span> : null}
       </span>
     </p>
+  )
+}
+
+/**
+ * The run's latest plan change. Applied or dropped is a status line; a
+ * rejection is the error notice titled "Plan update rejected" with Kiro Agent's
+ * reason as its message, or that title alone as the message when Kiro Agent
+ * gave none. The run goes on with its plan as it was, so the notice is
+ * `partial`.
+ */
+export function KasPlanUpdateLine({ row, className = '', testId }: { row: KasRunRow; className?: string; testId: string }) {
+  const line = planUpdateLine(row)
+  if (!line) return null
+  if (planUpdateIsWarning(row)) {
+    const reason = row.lastPlanUpdate?.reason?.trim() || null
+    return (
+      <div className={className} data-testid={testId}>
+        {/* No hand-off: both surfaces that draw this line hold a draft beside
+            it: the in-chat card's question forms and the run view's step reply. */}
+        <ErrorNotice
+          title={reason ? i18nT('apps.workflows.kas.plan_update_rejected_plain') : undefined}
+          message={reason ?? line}
+          variant="inline"
+          impact="partial"
+        />
+      </div>
+    )
+  }
+  return (
+    <div className={`text-[12px] text-muted ${className}`} data-testid={testId}>
+      {line}
+    </div>
   )
 }
 
@@ -108,7 +170,7 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
         ) : null}
       </div>
       {/* No hand-off: the grant count field above is a value not yet sent. */}
-      <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
     </div>
   )
 }
@@ -131,7 +193,7 @@ export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { c
   const { step } = useKasParityActions()
   const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
   // No hand-off: this sits under the step's reply composer, whose draft is not sent.
-  const failure = <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+  const failure = <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
   const canDone = !!node && nodeCan(node, 'complete')
   const canFail = !!node && nodeCan(node, 'fail')
   if (!node || (!canDone && !canFail)) return { chips: null, failure }
@@ -187,7 +249,7 @@ export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node
           it: the launch form's inputs (Customize, Task Runner), a question
           card's picked answers (the run view, the in-chat card) or the step's
           reply (the run view). */}
-      <ErrorNotice message={errorText(retry.error)} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(retry.error)} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
     </>
   )
 }

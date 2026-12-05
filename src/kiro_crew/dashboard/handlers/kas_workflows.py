@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 from kiro_crew.dashboard.handlers.workflows import (
     _audit_authorization,
     _error,
@@ -136,6 +137,16 @@ async def _body(request: web.Request) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
+def _marker_queue_meta() -> dict[str, Any]:
+    """Queue meta for a launch, reconnect or observe marker: it drains alone.
+
+    Turn admission knows each marker only when it is the whole prompt, so a
+    queued marker never merges with another queued message, whatever
+    ``dashboard.merge_queued_messages`` says.
+    """
+    return {DRAINS_ALONE_META: True}
+
+
 async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
     """Send *slot_key*'s chat a reconnect turn; False when the chat is gone.
 
@@ -156,7 +167,9 @@ async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
     slot = state.get_slot(slot_key)
     if slot is None:
         return False
-    slot.enqueue_or_run_prompt(router.prepare_reconnect(slot_key), _run_chat, state)
+    slot.enqueue_or_run_prompt(
+        router.prepare_reconnect(slot_key), _run_chat, state, extra_meta=_marker_queue_meta()
+    )
     state.push_slots_update()
     return True
 
@@ -293,7 +306,9 @@ def observe_turn_starter(state: Any) -> Any:
     def enqueue(slot: Any, message: str) -> bool:
         from kiro_crew.dashboard.chat import _run_chat
 
-        started = bool(slot.enqueue_or_run_prompt(message, _run_chat, state))
+        started = bool(
+            slot.enqueue_or_run_prompt(message, _run_chat, state, extra_meta=_marker_queue_meta())
+        )
         state.push_slots_update()
         return started
 
@@ -737,7 +752,10 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     started = slot.enqueue_or_run_prompt(
-        launch.message(run_label or name or source.strip()), _run_chat, state
+        launch.message(run_label or name or source.strip()),
+        _run_chat,
+        state,
+        extra_meta=_marker_queue_meta(),
     )
     state.push_slots_update()
     _audit_authorization(request, "workflow.kas.start", "allowed")

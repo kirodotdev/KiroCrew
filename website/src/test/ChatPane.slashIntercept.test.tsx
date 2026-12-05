@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { useLayoutEffect, type ReactNode } from 'react'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,6 +45,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     forkChatSlot: vi.fn().mockResolvedValue({ ok: true, key: 'pane-fork' }),
+    kasState: vi.fn().mockResolvedValue({ runs: [], approvals: [], revision: 0 }),
   },
   SEARCH_MIN_CHARS: 2,
   ApiError: class ApiError extends Error {
@@ -85,6 +86,8 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
+import { queryClient } from '../api/queryClient'
+import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
 import { PANE_DICTATION_SCOPE, _resetDictationProvenance, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
 
 const SLOT = 'pane-slash'
@@ -288,5 +291,20 @@ describe('ChatPane client-only slash commands', () => {
     renderPane()
     await typeAndSend('hello there')
     await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+  })
+
+  it('a /workflow-cancel with no run to stop is refused under "Workflow request failed", and the text stays', async () => {
+    // Given: Kiro Workflows on, and a pane whose chat has no live run
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    onTestFinished(() => queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY }))
+    renderPane({ openSideChat: () => true })
+    // When: the person sends /workflow-cancel
+    const box = await typeAndSend('/workflow-cancel ')
+    // Then: the pane's notice names a workflow request and gives the reason; nothing is sent and the command stays
+    const notice = await screen.findByTestId('chat-pane-slash-error')
+    expect(within(notice).getByText('Workflow request failed')).toBeTruthy()
+    expect(within(notice).getByText(i18nT('pages.chat.chatInput.kas_cmd_no_run'))).toBeTruthy()
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(box.value).toBe('/workflow-cancel ')
   })
 })

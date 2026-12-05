@@ -375,9 +375,8 @@ export function KasStepChat({
     body = (
       // No hand-off: the run view above may hold a question card's picked answers.
       <ErrorNotice
-        message={i18nT('apps.workflows.kas.step_chat_failed', {
-          error: query.error instanceof Error ? query.error.message : String(query.error),
-        })}
+        title={i18nT('apps.workflows.workflowRunTree.transcript_load_failed')}
+        message={query.error instanceof Error ? query.error.message : String(query.error)}
         variant="inline"
       />
     )

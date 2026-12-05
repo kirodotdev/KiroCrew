@@ -45,8 +45,10 @@ export type SlashInterceptResult =
   | { intercepted: false }
 
 /** Which command refused, for the title of the notice above the composer
- *  (`slashRefusal`): a /side open or turn, /agent, /fork, or /workflow-run. */
-export type SlashStage = 'open' | 'turn' | 'agent' | 'fork' | 'workflow'
+ *  (`slashRefusal`): a /side open or turn, /agent, /fork, /workflow-run
+ *  (`workflow`), or /workflow-resume, /workflow-cancel or /workflow-status
+ *  (`workflow_control`). */
+export type SlashStage = 'open' | 'turn' | 'agent' | 'fork' | 'workflow' | 'workflow_control'
 
 /** Caller hooks for commands whose no-slot behaviour lives in the caller. */
 export interface SlashInterceptOptions {
@@ -184,6 +186,9 @@ export async function interceptSlashCommand(
     const project = slot
       ? (dispatch((_d, getState) => getState().dashboard.slots.find(s => s.key === slot)?.project) ?? '')
       : ''
+    // A /workflow-run refusal is titled as a run that did not start, any other
+    // verb's as a workflow request that failed.
+    const stage: SlashStage = kasCmd.verb === 'run' ? 'workflow' : 'workflow_control'
     try {
       const result = await runKasWorkflowCommand(
         kasCmd,
@@ -215,11 +220,9 @@ export async function interceptSlashCommand(
           inputsRequired: i18nT('apps.workflows.kas.inputs_required'),
         },
       )
-      // A /workflow-run refusal is titled as a run that did not start.
-      const stage = kasCmd.verb === 'run' ? 'workflow' : 'turn'
       return result.failed ? { intercepted: true, failed: true, error: result.error, stage } : { intercepted: true }
     } catch (e: unknown) {
-      return { intercepted: true, failed: true, error: failureMessage(e), stage: kasCmd.verb === 'run' ? 'workflow' : 'turn' }
+      return { intercepted: true, failed: true, error: failureMessage(e), stage }
     }
   }
   const agent = agentSwitchTarget(trimmed)

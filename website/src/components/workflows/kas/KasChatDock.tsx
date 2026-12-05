@@ -83,14 +83,20 @@ function Unfold({ open, reduced, children }: { open: boolean; reduced: boolean; 
   )
 }
 
-function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: number }) {
+/**
+ * One run's line in the dock. `buttons` is how many of the run's controls may
+ * be buttons (`useKasRunControls`): the stack's front card, whose toggle takes
+ * one of its row's two places, gives 0, so the run's controls sit under its
+ * "..." menu.
+ */
+function DockRow({ row, slotKey, now, buttons }: { row: KasRunRow; slotKey: string; now: number; buttons?: number }) {
   const dispatch = useAppDispatch()
   const title = runTitle(row)
   const badge = runBadge(row)
   const live = liveStatusLine(row)
   const progress = liveStepProgress(row)
   const elapsed = runElapsedMs(row, now)
-  const { controls, failure: controlFailure } = useKasRunControls(row)
+  const { controls, failure: controlFailure } = useKasRunControls(row, { buttons })
   const open = () => {
     setKasSelection(slotKey, { workflowId: row.workflowId })
     dispatch(openActivityToTab('workflows'))
@@ -121,7 +127,7 @@ function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: 
       {controls}
       {/* Hand-off on: the composer beneath persists its draft per chat, and
           the dock holds none. */}
-      <ErrorNotice message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />
     </div>
   )
 }
@@ -271,7 +277,7 @@ export function KasChatDockView({
       </AnimatePresence>
       <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm flex items-center min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
         <div className="flex-1 min-w-0">
-          <DockRow row={top} slotKey={slotKey} now={now} />
+          <DockRow row={top} slotKey={slotKey} now={now} buttons={0} />
         </div>
         <button
           type="button"

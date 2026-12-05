@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import { kasControls, kasLoopExhaustedRow, kasRow } from '../../../test/kasFixtures'
-import type { KasRunNode } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import {
   dockSummary,
@@ -10,26 +9,11 @@ import {
   orderRuns,
   planUpdateIsWarning,
   planUpdateLine,
-  retryWaitLine,
   runBadge,
   showNeedsYouPill,
   stepDurationMs,
   watchOutcomeLabel,
 } from './kasModel'
-
-const leaf = (over: Partial<KasRunNode> & Pick<KasRunNode, 'id'>): KasRunNode => ({
-  path: over.id,
-  type: 'step',
-  agent: null,
-  label: over.id,
-  maxIterations: null,
-  status: 'pending',
-  sessionId: null,
-  iteration: null,
-  reason: null,
-  children: [],
-  ...over,
-})
 
 describe('gap 7 — needs-you badge and pill', () => {
   it('a running run that needs a person reads "Needs you", not "Paused"', () => {
@@ -86,13 +70,6 @@ describe('gap 11 — plan-update line', () => {
 })
 
 describe('gap 1 / 23 — step-row lines', () => {
-  it('retryWaitLine shows KAS backoff only when the node is in retry-wait', () => {
-    expect(retryWaitLine(leaf({ id: 's', retryWait: { reason: 'rate limited', since: 't' } }))).toBe(
-      i18nT('apps.workflows.kas.retry_wait', { reason: 'rate limited' }),
-    )
-    expect(retryWaitLine(leaf({ id: 's' }))).toBeNull()
-  })
-
   it('watchOutcomeLabel maps the last poll, and only for a watch node', () => {
     expect(watchOutcomeLabel({ type: 'watch', watchOutcome: { outcome: 'new-activity', at: null } })).toBe(i18nT('apps.workflows.kas.watch_new_activity'))
     expect(watchOutcomeLabel({ type: 'watch', watchOutcome: { outcome: 'idle', at: null } })).toBe(i18nT('apps.workflows.kas.watch_idle'))

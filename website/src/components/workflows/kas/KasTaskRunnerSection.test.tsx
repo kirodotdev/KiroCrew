@@ -354,3 +354,31 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(screen.queryByTestId('kas-runs-empty')).toBeNull()
   })
 })
+
+/** The alert that holds `text`, for a notice whose title is checked beside its message. */
+async function alertWith(text: string): Promise<HTMLElement> {
+  const message = await screen.findByText(text)
+  const alert = message.closest<HTMLElement>('[role="alert"]')
+  if (!alert) throw new Error(`no alert holds ${text}`)
+  return alert
+}
+
+describe('the Task Runner Workflows tab: each failed read under the notice, titled', () => {
+  it("a failed read of the workflow list is titled Couldn't load saved workflows", async () => {
+    // Given: the workflow list read refused
+    vi.spyOn(api, 'kasRecipes').mockRejectedValue(new Error('workflow list unavailable'))
+    // When: the tab draws
+    renderWithProviders(<Tab />)
+    // Then: the notice's title names the failed read
+    expect(await alertWith('workflow list unavailable')).toHaveTextContent("Couldn't load saved workflows")
+  })
+
+  it("a failed read of the project's runs is titled Couldn't load the workflow runs", async () => {
+    // Given: the project's run history read refused
+    vi.spyOn(api, 'kasRuns').mockRejectedValue(new Error('run history unavailable'))
+    // When: the tab draws
+    renderWithProviders(<Tab />)
+    // Then: the notice's title names the failed read
+    expect(await alertWith('run history unavailable')).toHaveTextContent("Couldn't load the workflow runs")
+  })
+})

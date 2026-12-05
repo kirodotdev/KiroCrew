@@ -34,6 +34,9 @@ export type KasWorkflowCommand =
 // closed, so `/workflow-foo` is NOT one of these (returns null, falls through).
 const KAS_CMD_RE = /^\/workflow-(run|resume|status|cancel)(?:\s+([\s\S]+))?$/
 
+// `/workflow-run "<name or path>"`: the double-quoted name at the start.
+const QUOTED_NAME_RE = /^"([^"]*)"/
+
 /** `key=value` / `key="quoted value"` pairs, the shape the IDE's recipe form
  *  serialises inputs as. Bare tokens (no `=`) are ignored. */
 function parseInputs(rest: string): Record<string, string> {
@@ -54,8 +57,12 @@ export function parseKasWorkflowCommand(raw: string): KasWorkflowCommand | null 
   const rest = (m[2] ?? '').trim()
   if (verb === 'status') return { verb: 'status' }
   if (verb === 'resume' || verb === 'cancel') return { verb, runId: rest || null }
-  // run: the first whitespace-delimited token is the recipe source/name; the
-  // remainder is its `key=value` inputs.
+  // run: the recipe's name or source, then its `key=value` inputs. A name in
+  // double quotes, as an input value is quoted, runs to the closing quote, so
+  // a name or path with spaces stays whole. Otherwise the name is the first
+  // whitespace-delimited token, which is also how an unclosed quote is read.
+  const quoted = rest.match(QUOTED_NAME_RE)
+  if (quoted) return { verb: 'run', recipe: quoted[1], inputs: parseInputs(rest.slice(quoted[0].length)) }
   const firstSpace = rest.search(/\s/)
   const recipe = firstSpace === -1 ? rest : rest.slice(0, firstSpace)
   const inputs = firstSpace === -1 ? {} : parseInputs(rest.slice(firstSpace + 1))

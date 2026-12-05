@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isValidElement, type ReactElement } from 'react'
+import { act, screen, within } from '@testing-library/react'
 
+import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 
 /* The step composer is the main chat's ChatInput with the controls a step
@@ -45,6 +47,10 @@ const renderComposer = (over: Partial<Parameters<typeof KasStepComposer>[0]> = {
       {...over}
     />,
   )
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('KasStepComposer', () => {
   it('hands the shared composer the text, the send, the reply history and the two labels, under its own slot', () => {
@@ -137,6 +143,22 @@ describe('KasStepComposer', () => {
     expect(got).toMatchObject({ modelName: 'claude-opus-5.5', reasoningEffort: 'medium', hasEffort: true, effortIsDefault: true })
     expect(typeof got.onModelClick).toBe('function')
     expect(got.modelBadge).toBeUndefined()
+  })
+
+  it('titles a refused reply under the box as a reply that could not be sent, and keeps the draft', async () => {
+    // Given: a parked step whose reply the gateway refuses
+    vi.spyOn(api, 'kasReplyToStep').mockRejectedValue(new Error('This step is not waiting for a reply.'))
+    renderComposer()
+    // When: the person types a reply and sends it
+    act(() => (seen.props!.onChange as (value: string) => void)('hello'))
+    await act(async () => {
+      await (seen.props!.onSend as () => Promise<boolean>)()
+    })
+    // Then: the notice under the box leads with "Could not send the reply.", then the reason, and the draft stays
+    const notice = await screen.findByTestId('kas-step-reply-error')
+    expect(within(notice).getByText('Could not send the reply.')).toBeInTheDocument()
+    expect(notice).toHaveTextContent('This step is not waiting for a reply.')
+    expect(seen.props!.value).toBe('hello')
   })
 
   it("shows a finished step's model as a label, the session's reading before the run tree's", () => {

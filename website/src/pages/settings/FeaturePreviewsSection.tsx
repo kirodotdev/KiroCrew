@@ -643,7 +643,13 @@ export function FeaturePreviewsSection() {
             configKey={KAS_WORKFLOWS_CONFIG_KEY}
             onChange={v => kasWorkflows.save.mutate(v)}
           />
-          {kasWorkflows.save.isError && <ErrorNotice message={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')} askAgent />}
+          {/* One notice for the card: a failed save, else a failed read of the
+              switch's state, which then draws Off whatever is saved. */}
+          <ErrorNotice
+            title={kasWorkflows.save.isError ? undefined : i18nT('settings.advanced.load_error')}
+            message={kasWorkflows.save.isError ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed') : kasWorkflows.readError}
+            askAgent
+          />
         </div>
       </PreviewGroup>
 

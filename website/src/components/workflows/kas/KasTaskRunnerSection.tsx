@@ -182,7 +182,7 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
       )}
       {/* No hand-off: the page keeps the other tabs' unsaved drafts (the
           workspace override, a refined spec), which a hand-off would unmount. */}
-      <ErrorNotice message={errorText(recipes.error)} variant="inline" />
+      <ErrorNotice title={i18nT('components.slashCommandMenu.workflows_load_failed')} message={errorText(recipes.error)} variant="inline" />
       {recipe ? (
         <>
           {recipe.description ? <p className="m-0 text-[13px] text-text">{recipe.description}</p> : null}
@@ -200,7 +200,7 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
           </h4>
           {/* No hand-off: the page keeps the other tabs' unsaved drafts, and a
               picked recipe's launch form above holds unsubmitted inputs. */}
-          <ErrorNotice message={errorText(runs.error)} variant="inline" />
+          <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(runs.error)} variant="inline" />
           {runs.rows.length > 0 ? (
             // Keyed by project, so another project's list starts folded. Until
             // a new project's first read answers, the previous project's rows

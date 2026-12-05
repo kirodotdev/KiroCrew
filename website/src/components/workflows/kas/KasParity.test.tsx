@@ -317,13 +317,76 @@ describe('7. pause reason line', () => {
     expect(pauseLine(kasFailedRow({ pause: { reason: 'transient_error' } }))).toBeNull()
   })
 
-  it('shows KAS detail muted after the line', () => {
+  it("a run paused on a temporary error shows the line as the error notice's title and Kiro Agent's detail as its message", () => {
+    // Given: a run Kiro Agent paused on a temporary error, with its detail
+    // When: its pause line draws
     renderWithProviders(
       <KasPauseReasonLine row={{ ...kasAwaitingRow(), pause: { reason: 'transient_error', message: 'HTTP 503 from model' } }} />,
     )
-    const p = screen.getByTestId('kas-pause-reason')
-    expect(p).toHaveAttribute('data-reason', 'transient_error')
-    expect(p).toHaveTextContent('Paused on a temporary error. Resume to retry. · HTTP 503 from model')
+    // Then: the line is an alert whose title is the reason line and whose message is the detail
+    const line = screen.getByTestId('kas-pause-reason')
+    expect(line).toHaveAttribute('data-reason', 'transient_error')
+    const notice = within(line).getByRole('alert')
+    expect(within(notice).getByText('Paused on a temporary error. Resume to retry.')).toBeInTheDocument()
+    expect(within(notice).getByText('HTTP 503 from model')).toBeInTheDocument()
+  })
+
+  it('a step that used all its retries, with no detail, shows the line itself as the notice', () => {
+    // Given: a run parked because Review used all its retries, with no detail from Kiro Agent
+    // When: its pause line draws
+    renderWithProviders(<KasPauseReasonLine row={{ ...kasAwaitingRow(), pause: { reason: 'retries_exhausted', nodeId: 'review', path: 'loop/review' } }} />)
+    // Then: the line is the alert's text
+    expect(within(screen.getByTestId('kas-pause-reason')).getByRole('alert')).toHaveTextContent('Review failed and used all its retries.')
+  })
+
+  it('a pause that is not a failure stays a status line', () => {
+    // Given: a run the person paused
+    // When: its pause line draws
+    renderWithProviders(<KasPauseReasonLine row={{ ...kasAwaitingRow(), pause: { reason: 'user', nodeId: 'review', path: 'loop/review' } }} />)
+    // Then: no notice is drawn
+    expect(screen.getByTestId('kas-pause-reason')).toHaveTextContent('Paused. Resume to continue.')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('7b. a refused step or loop control is a titled notice', () => {
+  it('a refused Grant more passes says a workflow request failed, then why', async () => {
+    // Given: an exhausted loop whose grant is refused
+    stepAction.mockRejectedValue(new Error('The loop is not exhausted.'))
+    renderWithProviders(<KasLoopExhaustedControls row={kasLoopExhaustedRow()} />)
+    // When: the person grants more passes
+    fireEvent.click(screen.getByRole('button', { name: /grant more passes/i }))
+    // Then: the notice carries the title and the refusal
+    const notice = await screen.findByTestId('kas-parity-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The loop is not exhausted.')
+  })
+
+  it('a refused Mark done says a workflow request failed, then why', async () => {
+    // Given: a paused step whose mark is refused
+    stepAction.mockRejectedValue(new Error('This step is not paused.'))
+    const row = kasAwaitingRow()
+    renderWithProviders(<Decision row={row} node={findNode(row.nodes, 'review')!} />)
+    // When: the person marks it done and confirms
+    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    await confirmMark(/mark done/i)
+    // Then: the notice carries the title and the refusal
+    const notice = await screen.findByTestId('kas-parity-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('This step is not paused.')
+  })
+
+  it("a refused per-step Retry says a workflow request failed, then why", async () => {
+    // Given: a failed step whose retry is refused
+    retryRun.mockRejectedValue(new Error('The run is still running.'))
+    const row = kasFailedRow()
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // When: the person retries the step
+    fireEvent.click(screen.getByRole('button', { name: /^retry review$/i }))
+    // Then: the notice carries the title and the refusal
+    const notice = await screen.findByTestId('kas-step-control-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The run is still running.')
   })
 })
 
@@ -338,6 +401,29 @@ describe('8. question card', () => {
     // Then: the refusal is a notice and the picked answer stays picked
     expect(await screen.findByText('The step no longer asks this.')).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /everything flagged/i })).toBeChecked()
+  })
+
+  it('a refused answer is titled Could not send the reply.', async () => {
+    // Given: answering the question is refused
+    answerQuestion.mockRejectedValue(new Error('The step no longer asks this.'))
+    renderWithProviders(<KasQuestionCard question={kasQuestion({ questions: [kasQuestion().questions[0]] })} />)
+    fireEvent.click(screen.getByRole('radio', { name: /everything flagged/i }))
+    // When: the person sends it
+    fireEvent.click(screen.getByTestId('kas-question-send'))
+    // Then: the notice's title names the failed send
+    const reason = await screen.findByText('The step no longer asks this.')
+    expect(reason.closest('[role="alert"]')).toHaveTextContent('Could not send the reply.')
+  })
+
+  it('a refused dismiss is titled as a question that could not be dismissed', async () => {
+    // Given: dismissing the question is refused
+    answerQuestion.mockRejectedValue(new Error('The step no longer asks this.'))
+    renderWithProviders(<KasQuestionCard question={kasQuestion()} />)
+    // When: the person dismisses it
+    fireEvent.click(screen.getByTestId('kas-question-dismiss'))
+    // Then: the notice's title names the failed dismiss
+    const reason = await screen.findByText('The step no longer asks this.')
+    expect(reason.closest('[role="alert"]')).toHaveTextContent('Couldn’t dismiss this question. Try again.')
   })
 
   it('two mounted copies of one question answer apart', () => {

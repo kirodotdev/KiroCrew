@@ -1015,7 +1015,7 @@ export function planUpdateLine(row: Pick<KasRunRow, 'lastPlanUpdate'>): string |
   }
 }
 
-/** A plan-update outcome worth a warning accent (a rejection the user should see). */
+/** A rejected plan change, which the run's views draw as the error notice. */
 export function planUpdateIsWarning(row: Pick<KasRunRow, 'lastPlanUpdate'>): boolean {
   return row.lastPlanUpdate?.outcome === 'rejected'
 }
@@ -1027,14 +1027,6 @@ export function stepDurationMs(
   now: number,
 ): number | null {
   return spanMs(node.startedAt, node.endedAt, now)
-}
-
-/** KAS's retry-wait backoff line for a step, or null (gap 1). */
-export function retryWaitLine(node: Pick<KasRunNode, 'retryWait'>): string | null {
-  const wait = node.retryWait
-  if (!wait) return null
-  const reason = wait.reason && wait.reason.trim() ? wait.reason.trim() : null
-  return reason ? i18nT('apps.workflows.kas.retry_wait', { reason }) : i18nT('apps.workflows.kas.retry_wait_plain')
 }
 
 /** A watch node's last-poll outcome as a localized line, or null (gap 23). */

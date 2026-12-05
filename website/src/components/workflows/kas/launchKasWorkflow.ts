@@ -46,7 +46,8 @@ export interface KasLaunchSteps {
     model?: string
     effort?: string
   }) => Promise<{ slot: string; queued: boolean }>
-  /** Remove a chat whose run never started. */
+  /** Remove the new chat while it is still empty. The server refuses once a turn
+   *  runs, waits or was written in it, which is how a launch it accepted keeps its chat. */
   discardChat: (slot: string) => Promise<unknown>
 }
 
@@ -107,9 +108,11 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
     // lives in this chat. Discarding it would close the chat and cancel that
     // run, so keep it and pass the error on (as `appSendWire.ts` does).
     if (err instanceof AcceptedBodyUnreadable) throw err
-    // The launch was refused, so the chat holds nothing and never will: an
-    // empty "Workflow: …" chat left behind would read as a run that started.
-    // A failed cleanup must not mask the refusal the user needs to see.
+    // A refused launch leaves the chat empty, and an empty "Workflow: …" chat
+    // left behind would read as a run that started. A lost reply can hide a
+    // launch the server accepted, so the discard is the server's empty-only one:
+    // it keeps a chat whose launch turn runs, waits or was written. A failed or
+    // refused cleanup must not mask the error the user needs to see.
     await steps.discardChat(slot).catch(() => {})
     throw err
   }
@@ -117,7 +120,8 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
 
 /** The real steps: the shared folder helper, the `createSlot` thunk (which
  *  POSTs the slot and then its project, and deletes the slot itself if the
- *  project is refused), the KAS launch route, and `deleteSlot` for rollback. */
+ *  project is refused), the KAS launch route, and `deleteSlot`'s empty-only
+ *  discard for rollback. */
 export function kasLaunchSteps(dispatch: ReturnType<typeof useAppDispatch>): KasLaunchSteps {
   return {
     ensureFolder: async () => {
@@ -136,7 +140,7 @@ export function kasLaunchSteps(dispatch: ReturnType<typeof useAppDispatch>): Kas
       return slot.key
     },
     launch: body => api.kasLaunchRun(body),
-    discardChat: slot => dispatch(deleteSlot(slot)).unwrap(),
+    discardChat: slot => dispatch(deleteSlot({ key: slot, discard: true })).unwrap(),
   }
 }
 

@@ -1403,6 +1403,7 @@ export default function ChatPane({
         <ErrorNotice
           className="mx-4 mt-2"
           testId="chat-pane-slash-error"
+          title={slashError?.slot === slotKey ? slashError.title : undefined}
           message={slashError?.slot === slotKey ? slashError.message : ''}
           onDismiss={() => setSlashError(null)}
           footer={slashError?.slot === slotKey && slashError.elsewhere ? (

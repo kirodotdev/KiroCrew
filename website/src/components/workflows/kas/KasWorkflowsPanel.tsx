@@ -110,7 +110,7 @@ export default function KasWorkflowsPanel() {
         <section className="flex flex-col gap-2" aria-label={i18nT('apps.workflows.kas.project_runs')}>
           <h4 className="m-0 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.project_runs')}</h4>
           {/* No hand-off: the launch form above holds unsubmitted inputs. */}
-          <ErrorNotice message={errorText(runs.error)} variant="inline" />
+          <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(runs.error)} variant="inline" />
           <KasRunList runs={runs.rows} approvals={runs.approvals} emptyText={i18nT('apps.workflows.kas.no_runs')} />
         </section>
       ) : null}
@@ -196,7 +196,7 @@ function KasRecipeList({
         </>
       )}
       {/* No hand-off: the project field above may hold an uncommitted draft. */}
-      <ErrorNotice message={errorText(error)} variant="inline" />
+      <ErrorNotice title={i18nT('components.slashCommandMenu.workflows_load_failed')} message={errorText(error)} variant="inline" />
     </div>
   )
 }
@@ -328,7 +328,7 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
         </Btn>
       </div>
       {/* No hand-off: the recipe-name field above is an unsaved draft. */}
-      <ErrorNotice message={error} variant="inline" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={error} variant="inline" />
     </form>
   )
 }
@@ -460,7 +460,7 @@ function KasRecipeFileActions({
       </Btn>
       {confirmDialog}
       {/* No hand-off: the launch form below holds the recipe's unsubmitted inputs. */}
-      <ErrorNotice message={revealError ?? removeError} variant="inline" onDismiss={clear} />
+      <ErrorNotice title={revealError ? undefined : i18nT('pages.overview.workflowLibrary.request_failed')} message={revealError ?? removeError} variant="inline" onDismiss={clear} />
     </>
   )
 }

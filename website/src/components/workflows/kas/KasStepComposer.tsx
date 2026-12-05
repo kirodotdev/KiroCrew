@@ -192,7 +192,13 @@ export function KasStepComposer({
         {actionsError}
         {/* No hand-off: the reply draft in the box above is kept for another try,
             and a refused model pick leaves the chip on the model in force. */}
-        <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
+        <ErrorNotice
+          title={reply.isError ? i18nT('pages.chatSidebar.needsMeCard.send_failed') : undefined}
+          message={error}
+          variant="inline"
+          className="mt-1"
+          testId="kas-step-reply-error"
+        />
       </div>
     </div>
   )

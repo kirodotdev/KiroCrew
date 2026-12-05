@@ -9,9 +9,13 @@
  * tool's persisted output — the gateway stamps no workflow-tool discriminator
  * on the row. A row this cannot
  * classify falls through to the generic line, so a miss never breaks a row.
+ *
+ * An invalid validate result's line opens and closes its errors, as the
+ * generic line opens its details, with the open state held by the transcript
+ * host so a row the virtualised list mounts again stays as the person left it.
  */
-import type { ReactNode } from 'react'
-import { CheckCircle2, FileCog, FileSearch, Workflow, XCircle } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { CheckCircle2, ChevronDown, ChevronRight, FileCog, FileSearch, Workflow, XCircle } from 'lucide-react'
 
 import type { ChatMessage } from '../../../types'
 import { useAppDispatch } from '../../../store'
@@ -63,18 +67,33 @@ function workflowIdOf(message: ChatMessage): string | null {
   return null
 }
 
-/** For `validate`: whether the output says the workflow is valid, or null. */
-function validity(message: ChatMessage): boolean | null {
+type Verdict = { valid: true } | { valid: false; errors: string[] }
+
+/** For `validate`: what the output says of the workflow, or null. An invalid
+ *  verdict carries the errors as Kiro Agent wrote them, or the raw output when
+ *  it lists none, so opening the line always shows why. */
+function verdictOf(message: ChatMessage): Verdict | null {
   const raw = message.meta?.output
   if (typeof raw !== 'string' || !raw.trimStart().startsWith('{')) return null
+  let body: { valid?: unknown; errors?: unknown }
   try {
-    const body = JSON.parse(raw) as { valid?: unknown; errors?: unknown }
-    if (typeof body.valid === 'boolean') return body.valid
-    if (Array.isArray(body.errors)) return body.errors.length === 0
-    return null
+    body = JSON.parse(raw) as { valid?: unknown; errors?: unknown }
   } catch {
     return null
   }
+  const entries: unknown[] | null = Array.isArray(body.errors) ? body.errors : null
+  const valid = typeof body.valid === 'boolean' ? body.valid : entries ? entries.length === 0 : null
+  if (valid === null) return null
+  if (valid) return { valid: true }
+  const errors = (entries ?? []).map(errorText)
+  return { valid: false, errors: errors.length > 0 ? errors : [raw] }
+}
+
+/** One error entry: a text entry as it is, an entry's `message`, else its JSON. */
+function errorText(entry: unknown): string {
+  if (typeof entry === 'string') return entry
+  const message = entry && typeof entry === 'object' ? (entry as { message?: unknown }).message : undefined
+  return typeof message === 'string' ? message : JSON.stringify(entry)
 }
 
 function kindLabel(kind: KasWorkflowToolKind): string {
@@ -102,35 +121,48 @@ export function KasWorkflowToolLine({
   message,
   kind,
   fallback,
+  disclosure,
+  disclosureKey,
+  onDisclosureChange,
 }: {
   message: ChatMessage
   kind: KasWorkflowToolKind
   /** The generic tool line, shown when there is nothing richer to say. */
   fallback: ReactNode
+  /** The host's open or closed choice for this row, as the generic tool line
+   *  takes it; undefined means the host holds none, so the line's own applies. */
+  disclosure?: boolean
+  /** This row's key in the host's choices. */
+  disclosureKey?: string
+  /** Records a choice with the host, so it survives the row being mounted again. */
+  onDisclosureChange?: (key: string, expanded: boolean) => void
 }) {
   const dispatch = useAppDispatch()
   const slotId = useSlotId()
+  const [localOpen, setLocalOpen] = useState(false)
   const workflowId = workflowIdOf(message)
-  const valid = kind === 'validate' ? validity(message) : null
+  const verdict = kind === 'validate' ? verdictOf(message) : null
   // Nothing to add over the generic pill: no run to open and no verdict.
-  if (!workflowId && valid === null) return <>{fallback}</>
+  if (!workflowId && verdict === null) return <>{fallback}</>
 
   const openRun = () => {
     if (!workflowId) return
     setKasSelection(slotId, { workflowId })
     dispatch(openActivityToTab('workflows'))
   }
+  const errors = verdict && !verdict.valid ? verdict.errors : null
+  const open = disclosure ?? localOpen
+  const toggleErrors = () => {
+    setLocalOpen(!open)
+    if (onDisclosureChange && disclosureKey) onDisclosureChange(disclosureKey, !open)
+  }
 
-  return (
-    <div
-      className="max-w-[560px] rounded-lg border border-border bg-bg-elevated text-text px-3 py-2 flex items-center gap-2 text-[13px]"
-      data-testid="kas-workflow-tool-line"
-      data-kind={kind}
-    >
+  const label = (
+    <>
       <KindIcon kind={kind} />
       <span className="truncate min-w-0">{kindLabel(kind)}</span>
-      {valid !== null ? (
-        valid ? (
+      {verdict ? (
+        verdict.valid ? (
           <span className="inline-flex items-center gap-1 text-[11.5px] text-ok" data-testid="kas-tool-valid">
             <CheckCircle2 size={12} aria-hidden="true" /> {i18nT('apps.workflows.kas.tool_valid')}
           </span>
@@ -140,15 +172,52 @@ export function KasWorkflowToolLine({
           </span>
         )
       ) : null}
-      {workflowId ? (
-        <button
-          type="button"
-          className="ml-auto shrink-0 text-accent bg-transparent border-none p-0 cursor-pointer text-[12px] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={openRun}
-          data-testid="kas-tool-open-run"
-        >
-          {i18nT('apps.workflows.kas.tool_open_run')}
-        </button>
+    </>
+  )
+
+  return (
+    <div
+      className="max-w-[560px] rounded-lg border border-border bg-bg-elevated text-text px-3 py-2 text-[13px]"
+      data-testid="kas-workflow-tool-line"
+      data-kind={kind}
+    >
+      <div className="flex items-center gap-2">
+        {errors ? (
+          <button
+            type="button"
+            className="inline-flex items-center gap-2 min-w-0 bg-transparent border-none p-0 text-left text-[13px] text-text cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={toggleErrors}
+            aria-expanded={open}
+            data-testid="kas-tool-errors-toggle"
+          >
+            {open ? (
+              <ChevronDown size={12} className="text-muted shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} className="text-muted shrink-0" aria-hidden="true" />
+            )}
+            {label}
+          </button>
+        ) : (
+          label
+        )}
+        {workflowId ? (
+          <button
+            type="button"
+            className="ml-auto shrink-0 text-accent bg-transparent border-none p-0 cursor-pointer text-[12px] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={openRun}
+            data-testid="kas-tool-open-run"
+          >
+            {i18nT('apps.workflows.kas.tool_open_run')}
+          </button>
+        ) : null}
+      </div>
+      {errors && open ? (
+        <ul className="m-0 mt-1.5 pl-5 list-disc text-[12px] text-text break-words" data-testid="kas-tool-errors">
+          {errors.map((text, i) => (
+            // Entries have no id and may repeat; the list is fixed for the row.
+            <li key={i}>{text}</li>
+          ))}
+        </ul>
       ) : null}
     </div>
   )

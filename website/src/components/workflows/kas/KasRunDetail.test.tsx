@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import type { KasRunNode } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import { createConnectedTestStore, createTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
 import { foldReplies } from './kasModel'
@@ -735,5 +735,77 @@ describe('KasStepChat — reply composer', () => {
     // Then: the refusal shows under the box and the draft stays
     expect(await screen.findByTestId('kas-step-reply-error')).toHaveTextContent('This step is not waiting for a reply.')
     expect(box.value).toBe('hello')
+  })
+})
+
+describe('KasRunDetail: each failure under the notice, titled', () => {
+  it('a refused control in the header says a workflow request failed, then why', async () => {
+    // Given: a running run's view whose Pause comes back refused
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
+    renderDetail()
+    // When: the person presses Pause
+    fireEvent.click(screen.getByRole('button', { name: /^pause$/i }))
+    // Then: the notice under the header carries the title and the refusal
+    const notice = await screen.findByTestId('kas-control-error')
+    expect(notice).toHaveTextContent('Workflow request failed')
+    expect(notice).toHaveTextContent('The run is not running.')
+  })
+
+  it("a rejected plan change shows Kiro Agent's reason under the error notice, titled Plan update rejected", () => {
+    // Given: a run whose latest plan change Kiro Agent rejected
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    // When: its view draws
+    renderDetail(kasRow({ lastPlanUpdate: { outcome: 'rejected', reason: 'too risky', at: 'x' } }))
+    // Then: the plan line is a notice whose title is the rejection and whose message is the reason
+    const notice = within(screen.getByTestId('kas-detail-plan-update')).getByRole('status')
+    expect(within(notice).getByText('Plan update rejected')).toBeInTheDocument()
+    expect(within(notice).getByText('too risky')).toBeInTheDocument()
+  })
+
+  it("a failed read of a step's chat is titled as a transcript that could not load, with the reason as it came", async () => {
+    // Given: a step whose transcript read fails for a reason other than "not started"
+    vi.spyOn(api, 'kasStepTranscript').mockRejectedValue(new ApiError(500, 'transcript store unavailable', '{}'))
+    // When: its chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // Then: the notice's title names the failed read and its message is the reason alone
+    const title = await screen.findByText("Couldn't load this step's transcript.")
+    expect(screen.getByText('transcript store unavailable')).toBeInTheDocument()
+    expect(title.closest('[role="alert"]')).not.toBeNull()
+  })
+})
+
+describe("KasStepsTree: a step's failure reason", () => {
+  it("a failed step's reason is a notice titled Failed", () => {
+    // Given: a run whose Review step failed with a reason
+    const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'review' ? { ...n, status: 'failed', reason: 'Tests still failing' } : n)) })
+    // When: its steps tree draws
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // Then: the reason sits in a notice whose title says the step failed
+    const notice = within(screen.getByTestId('kas-step-reason')).getByRole('status')
+    expect(within(notice).getByText('Failed')).toBeInTheDocument()
+    expect(within(notice).getByText('Tests still failing')).toBeInTheDocument()
+  })
+
+  it("a step retrying after an error shows Kiro Agent's reason in a notice titled Retrying after an error.", () => {
+    // Given: a run whose Review step waits to retry after an error
+    const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'review' ? { ...n, retryWait: { reason: 'rate limited', since: 't' } } : n)) })
+    // When: its steps tree draws
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // Then: the reason sits in a notice whose title says the step retries after an error
+    const notice = within(screen.getByTestId('kas-step-retry-wait')).getByRole('status')
+    expect(within(notice).getByText('Retrying after an error.')).toBeInTheDocument()
+    expect(within(notice).getByText('rate limited')).toBeInTheDocument()
+  })
+
+  it("a reason on a step that did not fail stays a plain line", () => {
+    // Given: a run whose completed Plan step carries a reason
+    const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'plan' ? { ...n, status: 'completed', reason: 'Nothing to change' } : n)) })
+    // When: its steps tree draws
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // Then: the reason is drawn as text, not as a notice
+    const reason = screen.getByTestId('kas-step-reason')
+    expect(reason).toHaveTextContent('Nothing to change')
+    expect(within(reason).queryByRole('status')).toBeNull()
   })
 })

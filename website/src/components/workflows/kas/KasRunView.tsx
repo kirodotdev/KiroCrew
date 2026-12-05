@@ -208,7 +208,7 @@ export function KasRunCard({
 
       {/* No hand-off: this card sits beside the recipe launch form, whose
           unfilled inputs the hand-off would unmount. */}
-      <ErrorNotice message={failure} variant="inline" />
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={failure} variant="inline" />
     </article>
   )
 }
@@ -339,7 +339,7 @@ export function KasApprovalCard({
           it: the launch form's inputs (Customize, Task Runner), a question
           card's picked answers (the run view, the in-chat card), or the chat's
           own composer, which this card sits above. */}
-      <ErrorNotice message={errorText(error)} variant="inline" />
+      <ErrorNotice title={i18nT('pages.chatSidebar.needsMeCard.decision_failed')} message={errorText(error)} variant="inline" />
     </section>
   )
 }

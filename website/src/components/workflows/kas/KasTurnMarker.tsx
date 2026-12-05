@@ -7,9 +7,10 @@
  * every observe turn, and that row is the line.
  */
 import { useState } from 'react'
-import { ChevronDown, PanelRightOpen, Workflow, XCircle } from 'lucide-react'
+import { ChevronDown, PanelRightOpen, Workflow } from 'lucide-react'
 
 import type { ChatMessage } from '../../../types'
+import ErrorNotice from '../../../components/ErrorNotice'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import { IconButton } from '../../../components/ui'
 import { fmtElapsed } from '../../../i18n/format'
@@ -128,18 +129,13 @@ function outcomeText(marker: KasEventOutcome): string {
   }
 }
 
-function noteText(marker: KasEventNote): string {
-  const body =
-    marker.step && marker.agent
-      ? i18nT('apps.workflows.kas.event_note', { step: marker.step, agent: marker.agent, name: marker.name, message: marker.message })
-      : marker.step
-        ? i18nT('apps.workflows.kas.event_note_no_agent', { step: marker.step, name: marker.name, message: marker.message })
-        : i18nT('apps.workflows.kas.event_note_no_step', { name: marker.name, message: marker.message })
-  if (marker.severity === 'warning')
-    return i18nT('apps.workflows.kas.event_note_waiting_prefix', { note: body })
-  if (marker.severity === 'error')
-    return i18nT('apps.workflows.kas.event_note_error_prefix', { note: body })
-  return body
+/** A note's step, agent, run and message as one line. */
+function noteBody(marker: KasEventNote): string {
+  return marker.step && marker.agent
+    ? i18nT('apps.workflows.kas.event_note', { step: marker.step, agent: marker.agent, name: marker.name, message: marker.message })
+    : marker.step
+      ? i18nT('apps.workflows.kas.event_note_no_agent', { step: marker.step, name: marker.name, message: marker.message })
+      : i18nT('apps.workflows.kas.event_note_no_step', { name: marker.name, message: marker.message })
 }
 
 /** The "Needs you" pill on a step note parked on the person. */
@@ -294,18 +290,19 @@ export function KasEventMarkerRow({ marker }: { marker: KasEventMarker }) {
   if (marker.type === 'outcome') return <KasOutcomeRow marker={marker} />
   // A step's note to the parent chat is one quiet line that opens the step, with
   // a "Needs you" pill when the step is parked on the person (severity
-  // `warning`). An ERROR-severity note keeps its red line, so its failure cue is
-  // not lost; the run-end outcome lines above are untouched.
+  // `warning`). An ERROR-severity note is the error notice, titled with the
+  // step's failure; the run-end outcome lines above are untouched.
   if (marker.severity !== 'error') return <KasStepNoteRow marker={marker} />
   return (
-    <div
-      className="flex items-start gap-2 my-1 text-[12px] text-danger"
-      data-testid="kas-event-marker"
-      data-kind="note"
-      data-severity={marker.severity}
-    >
-      <XCircle size={13} className="shrink-0 mt-px" aria-hidden="true" />
-      <span className="min-w-0 break-words">{noteText(marker)}</span>
+    <div className="my-1 min-w-0" data-testid="kas-event-marker" data-kind="note" data-severity={marker.severity}>
+      {/* Hand-off on: the transcript holds no draft, and the composer beneath
+          persists its own per chat. */}
+      <ErrorNotice
+        title={i18nT('apps.workflows.kas.marker_step_error', { name: marker.name })}
+        message={noteBody(marker)}
+        variant="inline"
+        askAgent
+      />
     </div>
   )
 }

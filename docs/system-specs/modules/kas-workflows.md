@@ -568,6 +568,10 @@ chat's turns to it.
   meanwhile. The observe starter loads it the same way: for a chat restored at
   gateway start the observe turn is queued once the window is loaded, after the
   same closed and busy checks, and its token is dropped when it does not start.
+  Turn admission knows a launch, reconnect or observe marker only as the whole
+  prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
+  never merged with another queued message, whatever
+  `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
   start a run, so a launched run and one the model starts both find their chat. The
@@ -644,7 +648,11 @@ maps a run row's server-decided controls, waits and steps onto what a surface dr
 folder, sets its project and starts the run in it (`launchKasWorkflow.ts`), the
 rewind guard that disables an edit past a live run before the gateway's 409
 (`kasRewindGuard.ts`), and the folder name and chat title prefix a launch uses,
-which are lookup keys and never translated (`wireNames.ts`). A run's time counts
+which are lookup keys and never translated (`wireNames.ts`). A launch that fails
+removes the chat it created through the empty-only discard
+(`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
+runs, waits or was written in the chat, so a launch the gateway accepted whose
+reply was lost keeps its chat and its run. A run's time counts
 from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
 each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
@@ -797,7 +805,12 @@ Stop only.
   as the chat's other cards are drawn (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
   an older engine's JSON answer, on a tool row with either lead titled "Run
-  Workflow", Kiro Agent's title for the tool, and served by no MCP server),
+  Workflow", Kiro Agent's title for the tool, and served by no MCP server; a run
+  the live state does not hold is looked up in the chat's run history, and while
+  either read is in flight the card reads Starting workflow with a button to the
+  Workflows panel; once the history has answered without the run, as for a
+  deleted run, the call draws as the plain tool line, as it does with Kiro
+  Workflows off),
   folded to its header line (the run's name, state and controls) as the chat's
   tool cards are: a click on the line unfolds the meta line, the status lines and
   the steps tree, Open run, the last of its controls, opens the run in the side
@@ -806,7 +819,10 @@ Stop only.
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch and reconnect rows and KAS's other workflow tools draw as short
-  lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), an observe turn's own
+  lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
+  Workflow result Kiro Agent judged invalid reads invalid, and its line opens
+  and closes the errors Kiro Agent wrote, or the raw output when it lists none,
+  kept open or closed by the transcript as a tool row's details are), an observe turn's own
   row draws nothing (the run's end or the step's note the router writes before
   every observe turn is that turn's one line, and the pinned prompt above the
   chat skips all three turn rows, which no person typed: `isPromptMessage`
@@ -817,8 +833,8 @@ Stop only.
   check once the step completed, then the step, its agent and the note's first
   line cut to fit, Needs you while a waiting note's step is still parked, and a
   chevron) that a click unfolds to show the whole note under it, with a button
-  after it that opens the step in the side panel's run view (an error note keeps
-  its red line), a run's id in the chat's text in backticks draws as a chip
+  after it that opens the step in the side panel's run view (an error note is
+  the error notice instead), a run's id in the chat's text in backticks draws as a chip
   that shows the run's name and opens the run in the side panel
   (`KasRunLinks.tsx`, the chat's own runs only; Ctrl/Cmd+click copies the id),
   and an edit of an earlier
@@ -932,15 +948,29 @@ Stop only.
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`).
   When several share the name, the reason asks for the workflow's full path,
-  the source Kiro Agent lists for a user workflow, which launches that one.
+  the source Kiro Agent lists for a user workflow, which launches that one. A
+  name or path with spaces goes in double quotes (`/workflow-run "<name>"
+  key=value…`) and is read whole up to the closing quote; without quotes the
+  name is the first word, which is also how an unclosed quote is read. A
+  `/workflow-resume` or `/workflow-cancel` that cannot control a run (no chat,
+  no live run or several, a failed read of the runs, a control Kiro Agent
+  refuses) stays in the composer under "Workflow request failed" with the
+  reason (stage `workflow_control`, which `/workflow-status` shares). A chat
+  pane (`ChatPane.tsx`, the split view and the Crew page) titles its notice
+  the same way, and an app's embedded chat, which does not run these
+  commands, leaves them out of its `/` menu (`EMBED_HIDDEN_COMMANDS`).
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
 approval's answers are all buttons when there are two or fewer; otherwise the
 first of them, for an approval its first allow (`approvalButtonOptions`), is the
-row's one button and the rest sit under its menu. A run has one Stop, at the top
-right of its inline card and of its run view, and the dock draws one per run
-row; the inline card's header holds the first of the run's controls as its one
+row's one button and the rest sit under its menu. A row with a control of its
+own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`):
+the stacked dock's front card, whose "+2 more" pill is one of its two, gives
+none, so its run's controls, Stop run included, sit under the run's "..." menu
+("More actions for {{name}}") and the card holds that menu and the pill. A run
+has one Stop, at the top right of its inline card and of its run view, and the
+dock draws one per run row; the inline card's header holds the first of the run's controls as its one
 button and More actions with the rest and Open run (`buttons` and `onOpenRun`
 of `useKasRunControls`), so a running run's Stop is a More item there; a Task
 Runner card keeps its Stop under its More menu, with the same
@@ -952,10 +982,27 @@ button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
 and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
-form it belongs to; the hand-off to the agent is offered only where the surface
-holds no unsent draft (a launch form's inputs, a question's picked answers, a
-step's reply), so a Task Runner run card, which shares its page with the launch
-form, offers none.
+form it belongs to, titled with what failed and with the reason as it came as
+its message: "Workflow request failed" for a refused run, step or loop control,
+New workflow or Delete; "Couldn't start the run" for a launch; "Could not send
+that decision." for an approval answer; "Could not send the reply." for a
+question answer or a step reply, and "Couldn't dismiss this question. Try
+again." for a dismiss; "Couldn't load the workflow runs", "Couldn't load saved
+workflows" and "Couldn't load this step's transcript." for those reads (on the
+inline card under the step's question, with the pause line kept); "Could not
+load the settings." under the Kiro Workflows switch when the engine probe fails,
+where a failed save keeps "Couldn't save this setting.". Kiro Agent's own
+failures are notices too: a run paused on a temporary error or on a step out of
+retries (the pause line is the title and Kiro Agent's detail the message), a
+rejected plan change ("Plan update rejected", `partial`: the run goes on with
+its plan), a failed step's reason ("Failed") and a retry wait's reason
+("Retrying after an error.") in the steps tree (`minor`), and a step's error
+note in the parent chat ("A step in workflow {{name}} failed"). With no reason
+from Kiro Agent the line itself is the message, untitled. Other pause reasons,
+an applied or dropped plan change and other step reasons stay status lines. The
+hand-off to the agent is offered only where the surface holds no unsent draft
+(a launch form's inputs, a question's picked answers, a step's reply), so a
+Task Runner run card, which shares its page with the launch form, offers none.
 
 A step that waits on the person has one name, Needs you, the word the run's own
 badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists

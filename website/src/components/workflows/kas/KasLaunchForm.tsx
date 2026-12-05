@@ -183,7 +183,7 @@ export function KasLaunchForm({
         ) : null}
       </div>
       {/* No hand-off: the input fields above are an unsaved draft. */}
-      <ErrorNotice message={error} variant="inline" />
+      <ErrorNotice title={i18nT('apps.workflows.workflowsPage.couldn_t_start_the_run')} message={error} variant="inline" />
     </form>
   )
 }

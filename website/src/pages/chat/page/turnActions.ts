@@ -44,6 +44,9 @@ export const REFUSED_PRESS_TITLE_KEYS = {
   // The workflows page's words for a run that did not start; the composer's
   // /workflow-run uses them so both name the same failure the same way.
   workflow_run: 'apps.workflows.workflowsPage.couldn_t_start_the_run',
+  // The words the Workflows page's run controls show for a failed request;
+  // a refused /workflow-resume, /workflow-cancel or /workflow-status uses them.
+  workflow_control: 'pages.overview.workflowLibrary.request_failed',
 } as const
 
 export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
@@ -62,6 +65,9 @@ const RERUN_INJECT_KINDS: ReadonlySet<unknown> = new Set(['workflow', 'heartbeat
 export function slashRefusal(res: { stage?: SlashStage; error?: string }): { action: RefusedPressAction; message: string } {
   if (res.stage === 'workflow') {
     return { action: 'workflow_run', message: res.error ?? '' }
+  }
+  if (res.stage === 'workflow_control') {
+    return { action: 'workflow_control', message: res.error ?? '' }
   }
   if (res.stage === 'agent') {
     return { action: 'agent_switch', message: res.error || i18nT('pages.chatPage.agent_command_not_run') }

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
 
@@ -127,6 +128,63 @@ describe('gap 26 — workflow tool line', () => {
   it('falls back to the generic line with nothing richer to say', () => {
     renderWithProviders(<KasWorkflowToolLine message={msg({ content: '🔧 Inspect Workflow', meta: {} })} kind="inspect" fallback={<p>generic</p>} />)
     expect(screen.getByText('generic')).toBeInTheDocument()
+  })
+
+  const invalidResult = msg({
+    content: '🔧 Validate Workflow',
+    meta: {
+      tool_call_id: 'call-7',
+      output: JSON.stringify({ valid: false, errors: ['Step "build" names no agent.', { message: 'Input "pr" is not declared.' }] }),
+    },
+  })
+
+  it("an invalid result's errors are folded under its line and open on a click", () => {
+    // Given: a Validate Workflow result Kiro Agent judged invalid, with a text error and an error object
+    renderWithProviders(<KasWorkflowToolLine message={invalidResult} kind="validate" fallback={<p>generic</p>} />)
+    const line = screen.getByRole('button', { name: /invalid/i })
+    expect(line).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('kas-tool-errors')).toBeNull()
+    // When: the person clicks the line
+    fireEvent.click(line)
+    // Then: the line reads open and lists each error as Kiro Agent wrote it
+    expect(line).toHaveAttribute('aria-expanded', 'true')
+    const errors = within(screen.getByTestId('kas-tool-errors')).getAllByRole('listitem')
+    expect(errors.map(li => li.textContent)).toEqual(['Step "build" names no agent.', 'Input "pr" is not declared.'])
+  })
+
+  it('an invalid result with no error list opens on its raw output', () => {
+    // Given: a Validate Workflow result that says invalid and carries no errors
+    const output = JSON.stringify({ valid: false, detail: 'schema mismatch' })
+    renderWithProviders(<KasWorkflowToolLine message={msg({ content: '🔧 Validate Workflow', meta: { output } })} kind="validate" fallback={<p>generic</p>} />)
+    // When: the person opens the line
+    fireEvent.click(screen.getByRole('button', { name: /invalid/i }))
+    // Then: the output is what opens
+    expect(screen.getByTestId('kas-tool-errors')).toHaveTextContent(output)
+  })
+
+  it("an invalid result's open line stays open when the transcript draws the row again", () => {
+    // Given: a transcript host that keeps each tool row's open or closed choice, as the chat page does
+    const choices: Record<string, boolean> = {}
+    const draw = () => {
+      const renderers = createTranscriptRenderers({
+        toolDisclosure: { ...choices },
+        onToolDisclosureChange: (key, open) => {
+          choices[key] = open
+        },
+      })
+      const entry = renderers.find(r => r.id === 'kas_workflow_tool_line')
+      if (!entry) throw new Error('no workflow tool line renderer')
+      const ctx = { index: 0, messages: [invalidResult], running: false, key: 'row-1', row: (node: ReactNode) => node } as unknown as Parameters<typeof entry.render>[1]
+      return entry.render(invalidResult, ctx)
+    }
+    const first = renderWithProviders(<>{draw()}</>)
+    // When: the person opens the line, and the transcript unmounts the row and draws it again
+    fireEvent.click(screen.getByRole('button', { name: /invalid/i }))
+    first.unmount()
+    renderWithProviders(<>{draw()}</>)
+    // Then: the line is still open on its errors
+    expect(screen.getByRole('button', { name: /invalid/i })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('kas-tool-errors')).toHaveTextContent('Step "build" names no agent.')
   })
 })
 

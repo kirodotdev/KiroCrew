@@ -56,6 +56,20 @@ const note = (over: Record<string, unknown> = {}) =>
 
 const kasOn = () => vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
 
+describe('parent chat: a step error note', () => {
+  it("is the error notice, titled with the step's failure, the note as its message", () => {
+    // Given: an error note from the Review step of triage
+    const marker = parseKasEventMarker(note({ severity: 'error', message: 'tests crashed' }))
+    if (!marker) throw new Error('no marker')
+    // When: its row draws
+    renderWithProviders(<KasEventMarkerRow marker={marker} />)
+    // Then: the row is an alert whose title says a step of triage failed and whose message names the step, its agent and the note
+    const alert = within(screen.getByTestId('kas-event-marker')).getByRole('alert')
+    expect(within(alert).getByText('A step in workflow triage failed')).toBeInTheDocument()
+    expect(within(alert).getByText('Review (rev) in workflow triage: tests crashed')).toBeInTheDocument()
+  })
+})
+
 describe('parent chat — a step note row', () => {
   it('keeps the run and step ids, so the row can open that step', () => {
     expect(parseKasEventMarker(note())).toMatchObject({ type: 'note', workflowId: 'wf-9', nodeId: 'review' })
