@@ -118,6 +118,24 @@ class TestDriveTurn:
         assert names.index("bind_provider") < names.index("build_message")
         assert sessions.count("record_success") == 1
 
+    def test_prepare_runs_once_the_session_is_held_and_its_prompt_is_sent(self) -> None:
+        provider = ScriptedProvider(answer())
+        sessions = FakeSessions(provider)
+        seen: list[tuple[Any, str]] = []
+
+        async def _prepare(p: Any, prompt: str) -> str:
+            seen.append((p, prompt))
+            sessions.ledger.append(("prepare", ""))
+            return f"{prompt} [file]"
+
+        turn = _channel_turn(RecordingRenderer(), prepare=_prepare)
+        asyncio.run(drive_turn(turn, sessions=sessions, ctx_builder=RecordingCtxBuilder()))
+
+        assert seen == [(provider, "hi")]
+        names = sessions.names()
+        assert names.index("get_or_create") < names.index("prepare")
+        assert provider.prompts == ["hi [file]"]
+
     def test_an_unprompted_refusal_ends_silently(self) -> None:
         renderer = RecordingRenderer()
         turn = _channel_turn(
