@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Pin, X } from 'lucide-react'
 import { Reorder, useReducedMotion } from 'framer-motion'
+import { shallowEqual } from 'react-redux'
 import { AllTabsMenu, type AllTabsRow } from './AllTabsMenu'
 import { useAppSelector } from '../store'
+import { slotRowByKey } from '../store/slotIndex'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
 import {
@@ -21,6 +23,7 @@ import {
 } from '../lib/sessionTabs'
 import { offlineProps } from '../utils/offline'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useLongPressReorder } from '../hooks/useLongPressReorder'
 import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayTitle'
@@ -153,7 +156,7 @@ function ReorderableSessionTab({ value, tabRef, style, className, instant, child
  * strips call them, so the shared behaviour has one owner and the two shells
  * stay separate.
  */
-export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue, connected = true, onSelect, onClose, onReorder, onTogglePin }: {
+const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue, connected = true, onSelect, onClose, onReorder, onTogglePin }: {
   tabs: readonly string[]
   /**
    * Pinned tabs (#22775). A pinned tab keeps its pin shown; its close button
@@ -180,8 +183,15 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
   onReorder: (keys: string[]) => void
   onTogglePin: (key: string) => void
 }) {
-  const slots = useAppSelector(s => s.dashboard.slots)
-  const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  // What the tabs draw, per tab: the stored title and the status. Strings
+  // compared entry by entry, so a write to a session no tab shows, or one that
+  // changes nothing a tab draws, leaves the strip and its tabs alone.
+  const titles = useAppSelector(s => tabs.map(key => slotRowByKey(s.dashboard.slots, key)?.title), shallowEqual)
+  const statuses = useAppSelector(
+    s => tabs.map(key => tabStatus(slotRowByKey(s.dashboard.slots, key), s.dashboard.unreadSlots, key)),
+    shallowEqual,
+  )
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
   const attachWheel = useWheelToHorizontal<HTMLDivElement>()
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
@@ -235,8 +245,8 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
   // Opening, closing and auto-titling all change the strip's CONTENT width
   // while its own box is unchanged, so neither the ResizeObserver nor a scroll
   // event fires — only an explicit remeasure refreshes the overflow cues.
-  // Same reasoning (and same `slots` dependency) as the embed strip.
-  useEffect(() => { remeasure() }, [tabs, slots, remeasure])
+  // Same reasoning as the embed strip, keyed on the titles the tabs draw.
+  useEffect(() => { remeasure() }, [tabs, titles, remeasure])
 
   /**
    * Chrome's repeated-close behaviour. A pointer close freezes the tab width
@@ -370,15 +380,14 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
 
   const instant = reduceMotion || freeze !== null
   const menuRows: AllTabsRow[] = []
-  const items = tabs.map(key => {
-    const slot = slots.find(s => s.key === key)
+  const items = tabs.map((key, i) => {
     // An untitled tab reads "Untitled session", never its key; the key
     // stays in the hover title, where it tells untitled tabs apart.
-    const title = sessionDisplayTitle({ key, title: slot?.title })
-    const hoverTitle = isUntitledSession({ key, title: slot?.title }) ? `${title} · ${key}` : title
+    const title = sessionDisplayTitle({ key, title: titles[i] })
+    const hoverTitle = isUntitledSession({ key, title: titles[i] }) ? `${title} · ${key}` : title
     const active = key === activeKey
     const isPinned = pinned.includes(key)
-    const status = tabStatus(slot, unreadSlots, key)
+    const status = statuses[i]
     // The dot is decorative (aria-hidden) and colour is its only channel,
     // so the STATUS WORD has to ride the tab's own accessible name and
     // tooltip: without it a screen-reader user gets no status at all, and
@@ -594,4 +603,6 @@ export default function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue
       />
     </div>
   )
-}
+})
+
+export default SessionTabStrip
