@@ -13,7 +13,7 @@ as a 500 on every request for that repo or issue until someone deletes the file
 by hand.
 
 ``read_investigation`` is deliberately NOT in this module. Its record is the
-only copy of a user's findings (``patch_investigation`` says so), so "treat a
+only copy of a user's findings (``write_investigation`` says so), so "treat a
 malformed root as absent" would let the next write replace it -- silent loss
 rather than a free refetch. What that reader should do is a product decision,
 not this contract.

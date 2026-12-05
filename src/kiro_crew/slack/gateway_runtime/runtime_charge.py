@@ -52,7 +52,7 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
 
     Shared by both cron agent paths so their verdicts cannot drift. Mutating
     ``last_status`` is how the non-raising cron paths signal failure:
-    ``CronScheduler._execute`` keeps an explicit "error" rather than
+    ``CronService._execute`` keeps an explicit "error" rather than
     overwriting it with "ok".
 
     Returns whether this call counted a failure, because a run must increment
