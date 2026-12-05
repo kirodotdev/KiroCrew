@@ -210,6 +210,7 @@
       "stale_owner_session_sign_in_again": "Esta sessão é anterior ao proprietário configurado (o login ocorreu antes de KIROCREW_OWNER_ID ser definido). Execute kirocrew token em um terminal e cole a URL de início de sessão no banner no topo desta página para entrar novamente.",
       "stream_ended_without_completion": "Stream encerrado sem conclusão",
       "token_not_accepted": "Essa URL de início de sessão não foi aceita. Execute kirocrew token de novo e cole abaixo a nova URL de início de sessão.",
+      "not_a_sign_in_url": "Essa URL não é um link de início de sessão, porque não contém um token de início de sessão. Cole em vez disso a URL de início de sessão que kirocrew token exibe.",
       "sign_in_url_not_verified_here": "Este {{productName}} não conseguiu verificar essa URL de início de sessão. Talvez este endereço chegue a um {{productName}} diferente daquele que você queria, por exemplo por uma porta encaminhada, ou a URL pode não ter sido copiada por inteiro. Confirme que este endereço chega ao {{productName}} que você queria, execute kirocrew token lá e cole abaixo a nova URL de início de sessão.",
       "sign_in_page_gateway_id": "Esta página é servida pelo {{productName}} com id {{id}}. Se o kirocrew token mostrou um id diferente com a sua URL, essa URL é de outro {{productName}}.",
       "token_exchange_unreachable": "Não foi possível contactar o gateway, por isso a URL de início de sessão não foi verificada. Confirme que está em execução e pressione Enter novamente.",

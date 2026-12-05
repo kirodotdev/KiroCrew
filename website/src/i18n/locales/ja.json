@@ -190,6 +190,7 @@
       "stale_owner_session_sign_in_again": "このセッションはオーナー設定前のものです（KIROCREW_OWNER_ID の設定前にサインインされました）。ターミナルで kirocrew token を実行し、このページ上部のバナーにサインイン URL を貼り付けて再度サインインしてください。",
       "stream_ended_without_completion": "ストリームが完了せずに終了しました",
       "token_not_accepted": "このサインイン URL は受け付けられませんでした。kirocrew token を再実行し、新しいサインイン URL を下に貼り付けてください。",
+      "not_a_sign_in_url": "この URL にはサインイントークンが含まれていないため、サインインリンクではありません。代わりに kirocrew token が表示するサインイン URL を貼り付けてください。",
       "sign_in_url_not_verified_here": "この {{productName}} はそのサインイン URL を検証できませんでした。このアドレスは、転送されたポートを経由するなどして、意図したものとは別の {{productName}} につながっている可能性があります。または、URL が完全にコピーされていない可能性があります。このアドレスが意図した {{productName}} につながっていることを確認し、そこで kirocrew token を実行して、新しいサインイン URL を下に貼り付けてください。",
       "sign_in_page_gateway_id": "このページは ID {{id}} の {{productName}} から提供されています。kirocrew token が URL と一緒に別の ID を表示していた場合、その URL は別の {{productName}} 用です。",
       "token_exchange_unreachable": "ゲートウェイに接続できなかったため、サインイン URL は検証されていません。起動していることを確認して、もう一度 Enter を押してください。",
