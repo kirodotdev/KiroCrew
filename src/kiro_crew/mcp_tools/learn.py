@@ -185,13 +185,6 @@ def _with_pin_note(d: Any, reply: str) -> str:
     pin = d.get("pin") if isinstance(d, dict) else None
     if not isinstance(pin, str) or not pin:
         return reply
-    if d.get("outcome") == "deduped":
-        # Nothing new was saved; the stored lesson that covers it is what was pinned.
-        if pin == "pinned":
-            return reply + "\n\nThe stored lesson that covers it is now pinned to this chat."
-        if pin == "already_pinned":
-            return reply + "\n\nThe stored lesson that covers it is already pinned to this chat."
-        return reply + f"\n\nThe stored lesson that covers it was not pinned ({pin})."
     return reply + _AUTO_PIN_NOTES.get(pin, f" Saved, but not pinned to this chat ({pin}).")
 
 

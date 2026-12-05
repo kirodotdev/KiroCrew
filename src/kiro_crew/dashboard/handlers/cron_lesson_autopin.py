@@ -15,8 +15,8 @@ Asked only when every one of these holds:
   person's message was steered into it after it opened. A worker hand-off, a nudge,
   a cron wake or another session's message alone never counts;
 - the lesson is in the store under a key: the row this save wrote, or the stored row
-  that already holds it (``match_key``, on an exact repeat or a lesson a stored one
-  already covers);
+  that already holds the exact rule (``match_key``, on an exact repeat). A lesson a
+  stored one contains or resembles is never pinned: that row can say the opposite;
 - that stored row is a standing rule (``applies`` unstated or ``always``), read from
   the row itself, since a repeat or an enrichment keeps the tier the row already had:
   a finding tiered ``on_topic`` stays out of the always-sent block.
