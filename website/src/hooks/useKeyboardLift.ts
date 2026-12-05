@@ -19,7 +19,7 @@ import { flushSync } from 'react-dom'
  */
 const remeasureAll = new Set<() => void>()
 
-export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boolean, visualOffset?: RefObject<number>): number {
+export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boolean): number {
   const [lift, setLift] = useState(0)
   const latestLift = useRef({ rendered: 0, requested: 0 })
 
@@ -50,8 +50,7 @@ export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boo
       }
       // Leave pinch zoom to the browser instead of adding keyboard padding.
       const zoomed = Math.abs((vv.scale ?? 1) - 1) > 0.01
-      // Ignore the box's animation offset when measuring keyboard overlap.
-      const bottom = el ? el.getBoundingClientRect().bottom - (visualOffset?.current ?? 0) : 0
+      const bottom = el ? el.getBoundingClientRect().bottom : 0
       const gap = zoomed ? 0 : bottom - vv.offsetTop - vv.height
       const nextLift = focused ? Math.max(0, Math.round(gap)) : 0
       const needsCommit = latestLift.current.rendered !== nextLift || latestLift.current.requested !== nextLift
@@ -90,7 +89,7 @@ export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boo
       document.removeEventListener('focusin', update)
       document.removeEventListener('focusout', update)
     }
-  }, [ref, enabled, visualOffset])
+  }, [ref, enabled])
 
   return lift
 }

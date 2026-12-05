@@ -38,7 +38,7 @@ describe('keyboard lift follows the layout after the visual viewport settles', (
   })
 
   const frame = () => act(() => vi.advanceTimersToNextFrame())
-  function focusedBox(reduceViewport = true, visualOffset?: { current: number }) {
+  function focusedBox(reduceViewport = true) {
     const pane = document.createElement('section')
     const dock = document.createElement('div')
     const box = document.createElement('div')
@@ -49,9 +49,9 @@ describe('keyboard lift follows the layout after the visual viewport settles', (
     document.body.append(pane)
     field.focus()
     let bottom = 659
-    const read = vi.spyOn(box, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ y: bottom + (visualOffset?.current ?? 0) - 134, height: 134 }))
+    const read = vi.spyOn(box, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ y: bottom - 134, height: 134 }))
     const ref = { current: box }
-    const view = renderHook(({ enabled }) => useKeyboardLift(ref, enabled, visualOffset), { initialProps: { enabled: true } })
+    const view = renderHook(({ enabled }) => useKeyboardLift(ref, enabled), { initialProps: { enabled: true } })
     frame()
     expect(view.result.current).toBe(0)
     if (reduceViewport) {
@@ -175,22 +175,5 @@ describe('keyboard lift follows the layout after the visual viewport settles', (
     expect(box.read).not.toHaveBeenCalled()
     expect(box.result.current).toBe(0)
     expect(LayoutObserver.instances.every(observer => observer.targets.size === 0)).toBe(true)
-  })
-
-  it('excludes presentation motion while correcting a late layout shrink', () => {
-    const offset = { current: 0 }
-    const box = focusedBox(true, offset)
-    offset.current = 265
-    deliverResize(box.box)
-    expect(box.result.current).toBe(265)
-    box.moveBottom(394)
-    deliverResize(box.pane)
-    expect(box.result.current).toBe(0)
-    offset.current = 100
-    deliverResize(box.box)
-    expect(box.result.current).toBe(0)
-    offset.current = 0
-    frame()
-    expect(box.result.current).toBe(0)
   })
 })
