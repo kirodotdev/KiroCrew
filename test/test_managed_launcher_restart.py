@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import venv
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -235,8 +236,10 @@ def test_managed_bundle_switch(tmp_path, mode, remove_a):
     root.mkdir()
     for version in ("A", "B"):
         bundle = root / version
+        # Homebrew Python rewrites sys.executable outside a virtual environment.
+        venv.create(bundle, with_pip=False, symlinks=True)
         imports = bundle / "imports"
-        imports.mkdir(parents=True)
+        imports.mkdir()
         for name in ("core_probe", "companion_probe"):
             (imports / f"{name}.py").write_text(f"VERSION = {version!r}\n", encoding="utf-8")
         package = imports / "kiro_crew"
@@ -250,7 +253,6 @@ def test_managed_bundle_switch(tmp_path, mode, remove_a):
             f"import runpy\nrunpy.run_path({str(root / 'probe.py')!r}, run_name='__main__')\n",
             encoding="utf-8",
         )
-        (bundle / "python").symlink_to(sys.executable)
     (root / "current").write_text("A\n", encoding="utf-8")
     dispatcher = root / "dispatcher"
     dispatcher.write_text(
@@ -259,7 +261,7 @@ def test_managed_bundle_switch(tmp_path, mode, remove_a):
         f"root={shlex.quote(str(root))}\n"
         'IFS= read -r version < "$root/current"\n'
         'export PYTHONPATH="$root/$version/imports"\n'
-        'exec "$root/$version/python" "$root/probe.py" "$@"\n',
+        'exec "$root/$version/bin/python" "$root/probe.py" "$@"\n',
         encoding="utf-8",
     )
     platform_compat.chmod_safe(dispatcher, 0o700)
@@ -299,9 +301,9 @@ def test_managed_bundle_switch(tmp_path, mode, remove_a):
     before, after = records
     assert before["dont_write_bytecode"] is after["dont_write_bytecode"] is True
     assert before["core"] == before["companion"] == "A"
-    assert before["executable"] == str(root / "A" / "python")
+    assert before["executable"] == str(root / "A" / "bin" / "python")
     assert after["core"] == after["companion"] == "B"
-    assert after["executable"] == str(root / "B" / "python")
+    assert after["executable"] == str(root / "B" / "bin" / "python")
     for name in ("core", "companion"):
         assert Path(after[f"{name}_path"]) == root / "B" / "imports" / f"{name}_probe.py"
     assert before["args"] == after["args"] == args
