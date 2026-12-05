@@ -66,7 +66,7 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
   it("says the setting could not be read, with the reason, when the engine read fails", async () => {
     // Given: the engine read refused
     stubCard({})
-    vi.mocked(api.workflowEngine).mockRejectedValue(new Error('engine probe unavailable'))
+    vi.spyOn(api, 'workflowEngine').mockRejectedValue(new Error('engine probe unavailable'))
     // When: the section draws
     renderSection()
     // Then: under the switch, a notice titled as a settings read failure carries the reason
