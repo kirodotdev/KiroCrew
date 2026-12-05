@@ -1063,14 +1063,6 @@ def _is_gateway_running() -> bool:
     return False
 
 
-def _read_bytes_or_none(path: Path) -> bytes | None:
-    """*path*'s bytes, ``None`` when it cannot be read (absent included)."""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
-
-
 def _hold_back_executables(
     snap: Path, mc: Path, components: list[str] | None, mode: str
 ) -> dict[str, list[str]]:
@@ -1636,8 +1628,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             return 1
         # The first project-MCP scan treats every folder in the recent list as approved,
         # so a bundle's list must not become this install's before that record exists.
-        sealed = False
-        recents_before = _read_bytes_or_none(mc / "recent_projects.json")
+        # The record stays even if the restore then fails: removing it again cannot be
+        # made safe against a concurrent approval, and a stray seal only means this
+        # install's own project servers ask once.
         if (
             _want(components, "dashboard")
             and (snap / "recent_projects.json").is_file()
@@ -1646,7 +1639,11 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             from kiro_crew.project_mcp_approvals import seal_without_migration
 
             try:
-                sealed = seal_without_migration(mc)
+                if seal_without_migration(mc):
+                    print(
+                        "  🔒 Wrote an empty project MCP approvals record, so the restored "
+                        "recent projects approve no server. It stays even if this restore stops."
+                    )
             except OSError as exc:
                 _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
                 print(f"❌ Could not write the project MCP approvals record: {exc}")
@@ -1656,18 +1653,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
         try:
-            try:
-                if mode == "replace":
-                    _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
-                else:
-                    _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
-            except BaseException:
-                # The seal stays whenever the bundle's list may have landed.
-                if sealed and _read_bytes_or_none(mc / "recent_projects.json") == recents_before:
-                    from kiro_crew.project_mcp_approvals import remove_seal
-
-                    remove_seal(mc)
-                raise
+            if mode == "replace":
+                _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
+            else:
+                _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
         except pinned_fs.PinnedPathRefusal as exc:
             # Same reasoning as the snapshot handler, and this one reuses the event name
             # already established for a declined restore rather than inventing a second.
@@ -1675,7 +1664,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ {exc}")
             return 1
         except UnsafeComponentRoot as e:
-            # Raised before anything was written, so this is a clean refusal. Report it
+            # Raised before any bundle data was written (the approvals seal above may
+            # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
             print(f"❌ {e}")
@@ -1710,7 +1700,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except SourceComponentUnsound as e:
             # `_allocate_rollback_dir` raises this when every candidate name for the current
             # timestamp is taken. Rare, and still a refusal rather than a crash: it happens
-            # before any mutation, so the data home is untouched and the operator needs a
+            # before any bundle data is written (the approvals seal above may remain), so
+            # the bundle left nothing behind and the operator needs a
             # sentence rather than a stack trace. The pre-flight validator raises the same
             # type and is caught above; this handler covers the execution boundary, which
             # had no catch for it at all.

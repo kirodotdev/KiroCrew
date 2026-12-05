@@ -178,19 +178,24 @@ def test_a_merge_that_keeps_the_live_recents_writes_no_record(tmp_path, monkeypa
     assert not approvals.store_path().exists()
 
 
-def test_a_restore_that_stops_before_installing_removes_its_record(tmp_path, monkeypatch):
-    _, bundle = _project_bundle(tmp_path, monkeypatch)
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_restore_that_stops_before_installing_keeps_its_record(
+    tmp_path, monkeypatch, capsys, mode
+):
+    project, bundle = _project_bundle(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "fresh")
 
     def refuse(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(snap, "_do_replace", refuse)
+    monkeypatch.setattr(snap, "_do_replace" if mode == "replace" else "_do_merge", refuse)
 
-    assert _restore(bundle, "replace") != 0
+    assert _restore(bundle, mode) != 0
 
+    assert "It stays even if this restore stops." in capsys.readouterr().out
     assert not (dst / "recent_projects.json").exists()
-    assert not approvals.store_path().exists()
+    assert approvals.store_path().exists()
+    assert approvals.begin_boot_migration() is None
 
 
 def test_a_record_that_cannot_be_written_refuses_the_restore(tmp_path, monkeypatch, capsys):
@@ -255,22 +260,6 @@ def test_a_failed_restore_keeps_the_seal_once_it_matters(tmp_path, monkeypatch, 
     assert approvals.begin_boot_migration() is None
     expected = ["tool"] if landed else []
     assert [s.name for s in approvals.pending_servers(str(project))] == expected
-
-
-def test_a_merge_that_stops_before_installing_removes_its_record(tmp_path, monkeypatch):
-    _, bundle = _project_bundle(tmp_path, monkeypatch)
-    dst = _home(tmp_path, monkeypatch, "fresh")
-
-    def refuse(*_a, **_k):
-        assert approvals.store_path().exists()  # the seal was written first
-        raise OSError("disk full")
-
-    monkeypatch.setattr(snap, "_do_merge", refuse)
-
-    assert _restore(bundle, "merge") != 0
-
-    assert not (dst / "recent_projects.json").exists()
-    assert not approvals.store_path().exists()
 
 
 def _fingerprint(project: Path) -> str:

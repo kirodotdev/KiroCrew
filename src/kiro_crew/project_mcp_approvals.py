@@ -473,36 +473,15 @@ def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
 
     For a restore that installs another install's ``recent_projects.json``: the first
     scan (:func:`begin_boot_migration`) records the servers of those folders as
-    approved, and nobody approved them on this install.
+    approved, and nobody approved them on this install. The record is never removed
+    again, even when the restore that wrote it fails.
     """
     path = store_path(home)
     with _LOCK:
         if os.path.lexists(path):
             return False
-        _write_store(path, _sealed_doc())
+        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
     return True
-
-
-def _sealed_doc() -> dict[str, Any]:
-    return {"version": _VERSION, "folders": {}, "migrated": True}
-
-
-def remove_seal(home: str | os.PathLike[str] | None = None) -> None:
-    """Remove the record :func:`seal_without_migration` wrote, if it still holds nothing.
-
-    A record that gained an approval since is kept. Never raises: a seal left in
-    place only makes this install's own servers ask once.
-    shortcut: the check and the removal are atomic within this process only; a
-    gateway run with ``--force`` beside the restore can approve between them.
-    """
-    path = store_path(home)
-    with _LOCK:
-        try:
-            if os.path.islink(path) or _read_store(path) != _sealed_doc():
-                return
-            path.unlink()
-        except (OSError, ValueError, RecursionError):
-            logger.warning("project MCP approvals: could not remove the restore's seal")
 
 
 def _migrate(path: Path, folders: list[str]) -> None:
