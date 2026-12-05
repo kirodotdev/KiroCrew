@@ -268,6 +268,12 @@ def run_script_sandboxed(
     # JSON summary, say ``{"status": "done"}`` -- is never read as the status,
     # even when the body ends the process before the launcher reports.
     envelope_tag = _new_envelope_tag()
+    # The cc/strict sandbox scrubs policy markers after the parent builds the
+    # environment. Restore only the gateway-derived cache settings in the
+    # launcher, before platform boot; never pass the policy source or headers.
+    from kiro_crew.agent import policy_cache_only_env
+
+    policy_env = policy_cache_only_env()
     if stdin_payload is not None:
         assert pinned_dir is not None
         _launcher_dirs = (pinned_dir, os.path.realpath(pinned_dir))
@@ -303,6 +309,7 @@ def run_script_sandboxed(
         f"_payload = json.loads(sys.stdin.readline()) if {bool(stdin_payload)!r} else None\n"
         "if _payload:\n"
         "    os.environ.update(_payload['secrets'])\n"
+        f"os.environ.update({policy_env!r})\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
         "boot_platform(KiroCrewConfig.load())\n"
