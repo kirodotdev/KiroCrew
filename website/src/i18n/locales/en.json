@@ -4353,7 +4353,24 @@
       "browser_sites_add_failed": "Could not add the site back: {{error}}",
       "browser_sites_turn_on_title": "Turn this browsing site back on?",
       "browser_sites_add_back_title": "Add this browsing site back?",
-      "browser_sites_restore_risk": "The app's own agent can then open, read, type and click on these pages in your browser, signed in as you, without asking each time. Allow only a site you trust."
+      "browser_sites_restore_risk": "The app's own agent can then open, read, type and click on these pages in your browser, signed in as you, without asking each time. Allow only a site you trust.",
+      "owner_ceilings_title": "Settings only you can change",
+      "owner_ceilings_hint": "Only you can change these. The app reads them, and neither the app nor its agents can change them.",
+      "owner_ceilings_required": "Required",
+      "owner_ceilings_not_set": "Not set",
+      "owner_ceilings_add": "Add",
+      "owner_ceilings_remove": "Remove",
+      "owner_ceilings_pair_name": "Name",
+      "owner_ceilings_pair_value": "Value",
+      "owner_ceilings_no_rows": "None yet.",
+      "owner_ceilings_save": "Save",
+      "owner_ceilings_saved": "Saved.",
+      "owner_ceilings_save_failed": "Not saved: {{error}}",
+      "owner_ceilings_changed": "This setting changed while you were editing it, so your edit was not saved. The current values are shown now. Make your change again.",
+      "owner_ceilings_state_unreadable": "Kiro Crew can't read this setting right now, so it can't be changed here.",
+      "owner_ceilings_state_corrupt": "This setting's file is damaged, so it can't be changed here.",
+      "owner_ceilings_state_outside_shape": "This setting holds values this page can't show, so it can't be changed here.",
+      "owner_ceilings_state_refused": "Kiro Crew doesn't keep this setting for this app, so it can't be changed here."
     },
     "appPage": {
       "loading_app": "Loading app…"

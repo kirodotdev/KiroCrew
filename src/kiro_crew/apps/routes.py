@@ -316,6 +316,10 @@ def register_app_routes(app: web.Application) -> None:
     from kiro_crew.apps.browser_recipes_routes import register_browser_recipes_routes
 
     register_browser_recipes_routes(app)
+    # The owner's read and save of the ceiling files an app declares (``ownerCeilings``).
+    from kiro_crew.apps.owner_ceilings_routes import register_owner_ceiling_routes
+
+    register_owner_ceiling_routes(app)
     app.router.add_delete("/api/apps/{name}/migrate-cleanup", handle_migrate_cleanup)
     app.router.add_get("/apps/{name}/ui/{path:.*}", handle_app_ui_file)
     app.router.add_get("/apps/{name}/art/{path:.*}", handle_app_art_file)
