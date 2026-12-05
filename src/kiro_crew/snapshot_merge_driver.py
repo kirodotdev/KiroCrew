@@ -288,6 +288,29 @@ def _do_merge(
         if notifications_ok:
             print("  ✅ notifications")
 
+    if _want(components, "dashboard"):
+        # Installed only where this install has none: these are this install's own
+        # folders and tags, which a merge never overwrites.
+        dashboard_ok = True
+        for f in CORE_FILES["dashboard"]:
+            s, d = snap / f, mc / f
+            if not s.is_file():
+                continue
+            if d.is_file() and filecmp.cmp(s, d, shallow=False):
+                continue
+            if not os.path.lexists(d) and _install_core_file_if_absent(s, d):
+                print(f"  {f}: restored (was missing)")
+            elif os.path.lexists(d) and d.is_file() and not d.is_symlink():
+                print(
+                    f"  ↩  {f}: kept the existing file. To take the bundle's instead, "
+                    "re-run with --mode replace --components dashboard."
+                )
+            else:
+                dashboard_ok = False
+                print(f"  ↩  {_core_file_not_installed(d)}")
+        if dashboard_ok:
+            print("  ✅ dashboard")
+
     if _want(components, "security"):
         for f in CORE_FILES["security"]:
             s, d = snap / f, mc / f
