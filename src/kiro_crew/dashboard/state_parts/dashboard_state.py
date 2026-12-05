@@ -1397,6 +1397,7 @@ class DashboardState:
     get_linked_slot = _slot_directory.get_linked_slot
     resolve_slot = _slot_directory.resolve_slot
     link_slack = _slot_directory.link_slack
+    alink_slack = _slot_directory.alink_slack
     _link_slack_persisted = _slot_directory._link_slack_persisted
     get_or_create_slot = _slot_directory.get_or_create_slot
     live_slot_count = _slot_directory.live_slot_count

@@ -85,6 +85,7 @@ if TYPE_CHECKING:
         _reject_invalid_tool,
         _steer_policy_notice,
     )
+    from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
         _deny_override_card_meta,
@@ -487,6 +488,8 @@ async def _on_permission_prompt(
         # would solicit an answer where they are not looking;
         # the dashboard carries the same prompt.
         and not slack_mirror_is_paused(state, session_key)
+        # Nor into a thread an app linked whose turns the dispatch withheld.
+        and not slack_approval_withheld(turn, slot)
     ):
         try:
             # A Slack Code channel's own session posts top-level,

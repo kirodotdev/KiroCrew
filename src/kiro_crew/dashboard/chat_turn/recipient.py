@@ -613,6 +613,85 @@ def slack_publication_withheld(state: Any, slot: Any, channel_id: Any, thread_ts
     return publication_withheld(state, slot, (None, str(thread_ts), str(channel_id)))
 
 
+async def app_link_withheld(channel_id: Any, thread_ts: Any) -> bool:
+    """Whether a turn may not post into Slack thread *thread_ts* of *channel_id*, as an app's link.
+
+    A thread an app linked (``ctx.slack.link_thread``) takes a turn only while a post of
+    that app's there would pass (``apps.slack_sdk.linked_thread_refusal``: which app linked
+    it is read by the thread alone from the sandbox-hidden store, never from the session
+    map, then its grant, a configured channel and governance are asked again now), so a
+    revocation after the link holds. A thread no app linked withholds nothing here. An
+    error withholds.
+    """
+    if not thread_ts:
+        return False
+    try:
+        # Deferred: the seam's module is only needed for a linked thread.
+        from kiro_crew.apps.slack_sdk import linked_thread_refusal
+
+        refusal = await asyncio.to_thread(
+            linked_thread_refusal, str(channel_id or ""), str(thread_ts)
+        )
+    except Exception:
+        logger.warning(
+            "a Slack link could not be vetted as an app's; nothing is sent there", exc_info=True
+        )
+        return True
+    return bool(refusal)
+
+
+def _slack_link_pair(value: Any) -> tuple[str, str] | None:
+    """``(thread_ts, channel_id)`` from a ``get_slack_link`` answer, or ``None`` for no link."""
+    try:
+        thread_ts, channel_id = value
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(thread_ts, str) or not thread_ts:
+        return None
+    return thread_ts, channel_id if isinstance(channel_id, str) else ""
+
+
+async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[str, bool]:
+    """Whether each Slack thread this turn could post into is withheld, keyed by thread.
+
+    Asked once, when the turn is dispatched (:func:`app_link_withheld`), for the session's
+    link (``get_slack_link``, the thread the mirror posts into) and for the slot's own
+    (``_slack_thread_ts``, the one an approval prompt posts under) when they differ. The
+    mirror reads its thread's answer, and :func:`slack_approval_withheld`, which must not
+    await, reads the slot's.
+    """
+    pairs: dict[str, str] = {}
+    sessions = getattr(state, "sessions", None)
+    if sessions is not None:
+        try:
+            pair = _slack_link_pair(sessions.get_slack_link(session_key))
+        except Exception:
+            logger.debug("the session's Slack link could not be read", exc_info=True)
+            pair = None
+        if pair is not None:
+            pairs[pair[0]] = pair[1]
+    own = _slack_link_pair(
+        (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+    )
+    if own is not None:
+        pairs.setdefault(own[0], own[1])
+    return {thread: await app_link_withheld(chan, thread) for thread, chan in pairs.items()}
+
+
+def slack_approval_withheld(turn: Any, slot: Any) -> bool:
+    """Whether an approval prompt may not go into the slot's Slack thread, as an app's link.
+
+    The answer :func:`app_link_verdicts` gave when the turn was dispatched, read with no
+    await: the prompt's post is the one cancellable await before its future is popped. A
+    thread the slot was linked to after that, which no verdict covers, withholds, so that
+    one prompt is answered on the dashboard alone.
+    """
+    thread_ts = getattr(slot, "_slack_thread_ts", "")
+    if not thread_ts:
+        return False
+    return bool(turn._slack_link_verdicts.get(thread_ts, True))
+
+
 async def _deliver_linked_slack_message(
     state: Any,
     slot: Any,
@@ -626,6 +705,9 @@ async def _deliver_linked_slack_message(
     if (not thread_ts or not channel_id) and sessions is not None:
         thread_ts, channel_id = sessions.get_slack_link(session_key)
     if not (thread_ts and channel_id):
+        return
+    # A thread an app linked takes the notice only while a post of the app's would pass.
+    if await app_link_withheld(channel_id, thread_ts):
         return
     # A reconnect may have taken the client: post through the one it publishes.
     await wait_for_slack_reconnect(state)

@@ -235,6 +235,9 @@ class _ChatTurn:
     _mirror_stream_renewal: "Task[None] | None"
     _mirror_task_counter: "int"
     _mirror_thread: "str | None"
+    # Whether each Slack thread the turn could post into is withheld as an app's link,
+    # by thread, asked at dispatch (``recipient.app_link_verdicts``).
+    _slack_link_verdicts: "dict[str, bool]"
     _mirror_stream_tried: "bool"
     _mirror_thinking_ts: "str"
     _mirror_echo_posted: "bool"
