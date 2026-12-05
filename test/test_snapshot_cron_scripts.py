@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
+from conftest import requires_symlinks
 from kiro_crew import snapshot as snap
 
 SCRIPT = "def run(ctx):\n    return 'ok'\n"
@@ -375,7 +376,14 @@ def test_an_app_job_running_a_script_under_crons_is_paused(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
-@pytest.mark.parametrize("link", ["crons-to-bundle", "bundle-to-crons", "no-function"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("crons-to-bundle", marks=requires_symlinks),
+        pytest.param("bundle-to-crons", marks=requires_symlinks),
+        "no-function",
+    ],
+)
 def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypatch, mode, link):
     from kiro_crew.cron import CronService
 
@@ -405,6 +413,7 @@ def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypa
     assert _jobs(dst) == {"app-job": False}
 
 
+@requires_symlinks
 @pytest.mark.parametrize("mode", ["replace", "merge"])
 def test_an_app_job_whose_link_cannot_be_read_is_paused(tmp_path, monkeypatch, mode):
     import os
