@@ -4,7 +4,7 @@ result is a one-time value in the URL rather than a cookie.
 The tab opens the landing instead of its page only when its host is the origin's or
 one the tab's op asked for, it is not a sign-in host, and the caller's URL gate
 passes; otherwise a sign that also wrote cookies re-opens the page, and one that
-wrote none is ``nav_failed``. Only the tab that started a shared
+wrote none signed nothing the tab can use, so its bounce goes on. Only the tab that started a shared
 sign opens it, and the audit row never carries it. Faked as in
 ``test_browser_sign_in_guard``: no browser, no network, no sleeps.
 """
@@ -12,7 +12,6 @@ sign opens it, and the audit row never carries it. Faked as in
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -167,7 +166,9 @@ async def test_a_landing_on_any_other_host_is_never_opened(
     relay, provider = Relay(), Provider(_landing(landing))
     guard = _guard(relay, provider)
     result, opened = await _navigate(monkeypatch, guard, PAGE, _redirect())
-    assert opened == [] and result["sign_in"]["reason"] == "nav_failed"
+    # A sign whose only result is a landing this tab may not open signed nothing it can
+    # use: the bounce goes on to the sign-in host instead.
+    assert opened == [] and result["sign_in"]["outcome"] == "not_signed"
 
 
 @pytest.mark.asyncio
@@ -179,7 +180,7 @@ async def test_a_landing_the_callers_gate_refuses_is_never_opened(
     result, opened = await _navigate(
         monkeypatch, guard, PAGE, _redirect(), gate=lambda url: "id_token" not in url
     )
-    assert opened == [] and result["sign_in"]["reason"] == "nav_failed"
+    assert opened == [] and result["sign_in"]["outcome"] == "not_signed"
 
 
 @pytest.mark.asyncio
@@ -194,7 +195,8 @@ async def test_a_renewal_with_a_landing_reopens_the_tab_there_and_only_there() -
     guard2 = _guard(relay2, other)
     await guard2.on_event(TAB, SID, _redirect())
     assert relay2.methods("Page.navigate") == []
-    assert guard2.take(TAB)[-1]["reason"] == "nav_failed"
+    assert guard2.take(TAB)[-1]["outcome"] == "not_signed"
+    assert relay2.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -219,7 +221,6 @@ async def test_only_the_tab_that_started_a_shared_sign_opens_its_landing() -> No
     release = threading.Event()
     relay, provider = Relay(), SlowProvider(release, answer=_landing(OWN))
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600  # a renewal
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
@@ -238,7 +239,6 @@ async def test_a_navigate_that_joined_another_tabs_sign_never_gets_its_landing()
     release = threading.Event()
     relay, provider = Relay(), SlowProvider(release, answer=_landing(OWN))
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))  # a renewal
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.begin("T2", PAGE)  # the agent's navigate on another tab joins that sign
