@@ -7068,6 +7068,11 @@ is no bot identity and no Business account, so the agent sends **as the
 operator**, which is what makes the two invariants below load-bearing rather
 than tidy.
 
+The extra pins `neonize==0.12.4`. Each neonize release bundles its own
+whatsmeow core, and WhatsApp refuses a core it considers outdated with a 405
+before it sends the first pairing QR (0.4.3.post0 fails this way). So the pin
+moves forward when WhatsApp stops accepting the bundled version.
+
 Because it is the personal Web protocol and not the Business Cloud API, figures
 quoted for the Cloud API do not transfer in either direction: there are no
 interactive reply buttons at all, and there is no 24-hour customer-service
