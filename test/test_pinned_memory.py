@@ -859,6 +859,17 @@ class TestFreshSessionStart:
         assert prompt.count(pm.PINNED_MEMORY_END) == 1
 
     @pytest.mark.usefixtures("ample_host_resources")
+    def test_a_full_start_under_a_known_key_tells_the_chat_again(self, builder, monkeypatch):
+        from kiro_crew import pinned_memory_upkeep as up
+
+        # A custom prompt with no pinned-memory line: only the next turn's intro tells it.
+        monkeypatch.setattr(builder, "_resolve_agent_prompt", lambda *a, **k: "Custom agent.")
+        up.told(_KEY)
+        assert not up.has_work(_KEY)
+        builder.build_message("hello", is_new_session=True, session_key=_KEY)
+        assert up.intro_due(_KEY)
+
+    @pytest.mark.usefixtures("ample_host_resources")
     def test_a_full_start_with_reads_blocked_carries_none(self, builder):
         prompt, _ = builder.build_message(
             "hello", is_new_session=True, session_key=_KEY, blocks_reads=True

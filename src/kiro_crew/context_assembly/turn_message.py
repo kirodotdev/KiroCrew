@@ -450,6 +450,13 @@ def build_message(
             # Re-take the reading here so a later compaction restores the block
             # for the tools this backend has.
             self._session_computer_use_gate(session_key, refresh=True)
+        if not slim_resume and session_key:
+            # A full session start under a known key (a reset without replay, a
+            # context rebuild) re-sends the context like a compaction does: the
+            # prompt below marks the chat told again, or the next turn gives the intro.
+            from kiro_crew import pinned_memory_upkeep
+
+            pinned_memory_upkeep.rebuilt(session_key)
         # Agent prompt goes BEFORE session context wrapper
         # so the LLM treats it as its identity, not background info.
         # A resume sends none: the restored transcript holds the original. The
