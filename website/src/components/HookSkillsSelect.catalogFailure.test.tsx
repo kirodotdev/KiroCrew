@@ -31,6 +31,25 @@ describe('HookSkillsSelect reports a skill catalog that failed to load', () => {
     expect(await screen.findByText(NOTICE)).toBeInTheDocument()
   })
 
+  it('keeps the open dropdown under the trigger when the notice pushes the trigger down', async () => {
+    let fail: (e: Error) => void = () => {}
+    vi.mocked(api.skills).mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    renderWithProviders(<HookSkillsSelect selected={[]} onChange={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /add skill/i })
+    let bottom = 132
+    vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() => ({
+      top: bottom - 32, left: 40, bottom, right: 140, width: 100, height: 32, x: 40, y: bottom - 32, toJSON: () => ({}),
+    }))
+    fireEvent.click(trigger)
+    const panel = (await screen.findByPlaceholderText(/filter/i)).closest('div.fixed') as HTMLElement
+    expect(panel.style.top).toBe('136px')
+
+    bottom = 180
+    fail(new Error('gateway down'))
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument()
+    await waitFor(() => expect(panel.style.top).toBe('184px'))
+  })
+
   it('keeps the chips of already chosen skills next to the notice', async () => {
     vi.mocked(api.skills).mockRejectedValue(new Error('gateway down'))
     renderWithProviders(<HookSkillsSelect selected={['dev-fleet/pod-e2e']} onChange={vi.fn()} />)

@@ -32,7 +32,11 @@ interface Props {
 export default function SkillsMultiSelect({ selected, onChange }: Props) {
   const btnRef = useRef<HTMLButtonElement>(null)
 
-  const { data: catalog = [], isError: catalogFailed } = useQuery<CatalogSkill[]>({
+  const {
+    data: catalog = [],
+    isError: catalogFailed,
+    status: catalogStatus,
+  } = useQuery<CatalogSkill[]>({
     queryKey: ['skills'],
     queryFn: async () => {
       const rows = await api.skills()
@@ -103,6 +107,7 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
           filter={filter}
           setFilter={setFilter}
           onClose={() => setOpen(false)}
+          catalogStatus={catalogStatus}
           selected={selected}
           filtered={filtered}
           byKey={byKey}
