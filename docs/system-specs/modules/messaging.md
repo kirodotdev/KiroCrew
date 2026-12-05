@@ -2307,6 +2307,13 @@ reservation is released and the message queues. The record is
 removed only by the turn that wrote it, so a turn that took the key after a reset
 keeps its own.
 
+Discord applies the same rule with `_turn_channels`, the channel and provider a
+turn records once it holds the session (in its `prepare` hook) and only that turn
+removes. It is not the published renderer: that is built before the acquire, so a
+turn still waiting for the key has one too. A message from another channel queues,
+and on a `unified` key a turn with no record (another channel's, a dashboard turn,
+an injected event) or one a reset replaced is not steered into either.
+
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
 both declare `reactions=True` in their `TransportCapabilities`). A reaction and

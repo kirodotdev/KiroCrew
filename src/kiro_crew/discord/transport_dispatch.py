@@ -359,6 +359,9 @@ class DiscordDispatcher:
         self._queue = ReceiptQueue()
         # session_key -> the running turn's renderer (for steer chips).
         self._active_renderers: dict[str, DiscordRenderer] = {}
+        # session_key -> (channel, provider) of the turn holding the session, for
+        # the mid-turn steer check (telegram's ``_turn_chats``).
+        self._turn_channels: dict[str, tuple[str, object]] = {}
         # channel_id -> (lock, in-flight deciders); dropped when the last one leaves.
         self._routing_locks: dict[str, tuple[asyncio.Lock, list[int]]] = {}
         # A message in governance predates a refusal but is not a decider yet.
@@ -940,6 +943,9 @@ class DiscordDispatcher:
         # the narrowing the top of this method asserted.
         client = self.client
         built: list[DiscordRenderer] = []
+        # Written in ``_prepare``, once the session is held: the renderer is
+        # published before the acquire, so a turn waiting for the key has one too.
+        turn_channel: list[tuple[str, object]] = []
         attachment_temp_paths: list[str] = []
         attachment_images: list[str] = []
         attachments_fetched: list[Any] = []
@@ -999,6 +1005,8 @@ class DiscordDispatcher:
             # cannot render at all and the footer silently ships without the one
             # number that tells a user when to run `!compact`.
             renderer.bind_context_source(provider)
+            turn_channel[:] = [(channel_id, provider)]
+            self._turn_channels[session_key] = turn_channel[0]
             if not msg.attachments:
                 return prompt
             # Acquired before this attachment I/O: a large download yields
@@ -1088,6 +1096,8 @@ class DiscordDispatcher:
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:
                 self._active_renderers.pop(session_key)
+            if turn_channel and self._turn_channels.get(session_key) is turn_channel[0]:
+                self._turn_channels.pop(session_key)
             await asyncio.to_thread(cleanup_attachments, attachment_temp_paths)
 
         # Drain anything queued during the turn (queue_mode == "queue").
