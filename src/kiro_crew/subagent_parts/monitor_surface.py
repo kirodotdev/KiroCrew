@@ -111,9 +111,11 @@ async def _try_inject_orphan_notification(
     msg: str,
     meta: dict | None = None,
     delivery: SubagentDelivery | None = None,
+    *,
+    visible: bool = True,
 ) -> bool | str:
     return await self._monitor._try_inject_orphan_notification_impl(
-        parent_session, msg, meta, delivery
+        parent_session, msg, meta, delivery, visible=visible
     )
 
 

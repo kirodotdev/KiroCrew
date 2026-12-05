@@ -2,9 +2,10 @@
 
 The one spelling of the alert threshold, the duplicate check, the Slack-safe fence,
 the two delivery legs and the dedup advance, and their two callers: the command,
-script and denial alert, and the single-agent turn's failure path, which also
-charges the run. Also the notice for a run the cron service's stop cut short, which
-takes the same two legs but is not a failure.
+script and denial alert, and the agent turn's failure path, which both agent arms
+(one agent, and an agent sequence) take and which also charges the run. Also the
+notice for a run the cron service's stop cut short, which takes the same two legs
+but is not a failure.
 
 Orchestrator fields read: ``dashboard_state``, ``slack``.
 Orchestrator fields written: none.
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _CRON_FAILURE_DETAIL_CAP,
+        _CRON_STEP_NOT_REPLAYED_TEXT,
+        _CRON_STEP_SESSION_IN_USE_TEXT,
         _FAILURE_REMINDER_SECS,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
@@ -617,9 +620,10 @@ async def _cron_single_failure(
     _auth_expiry: bool = False,
     _rerun_exc: Exception | None = None,
 ) -> None:
-    """Alert a failed single-agent cron run, or suppress a duplicate, and charge it.
+    """Alert a failed cron agent run, or suppress a duplicate, and charge it.
 
-    Called from the turn's failure handler, which re-raises *exc* afterwards.
+    The one failure path of both agent arms, a single agent's run and an agent
+    sequence's, called from the run's failure handler, which re-raises *exc* afterwards.
     Every await precedes the charge, so a cancellation mid-alert counts nothing.
     ``_auth_expiry`` (see ``_cron_auth_expiry``) is passed on to the charge, so
     the failure counts like any other but never auto-pauses the job, and to the
@@ -667,6 +671,8 @@ async def _cron_single_failure(
         acp_error_is_session_not_found(exc)
         and SESSION_NOT_FOUND_GIVE_UP_TEXT not in _snf_text
         and SESSION_NOT_FOUND_NOT_REPLAYED_TEXT not in _snf_text
+        and _CRON_STEP_NOT_REPLAYED_TEXT not in _snf_text
+        and _CRON_STEP_SESSION_IN_USE_TEXT not in _snf_text
     ):
         # Name the outcome, not just the backend's words: a lost session that
         # was not re-run, after a tool ran so its tools do not run twice, or

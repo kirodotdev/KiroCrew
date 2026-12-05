@@ -20,7 +20,7 @@ import { join } from 'node:path'
 const SRC = join(__dirname, '..')
 
 const GLOBAL_KEY_LISTENER = /\b(?:document|window)\.addEventListener\(\s*['"]key(?:down|up)['"]/
-const ON_STACK = /\buseEscapeLayer\b/
+const ON_STACK = /\buseEscapeLayer(?:AfterHandlers)?\b/
 
 /** Page-wide Escape listeners that stay off the stack on purpose. */
 const OFF_STACK: Record<string, string> = {
@@ -48,6 +48,12 @@ const OFF_STACK: Record<string, string> = {
     'its page-wide listener dismisses the chip on any key outside it and never consumes the press; its own Escape is the chip\'s onKeyDown',
   'components/CommandPalette.tsx':
     'its page-wide keydown listener handles Tab, Backspace and Alt+Enter only; the palette closes on Escape through useListKeyboardNav',
+  'hooks/useGlobalHotkey.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/usePanelToggleShortcuts.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/useQuickSearchShortcut.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -58,37 +64,20 @@ const PREDATES_STACK = [
   'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'apps/dev-fleet/DevFleetPageMenus.tsx',
-  'apps/file-explorer/FileExplorerPage.tsx',
   'apps/issue-radar/components/PrList.tsx',
-  'apps/mochi/src/renderer/ContextMenu.tsx',
-  'apps/mochi/src/renderer/PackEditor.tsx',
-  'apps/mochi/src/renderer/WatchlistPanel.tsx',
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
-  'components/ArtifactPanel.tsx',
   'components/CommentThreadPopover.tsx',
-  'components/DiagramLightbox.tsx',
   'components/ImageCommentLayer.tsx',
-  'components/InfoTip.tsx',
   'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/RedactionCards.tsx',
   'components/SelectionToolbar.tsx',
-  'components/SessionControlHost.tsx',
   'components/chat-input/composerActions.tsx',
   'components/chat-input/keyboard.ts',
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
-  'components/markdown/Lightbox.tsx',
-  'hooks/useGlobalHotkey.ts',
-  'hooks/useMessageSearch.ts',
-  'hooks/usePanelToggleShortcuts.ts',
-  'hooks/useQuickSearchShortcut.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/knowledge/index.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
-  'pages/useArtifactDetailPageEditor.ts',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {

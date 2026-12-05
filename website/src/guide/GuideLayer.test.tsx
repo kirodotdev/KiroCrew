@@ -876,11 +876,13 @@ describe('leaving a step and coming back', () => {
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => T0 + GUIDE_TARGET_WAIT_MS + 1000)
     await waitFor(() => expect(outcomes()).toEqual(['target_missing']))
     expect(await screen.findByText(L('target_missing'))).toBeTruthy()
-    expect(screen.getByTestId('guide-go-back')).toBeTruthy()
-    // Off the page, Go back still leads back (the target was never found
+    // On the step's own page, going there again finds nothing new: no way back.
+    expect(screen.queryByTestId('guide-go-back')).toBeNull()
+    // Off the page, the way back leads back (the target was never found
     // there, so this is still "missing", not "left").
     fireEvent.click(screen.getByTestId('nav-away'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/settings/chat'))
+    await screen.findByTestId('guide-go-back')
     fireEvent.click(screen.getByTestId('guide-go-back'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members?create=1'))
     clock.mockReturnValue(T0)
@@ -912,7 +914,7 @@ describe('leaving a step and coming back', () => {
     await waitFor(() => expect(outcomes()).toEqual(['target_missing']))
     fireEvent.click(await screen.findByRole('button', { name: L('cancel_guide') }))
     await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(1))
-    await waitFor(() => expect(screen.queryByTestId('guide-go-back')).toBeNull())
+    await waitFor(() => expect(screen.queryByText(L('target_missing'))).toBeNull())
     fireEvent.click(screen.getByTestId('toggle-target'))
     await tickTracker(2)
     expect(outcomes()).toEqual(['target_missing'])

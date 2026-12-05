@@ -760,6 +760,10 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        if not minimal_context:
+            # The notice naming what the caller withheld went with the session start
+            # too. The caller's own groups: the notice is about its choice alone.
+            parts.append(ctx._build_context_scope_section(context_groups))
         parts.extend(
             _turn.post_compaction_parts(
                 self,

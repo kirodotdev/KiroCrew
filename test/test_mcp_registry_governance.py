@@ -358,6 +358,24 @@ class TestDoctorGovernanceSection:
         for name in MANAGED:
             assert name in out
 
+    def test_a_mode_the_policy_sets_names_the_policy_not_a_local_write(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """A local write cannot turn off what the security policy turns on."""
+        import kiro_crew.platform.governance as governance_mod
+
+        monkeypatch.setattr(governance_mod, "registry_mode_set_by_policy", lambda: True)
+        monkeypatch.setattr(cli_doctor, "mcp_governance_may_apply", lambda: False)
+        monkeypatch.setattr(
+            cli_doctor.KiroCrewConfig, "load", staticmethod(lambda: _cfg(registry_mode=False))
+        )
+        issues: list[str] = []
+        cli_doctor._doctor_mcp_governance(self._spec(tmp_path, marked=True), issues)
+        out = capsys.readouterr().out
+        assert issues == ["MCP registry mode on non-IDC account"]
+        assert "mcp_registry_mode in the security policy" in out
+        assert "config set agent.mcp_registry_mode false" not in out
+
     def test_stale_markers_without_the_declaration_are_flagged(self, tmp_path, monkeypatch, capsys):
         """Markers can outlive the declaration (a spec written under an enterprise
         account, refreshed by an older build). Same silent drop, so same warning."""

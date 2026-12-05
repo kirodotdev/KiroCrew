@@ -749,6 +749,8 @@ from kiro_crew.mcp_dashboard_folder_tree import (  # noqa: E402, F401
 from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _CHAT_FOLDER_ID_RE,
     _MAX_FOLDER_NAME,
+    _MAX_FOLDER_REF,
+    _MAX_FOLDER_SEGMENTS,
     _ambiguous_segment_error,
     _ensure_chat_folder_path,
     _get_rows,
@@ -994,6 +996,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         lost_reply_error,
         possible_double,
     )
+    from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401
     from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool  # noqa: F401
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401

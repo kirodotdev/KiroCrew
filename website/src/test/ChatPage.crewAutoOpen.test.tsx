@@ -2,7 +2,8 @@
  * The chat page's own pick (a first visit with no remembered chat, or after the
  * open chat closed) never lands on a Crew Mode crew member: it is its
  * conductor's to show (`autoOpenRows` in `lib/crewMode.ts`). A crew member the
- * person opens on purpose stays open.
+ * person opens on purpose stays open. On a Shared Crew its fallback to the
+ * first chat also skips a session another person started (`sharedCrewLanding`).
  *
  * Same child stubs and preload as ChatPage.sidGesture; kept apart from
  * ChatPage.sid so that file stays under the line cap.
@@ -17,6 +18,11 @@ import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 import { __setFeaturePreviewLockKnownForTests } from '../utils/editionLocks'
+import { fetchSlots, sseSlots } from '../store/dashboardSlice'
+import { api } from '../api/client'
+
+const safeReload = vi.hoisted(() => ({ on: false }))
+vi.mock('../lib/safeReload', () => ({ isSafeReload: () => safeReload.on, captureSafeReload: () => safeReload.on }))
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
 vi.mock('../components/ChatInput', () => ({ default: () => null }))
@@ -47,7 +53,7 @@ vi.mock('../api/client', () => ({
      'resolveApproval', 'screenshot', 'slackChannels', 'slackLink', 'spawnList',
      'stopChatSlot', 'uploadFiles', 'voiceSynthesize', 'workspaces', 'chatSlots',
      'notifications', 'status', 'generateTitle', 'kirocrewConfig', 'agentResolvedModel',
-     'chatSlotsUnrestored', 'sessionsNamed', 'setSlotColor'].map(k => [k, vi.fn().mockResolvedValue(
+     'chatSlotsUnrestored', 'sessionsNamed', 'setSlotColor', 'sharedCrewCapabilities', 'sharedCrewMode'].map(k => [k, vi.fn().mockResolvedValue(
       k === 'chatSlotDetail' ? { messages: [], has_more: false, total: 0 } : {}
     )])
   ),
@@ -102,6 +108,11 @@ function renderChatPage(store: ReturnType<typeof createTestStore>, route = '/cha
 
 afterEach(() => {
   vi.clearAllMocks()
+  safeReload.on = false
+  localStorage.clear()
+  const shared = api as unknown as Record<'sharedCrewCapabilities' | 'sharedCrewMode', ReturnType<typeof vi.fn>>
+  shared.sharedCrewCapabilities.mockResolvedValue({})
+  shared.sharedCrewMode.mockResolvedValue({})
 })
 
 
@@ -125,5 +136,99 @@ describe('ChatPage opens no Crew Mode crew member on its own', () => {
     expect(store.getState().chat.activeSlot).toBeNull()
     act(() => { __setFeaturePreviewLockKnownForTests(true) })
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-8-800'))
+  })
+})
+
+const ME = 'p_me'
+const person = (id: string) => ({ id, kind: 'human', display: { name: id, login: '', captured_at: null } })
+const startedBy = (key: string, id: string) =>
+  ({ ...slot(key), attribution: { schema_version: 1, availability: 'recorded', creator: person(id), created_at: 1 } }) as ChatSlot
+const mocked = api as unknown as Record<'sharedCrewCapabilities' | 'sharedCrewMode' | 'createChatSlot', ReturnType<typeof vi.fn>>
+/** A Crew whose attribution is usable with the Shared Crew preview off, and
+ *  whose mode read answers *mode* (a promise, so a test can hold it). */
+function crew(mode: () => Promise<unknown>) {
+  mocked.sharedCrewCapabilities.mockResolvedValue({ attribution: 'available', shared_crew_preview: false })
+  mocked.sharedCrewMode.mockImplementation(mode)
+}
+const network = { mode: 'network', viewer: person(ME), viewer_ids: [ME] }
+function held() {
+  let answer!: (v: unknown) => void
+  return { promise: new Promise(resolve => { answer = resolve }), answer }
+}
+/** Let the page's queries and effects run out. */
+const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+
+describe('ChatPage on a Shared Crew opens no session another person started on its own', () => {
+  it('skips the other person\'s newest once the mode answers, with the preview off', async () => {
+    const mode = held()
+    crew(() => mode.promise)
+    const store = makeStore(null, [startedBy('chat-x', 'p_other'), startedBy('chat-y', ME)])
+    renderChatPage(store)
+    await settle()
+    expect(store.getState().chat.activeSlot).toBeNull()
+    await waitFor(() => expect(mocked.sharedCrewMode).toHaveBeenCalled())
+    expect(store.getState().chat.activeSlot).toBeNull()
+    await act(async () => { mode.answer(network) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-y'))
+  })
+
+  it('lands on the first chat as before in a personal Crew', async () => {
+    crew(async () => ({ ...network, mode: 'personal' }))
+    const store = makeStore(null, [startedBy('chat-x', 'p_other'), startedBy('chat-y', ME)])
+    renderChatPage(store)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-x'))
+  })
+
+  it('picks at once as before when the mode read fails', async () => {
+    crew(async () => { throw new Error('mode unavailable') })
+    const store = makeStore(null, [startedBy('chat-x', 'p_other'), startedBy('chat-y', ME)])
+    renderChatPage(store)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-x'))
+  })
+
+  it('creates one chat when only other people\'s sessions are listed, then shows the empty state', async () => {
+    crew(async () => network)
+    mocked.createChatSlot.mockResolvedValueOnce(slot('chat-new'))
+    const others = [startedBy('chat-x', 'p_other'), startedBy('chat-z', 'p_third')]
+    const store = makeStore(null, others)
+    renderChatPage(store)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-new'))
+    expect(mocked.createChatSlot).toHaveBeenCalledTimes(1)
+    // The new chat leaves the list with no `removed` patch: a later pick on
+    // this page finds nothing it may open and creates no second chat.
+    // A list reply that omits a just-created chat is what ends its carry-over.
+    ;(api.chatSlots as ReturnType<typeof vi.fn>).mockResolvedValueOnce(others)
+    act(() => { store.dispatch(sseSlots(others)) })
+    await act(async () => { await store.dispatch(fetchSlots()) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBeNull())
+    await settle()
+    expect(store.getState().chat.activeSlot).toBeNull()
+    expect(mocked.createChatSlot).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens nothing on a crash-recovery reload', async () => {
+    safeReload.on = true
+    crew(async () => network)
+    const store = makeStore(null, [startedBy('chat-x', 'p_other'), startedBy('chat-y', ME)])
+    renderChatPage(store)
+    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    await settle()
+    expect(store.getState().chat.activeSlot).toBeNull()
+    expect(mocked.createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('restores a stored chat another person started without waiting for the mode', async () => {
+    crew(() => held().promise)
+    localStorage.setItem('mc-active-slot-chat', 'chat-x')
+    const store = makeStore(null, [startedBy('chat-x', 'p_other'), startedBy('chat-y', ME)])
+    renderChatPage(store)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-x'))
+  })
+
+  it('opens the hub\'s hinted chat another person started without waiting for the mode', async () => {
+    crew(() => held().promise)
+    const store = makeStore(null, [startedBy('chat-y', ME), startedBy('chat-x', 'p_other')])
+    renderChatPage(store, '/chat?lastSid=chat-x')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-x'))
   })
 })

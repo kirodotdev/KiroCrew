@@ -119,9 +119,15 @@ class HookManager:
         self.reload(after)
 
         def _grants(cfg: HooksConfig) -> set[tuple[str, str]]:
-            return {("tools", p) for p in cfg.auto_approve_tools} | {
-                ("identities", p) for p in cfg.auto_approve_tool_identities
-            }
+            return (
+                {("tools", p) for p in cfg.auto_approve_tools}
+                | {("identities", p) for p in cfg.auto_approve_tool_identities}
+                # A dropped or changed launch binding can widen its grant.
+                | {
+                    ("launches", f"{ref}\0{','.join(sorted(ids))}")
+                    for ref, ids in cfg.auto_approve_tool_identity_launches.items()
+                }
+            )
 
         # A hooks reload can WIDEN what runs without a prompt, and config.json is
         # writable by an auto-approved agent shell, so an approval-set change is
@@ -351,6 +357,7 @@ class HookManager:
         harness_builtin_tool: str = "",
         fetch_url: str = "",
         deepseek_tool_name: str = "",
+        stated_mcp_name: str = "",
         spawn_target: str = "",
         resolved_agent: str = "",
         app_run: tuple[str, str] = ("", ""),
@@ -408,6 +415,7 @@ class HookManager:
                 harness_builtin_tool=harness_builtin_tool,
                 fetch_url=fetch_url,
                 deepseek_tool_name=deepseek_tool_name,
+                stated_mcp_name=stated_mcp_name,
                 spawn_target=spawn_target,
                 resolved_agent=resolved_agent,
                 app_run=app_run,

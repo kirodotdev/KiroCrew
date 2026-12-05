@@ -141,8 +141,8 @@ def build_session_new_params(
     different backends, so they never both apply.
 
     ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
-    no memory setting. While ``agent.orchestrator_memory`` is on, local KAS
-    sessions pass ``disabled`` unless recall is granted
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {

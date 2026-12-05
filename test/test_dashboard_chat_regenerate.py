@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state
 from redaction_structured_cases import github_classic
 
@@ -50,6 +50,35 @@ class TestRegenerateAndVariants:
         assert [m["role"] for m in slot.messages] == ["user", "assistant"]
         assert len(captured) == 1
         assert captured[0]["content"] == "hello v1"
+
+    @pytest.mark.asyncio
+    async def test_app_regenerate_keeps_its_actor_and_chimes(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_regenerate import api_chat_slot_regenerate
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._app = "some-app"
+        slot.append("user", "hi")
+        slot.append("assistant", "hello")
+        slot.drain()
+        request = make_mocked_request(
+            "POST",
+            "/api/chat/slots/s1/regenerate",
+            match_info={"slot": "s1"},
+            app=_make_app(state),
+        )
+        request["app"] = "some-app"
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            resp = await api_chat_slot_regenerate(request)
+            assert resp.status == 200, resp.text
+            await slot.task
+
+        # The app relays a person's Regenerate: the app actor stays, with no quiet mark.
+        assert run_chat.await_args.kwargs["_turn_actor"] == "app"
+        assert "_sound_automation" not in run_chat.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_regenerate_rejects_when_running(self, tmp_path, monkeypatch):

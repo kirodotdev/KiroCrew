@@ -428,8 +428,8 @@ async def _initialize_handshake(
     ``client_capabilities`` is the declaration :meth:`spawn` resolved before
     the process existed (the harness constant, or the wire-filled variant a
     ``client_meta_settings`` host gets); this helper owns the budget, and on a
-    local KAS process with ``agent.orchestrator_memory`` on adds native memory
-    ``disabled`` as the process default. With the setting off it adds nothing.
+    local KAS process adds native memory ``disabled`` as the process default,
+    whatever ``agent.orchestrator_memory`` reads.
 
     The budget is *timeout*, or :data:`_INITIALIZE_TIMEOUT` when it is omitted,
     whatever the host's state: ``initialize`` is answered only once kiro-cli
@@ -440,11 +440,7 @@ async def _initialize_handshake(
     names overload instead of a killed process. Any other timeout, and an
     exited process, propagate unchanged.
     """
-    if (
-        self.acp_backend == ACP_BACKEND_KAS
-        and not self.is_cloud_sandbox
-        and await asyncio.to_thread(kas_memory.orchestrator_memory_enabled)
-    ):
+    if self.acp_backend == ACP_BACKEND_KAS and not self.is_cloud_sandbox:
         # The process default for sessions that state no policy of their own.
         client_capabilities = with_client_meta_settings(
             client_capabilities, kas_memory.memory_settings(kas_memory.MODE_DISABLED)

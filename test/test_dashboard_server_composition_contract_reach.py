@@ -1006,10 +1006,13 @@ async def _traced_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[web.AppRunner, Any, list[str], list[str]]:
     """Boot the real dashboard through the startup-coverage harness, traced, with the
-    second loopback family left unbound so the boot takes one path on every host."""
+    second loopback family left unbound and no frontend build, so the boot takes one
+    path on every host."""
     import test_dashboard_server_startup_coverage as harness
 
     monkeypatch.setattr(server, "_start_secondary_loopback_site", AsyncMock(return_value=None))
+    # A local frontend build adds one traced call per app window file it holds.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     # The crewmate prune is kicked onto a worker thread a few steps before the boot
     # merges channel transcripts, and the merge kicks a deferred removal when the
     # prune has not settled yet. Which branch runs depends on the worker thread's

@@ -26,6 +26,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Release notes"
   },
   {
+    "id": "about.update-apps-automatically",
+    "label": "Update apps automatically",
+    "labelKey": "pages.settings.appUpdates.mode_label",
+    "description": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+    "tab": "about",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "app_updates.mode"
+  },
+  {
     "id": "about.update-channel",
     "labelKey": "pages.settings.aboutPanel.update_channel",
     "tab": "about",
@@ -68,7 +78,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
     "description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.",
+    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
@@ -1671,7 +1681,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.optimize-prompt-effort",
     "label": "Optimize Prompt Effort",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_effort",
-    "hint": "The reasoning effort “Optimize prompt” runs at. 'Same as Background' uses your Background Effort under Model. Applies only on reasoning-capable models.",
+    "hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1680,10 +1690,23 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.optimize-prompt-instructions",
+    "label": "Optimize Prompt Instructions",
+    "labelKey": "pages.settings.chatPanel.optimize_prompt_instructions",
+    "hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    },
+    "configKey": "agent.optimizer_instructions"
+  },
+  {
     "id": "chat.optimize-prompt-model",
     "label": "Optimize Prompt Model",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_model",
-    "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
+    "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1973,18 +1996,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.show-all-bots-in-my-sessions",
-    "label": "Show all bots in my Sessions",
-    "labelKey": "pages.membersPage.bot_sessions_all_switch",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.show_bot_sessions_in_list"
-  },
-  {
     "id": "chat.show-context-percentage",
     "label": "Show Context Percentage",
     "labelKey": "pages.settings.chatPanel.show_context_percentage",
@@ -2007,6 +2018,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.show-every-bot-s-sessions-in-sessions",
+    "label": "Show every bot's sessions in Sessions",
+    "labelKey": "pages.membersPage.bot_sessions_all_switch",
+    "description": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.show_bot_sessions_in_list"
   },
   {
     "id": "chat.show-full-titles-while-scrolling",
@@ -2923,6 +2947,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "display.color-the-thread-header",
+    "label": "Color the thread header",
+    "labelKey": "pages.settings.displayPanel.color_thread_header",
+    "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidebar"
     }
   },
   {

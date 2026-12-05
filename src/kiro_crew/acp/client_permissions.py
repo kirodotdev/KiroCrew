@@ -12,7 +12,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 ``_mcp_report_frame_floor``, ``_mimocode_governed_stop``, ``_permission_gate_events``,
 ``_permission_options``, ``_pi_gate_asked_ids``, ``_pi_gate_denied_ids``,
-``_pi_gate_request_tool``, ``_routing_answer_floor``, ``_turn_permission_denied``.
+``_pi_gate_flushed_ids``, ``_pi_gate_request_tool``, ``_routing_answer_floor``,
+``_turn_permission_denied``.
 
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
@@ -33,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import antigravity_new_file_ask, batch_guard
 from kiro_crew.acp._dispatch import (
     ACP_BACKENDS_META_IDENTITY,
     REFUSAL_FOREIGN_SERVER,
@@ -107,7 +108,7 @@ logger = logging.getLogger("kiro_crew.acp.client")
 # ``initialize`` -- the tripwire still catches a call that ran unasked, this
 # names the likely reason before it does. A warning, not a refusal: a newer
 # adapter is the common case and the tripwire is the control.
-PI_ACP_VERIFIED_VERSION = "0.0.34"
+PI_ACP_VERIFIED_VERSION = "0.0.35"
 # Versions already named this process, so a gateway on a newer adapter says so
 # once, not on every session.
 _pi_adapter_versions_noted: set[str] = set()
@@ -1086,7 +1087,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     An id's gate state lives exactly as long as its call: the terminal update,
     ``completed`` or ``failed``, consumes both the ask and any deny recorded for
     that id, because harness ids recur within a session and an approval left
-    behind would vouch for a later call that merely reused the id.
+    behind would vouch for a later call that merely reused the id. The one
+    exception is Google Antigravity's: a ``failed`` update for an id Crew allowed
+    leaves a record that vouches for one later ``completed`` of that id.
 
     Armed for BOTH gate-extension harnesses, on the same grounds and with the
     same state. What a read-back proves is that the gate loaded in the child it
@@ -1111,7 +1114,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     request on ``POST /permission/:id/reply``, and an answer Crew did not send is one
     its gate never gave. ``approve_tool`` and ``reject_tool`` remove the request from
     the outstanding set before their answer is written, so Crew's own answer can never
-    arrive after the completion it allowed.
+    arrive after the completion it allowed. On Google Antigravity an allowed new-file
+    ask also vouches for the one step that writes the file under an id of its own
+    (``acp.antigravity_new_file_ask``).
     """
     shell_only = bool(getattr(self, "_unasked_shell_tripwire", False))
     if not (
@@ -1122,7 +1127,13 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         return
     params = msg.params if isinstance(msg.params, dict) else {}
     update = params.get("update")
-    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+    if not isinstance(update, dict):
+        return
+    if update.get("sessionUpdate") == "tool_call":
+        # Antigravity writes an allowed new file under a step id of its own.
+        antigravity_new_file_ask.bind_step(self, update)
+        return
+    if update.get("sessionUpdate") != "tool_call_update":
         return
     status = update.get("status")
     if status not in ("completed", "failed"):
@@ -1148,11 +1159,27 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     # pi-acp maps ``tool_execution_end`` the same way, and that capture shows
     # the second terminal for an id arriving only with the id's second call.
     # ``in_progress`` frames are not terminal and leave the state alone.
+    # Google Antigravity is the residual: it can report a still-running call
+    # ``failed`` early and close the same execution ``completed`` later, so on
+    # it a ``failed`` that consumed an ask Crew ALLOWED (the id's own, or the
+    # new-file ask its step is bound to) records the id, one that consumed a deny
+    # or an unanswered request drops the record, and the record vouches for
+    # exactly one later ``completed`` of the id.
     asked = tool_call_id in self._pi_gate_asked_ids
     denied = tool_call_id in self._pi_gate_denied_ids
     self._pi_gate_asked_ids.discard(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
     unanswered = shell_only and _consume_unanswered_asks(self, tool_call_id)
+    vouched = antigravity_new_file_ask.settle_step(self, tool_call_id)
+    if shell_only and self.backend == ACP_BACKEND_ANTIGRAVITY:
+        if status == "failed":
+            if denied or unanswered:
+                self._pi_gate_flushed_ids.discard(tool_call_id)
+            elif asked or vouched:
+                self._pi_gate_flushed_ids.add(tool_call_id)
+        else:
+            vouched = vouched or tool_call_id in self._pi_gate_flushed_ids
+            self._pi_gate_flushed_ids.discard(tool_call_id)
     if status != "completed":
         return
     is_shell = _completed_call_is_shell(
@@ -1166,6 +1193,8 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     elif unanswered:
         outcome, what = "ran_before_answer", "before Kiro Crew answered its permission request"
     elif not asked:
+        if vouched:
+            return
         if (
             shell_only
             and not is_shell
@@ -1199,15 +1228,12 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         logger.debug("pi gate: audit of the tripwire failed", exc_info=True)
     await self._kill_process_ending_leftovers(force=True)
     # The remedy is per harness because the unpinned link differs: pi's is the
-    # adapter that must keep running Crew's launcher and forwarding dialogs, and
-    # this harness's is the plugin composition its own launcher performs.
+    # adapter that must keep running Crew's launcher and forwarding dialogs, and a
+    # gate plugin's is the composition its own launcher performs. A session armed
+    # with the unasked-call tripwire reads its own client's remedy, so one
+    # harness's advice never reaches another's chat.
     if shell_only:
-        remedy = (
-            "Start a new chat. Something answered or switched off the harness's "
-            "approvals mid-session -- for MiMo Code, a request to its own loopback "
-            "permission route, or an approval it stored earlier -- so its tool calls "
-            "no longer reach Kiro Crew's gate."
-        )
+        remedy = self._unasked_call_tripwire_remedy
         call = "shell command" if is_shell else "tool"
         # The call id stays in the log and the audit row above; in the chat it would
         # name nothing the person can act on.
@@ -1455,7 +1481,9 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     kill a healthy session for the symmetric reason. What scopes the state instead
     is the call itself: the tripwire consumes an id's ask and deny at that call's
     terminal frame, so a reused id must be asked about afresh before its next
-    ``completed`` is trusted. The third link is untouched: a denied id that
+    ``completed`` is trusted. On Google Antigravity an allowed call reported
+    ``failed`` while still running may still close with one ``completed``, which
+    the tripwire's per-id record covers. The third link is untouched: a denied id that
     completes with NO fresh frame still trips ``ran_despite_deny``.
     """
     params = msg.params if isinstance(msg.params, dict) else {}
@@ -1479,6 +1507,7 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     self._pi_gate_denied_ids.discard(tool_call_id)
     if msg.id is not None:
         self._pi_gate_request_tool[str(msg.id)] = tool_call_id
+    antigravity_new_file_ask.note_prompt(self, tool_call, tool_call_id)
 
 
 def _is_child_permission_frame(msg: JsonRpcMessage, own_sid: str) -> bool:

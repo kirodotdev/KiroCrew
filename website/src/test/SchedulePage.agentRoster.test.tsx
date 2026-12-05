@@ -10,6 +10,8 @@
  * failing `/api/agents`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
+import { api } from '../api/client'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
@@ -49,6 +51,11 @@ async function openJobAgentPicker() {
   fireEvent.click(await screen.findByText('Nightly report', {}, { timeout: 5000 }))
   fireEvent.click(await screen.findByLabelText('Switch agent', {}, { timeout: 5000 }))
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('SchedulePage roster failure wiring (#5990)', () => {
   beforeEach(async () => {
@@ -92,8 +99,8 @@ describe('SchedulePage roster failure wiring (#5990)', () => {
 
   it('recovers every roster consumer, not just this form', async () => {
     const { api } = await import('../api/client')
-    const { store } = renderWithProviders(<SchedulePage />)
     vi.mocked(api).crons.mockResolvedValue({ jobs: [job] })
+    const { store } = renderWithProviders(<SchedulePage />)
     fireEvent.click(await screen.findByText('Nightly report', {}, { timeout: 5000 }))
     fireEvent.click(await screen.findByLabelText('Switch agent', {}, { timeout: 5000 }))
     await waitFor(() => expect(screen.getByText('Retry')).toBeInTheDocument())

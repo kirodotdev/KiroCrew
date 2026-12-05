@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1340,16 +1341,9 @@ async def test_real_git_a_planted_filter_is_refused_and_never_runs(tmp_path, mon
     # config. On checkout of the tag the smudge is bound and would run.
     clone = _origin_with_tag(tmp_path, env, "v0.10.0", gitattributes="payload.txt filter=evil\n")
     marker = tmp_path / "filter-ran"
-    import shlex as _shlex
+    smudge = f"printf ran > {shlex.quote(marker.as_posix())}; cat"
 
-    _git(
-        env,
-        clone,
-        "config",
-        "--local",
-        "filter.evil.smudge",
-        f"sh -c 'printf ran > {_shlex.quote(marker.as_posix())}; cat'",
-    )
+    _git(env, clone, "config", "--local", "filter.evil.smudge", f"sh -c {shlex.quote(smudge)}")
     _git(env, clone, "config", "--local", "filter.evil.required", "true")
 
     # Control: a plain checkout of that tree RUNS the driver (the threat is real).
@@ -1412,7 +1406,7 @@ async def test_real_git_a_post_checkout_hook_does_not_run(tmp_path, monkeypatch)
     hooks = clone / ".git" / "hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / "post-checkout"
-    hook.write_text(f"#!/bin/sh\nprintf ran > {marker.as_posix()}\n", encoding="utf-8")
+    hook.write_text(f"#!/bin/sh\nprintf ran > {shlex.quote(marker.as_posix())}\n", encoding="utf-8")
     hook.chmod(0o755)
 
     monkeypatch.setattr(repository, "_repo", lambda: str(clone))

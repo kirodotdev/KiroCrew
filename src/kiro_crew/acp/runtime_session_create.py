@@ -636,7 +636,7 @@ async def create_session(
         )
     from kiro_crew.acp import kas_memory
 
-    kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
+    kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,

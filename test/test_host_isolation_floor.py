@@ -1001,10 +1001,6 @@ class TestTheSharedKiroPathRatchet:
     #: Import-time ``Path.home()`` bindings that deliberately need no redirect.
     #: Each entry states why, in the same spirit as
     #: ``test_spawn_preexec_guard.py``'s ``_ALLOWED``.
-    #:
-    #: Note the two shapes here are excluded for OPPOSITE reasons: the launchd paths
-    #: are already redirected somewhere else, while the security anchors must NOT be
-    #: redirected at all.
     _EXCLUDED: dict[tuple[str, str], str] = {
         # Already redirected, by the rootdir conftest's own ``_isolate_launchd_paths``
         # fixture. It has to move the whole macOS launchd set together (PLIST_DIR,
@@ -1019,15 +1015,6 @@ class TestTheSharedKiroPathRatchet:
         # shape and need no exclusion. Their anchor rule ("must name the REAL
         # home"; stub the READER, never move the anchor) is carried forward by
         # ``test_identity_stores.py::TestUsageTuplesAnchorTheRealHome``.
-        # An ALLOW-LIST root, so the same rule applies from the other direction: the
-        # file browser's first permitted root is the operator's real home BY DESIGN,
-        # since that is the directory the user is entitled to browse. Redirecting it
-        # would make every containment test assert against a root that does not ship.
-        # Nothing here writes: the module reads the value to bound path resolution.
-        (
-            "kiro_crew/apps/builtins/file_explorer/server.py",
-            "_HOME",
-        ): "security anchor: the browsing allow-list root",
     }
 
     @staticmethod

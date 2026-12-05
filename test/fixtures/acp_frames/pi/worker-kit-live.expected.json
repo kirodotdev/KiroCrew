@@ -16,7 +16,7 @@
         "list": {}
       }
     },
-    "agent_version": "0.0.34",
+    "agent_version": "0.0.35",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -75,6 +75,12 @@
       128000
     ],
     "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -168,7 +174,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2349,
+      3987,
       128000
     ],
     "usage_cost": null

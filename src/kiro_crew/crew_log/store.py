@@ -86,7 +86,6 @@ from kiro_crew.crew_log.store_paths import (  # noqa: F401
     _mkdir_private,
     _numbered_segment_seq,
     _open_lock,
-    _pass_home,
     _restrict_failed,
     _segment_first_seq,
     crew_log_dir,
@@ -344,9 +343,18 @@ if TYPE_CHECKING:  # names it serves from outside the store family, from their h
         file_lock,
         restrict_dir_to_owner,
     )
+    from kiro_crew.resolved_pass import (  # noqa: F401
+        held,
+        hold,
+        once_per_pass,
+        resolved_pass,
+    )
     from kiro_crew.session_ledger import (  # noqa: F401
         _store_name,
         is_link,
         resolved_within,
         unlink_lock_in_hold,
+    )
+    from kiro_crew.session_ledger_layout import (  # noqa: F401
+        resolved_within_once,
     )

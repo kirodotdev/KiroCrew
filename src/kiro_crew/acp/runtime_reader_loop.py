@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_agent_config_error
+from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
 from kiro_crew.acp._frame_record import record_frame
@@ -785,6 +786,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     and self._harness.holds_replayed_permission(session_id)
                 ):
                     await self._spawn_answer_task(msg, session_id)
+                elif queue is not None and _kas_mcp_apps.take_app_ask(self, session_id, msg):
+                    # An MCP App view's call asked a person, between turns or
+                    # not: the card's route shows it (AppChannel.ask_route).
+                    self._session_activity_at[session_id] = time.monotonic()
                 elif queue is not None:
                     if msg.is_method(METHOD_AGENT_SWITCHED):
                         self._note_switched_model(session_id, msg.params)

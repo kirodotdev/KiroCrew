@@ -91,7 +91,7 @@ from kiro_crew.acp.kas_parent_limits import (
     projected_parent_limits,
     run_is_held,
 )
-from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub
+from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub, with_rendered_prompt
 from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
@@ -1054,6 +1054,7 @@ class KasHarness(MembershipHarness):
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
+                read_from: list[Path] = []
                 try:
                     spec, prompt_dir = resolve_projected_spec(
                         agents_dir,
@@ -1064,6 +1065,7 @@ class KasHarness(MembershipHarness):
                         session_cwd or work_dir,
                         spec_notices,
                         project_hooks=session_projects_folder_hooks(session_key),
+                        read_from=read_from,
                     )
                 except kas_agents_mod.KasAgentSpecAbsent as exc:
                     # Nothing defines the agent, so name what removed it (an app
@@ -1078,10 +1080,9 @@ class KasHarness(MembershipHarness):
                     else:
                         reason = _missing_agent_reason(agent, session_key)
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
-                # Read from a file in ``prompt_dir``, so the line can name that file.
-                spec_notices.extend(
-                    n for n in (shell_refused_notice(agent, spec, prompt_dir),) if n
-                )
+                # The file the read took, so the line names that file and no other.
+                spec_file = read_from[0] if read_from else None
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir
@@ -1358,6 +1359,9 @@ class KasHarness(MembershipHarness):
             # every name: the engine's refusal quotes the first deny that matches.
             custom_agents = name_left_out(custom_agents, agent, refused - listed)
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
+            custom_agents = with_rendered_prompt(
+                custom_agents, agent, session_key, PROVIDER_LABEL_KAS
+            )
             # Resolved HERE, in this thread, for the runtime's hoist: the managed
             # launch it stamps the session token onto comes from the ``kirocrew``
             # launcher lookup, which probes the filesystem and PATH.
@@ -1393,7 +1397,7 @@ class KasHarness(MembershipHarness):
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
                 custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
-                # Nor does it start a server whose every tool refuses it.
+                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
                 custom_agents = without_subagent_refused_servers(custom_agents, session_key)
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.

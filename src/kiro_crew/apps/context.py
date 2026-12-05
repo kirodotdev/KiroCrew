@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.slack_sdk import AppSlackSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -217,6 +218,11 @@ class AppContext:
     # Redacted copies of the person's data the gateway makes into ``data_dir/exports``
     # (``host_exports_sdk``). None unless the manifest declares an ``export.*`` entry.
     host_exports: HostExportsSDK | None = None
+    # The app's own messages in a Slack channel the owner configured, and its replies
+    # under a thread it started (seam level 50, ``slack_sdk``). None unless the manifest
+    # declares ``permissions.slack``; every call re-reads that declaration, the owner's
+    # approval and the owner's enable.
+    slack: AppSlackSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -694,6 +700,13 @@ def build_app_context(
 
         members = AppMembersSDK(app_name, turn_host)
 
+    slack = None
+    if perms.get("slack") is True:
+        # Deferred: only an app that declares the grant imports the Slack seam.
+        from kiro_crew.apps.slack_sdk import AppSlackSDK
+
+        slack = AppSlackSDK(app_name, http_app=turn_host or http_app)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -724,4 +737,5 @@ def build_app_context(
         artifact_library=artifact_library,
         chat_launch=chat_launch,
         host_exports=host_exports,
+        slack=slack,
     )

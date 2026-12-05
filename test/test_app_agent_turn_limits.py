@@ -482,7 +482,7 @@ def test_an_attempt_a_retry_abandons_counts_toward_the_credit_cap(monkeypatch) -
     controls = limits.TaskControls.build(APP, max_credits=1.0)
 
     async def _turn() -> None:
-        controls.bind(provider)
+        controls.bind(provider, f"{APP}-task-1", AGENT)
         try:
             await llm_helpers.stream_and_collect(
                 provider, "x", on_event=controls.observe, **controls.stream_options()

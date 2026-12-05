@@ -10,10 +10,12 @@ conversation's rotated head as its own older history.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from kiro_crew.channel_transcript_migration import migrate_channel_transcripts
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_files import archive_segments_of
 from kiro_crew.testing.links import make_dir_link
@@ -98,6 +100,52 @@ def test_a_failed_transcript_unlink_keeps_the_segments(rotated, monkeypatch):
     assert len(log.read_messages_chained_full("t1")) == 20
 
 
+def _held_once(monkeypatch, prefix: str) -> list[str]:
+    """Each unlink of a name starting with *prefix* first fails as a Windows sharing
+    violation, as a scanner that opened the file and lets go a moment later makes it."""
+    import kiro_crew.platform_compat_files as files_mod
+
+    monkeypatch.setattr(files_mod, "_RMTREE_BACKOFF_SECONDS", 0)
+    held: list[str] = []
+    real_unlink = os.unlink
+
+    def unlink(target, *args, **kwargs):
+        name = os.path.basename(os.fspath(target))
+        if name.startswith(prefix) and name not in held:
+            held.append(name)
+            exc = PermissionError(13, "held", os.fspath(target))
+            exc.winerror = 32  # type: ignore[attr-defined]
+            raise exc
+        real_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    return held
+
+
+def test_a_staged_segment_held_for_a_moment_is_still_removed(rotated, monkeypatch):
+    log, adir = rotated
+    held = _held_once(monkeypatch, ".deleting-")
+
+    assert log.delete_session("t1") is True
+
+    assert held, "the purge must have met the held file"
+    assert [p.name for p in adir.iterdir() if p.name.startswith(".deleting-")] == []
+
+
+def test_staged_images_held_for_a_moment_are_still_removed(tmp_path, monkeypatch):
+    from kiro_crew.chat_attachments import purge_staged_attachments
+
+    staged = tmp_path / ".attachments-staged"
+    staged.mkdir()
+    (staged / "a.png").write_bytes(b"png")
+    held = _held_once(monkeypatch, "a.png")
+
+    assert purge_staged_attachments(staged) is True
+
+    assert held == ["a.png"]
+    assert not staged.exists()
+
+
 def test_a_legacy_slack_file_takes_the_canonical_keys_segments_too(tmp_path):
     log = ConversationLog(base_dir=tmp_path)
     log.append("1786300000.000100", "user", "a thread logged before the key migration")
@@ -164,7 +212,7 @@ def test_a_long_stem_can_still_be_deleted(tmp_path):
     assert not seg.exists()
 
 
-def test_a_linked_archive_directory_is_not_followed(tmp_path):
+def _linked_archive(tmp_path: Path) -> tuple[ConversationLog, Path]:
     sessions = tmp_path / "sessions"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -175,9 +223,53 @@ def test_a_linked_archive_directory_is_not_followed(tmp_path):
         adir.rmdir()
     # A junction on Windows, which needs no privilege, so the check runs there too.
     make_dir_link(adir, outside)
+    return log, outside
+
+
+def test_a_linked_archive_holding_the_chats_segments_fails_the_delete(tmp_path):
+    log, outside = _linked_archive(tmp_path)
     foreign = _compact_segment(outside, "linked", "a file outside the session store")
+
+    assert log.delete_session("linked") is False
+
+    assert log._path("linked").exists()
+    assert foreign.exists()
+
+
+def test_a_linked_archive_without_the_chats_segments_still_deletes(tmp_path):
+    log, outside = _linked_archive(tmp_path)
+    other = _compact_segment(outside, "another", "another chat's text")
 
     assert log.delete_session("linked") is True
 
     assert not log._path("linked").exists()
-    assert foreign.exists()
+    assert other.exists()
+
+
+def test_a_channel_chat_delete_takes_its_merged_copys_segments(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 400)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 3)
+    log = ConversationLog(base_dir=tmp_path)
+    copy = "dashboard_slack_1700000000.123456"
+    for i in range(20):
+        log.append(copy, "user", f"typed in the tab {i:02d} with enough text to exceed the limit")
+    log.append("slack:1700000000.123456", "user", "the channel thread")
+    adir = tmp_path / "archive"
+    assert archive_segments_of(adir, copy), "fixture must rotate"
+    assert migrate_channel_transcripts(log, dashboard_slots=frozenset()) == 1
+
+    assert log.delete_session("slack:1700000000.123456") is True
+
+    assert archive_segments_of(adir, copy) == []
+    assert log.read_rotated_messages("dashboard:slack_1700000000.123456") == []
+
+
+def test_a_live_dashboard_copy_keeps_its_segments(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("slack:1700000000.654321", "user", "the channel thread")
+    log.append("dashboard_slack_1700000000.654321", "user", "a copy not merged yet")
+    seg = _compact_segment(tmp_path / "archive", "dashboard_slack_1700000000.654321", "its text")
+
+    assert log.delete_session("slack:1700000000.654321") is True
+
+    assert seg.exists()
