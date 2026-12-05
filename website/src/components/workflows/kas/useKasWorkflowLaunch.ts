@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { SlotWorkflowLaunch } from '../../../api/client/chatSlotSettings'
+import { retryThroughRestart } from '../../../api/queryClient'
 import { agentSwitchFailureMessage } from '../../../utils/agentSwitchFeedback'
 
 type SelectionCapabilities = Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>>
@@ -43,6 +44,9 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
     queryKey: selectionCapabilitiesKey(slot),
     queryFn: () => api.chatSlotSelectionCapabilities(slot as string),
     enabled: !!slot,
+    // Same key as the composer's pickers and the Context panel, so the same retry:
+    // whichever observer fetches decides how a gateway restart is ridden out.
+    retry: retryThroughRestart,
   })
   const write = useMutation({
     mutationFn: (value: string) => api.chatSlotWorkflowLaunch(slot as string, value),
