@@ -759,7 +759,7 @@ UI_CONTROL_VALUES: tuple[str, ...] = (
 
 def ui_control_label(control: object) -> str:
     """*control* when it is in :data:`UI_CONTROL_VALUES`, else ``other``."""
-    return control if isinstance(control, str) and control in UI_CONTROL_VALUES else OTHER
+    return _closed(control, UI_CONTROL_VALUES)
 
 
 def record_ui_control_clicked(control: object) -> None:
