@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from consolidation_lease_helpers import lease_aware_log
+from kind_label_helpers import label_answer
 
 from kiro_crew import history_consolidation, memory_stores
 from kiro_crew.context_assembly import budget
@@ -954,6 +955,8 @@ async def test_a_refused_value_takes_its_writes_turn(
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
             nonlocal disabled
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             if change == "writes-off-before-its-turn":
                 disabled = True
             return {"semantic": list(answer)}
@@ -1092,6 +1095,8 @@ async def test_a_history_pass_that_fails_after_a_refusal_is_retried_as_without_t
         abandon = MagicMock(wraps=c._advance_history_marker_now)
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             return {"semantic": list(answer), "lessons": [{"rule": "keep facts short"}]}
 
         with monkeypatch.context() as patched:
