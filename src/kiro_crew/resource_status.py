@@ -1471,9 +1471,17 @@ def _xdist_cap_config() -> int:
     the config loader.
     """
     try:
-        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
+        from kiro_crew.config.loader import (
+            ResourceLimitsConfig,
+            _raw_config,
+            config_local_path,
+            read_merged_config_files,
+        )
+        from kiro_crew.config.resolution import _deep_merge
 
-        rl = ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        rl = ResourceLimitsConfig.from_raw(merged.get("resource_limits"))
         if rl.xdist_auto_cap is not None:
             return rl.xdist_auto_cap
     except Exception:  # pragma: no cover - defensive; config must never break a spawn
