@@ -74,7 +74,7 @@ _KEPT_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 _EMPHASIS_RES = (
     re.compile(r"\*\*\*([^*]+)\*\*\*"),
     re.compile(r"\*\*([^*]+)\*\*"),
-    re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"),
+    re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])"),
     re.compile(r"___([^_]+)___"),
     re.compile(r"__([^_]+)__"),
     re.compile(r"(?<![\w_])_([^_\n]+)_(?![\w_])"),
