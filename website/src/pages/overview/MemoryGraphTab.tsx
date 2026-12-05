@@ -148,6 +148,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cosmosRef = useRef<CosmosGraph | null>(null)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
+  /** The camera last handed to the canvas, and the camera of the canvas's last draw
+   *  (copied at kcAfterDraw): the names stand on the picture the canvas shows. */
+  const handedViewRef = useRef<View | null>(null)
+  const drawnViewRef = useRef<View | null>(null)
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
   /** The marks' places before the store was read again, kept until the view's new tiles are in. */
@@ -224,8 +228,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const from = labelViews.current.get(l)
     if (!from) return
     // The name rides its point: a title beside its mark keeps its screen gap from it.
+    // A name is placed under the newest view; each move after that follows the camera
+    // the marks were drawn with (the newest view before a graph's first draw), so in a
+    // frame both layers stand on the same camera.
     const size = sizeRef.current
-    const d = followOffset(from, viewRef.current, size, l.at)
+    const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
     // A name the move carries past the canvas edge fades out instead of showing
     // cut; the settle places it whole again. A name the last placement dropped
@@ -331,6 +338,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const g = cosmosRef.current, o = originRef.current
     if (!g || !o) return
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
+    handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
   }, [])
 
@@ -1024,7 +1032,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
-        // The names move with the marks in the same frame, not one frame ahead of them.
+        // The draw that just ran used the camera handed over last: the names move
+        // onto it, in the same frame as the marks. The mount hands a camera over before
+        // any draw can run, and before one the drawn camera stays empty either way.
+        drawnViewRef.current = handedViewRef.current
         liveFns.current.followLabels()
       },
       onPointMouseOver: (index) => {
@@ -1116,9 +1127,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchVisible()
 
     const { detach, cancel } = attachGraphGestures(el, {
-      // A pan or zoom by hand stops a camera move in flight, where it is.
-      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      // A pan or zoom by hand stops a camera move in flight, where it is. The camera
+      // goes to the canvas at once: the browser hands input over before the frame's
+      // callbacks, so the marks and the names drawn this frame show this move.
+      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); applyView(); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); applyView(); liveFns.current.viewChanged() },
       hold: down => {
         handHeld.current = down; handMovedAt.current = performance.now()
         // A hand that lands stops a settle under way; lifting it starts the one
@@ -1170,6 +1183,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
       pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
+      handedViewRef.current = null; drawnViewRef.current = null
       // destroy() ends a running motion with no signal: nothing waits on this graph.
       resetMotion()
     }
