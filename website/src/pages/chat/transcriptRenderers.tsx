@@ -633,7 +633,20 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const kind = kasWorkflowToolKind(m)
         if (!kind) return toolLine(m, ctx)
-        return ctx.row(<KasWorkflowToolLine key={ctx.key} message={m} kind={kind} fallback={toolLineContent(m, ctx)} />, true)
+        // The same key as the generic line's: either draws this one tool row.
+        const dKey = toolDisclosureKey(m, ctx.key)
+        return ctx.row(
+          <KasWorkflowToolLine
+            key={ctx.key}
+            message={m}
+            kind={kind}
+            fallback={toolLineContent(m, ctx)}
+            disclosure={o.toolDisclosure?.[dKey]}
+            disclosureKey={dKey}
+            onDisclosureChange={o.onToolDisclosureChange}
+          />,
+          true,
+        )
       },
     },
     {
