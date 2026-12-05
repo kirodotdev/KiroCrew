@@ -6675,7 +6675,15 @@
         "terminal_exited_title": "El terminal se cerró de forma anómala",
         "terminal_exited_code_body": "El shell terminó con el código {{code}}.",
         "terminal_exited_signal_body": "El shell fue terminado por {{signal}}.",
-        "terminal_exited_signal_number_body": "El shell fue terminado por la señal {{signal}}."
+        "terminal_exited_signal_number_body": "El shell fue terminado por la señal {{signal}}.",
+        "trust_kept_after_restart_title": "El modo \"Confianza\" se mantuvo tras un reinicio",
+        "trust_kept_after_restart_body": "{{productName}} se reinició sin haberse detenido, así que \"{{chat}}\" sigue en modo \"Confianza\". Sigue activo hasta que elijas otro modo o detengas {{productName}}.",
+        "trust_turned_off_by_restart_title": "Un reinicio desactivó el modo \"Confianza\"",
+        "trust_turned_off_by_restart_body": "{{productName}} se reinició y \"{{chat}}\" volvió sin el modo \"Confianza\", así que sus herramientas vuelven a pedir aprobación. Un bucle o una tarea que siga ejecutándose ahí espera esa aprobación. Vuelve a activar el modo \"Confianza\" en el chat si todavía lo quieres.",
+        "reads_kept_after_restart_title": "El modo \"Lecturas\" se mantuvo tras un reinicio",
+        "reads_kept_after_restart_body": "{{productName}} se reinició sin haberse detenido, así que \"{{chat}}\" sigue en modo \"Lecturas\". Sigue activo hasta que elijas otro modo o detengas {{productName}}.",
+        "reads_turned_off_by_restart_title": "Un reinicio desactivó el modo \"Lecturas\"",
+        "reads_turned_off_by_restart_body": "{{productName}} se reinició y \"{{chat}}\" volvió sin el modo \"Lecturas\", así que sus herramientas vuelven a pedir aprobación. Un bucle o una tarea que siga ejecutándose ahí espera esa aprobación. Vuelve a activar el modo \"Lecturas\" en el chat si todavía lo quieres."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

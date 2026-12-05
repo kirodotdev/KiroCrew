@@ -97,7 +97,7 @@ System channels are fixed in `notifications.bus.SYSTEM_CHANNELS`, including `sys
 
 An approval prompt in a dashboard chat that expires unanswered also posts one `system.agent` bell note (`kind` `agent`, title `turn_dispatch.APPROVAL_EXPIRED_NOTE_TITLE`, body `format_approval_expired_note`) from the runner's timeout branch, so someone who is not looking at the session learns the turn went on without the tool. The body names the tool and the session's display title, never the prompt's agent-authored text, and `meta.slot` gives the detail panel its open-session action. It is not `kind` `approval`, which the feed renders with live Approve and Reject buttons. It carries no `publisher_session`, so a muted session's expiry still notifies. A no-budget decline, where nothing was asked, posts none. `test_dashboard_approval_window.py` pins all three.
 
-A chat whose Trust or Read a restart kept gets one `system.agent` note at boot (title `chat_trust_restart.kept_note_title`, body `kept_note_body`, `meta.slot` and `meta.approval_mode`). A chat that held one and came back without it gets one `system.agent` note at boot (`kind` `agent`, title `chat_trust_restart.note_title`, body `note_body`, `meta.slot` and `meta.approval_mode`), so the owner learns why its tools ask again. A YOLO grant a restart kept posts one `safety` note ("Auto-approve was kept after a restart", `kept_yolo.describe`). See [session](session.md), "A chat's Trust or Read mode is kept across an exit the user did not choose". `test_chat_trust_restart_notice.py` and `test_kept_grants.py` pin them.
+A chat whose Trust or Read a restart kept gets one `system.agent` note at boot (title `chat_trust_restart.kept_note_title`, body `kept_note_body`, `meta.slot` and `meta.approval_mode`). A chat that held one and came back without it gets one `system.agent` note at boot (`kind` `agent`, title `chat_trust_restart.note_title`, body `note_body`, `meta.slot` and `meta.approval_mode`), so the owner learns why its tools ask again. Both name their dashboard copy (`note_copy`, below). A YOLO grant a restart kept posts one `safety` note ("Auto-approve was kept after a restart", `kept_yolo.describe`). See [session](session.md), "A chat's Trust or Read mode is kept across an exit the user did not choose". `test_chat_trust_restart_notice.py` and `test_kept_grants.py` pin them.
 
 ## No-sound notes
 
@@ -318,6 +318,10 @@ and the note on `system.terminal` that a terminal shell exited non-zero, one id 
 it ended under one shared title (`terminal_exited_code` with the `code` param,
 `terminal_exited_signal` and `terminal_exited_signal_number` with the `signal` param,
 `dashboard/handlers/terminal_lifecycle.py::_shell_failure_note`);
+and the boot note that a restart kept or turned off a chat's Trust or Read, one id per
+mode and outcome (`trust_kept_after_restart`, `reads_kept_after_restart`,
+`trust_turned_off_by_restart`, `reads_turned_off_by_restart`, with the chat's title as
+the `chat` param, `dashboard/chat_trust_restart.py::note_copy`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -334,6 +338,7 @@ producer, its English against the catalog and the meta refusal;
 `test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `test_crewmate_harness_inherit.py` pins the Bots-follow-Settings id, its param and its English;
 `test_terminal_handler_child_process.py` pins each terminal exit id, its param and its English;
+`test_chat_trust_restart_notice.py` pins each restart mode id, its param and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

@@ -6675,7 +6675,15 @@
         "terminal_exited_title": "O terminal foi encerrado de forma anormal",
         "terminal_exited_code_body": "O shell foi encerrado com o código {{code}}.",
         "terminal_exited_signal_body": "O shell foi encerrado por {{signal}}.",
-        "terminal_exited_signal_number_body": "O shell foi encerrado pelo sinal {{signal}}."
+        "terminal_exited_signal_number_body": "O shell foi encerrado pelo sinal {{signal}}.",
+        "trust_kept_after_restart_title": "Modo “Confiança” mantido após uma reinicialização",
+        "trust_kept_after_restart_body": "O {{productName}} reiniciou sem ter sido parado, então “{{chat}}” continua no modo “Confiança”. Ele fica ativo até você escolher outro modo ou parar o {{productName}}.",
+        "trust_turned_off_by_restart_title": "Modo “Confiança” desativado por uma reinicialização",
+        "trust_turned_off_by_restart_body": "O {{productName}} reiniciou e “{{chat}}” voltou sem o modo “Confiança”, então as ferramentas dele pedem aprovação de novo. Um loop ou uma tarefa que ainda esteja rodando nele espera essa aprovação. Ative o modo “Confiança” de novo no chat se ainda quiser.",
+        "reads_kept_after_restart_title": "Modo “Leituras” mantido após uma reinicialização",
+        "reads_kept_after_restart_body": "O {{productName}} reiniciou sem ter sido parado, então “{{chat}}” continua no modo “Leituras”. Ele fica ativo até você escolher outro modo ou parar o {{productName}}.",
+        "reads_turned_off_by_restart_title": "Modo “Leituras” desativado por uma reinicialização",
+        "reads_turned_off_by_restart_body": "O {{productName}} reiniciou e “{{chat}}” voltou sem o modo “Leituras”, então as ferramentas dele pedem aprovação de novo. Um loop ou uma tarefa que ainda esteja rodando nele espera essa aprovação. Ative o modo “Leituras” de novo no chat se ainda quiser."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",

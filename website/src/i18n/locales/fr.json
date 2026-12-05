@@ -6675,7 +6675,15 @@
         "terminal_exited_title": "Le terminal s’est arrêté anormalement",
         "terminal_exited_code_body": "Le shell s’est arrêté avec le code {{code}}.",
         "terminal_exited_signal_body": "Le shell a été arrêté par {{signal}}.",
-        "terminal_exited_signal_number_body": "Le shell a été arrêté par le signal {{signal}}."
+        "terminal_exited_signal_number_body": "Le shell a été arrêté par le signal {{signal}}.",
+        "trust_kept_after_restart_title": "Mode « Confiance » conservé après un redémarrage",
+        "trust_kept_after_restart_body": "{{productName}} a redémarré sans être arrêté, donc « {{chat}} » est toujours en mode « Confiance ». Il reste actif jusqu’à ce que tu choisisses un autre mode ou que tu arrêtes {{productName}}.",
+        "trust_turned_off_by_restart_title": "Mode « Confiance » désactivé par un redémarrage",
+        "trust_turned_off_by_restart_body": "{{productName}} a redémarré et « {{chat}} » n’est plus en mode « Confiance », donc ses outils redemandent une approbation. Une boucle ou une tâche qui y tourne encore attend cette approbation. Réactive le mode « Confiance » dans le chat si tu le veux toujours.",
+        "reads_kept_after_restart_title": "Mode « Lectures » conservé après un redémarrage",
+        "reads_kept_after_restart_body": "{{productName}} a redémarré sans être arrêté, donc « {{chat}} » est toujours en mode « Lectures ». Il reste actif jusqu’à ce que tu choisisses un autre mode ou que tu arrêtes {{productName}}.",
+        "reads_turned_off_by_restart_title": "Mode « Lectures » désactivé par un redémarrage",
+        "reads_turned_off_by_restart_body": "{{productName}} a redémarré et « {{chat}} » n’est plus en mode « Lectures », donc ses outils redemandent une approbation. Une boucle ou une tâche qui y tourne encore attend cette approbation. Réactive le mode « Lectures » dans le chat si tu le veux toujours."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

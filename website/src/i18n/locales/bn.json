@@ -6531,7 +6531,15 @@
         "terminal_exited_title": "টার্মিনাল অস্বাভাবিকভাবে বন্ধ হয়েছে",
         "terminal_exited_code_body": "শেল কোড {{code}} দিয়ে বন্ধ হয়েছে।",
         "terminal_exited_signal_body": "{{signal}} শেলটি বন্ধ করে দিয়েছে।",
-        "terminal_exited_signal_number_body": "সিগন্যাল {{signal}} শেলটি বন্ধ করে দিয়েছে।"
+        "terminal_exited_signal_number_body": "সিগন্যাল {{signal}} শেলটি বন্ধ করে দিয়েছে।",
+        "trust_kept_after_restart_title": "রিস্টার্টের পরেও “ট্রাস্ট” মোড চালু আছে",
+        "trust_kept_after_restart_body": "{{productName}} বন্ধ না করেই রিস্টার্ট হয়েছে, তাই চ্যাট “{{chat}}” এখনও “ট্রাস্ট” মোডে আছে। তুমি অন্য কোনো মোড বেছে না নেওয়া বা {{productName}} বন্ধ না করা পর্যন্ত এটি চালু থাকবে।",
+        "trust_turned_off_by_restart_title": "রিস্টার্টের কারণে “ট্রাস্ট” মোড বন্ধ হয়েছে",
+        "trust_turned_off_by_restart_body": "{{productName}} রিস্টার্ট হয়েছে এবং চ্যাট “{{chat}}” আর “ট্রাস্ট” মোডে নেই, তাই এর টুলগুলো আবার অনুমোদন চাইবে। এতে চলতে থাকা কোনো লুপ বা কাজ সেই অনুমোদনের অপেক্ষা করবে। এখনও দরকার হলে চ্যাটে “ট্রাস্ট” মোড আবার চালু করো।",
+        "reads_kept_after_restart_title": "রিস্টার্টের পরেও “রিডস” মোড চালু আছে",
+        "reads_kept_after_restart_body": "{{productName}} বন্ধ না করেই রিস্টার্ট হয়েছে, তাই চ্যাট “{{chat}}” এখনও “রিডস” মোডে আছে। তুমি অন্য কোনো মোড বেছে না নেওয়া বা {{productName}} বন্ধ না করা পর্যন্ত এটি চালু থাকবে।",
+        "reads_turned_off_by_restart_title": "রিস্টার্টের কারণে “রিডস” মোড বন্ধ হয়েছে",
+        "reads_turned_off_by_restart_body": "{{productName}} রিস্টার্ট হয়েছে এবং চ্যাট “{{chat}}” আর “রিডস” মোডে নেই, তাই এর টুলগুলো আবার অনুমোদন চাইবে। এতে চলতে থাকা কোনো লুপ বা কাজ সেই অনুমোদনের অপেক্ষা করবে। এখনও দরকার হলে চ্যাটে “রিডস” মোড আবার চালু করো।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",

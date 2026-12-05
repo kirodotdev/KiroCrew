@@ -6675,7 +6675,15 @@
         "terminal_exited_title": "Il terminale si è chiuso in modo anomalo",
         "terminal_exited_code_body": "La shell è terminata con il codice {{code}}.",
         "terminal_exited_signal_body": "La shell è stata terminata da {{signal}}.",
-        "terminal_exited_signal_number_body": "La shell è stata terminata dal segnale {{signal}}."
+        "terminal_exited_signal_number_body": "La shell è stata terminata dal segnale {{signal}}.",
+        "trust_kept_after_restart_title": "Modalità «Fiducia» mantenuta dopo un riavvio",
+        "trust_kept_after_restart_body": "{{productName}} si è riavviato senza essere fermato, quindi «{{chat}}» è ancora in modalità «Fiducia». Resta attiva finché non scegli un’altra modalità o fermi {{productName}}.",
+        "trust_turned_off_by_restart_title": "Modalità «Fiducia» disattivata da un riavvio",
+        "trust_turned_off_by_restart_body": "{{productName}} si è riavviato e «{{chat}}» non è più in modalità «Fiducia», quindi i suoi strumenti chiedono di nuovo l’approvazione. Un ciclo o un’attività ancora in esecuzione lì attende quell’approvazione. Riattiva la modalità «Fiducia» nella chat se la vuoi ancora.",
+        "reads_kept_after_restart_title": "Modalità «Letture» mantenuta dopo un riavvio",
+        "reads_kept_after_restart_body": "{{productName}} si è riavviato senza essere fermato, quindi «{{chat}}» è ancora in modalità «Letture». Resta attiva finché non scegli un’altra modalità o fermi {{productName}}.",
+        "reads_turned_off_by_restart_title": "Modalità «Letture» disattivata da un riavvio",
+        "reads_turned_off_by_restart_body": "{{productName}} si è riavviato e «{{chat}}» non è più in modalità «Letture», quindi i suoi strumenti chiedono di nuovo l’approvazione. Un ciclo o un’attività ancora in esecuzione lì attende quell’approvazione. Riattiva la modalità «Letture» nella chat se la vuoi ancora."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
