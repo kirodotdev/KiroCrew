@@ -4162,7 +4162,7 @@ initialization drain.
 `_meta.kiro.type: "registry"` (`mark_control_plane_pointers`) only when
 `marks_pointers` says the pointer would reach this gateway, and returns the array
 unchanged otherwise. All three must hold: the engine is at or above
-`POINTER_MIN_ENGINE_VERSION` (0.66.117, the bundle pin; read from
+`POINTER_MIN_ENGINE_VERSION` (0.66.117; read from
 `KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
 because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
 read the mark); this gateway holds the loopback listener (`set_listening`, so a port

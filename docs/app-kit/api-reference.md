@@ -2940,6 +2940,58 @@ Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
 spelling of the `KIROCREW_HOME` a spawned backend gets. Reading it creates nothing and
 grants nothing. On a host without it, `getattr(ctx, "data_home", None)` is `None`.
 
+### Sealed record (`ctx.sealed_record`)
+
+Level 54. One JSON record of your app's own that no agent can write: the Gateway keeps it
+in a folder of the data home that every sandbox mounts read-only, your backend's own
+included, and only the Gateway process writes it. Use it for a fact your app's own
+security decision rests on, such as which folder the owner registered before your app
+runs code from it outside the sandbox. Anything in `ctx.data_dir` can be rewritten by a
+sandboxed process, so it is no place for such a fact. It needs no permission: it is your
+app's own record, and only your in-process hooks, which already run in the Gateway, can
+write it.
+
+```python
+import asyncio
+
+async def registered_folder(ctx) -> str | None:
+    record = getattr(ctx, "sealed_record", None)
+    if record is None:
+        return None  # an older host: nothing is registered
+    try:
+        data = await asyncio.to_thread(record.read)
+    except OSError:  # SealedRecordUnreadable, an OSError: trust nothing
+        return None
+    folder = (data or {}).get("folder")
+    return folder if isinstance(folder, str) else None
+
+async def register_folder(ctx, folder: str) -> None:
+    await asyncio.to_thread(ctx.sealed_record.write, {"folder": folder})
+```
+
+- `ctx.sealed_record.read()` returns the record as a `dict`, or `None` when your app has
+  none. It raises `SealedRecordUnreadable` (an `OSError`, from the backend SDK) when the
+  record exists and cannot be read as one: a link, a hard-linked or non-regular file,
+  more than 64 KiB, not a JSON object, or any error reading it. Treat that as "trust
+  nothing", never as "no record yet".
+- `ctx.sealed_record.write(record)` replaces the whole record with `record`, a `dict`
+  whose JSON is at most 64 KiB (NaN and infinities are refused). It raises `TypeError`
+  or `ValueError` for a refused record before anything is written, and `OSError` when the
+  record did not land. The new record is written to a temporary file and renamed into
+  place, in a folder opened without following a link, so a reader never sees half of
+  it and a link at the folder refuses the write.
+- Every write leaves one row in the Security Event Log under `<your-app>.sealed_record.write`:
+  `allowed`, written before the record is published (a write whose row cannot be recorded
+  is not published), `denied` for a refused record, or `failed`.
+- Both block on the disk: call them through `asyncio.to_thread`.
+- Your app has exactly one record, named after the app. The seam names no other app's
+  record and has no delete: the record outlives an uninstall, so a reinstall reads it
+  again.
+
+A spawned backend reads the same record with the
+[backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `read_sealed_record()`, and cannot
+write it.
+
 ### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
 
 Level 26. Coroutines that answer your own route with what the dashboard's pickers show:
@@ -3333,7 +3385,8 @@ test for the attribute, never for the level alone. The level-24 methods (`slots`
 `status`, `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks`,
 `nudge_stop_reasons`), the level-30 ones (`append_log_entry`, `read_log`) and the level-37
 `update` on the `nudges()` view are absent on an older host, so test for each with
-`getattr(<object>, "<name>", None)`. It opens and drives dashboard chat slots your app
+`getattr(<object>, "<name>", None)`. `read_log`'s level-53 `legacy` keyword raises
+`TypeError` on an older host, so ask for it only when `ctx.sdk_level` is at least 53. It opens and drives dashboard chat slots your app
 owns: a visible conversation, listed under your app in the sidebar and shown by
 [`ChatEmbed`](#embedded-chat), whose turns run through the host's own chat runner.
 Every call takes the dashboard state the Gateway hands each route as
@@ -3368,7 +3421,7 @@ slots.send(state, slot, "Start with the README.")
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
 | `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. A bad *action* or *data* raises `ValueError` |
-| `read_log(state, key, *, since=None, limit=0)` | `SlotLogRead` | Your app's own entries in the crew log of your slot *key*, oldest first (sessions in the order each succeeded the last, not by their clock), across every session the slot ran under (async, level 30), and nothing else: not the turns, not another app's entries. *key* is yours when the live slot under it is, or, with none live, when its saved conversation records your app; any other raises `ChatSlotRefused`, recorded. Pass the `cursor` an earlier read returned as `since` to get only what landed after it; `restarted` is `True` when the entries start from the beginning instead (no cursor, or one that cannot continue in order), so drop what you folded from them. `limit` caps the entries (`0` is the most, 2,000), and a read it stopped answers `complete=False`: read again with its cursor. Fold the entries into your own record yourself; the Gateway keeps no fold of them. `ChatSlotLogError` with `crew_log_unreadable` when the slot's logs could not be listed or read |
+| `read_log(state, key, *, since=None, limit=0, legacy=False)` | `SlotLogRead` | Your app's own entries in the crew log of your slot *key*, oldest first (sessions in the order each succeeded the last, not by their clock), across every session the slot ran under (async, level 30), and nothing else: not the turns, not another app's entries. *key* is yours when the live slot under it is, or, with none live, when its saved conversation records your app; any other raises `ChatSlotRefused`, recorded. Pass the `cursor` an earlier read returned as `since` to get only what landed after it; `restarted` is `True` when the entries start from the beginning instead (no cursor, or one that cannot continue in order), so drop what you folded from them. `limit` caps the entries (`0` is the most, 2,000), and a read it stopped answers `complete=False`: read again with its cursor. Fold the entries into your own record yourself; the Gateway keeps no fold of them. `ChatSlotLogError` with `crew_log_unreadable` when the slot's logs could not be listed or read. `legacy=True` (level 53) is for a former built-in whose adoption pin row names the core entry types its ledger appended before this seam (`legacyLogEntryTypes`): the read then also returns, from the same sessions and under the same ownership, the entries of those types the Gateway's own writer signed, each with its whole type in `legacy_type` (`""` on your own entries) and its `action` the part after the `/`. With no such row it reads what a read without it reads; a pin table or row that cannot be read raises `crew_log_unreadable`, recorded, rather than answering without them. A cursor from a read with another set of legacy types starts the read over. Nothing can be appended under a legacy type |
 | `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits, and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
 | `clear_close_hooks()` | `None` | Drop the pair (level 24) |
 | `track(state, task)` | `None` | Hold a follow-up task with the Gateway's background work, so shutdown cancels and awaits it |
@@ -3952,11 +4005,14 @@ row, and level 50 adds
 `permissions.slack` with [Slack](#slack-ctxslack) and the backend SDK's `AppSlackRefused`,
 `AppSlackUnavailable` and `AppSlackUnrecorded`, and level 52 adds
 the backend SDK's `provider_executable_candidates` and `apply_session_bus_address` and the
-model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_slots) `status`;
+model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_slots) `status`, and level 53 adds
+`legacy` on the [chat slots'](#chat-slots-ctxchat_slots) `read_log`, and level 54 adds
+[`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
+`read_sealed_record` and `SealedRecordUnreadable`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46 and 52 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52 and 54 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -3977,8 +4033,8 @@ retries and an owner-only lockdown, the trusted location of a host tool, the
 public-address check for a URL your backend fetches, a publish verdict, a verified
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
-scan, the exceptions `ctx.job` and `ctx.spawn` raise, and the stdio server for your
-app's own MCP tools. Each name calls the control the
+scan, the exceptions `ctx.job` and `ctx.spawn` raise, the stdio server for your
+app's own MCP tools, and a read of your app's sealed record. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -4151,6 +4207,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `current_process_identity()` | Level 27. `(pid_domain, start_id)` of your process, the key the Gateway records beside a PID in its own run markers: the domain the PID is meaningful in (host name, plus the PID namespace on Linux) and the process's start identity, or `None` where the platform cannot read one. Store both with `os.getpid()` in a record your app writes. |
 | `pid_identity_alive(pid, pid_domain, start_id)` | Level 27. Whether the process such a record names is still running: `True` for your own process or a live one whose start identity matches (or cannot be compared), `False` when the PID is gone or was reused by another process, and `None` when it belongs to a domain your process cannot see, another host or PID namespace. It reads and answers, and signals no process. A PID that is not a positive `int`, or a key part that is not a `str` or `None`, raises before anything is probed. |
 | `CronStoreUnreadable` | Level 27. The class `ctx.cron` raises when the cron store could not be read (`raise_if_store_unreadable`, or a write it refused so the store's records are not overwritten), a `ValueError`. |
+| `read_sealed_record(app_name=None)` | Level 54. In a spawned backend, your app's [sealed record](#sealed-record-ctxsealed_record) as a `dict`, or `None` when it has none: the record `ctx.sealed_record` writes. It reads the record of the app the Gateway named when it started your backend; `app_name`, when you pass it, must be that same name, and any other name, or a process the Gateway did not start, raises `LookupError`. There is no writer: only your in-process hooks write the record. It blocks: call it off the event loop. |
+| `SealedRecordUnreadable` | Level 54. Raised by `read_sealed_record` and `ctx.sealed_record` when the record exists and cannot be read as one. An `OSError`: trust nothing when you catch it. |
 | `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
@@ -4781,7 +4839,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 | POST | `/api/apps/{name}/disable` | Disable app (owner only) |
 | POST | `/api/apps/{name}/dev` | Toggle dev mode (live reload) — body `{"enabled": bool}` |
 | POST | `/api/apps/{name}/open` | Launch app via openCommand (owner only) |
-| GET | `/apps/{name}/ui/{path}` | Serve app UI bundle files. A `startup:<digest>/` prefix (64 lower-case hex digits) requires a current matching startup approval and approved file bytes, otherwise 409 `app_startup_approval_required`. Relative imports inherit it. After stripping that prefix, `{path}` is a forward-slash relative path: one holding `..`, a backslash or a colon, or starting with `/`, answers 400 `invalid path` before any file-system call. Malformed prefixes return 400. Ordinary URLs retain their behavior |
+| GET | `/apps/{name}/ui/{path}` | Serve app UI bundle files. A `startup:<digest>/` prefix (64 lower-case hex digits) requires a current matching startup approval and approved file bytes, otherwise 409 `app_startup_approval_required`. Relative imports inherit it. After stripping that prefix, `{path}` is a forward-slash relative path: one holding `..`, a backslash or a colon, or starting with `/`, answers 400 `invalid path` before any file-system call. Malformed prefixes return 400. Ordinary URLs retain their behavior; for an app that holds a startup approval each file is checked against its approved hash and answers the same 409 when it does not match |
 | * | `/apps/{name}/api/{path}` | Reverse proxy to app backend (HMAC-signed). An ordinary response is bounded at 30s total. A `text/event-stream` response has no total, but must emit an event or a `:` comment at least every 60s, or it is cut |
 
 "Owner only" routes answer 403 `owner_only` to a dashboard subject that is not

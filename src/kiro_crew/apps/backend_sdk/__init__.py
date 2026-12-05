@@ -15,7 +15,7 @@ media-type sniff, a descriptor-pinned path walk, copy, open and no-replace renam
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
-server) otherwise looks
+server, the app's own sealed record) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -39,7 +39,8 @@ a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
 born, a tier, policy or settings read only answers, an MCP server serves only the
-app's own handlers, and an audit row is attributed to the app the gateway named.
+app's own handlers, the sealed record read answers only for the app the gateway named,
+and an audit row is attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -169,6 +170,10 @@ if TYPE_CHECKING:
         ScrubResult,
         redact_local_paths,
         scrub_outbound,
+    )
+    from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
+        SealedRecordUnreadable,
+        read_sealed_record,
     )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
         OutputLimitExceeded,
@@ -314,6 +319,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "UrlRejectedError": "urls",
     "address_is_not_public": "urls",
     "vet_public_url": "urls",
+    "SealedRecordUnreadable": "sealed_record",
+    "read_sealed_record": "sealed_record",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -403,6 +410,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AppSlackUnrecorded": 50,
     "apply_session_bus_address": 52,
     "provider_executable_candidates": 52,
+    "SealedRecordUnreadable": 54,
+    "read_sealed_record": 54,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

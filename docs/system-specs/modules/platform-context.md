@@ -1255,7 +1255,15 @@ Wired sites:
   only because of the unset default, `remote_control/default_notice.py` logs one
   line and rings one `system.agent` bell note naming who can now reach it and the
   off command, and records it in `<data home>/remote-control-notice.json` so it is
-  said once. A Builder ID or social sign-in, which can never host, is refused
+  said once. A personal Crew's text (`PERSONAL_TEXT`) says only the owner's own
+  Kiro account can reach it, that it reaches their chats and settings, and both
+  off routes; a team or workload Crew keeps `TEXT`. The gateway picks between them
+  from the config the relay started with (`server_runtime/tunnel.py`), not from a
+  later edit. `GET /api/remote-control`
+  adds `cannot_host_yet: true` when the relay client's snapshot carries that flag
+  on a Crew `personal_by_default` holds for, and the Settings Remote Control card
+  then shows one line in place of its not-connected hints. A bind the relay cannot
+  reach (`stopped`) is not marked there: no sign-in helps it. A Builder ID or social sign-in, which can never host, is refused
   before any request as `lease.LeaseSignInCannotHost`; the lease client holds on a
   fixed `SIGN_IN_CANNOT_HOST_RECHECK_SECONDS` step and logs it once. With the switch off, it imports no relay client modules;
   the headless API server builds none, so the relay client does not start there.

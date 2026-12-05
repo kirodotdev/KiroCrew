@@ -4104,6 +4104,7 @@
       "open_app_details": "App-Details öffnen",
       "reload_page": "Seite neu laden",
       "retry": "Wiederholen",
+      "startup_approval_changed": "Die Dateien dieser App haben sich geändert, seit ihr Startmodul freigegeben wurde, oder diese Freigabe lässt sich nicht prüfen. Führe {{approve}} aus, um den aktuellen Code freizugeben, oder {{revoke}}, um die Freigabe zurückzuziehen, und lade dann die Seite neu.",
       "this_app_is_disabled": "Diese App ist deaktiviert",
       "this_app_provides_agents_and_skills_but_no_visua": "Diese App stellt Agenten und Skills bereit, aber keine visuelle Oberfläche.\n            Verwende ihre Agenten aus dem Chat."
     },
@@ -6525,7 +6526,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI läuft jetzt auf Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI läuft jetzt auf Kiro Agent, daher nutzen neue Sitzungen bereits Kiro Agent. Öffne Agent-Harness, um Kiro Agent als deine Einstellung zu speichern.",
         "bots_follow_settings_harness_title": "Bots nutzen jetzt {{harness}}",
-        "bots_follow_settings_harness_body": "Bots nutzen jetzt den Agenten, der unter Einstellungen → Agent-Harness gewählt ist ({{harness}}), nicht Kiro Agent, außer ein Bot hat einen eigenen Agenten. Die nächste Nachricht eines Bots beginnt ein neues Gespräch. Um einen Bot bei Kiro Agent zu lassen, setze Agent-Harness in seinem Profil → Einstellungen auf der Seite Bots."
+        "bots_follow_settings_harness_body": "Bots nutzen jetzt den Agenten, der unter Einstellungen → Agent-Harness gewählt ist ({{harness}}), nicht Kiro Agent, außer ein Bot hat einen eigenen Agenten. Die nächste Nachricht eines Bots beginnt ein neues Gespräch. Um einen Bot bei Kiro Agent zu lassen, setze Agent-Harness in seinem Profil → Einstellungen auf der Seite Bots.",
+        "terminal_exited_title": "Terminal unerwartet beendet",
+        "terminal_exited_code_body": "Die Shell wurde mit Code {{code}} beendet.",
+        "terminal_exited_signal_body": "Die Shell wurde durch {{signal}} beendet.",
+        "terminal_exited_signal_number_body": "Die Shell wurde durch Signal {{signal}} beendet."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -19499,9 +19504,9 @@
         "sandbox_guide_link": "Sandbox-Anleitung",
         "sandbox_off": "Aus",
         "sandbox_off_note": "Wenn du sie einschaltest, sehen Agents deine Anmeldungen für Docker, GPG, gcloud und Azure nicht mehr. Offene Chats starten bei ihrer nächsten Nachricht neu.",
-        "sandbox_raised_note": "Durch die Richtlinie über deine Einstellung angehoben.",
+        "sandbox_raised_note": "Durch die Sicherheitsrichtlinie deiner Organisation über deine Einstellung angehoben.",
         "sandbox_refused_note": "Dieser Host kann die Sandbox nicht aufbauen, daher können Agents, die sie brauchen, nicht starten.",
-        "sandbox_unavailable": "Nicht verfügbar",
+        "sandbox_unavailable": "Abgelehnt",
         "sandbox_unenforced": "Nicht durchgesetzt",
         "sandbox_unenforced_note": "Die Einstellung ist an, aber dieser Host kann die Sandbox nicht aufbauen, daher laufen Agents ohne sie.",
         "search_rules_placeholder": "Regeln, Muster, Kategorien suchen…",
@@ -20626,6 +20631,7 @@
         "not_connected": "Die Fernsteuerung ist an, aber nicht verbunden. Wurde die Fernsteuerung seit dem letzten Start von {{productName}} eingeschaltet oder eingerichtet, starte {{productName}} neu. Zeigt die Kachel Tunnel in der Übersicht einen Fehler, nennt dieser Fehler den Grund. Nutzt die Fernsteuerung die Kiro-Anmeldung dieser Crew und ist das keine gültige Anmeldung mit deinem Firmen-SSO, melde dich unter Einstellungen → Kiro-Konto mit deinem Firmen-SSO an.",
         "connecting": "Die Fernsteuerung ist an und verbindet sich. Sie verbindet sich von selbst, ein Neustart ist nicht nötig.",
         "restart_needed": "Die Fernsteuerung ist an und verbindet sich, sobald {{productName}} neu startet. Starte es unten neu oder führe <command/> in einem Terminal auf dem Rechner aus, der {{productName}} ausführt.",
+        "cannot_host_yet": "Die Fernsteuerung wartet auf eine Anmeldung mit deinem Firmen-SSO, die Fernzugriff erlaubt (Einstellungen → Kiro-Konto). Bis dahin kann nichts diese Crew erreichen.",
         "locked": "Die Fernsteuerung wird von diesem Build verwaltet und kann hier nicht eingeschaltet werden.",
         "turn_off": "Ausschalten",
         "turning_off": "Wird ausgeschaltet…",

@@ -214,7 +214,7 @@ def test_a_blocked_run_counts_once_even_when_delivery_fails() -> None:
     A blocked turn whose dashboard history read then fails reaches both the gate
     verdict and the enclosing handler; counting twice would auto-pause in three runs.
 
-    The handler re-raises after counting (so ``CronScheduler._execute`` learns the
+    The handler re-raises after counting (so ``CronService._execute`` learns the
     run failed), so the job is created here to survive the raise.
     """
     job = CronJob(

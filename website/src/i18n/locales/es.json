@@ -4211,6 +4211,7 @@
       "open_app_details": "Abrir detalles de la app",
       "reload_page": "Recargar página",
       "retry": "Reintentar",
+      "startup_approval_changed": "Los archivos de esta app cambiaron desde que se aprobó su módulo de inicio, o esa aprobación no se puede verificar. Ejecuta {{approve}} para aprobar el código actual, o {{revoke}} para retirar la aprobación, y luego vuelve a cargar la página.",
       "this_app_is_disabled": "Esta app está desactivada",
       "this_app_provides_agents_and_skills_but_no_visua": "Esta app proporciona agentes y habilidades, pero no tiene interfaz visual.\n            Usa sus agentes desde el chat."
     },
@@ -6669,7 +6670,11 @@
         "kiro_cli_on_kas_title": "Kiro CLI ahora funciona con Kiro Agent",
         "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración.",
         "bots_follow_settings_harness_title": "Los Bots ahora usan {{harness}}",
-        "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots."
+        "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots.",
+        "terminal_exited_title": "El terminal se cerró de forma anómala",
+        "terminal_exited_code_body": "El shell terminó con el código {{code}}.",
+        "terminal_exited_signal_body": "El shell fue terminado por {{signal}}.",
+        "terminal_exited_signal_number_body": "El shell fue terminado por la señal {{signal}}."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
@@ -20004,9 +20009,9 @@
         "sandbox_guide_link": "Guía del sandbox",
         "sandbox_off": "Desactivado",
         "sandbox_off_note": "Al activarlo, los agentes dejan de ver tus inicios de sesión de Docker, GPG, gcloud y Azure. Los chats abiertos se reinician con su siguiente mensaje.",
-        "sandbox_raised_note": "La política lo eleva por encima de tu ajuste.",
+        "sandbox_raised_note": "La política de seguridad de tu organización lo eleva por encima de tu ajuste.",
         "sandbox_refused_note": "Este host no puede crear el sandbox, así que los agentes que lo necesitan no pueden iniciarse.",
-        "sandbox_unavailable": "No disponible",
+        "sandbox_unavailable": "Rechazado",
         "sandbox_unenforced": "Sin aplicar",
         "sandbox_unenforced_note": "El ajuste está activado, pero este host no puede crear el sandbox, así que los agentes se ejecutan sin él.",
         "search_rules_placeholder": "Buscar reglas, patrones, categorías…",
@@ -21137,6 +21142,7 @@
         "not_connected": "El control remoto está activado, pero no está conectado. Si el control remoto se activó o se configuró después del último inicio de {{productName}}, reinicia {{productName}}. Si el panel Túnel de Resumen muestra un error, ese error indica el motivo. Si el control remoto usa el inicio de sesión de Kiro de esta Crew y no es un inicio de sesión vigente con el SSO de tu empresa, inicia sesión con el SSO de tu empresa en Ajustes → Cuenta de Kiro.",
         "connecting": "El control remoto está activado y conectándose. Se conecta solo, así que no hace falta reiniciar.",
         "restart_needed": "El control remoto está activado y se conecta cuando {{productName}} se reinicia. Reinícialo abajo o ejecuta <command/> en una terminal de la máquina que ejecuta {{productName}}.",
+        "cannot_host_yet": "El control remoto está esperando un inicio de sesión con el SSO de tu empresa que permita el acceso remoto (Ajustes → Cuenta de Kiro). Hasta entonces, nada puede llegar a esta Crew.",
         "locked": "Esta compilación gestiona el control remoto y no se puede activar aquí.",
         "turn_off": "Desactivar",
         "turning_off": "Desactivando…",

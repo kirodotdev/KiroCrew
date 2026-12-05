@@ -915,19 +915,28 @@ registry.
 A row may also carry a `note`: one sentence that `doctor`,
 `kirocrew config defaults` and the `--keep` confirmation append to it. It exists
 when choosing between `--adopt` and `--keep` needs a fact the old and new values
-do not carry. `skills.lazy_load`'s says what `false` means now (below).
+do not carry. `skills.lazy_load`'s and `agent.session_control`'s say what `false`
+means now (below).
 `decisions.history_budget_chars` says adopting is bounded by the consented history
 ceiling. The two tool-stall windows say they are coupled (see the table).
 
 A row marked `meaning_moved` also puts its note on the one-line load-path
-warning. That mark is for a stored value whose MEANING moved along with the
-default, and `skills.lazy_load` is the one such row. On 0.6.0 and earlier
+warning. That mark is for a stored value whose MEANING has moved since it was
+the default, and two rows carry it. For `skills.lazy_load`, on 0.6.0 and earlier
 `false` was the default full skills dump, and today it selects the shorter entry
 naming only the eight hottest skills. A 0.6.0 install may hold a materialized
 `false`, and an operator who chose `false` there chose the full dump. The row
 stays report-only because `false` is also the supported switch to the short
 entry. Its note says what `false` means now, on every surface, so keeping it is
 never mistaken for keeping the 0.6.0 behaviour, and `--adopt` takes the index.
+
+For `agent.session_control`, a stored `false` withdraws session control from
+every ordinary agent, but a Bot's DM session and the Conductor in the owner's own
+dashboard tab still drive the workers they created unless `agent.member_dispatch`
+is also `false`. An operator who chose `false` to withdraw it from every agent
+would otherwise `--keep` it without learning that. Its note names what still
+dispatches and the switch that withdraws it
+([decision](../../decisions/2026-11-06-a-stored-session-control-off-still-lets-the-owners-conductor-drive-its-own-workers.md)).
 
 A row may also carry `applies`, a predicate that says where the old and new
 defaults behave differently; elsewhere the row is not drift. `stt.language_code`
@@ -981,7 +990,7 @@ names that test; every other report-only row gives its plain reason:
 | `stt.model` | "turbo" -> "base", 0.5.0 | reports | a picker value; adopting changes transcription accuracy |
 | `instances.warm_set_cap` | 5 -> 0, #7248 | reports | 5 is an ordinary deliberate cap |
 | `agent.subagent_max_turns` | 100 -> 1000, #12203 | reports | an explicitly stored 100 is a supported cost/turn cap |
-| `agent.session_control` | false -> true, #8375 | reports | false is the supported withdrawal of peer-session tools from ordinary agents; crew members and the owner-tab Conductor keep a creator-fenced dispatch bypass unless `agent.member_dispatch` is also false |
+| `agent.session_control` | false -> true, #8375 | reports | false is the supported withdrawal of peer-session tools from ordinary agents; crew members and the owner-tab Conductor keep a creator-fenced dispatch bypass unless `agent.member_dispatch` is also false; its `note` reaches the load line too (`meaning_moved`, above) |
 | `skills.lazy_load` | false -> true, #12131 | reports | false is the supported switch to the short skill entry; its `note` reaches the load line too (`meaning_moved`, above) |
 | `agent.subagent_spawn_stagger_secs` | 2.0 -> 0.25, #12203 | reports | the knob to raise when the host or provider is the bottleneck |
 | `session.watchdog_rss_max_mb` | 1536 -> 4096, #16393 | reports | 1536 is an ordinary deliberate ceiling; holding it only recycles idle sessions, which keep their history |
@@ -1969,7 +1978,7 @@ deleted in memory stays deleted — restore fills into existing records only.
 
 A top-level key the core does not model is captured into `_extra_sections` and
 round-tripped, and by default also reported as `Config: unrecognized top-level
-keys`. Three exclusions from that warning are named in code:
+keys`. Four exclusions from that warning are named in code:
 
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
@@ -2000,8 +2009,15 @@ keys`. Three exclusions from that warning are named in code:
   reads it in every process that trims the log.
   A separate set from `_APP_OWNED_TOP_KEYS` because the owner is core, not an
   app: it has no app to declare it through host grants.
-  Both sets exempt only the shape the reader keeps — a JSON object — so a scalar
-  value still warns.
+- `validation._CORE_OWNED_TOP_LIST_KEYS` (`channel_presets`) — a key this core
+  reads as a JSON list: the operator writes the channel preset list by hand
+  (`persistent-agent-channels.md`) and `dashboard/handlers_channel.py::_load_presets`
+  reads it back for `GET /api/channels/presets`. A separate set from
+  `_CORE_OWNED_TOP_KEYS` because its reader keeps a list, not an object.
+
+  Each of the last three sets exempts only the shape its reader keeps — a JSON
+  object, or a list for `_CORE_OWNED_TOP_LIST_KEYS` — so a value of another
+  shape still warns.
 
 A deprecated field is announced only when it holds something: `null` and an
 empty map, list or string carry nothing to migrate, so `validation` stays
@@ -5290,8 +5306,9 @@ spawns (session start and resume); see
 
 `{{BROWSER_BEGIN}}` and `{{BROWSER_END}}` mark the Browser section in place for
 the same reason: whether a session can browse is a property of the host. The
-section stays while `browser_cli.install.available()` holds or cannot be read,
-and becomes a short pointer while it does not, read at session start; see
+section stays while `browser_harness.ops.browsing_available()` holds, cannot be
+read, or finds an install an update broke (the first op repairs it), and becomes
+a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
 
 ### Foreign-agent import onboarding state

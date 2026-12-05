@@ -9748,7 +9748,8 @@ Array-form rules (implemented in `normalize_spec_hooks()`):
   keyed case-insensitively, which is one deliberate leniency over kiro-agent's
   own case-sensitive lookup. The two compaction triggers, `PreCompact` and
   `PostCompact` (and their camelCase spellings), come from the same table in the
-  pinned engine 0.66.117's published bundle, for fourteen in all. That blob and
+  engine 0.66.117's published bundle, for fourteen in all (the pinned 0.66.127
+  bundle adds `SubagentStop`, not accepted, #47600). That blob and
   that bundle are the ones to re-read when adding a name. The bundle's
   `PermissionRequest` and `permissionRequest` rows are left out on purpose
   (`docs/decisions/2026-11-24-a-spec-hook-may-not-use-the-permissionrequest-trigger.md`)

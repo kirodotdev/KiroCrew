@@ -124,6 +124,20 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy.bots_follow_settings_harness_body.replace('{{harness}}', 'Claude Code').slice(0, 140))).toBeInTheDocument()
   })
 
+  // A terminal shell that exited non-zero: one shared title, a body per way it ended.
+  it.each([
+    ['terminal_exited_code', { code: 137 }],
+    ['terminal_exited_signal', { signal: 'SIGKILL' }],
+    ['terminal_exited_signal_number', { signal: 250 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'terminal', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const [name, value] = Object.entries(params)[0]
+    expect(screen.getByText(copy.terminal_exited_title)).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`].replace(`{{${name}}}`, String(value)))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

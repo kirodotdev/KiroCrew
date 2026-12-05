@@ -273,7 +273,7 @@ def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str
 def slug_from_dm_slot_key(slot_key: str) -> str | None:
     """The member slug a DM slot key names, or ``None`` if it names no member.
 
-    A V2 member opts into a memory store, and ``dm_slot_key`` then appends
+    A V2 member opts into a memory store, and ``member_slot_key`` then appends
     ``.memory-<store>`` to the key. That suffix is part of the SLOT's identity,
     never of the slug, so every reader of a slot key has to drop it -- and a
     reader that forgets sees a slug carrying a ``.``, which ``validate_slug``

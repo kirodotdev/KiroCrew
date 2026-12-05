@@ -250,7 +250,7 @@ def carry_unowned_metadata(
 # The fields that record where a message came from: the session key it arrived
 # on (``source_thread``, e.g. ``slack:1785861252.833429``) and the platform user
 # who sent it (``source_user``). Written by :meth:`ConversationLog.append`, read
-# by :meth:`ConversationLog.get_source_threads` for cross-session citation and
+# by :meth:`ConversationLog.recent_with_provenance` for cross-session citation and
 # by SEL attribution.
 
 
@@ -267,7 +267,7 @@ def carry_provenance(dest: dict, src: dict) -> None:
 
     Absent stays absent, and an empty or non-string value is treated as absent:
     :meth:`ConversationLog.append` writes each field only when it is truthy and
-    :meth:`get_source_threads` filters on the same truthiness, so writing
+    :meth:`ConversationLog.recent_with_provenance` filters on the same truthiness, so writing
     ``""`` would create a third state that reads as present-but-unusable.
     """
     for field in PROVENANCE_FIELDS:

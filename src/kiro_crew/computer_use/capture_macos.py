@@ -79,9 +79,8 @@ def shots_dir() -> str:
     """Path to the screenshot directory (no side effects).
 
     Resolved through :func:`macos_ffi.shots_dir_default`, which builds it from
-    ``tempfile.gettempdir()`` rather than a hardcoded ``/tmp`` — the same idiom
-    ``mcp_playwright_proxy`` uses, and the reason a Windows port would not need an
-    edit here.
+    ``tempfile.gettempdir()`` rather than a hardcoded ``/tmp`` — the reason a
+    Windows port would not need an edit here.
     """
     return macos_ffi.shots_dir_default()
 
