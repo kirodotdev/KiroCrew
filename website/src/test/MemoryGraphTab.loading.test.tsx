@@ -98,4 +98,16 @@ describe('MemoryGraphTab loading bar', () => {
     // Still the failed card: its Retry stays while the read runs again.
     expect(within(screen.getByRole('progressbar').closest('div.flex')!).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') })).toBeTruthy()
   })
+
+  it('says a failed layout build failed, with no bar, and reads a ready layout on Retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'failed' } as never)
+    renderTab()
+    expect(await screen.findByTestId('memory-graph-build-failed')).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(READY as never)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }))
+    expect(await screen.findByTestId('memory-graph-canvas')).toBeTruthy()
+  })
 })

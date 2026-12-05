@@ -65,7 +65,7 @@ export type GraphCluster = { id: number; x: number; y: number; r: number; count:
 /** `layout` names the full build a reply was read from; a rebuild changes it and moves positions. */
 /** A memory a graph search or recall lit: its place, its cluster and how well it matched. */
 export type GraphMatch = { id: string; x: number; y: number; cluster: number; score: number }
-export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
+export type GraphOverview = { status: 'ready' | 'building' | 'failed'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
   /** Moves whenever a node page could differ; an older gateway sends none. */
   revision?: string
   /** While `building`: how far the layout build is, from 0 to below 1

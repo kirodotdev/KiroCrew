@@ -115,7 +115,7 @@ async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, 
     )
 
     graph._build.proc.kill()
-    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "failed"}
     assert graph._build is None
     assert not failed.exists() and not stage.exists()
 
