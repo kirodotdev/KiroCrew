@@ -81,6 +81,8 @@ _LINES[STAGE_LAST] = _LINES[STAGE_WARN]
 _NAMED: Final = 10
 #: Finished fills kept per chat, newest last.
 _FILLS_KEPT: Final = 10
+#: Reminders kept per fill, newest last; the older ones are counted.
+_REMINDERS_KEPT: Final = 20
 #: Chats kept; the one used longest ago goes first.
 _CHATS_KEPT: Final = 2000
 #: Only these keys can hold pins (``pinned_memory.chat_binding``).
@@ -91,6 +93,8 @@ _PINNABLE_PREFIX: Final = "dashboard:"
 class _Fill:
     started: float
     reminders: list[tuple[str, float | None]] = field(default_factory=list)
+    #: Reminders given this fill beyond the ones kept.
+    omitted: int = 0
     pinned: int = 0
     unpinned: int = 0
 
@@ -115,6 +119,10 @@ class _Chat:
     told: bool = False
     #: Whether the last turn had a context reading.
     had_reading: bool = False
+    #: The highest reading this fill.
+    peak: float | None = None
+    #: Whether the context was re-sent since the last reading.
+    resent: bool = False
 
 
 _lock = threading.Lock()
@@ -139,6 +147,7 @@ def _new_fill(chat: _Chat) -> None:
     chat.fill = _Fill(time.time())
     chat.turns = 0
     chat.fired = set()
+    chat.peak = None
     chat.pending.pop(STAGE_WARN, None)
     chat.pending.pop(STAGE_LAST, None)
 
@@ -160,9 +169,10 @@ def stage_for(pct: float | None, compact_at: float, warn_margin: float, turns: i
 def observe(key: str, pct: float | None, compact_at: float, warn_margin: float) -> None:
     """Record the reading a turn of *key* ended at; arm the stage it reached once.
 
-    *pct* is ``None`` when the backend has no reading. A reading back below the warn
-    point after a stage fired means a compaction this module was not told of, so a
-    new fill starts.
+    *pct* is ``None`` when the backend has no reading. A new fill starts on a reading
+    back below the warn point after a stage fired (a compaction this module was not
+    told of), or on the first reading after a context re-send that is lower than the
+    fill's highest (a compaction; a rules edit or a resume does not lower it).
     """
     if not key.startswith(_PINNABLE_PREFIX):
         return
@@ -170,8 +180,12 @@ def observe(key: str, pct: float | None, compact_at: float, warn_margin: float) 
         chat = _chat(key)
         chat.turns += 1
         chat.had_reading = pct is not None
-        if pct is not None and chat.fired and pct < compact_at - warn_margin:
-            _new_fill(chat)
+        if pct is not None:
+            shrunk = chat.resent and chat.peak is not None and pct < chat.peak
+            if shrunk or (chat.fired and pct < compact_at - warn_margin):
+                _new_fill(chat)
+            chat.resent = False
+            chat.peak = pct if chat.peak is None else max(chat.peak, pct)
         stage = stage_for(pct, compact_at, warn_margin, chat.turns)
         if stage is None or stage in chat.fired:
             return
@@ -223,6 +237,9 @@ def take(key: str) -> str:
             chat.full_given = True
         reading = value if stage in (STAGE_WARN, STAGE_LAST) else None
         chat.fill.reminders.append((stage, reading))
+        if len(chat.fill.reminders) > _REMINDERS_KEPT:
+            del chat.fill.reminders[0]
+            chat.fill.omitted += 1
     if stage == STAGE_OVER:
         ids, total = value
         names = ", ".join(ids[:_NAMED]) + (
@@ -265,15 +282,18 @@ def rebuilt(key: str) -> None:
     The chat is told again: a prompt that carries the line marks it told in the same
     turn, and one that does not (a custom agent's) gets the intro on the next turn. A
     chat with a context reading keeps its fill, which :func:`observe` ends when the
-    reading drops under the warn point, so a rules edit at 62% is not counted as a
-    compaction. A chat without one ends it here, the only signal it has.
+    reading next drops below the fill's highest, or under the warn point, so a rules
+    edit at 62% is not counted as a compaction. A chat without one ends it here, the
+    only signal it has.
     """
     with _lock:
         chat = _chats.get(key)
         if chat is None:
             return
         chat.told = False
-        if not chat.had_reading:
+        if chat.had_reading:
+            chat.resent = True
+        else:
             _new_fill(chat)
 
 
@@ -327,6 +347,7 @@ def _fill_json(fill: _Fill) -> dict[str, Any]:
     return {
         "started": fill.started,
         "reminders": [{"stage": s, "context_pct": p} for s, p in fill.reminders],
+        "omitted": fill.omitted,
         "pinned": fill.pinned,
         "unpinned": fill.unpinned,
     }
