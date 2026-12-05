@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -435,6 +435,19 @@ describe('AppDetailPage — source repo and issue links', () => {
     await screen.findByTestId('app-icon')
     const report = await screen.findByRole('link', { name: /report an issue/i })
     expect(report.getAttribute('href')).toBe('https://github.com/octocat/some-app/issues')
+  })
+
+  it('offers Retry on a failed contributors read and refetches with refresh', async () => {
+    getApp.mockResolvedValue(INSTALLED)
+    listRegistry.mockResolvedValue(rowWithRepo('https://github.com/octocat/some-app'))
+    appContributors.mockRejectedValueOnce(new Error('Showing contributors needs the GitHub CLI (gh).'))
+    renderDetail('some-app')
+
+    await screen.findByText(/Showing contributors needs the GitHub CLI/)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.appDetailPage.retry') }))
+
+    await waitFor(() => expect(appContributors).toHaveBeenLastCalledWith('https://github.com/octocat/some-app', true))
+    await waitFor(() => expect(screen.queryByText(/Showing contributors needs the GitHub CLI/)).toBeNull())
   })
   it('does not crash when the registry repo is an array rather than a string', async () => {
     getApp.mockResolvedValue(INSTALLED)

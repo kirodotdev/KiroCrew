@@ -859,7 +859,16 @@ async def fetch_app_contributors(url: str, *, refresh: bool = False) -> list[dic
             task.add_done_callback(lambda done: _finish_inflight(_contributors_inflight, key, done))
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # another concurrent view is still awaiting for the same repo.
-    return await asyncio.shield(task)
+    try:
+        return await asyncio.shield(task)
+    except SourceProviderError as exc:
+        # A missing gh gets a short contributors notice, not the pull-request
+        # setup guide the shared resolver writes.
+        if exc.reason != "executable_not_found":
+            raise
+        raise SourceProviderError(
+            runner._provider_needed_message("gh", "contributors"), reason=exc.reason
+        ) from exc
 
 
 # Issue search (``POST /api/source/issues``): key -> (stored_at, bytes, payload).
