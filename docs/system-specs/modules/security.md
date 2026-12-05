@@ -1276,7 +1276,7 @@ the parent resolved and the child name literal, so a root or child swapped for a
 mid-sweep cannot redirect a delete onto a governance file (e.g. `security_policy.json`)
 outside the tree. It reclaims a crash orphan — a per-call subtree idle past a 6h
 grace, in `staging`, `import-staging` and `transfer-staging` alike, where an mtime more than a day past the sweep's clock (an extracted archive member
-can carry one) is read as the entry's change time instead (Windows has none, so it stands there); every staging site produces a directory subtree,
+can carry one) is read as the entry's change time instead (on Windows the NTFS change time, read from the entry's handle; the mtime stands only when that read fails); every staging site produces a directory subtree,
 so a bare top-level file is left untouched — on the gateway's hourly maintenance wake; there is no separate boot sweep,
 because the hourly wake clears a reboot orphan within the grace window regardless.
 
