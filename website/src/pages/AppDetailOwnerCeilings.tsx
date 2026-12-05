@@ -97,11 +97,9 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
       {ceiling.description && <div className="mt-1 text-[13px] text-text">{ceiling.description}</div>}
       <div className="mt-1 text-[12px] text-muted">{i18nT('pages.appDetailPage.owner_ceilings_hint')}</div>
       {!editable ? (
-        <ErrorNotice
-          message={STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state}
-          variant="inline"
-          noHandoffReason="The agent cannot change this file: it is outside the agent's reach by design, so a hand-off could not fix it."
-        />
+        // No form, so no draft to lose: the hand-off explains the failure. The text itself
+        // says the file is fixed by hand, since no agent can reach it.
+        <ErrorNotice message={STATE_TEXT[ceiling.state]?.(ceiling) ?? ceiling.state} variant="inline" askAgent />
       ) : (
         <>
           <div className="mt-3 grid gap-3">

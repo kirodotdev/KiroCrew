@@ -153,7 +153,9 @@ def _read_bytes(path: Path) -> bytes | None:
     from kiro_crew.bounded_read import bounded_read_fd  # noqa: PLC0415
 
     try:
-        fd = platform_compat.open_file_no_reparse(path)
+        # Non-blocking, so a FIFO planted at the name is refused by the type check below
+        # instead of holding the open, and the file lock with it, until a writer comes.
+        fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
     except FileNotFoundError:
         return None
     try:

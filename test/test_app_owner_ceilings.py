@@ -464,6 +464,18 @@ def test_a_save_the_read_would_refuse_is_not_published() -> None:
     assert keys == [] and not _path().exists()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
+def test_a_fifo_at_the_name_is_unreadable_without_waiting_for_a_writer() -> None:
+    """A sandbox that started before the file existed can create a FIFO at its name."""
+    os.mkfifo(_path())
+    assert owner_ceilings.read_ceiling(APP, _declared()).state == "unreadable"
+    with pytest.raises(owner_ceilings.CeilingWriteRefused) as refused:
+        owner_ceilings.write_ceiling(
+            APP, _declared(), {"mode": "act"}, "", before_publish=_publish_nothing
+        )
+    assert refused.value.code == "owner_ceiling_unreadable"
+
+
 def test_a_raising_audit_writes_nothing() -> None:
     def refuse(keys: list[str]) -> None:
         raise OSError("audit log unwritable")
