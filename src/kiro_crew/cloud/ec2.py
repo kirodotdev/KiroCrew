@@ -1217,15 +1217,21 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
         if "does not exist" in err:
             return None
         missing = aws.map_missing_action(err)
+        lead = f"could not query stack {stack_name(tag)}"
+        summary = (
+            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            if missing
+            else ""
+        )
         cause = err.strip()[:300]
-        if missing:
-            cause = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry — {cause}"
         raise aws.AWSError(
-            f"could not query stack {stack_name(tag)}: {cause}",
+            f"{summary} — {cause}" if summary else f"{lead}: {cause}",
             action="cloudformation:DescribeStacks",
             missing_action=missing,
             returncode=rc,
             stderr=err,
+            summary=summary,
+            detail=err.strip() if summary else "",
         )
     import json
 

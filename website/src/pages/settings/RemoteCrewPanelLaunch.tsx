@@ -29,6 +29,7 @@ import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
 import ErrorNotice from '../../components/ErrorNotice'
 import type { ErrorReport } from '../../utils/errorReport'
+import { RawTunnelError } from './remoteCrewTunnelError'
 import { copyToClipboard } from '../../utils/clipboard'
 import { i18nT } from '../../i18n/t'
 import { fmtCurrency, fmtElapsed } from '../../i18n/format'
@@ -986,6 +987,8 @@ export function LaunchProgressCard({
       {/* No hand-off: this card sits in the setup flow whose form fields
           (name, host, size) are still live — navigating away discards them. */}
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
+      {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
+      {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
       {/* A cancelled launch has nothing left to run once its removal ends. */}
       {(job.status !== 'cancelled' || isRemoving(job)) && (
         <p className="mt-3 text-[12px] text-muted">
