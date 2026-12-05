@@ -457,6 +457,20 @@ def test_an_unreadable_pending_list_is_kept_not_replaced(tmp_path, monkeypatch, 
     assert "tag-grants: could not record the carried grants" in capsys.readouterr().out
 
 
+def test_a_non_ascii_pending_mac_is_refused_not_a_crash(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    doc = json.loads(pending.read_text())
+    doc["mac"] = "é"
+    pending.write_text(json.dumps(doc))
+
+    assert chat_tag_grants.read_pending_grants() == {}
+    # A refused list confirms nothing, so the restore replaces it with what it carried.
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+
+
 def test_a_restore_that_keeps_nothing_still_prunes_gone_tags(tmp_path, monkeypatch, capsys):
     """Every carried id filtered out: entries already pending for gone tags are dropped too."""
     bundle = _source_bundle(tmp_path, monkeypatch)

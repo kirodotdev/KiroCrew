@@ -1069,7 +1069,10 @@ def _read_pending_or_raise() -> dict[str, tuple[str, bool]]:
         if not hmac.compare_digest(mac, _pending_mac(rows)):
             raise GrantStoreUnreadable("pending grants MAC invalid")
         return _carried_entries(rows)
-    except (ValueError, GrantStoreUnreadable):
+    except (ValueError, TypeError, RecursionError, GrantStoreUnreadable):
+        # TypeError: ``compare_digest`` refuses a non-ASCII MAC; RecursionError:
+        # a document nested past the JSON parser's depth. Both are a list that
+        # does not verify, not one that could not be read.
         logger.warning("pending tag grants refused: the list does not verify")
         return {}
 
