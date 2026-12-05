@@ -566,6 +566,18 @@ OS sandbox and pre-created so the seal holds on a fresh home (`_CREW_READONLY_LE
 branch and an inode identity, no secret, so a foreign child keeps reading it
 (`_CREW_CHILD_READABLE_LEAVES`). Every writer is the gateway's own cleanup.
 
+The `host-exec-grants/` directory also holds each app's sealed record,
+`<app>.record.json` (`apps/sealed_record_sdk.py`, App Kit seam level 54,
+[app-kit-platform](app-kit-platform.md) section 40): a JSON object an app's own decision
+rests on, such as the checkouts its owner registered before the app runs code from them
+outside the sandbox. The record takes the directory's disposition unchanged: read-only in
+every sandbox mode, the app backend's own spawn included, pre-created and no-follow, and
+readable by a foreign child. Its one writer is the gateway, through the in-process
+`ctx.sealed_record`, with a fail-closed Security Event Log row before each record is
+published; the backend SDK offers a spawned backend the read alone. The record names its
+app with a kebab-case app name and a dotted suffix, so it never reads as the bare-name
+enable marker beside it.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical

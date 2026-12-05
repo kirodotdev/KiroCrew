@@ -125,6 +125,7 @@ _CONTEXT_SEAMS = {
     "chat_launch": 40,
     "host_exports": 41,
     "slack": 50,
+    "sealed_record": 54,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an

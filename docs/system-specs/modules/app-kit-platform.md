@@ -8843,10 +8843,12 @@ level 52 adds the backend SDK's `provider_executable_candidates` and
 `apply_session_bus_address` (§40) and the `model_pick_generation`, `model_pick_by_runtime`,
 `model_withheld` and `retry_queued` fields of `ctx.chat_slots.status` (§41);
 level 53 adds `legacy` on `ctx.chat_slots.read_log`, a former built-in's pre-seam ledger
-entries read back under the types its pin row names (`legacyLogEntryTypes`, §41 "Crew log").
+entries read back under the types its pin row names (`legacyLogEntryTypes`, §41 "Crew log");
+level 54 adds `ctx.sealed_record`, the app's one record in the sealed `host-exec-grants/`
+folder, with the backend SDK's `read_sealed_record` and `SealedRecordUnreadable` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46 and 52, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52 and 54, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11867,6 +11869,7 @@ that wants one helper does not pay for the security stack.
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
 | MCP server (level 28) | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | `mcp_shared.run_mcp_stdio_loop` with `tools_owner=call_tool`; each call through `mcp_shared.call_tool_with_logging` (caller `app:<name>`), its arguments through `validation.coerce_mcp_tool_args_json_schema` and `validation.validate_mcp_tool_arguments` |
+| Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -12066,6 +12069,44 @@ which starts with `minimal_env`, the uid's standard path is still tried, and a s
 sandbox does not show reads as none, so the answer is the inert address. Neither name runs
 anything or writes a Security Event Log row, as neither private owner does: the app's spawn
 and its audit stay the app's (`audit_log().record_or_raise` for an audit-or-deny row).
+The sealed app record (level 54) is one JSON object per app, `<app>.record.json`, in the
+data home's `host-exec-grants/` folder, for a fact an app's own security decision rests
+on that no agent may forge (ruling D21 on #26967: the Dev Fleet app's owner-registered
+checkouts, which decide what a pod runs outside the sandbox). The folder already carries
+the READONLY disposition (`sandbox_leaves._CREW_READONLY_LEAVES`, pre-created and no-follow,
+a direct crew-home child that cannot be renamed around), so nothing about the seal changes:
+every sandbox mounts it read-only in every mode, the app backend's own spawn included,
+because the carve-outs that spawn passes are the app's own leaves under its data
+directory and `extra_visible_dirs` lifts masks, never seals
+(`test_sandbox_governance_mask.TestTheSealedAppRecordFolderStaysReadOnly`). Only the gateway
+process writes it: the writer is offered only as `ctx.sealed_record`, which an in-process
+app's hooks hold, bound to the context's own name, and the backend SDK offers the read
+alone, for the app the gateway named in `KIROCREW_APP_NAME`; any other name, and a process
+the gateway did not name, raise `LookupError`. The name is held to `app_name_error`, the
+rule every install door applies, so a path separator, a dot, `..` or a reserved name is
+refused before a path is built, and an app name is kebab case, so `<app>.record.json` never
+reads as the bare-name enable marker `host_exec_granted` checks. A write takes a `dict`
+whose sorted JSON (`allow_nan=False`) is at most 64 KiB, as bytes, so Windows adds no
+carriage return the read's cap would count. The folder is opened with
+`pinned_directory(..., links_only=True)`, so a link or junction at its name refuses the
+write and the read; on POSIX the temp file is created `O_CREAT | O_EXCL | O_NOFOLLOW` and
+renamed through that descriptor, and on Windows the held folder cannot be renamed or
+replaced while the write runs by name. Every write leaves one Security Event Log row
+under `<app>.sealed_record.write`, attributed `app:<app>` as `ctx.audit`'s are: `allowed`,
+written through `record_or_raise` from `atomic_write`'s `on_staged`, after the record is
+staged and before it is published, so a write whose row cannot land is not published;
+`denied` for a refused record (a name that is not an app's is denied under
+`sealed_record.write` with the caller `app_sdk`); and `failed` when it did not land. The
+read fails closed: `None` only for a record or folder that does not exist, and every other
+state raises `SealedRecordUnreadable`, an `OSError`: a link at the folder or the record, a
+hard-linked or non-regular record, one over the cap, one that is not UTF-8 JSON (NaN and
+infinities included) or not an object, and any error opening or reading it. An app's
+start-time steps that tell a first enable from an upgrade by whether the record exists
+therefore keep their answers when they move onto the seam; `test_app_sealed_record.py`
+runs Dev Fleet's pod trust baseline and adoption steps against the seam and against the
+direct file they used, with the same results. No permission gates it and install shows
+nothing: the record is the app's own, and only in-process code, which already runs in the
+gateway, holds the writer. It has no delete, so a record outlives an uninstall.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -12648,7 +12689,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `vetted_executable`. Level 48 adds `stricter_sandbox_mode`. Level 50 adds `AppSlackRefused`,
 `AppSlackUnavailable` and `AppSlackUnrecorded`, the classes the context member `ctx.slack`
 raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` and
-`apply_session_bus_address`. A host from level 7
+`apply_session_bus_address`. Level 54 adds `read_sealed_record` and `SealedRecordUnreadable`,
+plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
