@@ -20,13 +20,6 @@ from kiro_crew.dashboard.deny_override import (
     override_offer_key,
     slot_deny_waivers,
 )
-from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
-from kiro_crew.deny_guidance import (
-    DENY_CLASS_AWS_CREDENTIAL,
-    DENY_CLASS_SSO_CREDENTIAL,
-    classify_deny,
-    resolve_credential_tool_hint,
-)
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
@@ -40,6 +33,7 @@ from kiro_crew.hooks import (
     identity_grant_covers_child,
     unattended_turn,
 )
+from kiro_crew.kas_workflows.chat import needs_a_person as kas_needs_a_person
 from kiro_crew.name_grant import log_decline, shell_command_for_event, should_log_decline
 
 # Kept on the runner facade's surface (its base-name contract); the refusal label
@@ -207,28 +201,6 @@ def _project_hook_files_notice() -> str:
         "does not run commands from a project checkout. Your own ~/.kiro/hooks "
         "files still run."
     )
-
-
-#: Deny classes a credential-vending MCP server can actually resolve. Only these
-#: justify the capability-manager lookup: the hint is appended for them alone, so
-#: probing on any other refusal would spend a subprocess to produce a string
-#: nothing reads.
-_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
-
-
-async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
-    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
-
-    Gated on the class rather than resolved unconditionally because the lookup
-    shells out to the edition's package manager. A refusal is already a bad moment
-    to add latency to, and for every non-credential class the result would be
-    discarded by :func:`build_refusal_steer_notice` anyway.
-    """
-    if cause != DENY_CAUSE_POLICY:
-        return ""
-    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
-        return ""
-    return await resolve_credential_tool_hint()
 
 
 def _slot_is_trusted(slot: Any) -> bool:
@@ -846,6 +818,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # paths may honor it (unconditional grants: trust-all / YOLO /
     # native crew) and which must not (content-matching paths).
     _child_grant_eligible = event.child_unconditional_grant_eligible
+    # KAS's workflow plan handoff is always the person's call: it passes no grant rung
+    # (session trust, YOLO, native crew, trusted patterns, trust-reads, a hook
+    # auto-approve) and reaches the permission request, which the mode-switch sweep
+    # also leaves pending (``person_only``).
+    _kas_person_only = kas_needs_a_person(event)
+    turn._kas_person_only = _kas_person_only
+    if _kas_person_only:
+        _child_grant_eligible = False
     if _child_low_fidelity:
         # Diagnostic for a path that is otherwise invisible in
         # logs: without it a trust-all session watching its
@@ -1061,6 +1041,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 held=bool(_held),
                 web_term=_web_ask,
             )
+            tool_result = ToolHookResult(action=TOOL_ALLOW)
+        if _kas_person_only and tool_result.action == TOOL_AUTO_APPROVE:
             tool_result = ToolHookResult(action=TOOL_ALLOW)
         if tool_result.action == TOOL_AUTO_APPROVE:
             # The hook layer granted this by NAME (its
@@ -1641,6 +1623,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         and cmd
         and not _child_low_fidelity
         and not _card_turn
+        and not _kas_person_only
     ):
         # Trust-reads never auto-approves git: git reads
         # ``.git/config`` on every invocation and ``core.fsmonitor``

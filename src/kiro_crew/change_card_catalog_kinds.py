@@ -251,6 +251,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
     # On, a new KAS session reuses a stored remote MCP sign-in without asking.
     "agent.kas_persist_mcp_sign_in": (False, True),
+    # On, a Kiro Agent chat's model can start multi-step Kiro Workflows runs
+    # (kiro_crew.kas_workflows), so turning it on reads as a widen.
+    "agent.kas_workflows": (False, True),
 }
 
 #: Card-editable config paths (``_EDITABLE_CONFIG``) that no value can widen

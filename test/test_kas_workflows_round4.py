@@ -793,6 +793,36 @@ def test_recipes_changed_bumps_the_recipes_revision() -> None:
     assert router.recipes_revision == 1
 
 
+# ── The dashboard's push: every revision move reaches the ``changed`` hook ──
+
+
+def test_every_revision_bump_reaches_the_changed_hook() -> None:
+    router = _router()
+    seen: list[int] = []
+    router.set_dashboard_hooks(DashboardHooks(changed=seen.append))
+    sink = router.sink_for(FakeRuntime())
+    sink.on_notification(wire.NOTIFY_RECIPES_CHANGED, {"recipes": []})
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "workflowName": "investigate", "nodeTree": []},
+    )
+    assert router.revision >= 2
+    assert seen == list(range(1, router.revision + 1))
+
+
+def test_a_changed_hook_that_raises_leaves_the_revision_moved() -> None:
+    router = _router()
+
+    def broken(_revision: int) -> None:
+        raise RuntimeError("socket gone")
+
+    router.set_dashboard_hooks(DashboardHooks(changed=broken))
+    sink = router.sink_for(FakeRuntime())
+    sink.on_notification(wire.NOTIFY_RECIPES_CHANGED, {"recipes": []})
+    assert router.revision == 1
+    assert router.recipes_revision == 1
+
+
 # ── Gap 27: recipe detail from the listed file only ──
 
 

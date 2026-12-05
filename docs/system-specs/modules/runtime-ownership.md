@@ -516,9 +516,16 @@ nothing to recover and re-acquires on its next turn, which drops a dead runtime 
 the way past. A sub-agent run parked on a wait cannot: nothing restarts an `AcpRuntime`
 under it, so the sub-agent reaper asks that run's own handle each sweep and ends the run
 ([subagent.md](subagent.md), *Transient Retry (mid-stream 5xx) and dependency waits*).
-There is deliberately no observer registry: a notification channel
-with no subscriber is a mechanism whose first real consumer would have to redesign
-it.
+
+One layer is pushed the death: `runtime_death.subscribe(listener)` calls the
+listener with `(runtime, death)` after each `announce`, once the record is stored.
+Its one consumer is the dashboard's Kiro Workflows reconnect
+(`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
+only, because a workflow run lives in its chat's process and can lose it while
+no turn is in flight on it, so no tenant's poisoned queue would report it. A
+listener runs inside the death path: it schedules its
+work and returns, and never awaits there. One that raises is logged and skipped,
+and the record stays readable. `subscribe` returns the unsubscribe.
 
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
@@ -551,7 +558,10 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
 `test_co_tenancy_is_read_before_the_dead_flag_flips`,
 `test_the_death_is_announced_exactly_once`,
-`test_a_tenant_asks_by_handle_never_by_pid`.
+`test_a_tenant_asks_by_handle_never_by_pid`; the subscriber by
+`test_runtime_death_subscribe.py` — `test_a_subscriber_hears_each_death_once`,
+`test_a_failing_subscriber_breaks_nothing`,
+`test_an_unsubscribed_listener_hears_nothing`.
 
 ## Reconciliation: the kernel against the registry
 

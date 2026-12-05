@@ -77,6 +77,16 @@ def is_plan_handoff(harness_tool_id: str) -> bool:
     return harness_tool_id == wire.TOOL_UPDATE_WORKFLOW
 
 
+def needs_a_person(event: Any) -> bool:
+    """Whether no approval mode, grant or hook may answer this chat request.
+
+    A KAS plan handoff (:func:`is_plan_handoff`) always waits on the person's
+    card. The chat model's own questions arrive as ``_kiro/userInput`` and are
+    answered on the elicitation card (``acp.elicitation``), not here.
+    """
+    return is_plan_handoff(str(getattr(event, "harness_tool_id", "") or ""))
+
+
 def is_chat_session_key(session_key: str) -> bool:
     """Whether *session_key* names a dashboard chat (not a worker or a channel)."""
     from kiro_crew.validation import infer_use_case
@@ -264,11 +274,15 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
     never touched Kiro Workflows has none and holds no run). A run whose start
     time or the message's cannot be read counts as launched after it, so an
     unknown is never a reason to let the edit through. Each entry is
-    ``{"workflowId", "name"}``. Raises :class:`RunsUnreadable` when the router
-    exists but its rows cannot be read.
+    ``{"workflowId", "name"}``, the name redacted and capped here: the router's
+    rows are not redacted, and every door answers these entries to the browser.
+    Raises :class:`RunsUnreadable` when the router exists but its rows cannot be
+    read.
     """
     from kiro_crew.kas_workflows import router as router_mod
     from kiro_crew.kas_workflows import wire
+    from kiro_crew.kas_workflows.router_base import _MAX_DISPLAY_CHARS
+    from kiro_crew.platform import redact_via_context
 
     router = getattr(router_mod, "_ROUTER", None)
     if router is None or not slot_key:
@@ -287,7 +301,8 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
         created = _epoch(row.get("createdAt"))
         if since is not None and created is not None and created < since:
             continue
-        entry = {"workflowId": row.get("workflowId"), "name": row.get("name") or ""}
+        name = redact_via_context(str(row.get("name") or ""))[:_MAX_DISPLAY_CHARS]
+        entry = {"workflowId": row.get("workflowId"), "name": name}
         if row.get("status") in wire.TERMINAL_RUN_STATUSES:
             ended.append(entry)
         else:
