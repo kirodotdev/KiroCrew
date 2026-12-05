@@ -187,6 +187,9 @@ import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
  *  before this layer could arm its after-the-composer close; the panel passes
  *  every press it does not aim at itself, so the composer layer still sees it. */
 const DOCKED_PANEL_ESCAPE_PRIORITY = ESCAPE_PRIORITY.composer + 1
+/** The full-screen annotation toolbar's rank: just under the full-screen
+ *  panel's dialog rank, which passes it the press while the box is open. */
+const FULLSCREEN_TOOLBAR_ESCAPE_PRIORITY = ESCAPE_PRIORITY.dialog - 1
 
 /**
  * File types that render through a dedicated viewer instead of a text editor.
@@ -1251,12 +1254,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   //     the same keystroke just closed;
   //   - on a held key's auto-repeats, which are not a next press: they would
   //     close the document right behind the find bar;
-  //   - while the annotation box is open: the toolbar closes it (and hands the
-  //     selection back) on its own; the panel must not ALSO close or prompt;
   //   - for a press from inside a dialog in front of the panel (a Modal
   //     dismisses on window bubble, skipping a claimed press);
   //   - for a field inside the panel (the code editor above all, the Files
   //     rail's filter), which keeps its Escape.
+  //
+  // While the annotation box is open the layer passes (acts on nothing): the
+  // toolbar's own layer, ranked under this one (see FULLSCREEN_TOOLBAR_ESCAPE_PRIORITY),
+  // closes the box or prompts over its draft; the panel must not ALSO close.
   //
   // An open find bar owns Escape wherever the focus sits: after a click on a
   // match arrow or back in the document the key starts outside its input, and
@@ -1279,7 +1284,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     else void guardedClose()
   }
   useEscapeLayer(active && !crewHidden, e => {
-    if (confirmOpen || e.repeat || composerOpenRef.current) return 'yield'
+    if (confirmOpen || e.repeat) return 'yield'
+    // The annotation box's layer ranks under this one: pass, so it is asked.
+    if (composerOpenRef.current) return 'pass'
     // A press from inside a dialog in front (a Modal) is that dialog's. The
     // panel's own full-screen overlay, or a sheet that holds the panel, is not
     // another dialog.
@@ -1640,7 +1647,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           </div>
           {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
         </div>
-        {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
+        {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} escapePriority={FULLSCREEN_TOOLBAR_ESCAPE_PRIORITY} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}
         {imageCommentPopover}
         <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} connected={connected} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} />
