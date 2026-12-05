@@ -47,9 +47,13 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # ("/srv/rkim", "rkim@", "rkim.py", "j_rkim"); a name inside one is not a name.
 _TOKEN_BEFORE = r"(?<![/@\\.-])(?<![^\W_]_)"
 _TOKEN_AFTER = r"(?![/@\\-])(?!_[^\W_])(?!\.\w)"
-# Scripts written without spaces between words (kana, CJK ideographs, Hangul): a
-# name in one of them sits right next to other letters of its script.
-_UNSPACED = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+# Scripts written without spaces between words (Thai, Lao, Myanmar, Khmer, kana,
+# CJK ideographs, Hangul): a name in one of them sits right next to other letters
+# of its script.
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+    "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+)
 
 
 def is_name_key(key: object) -> bool:
@@ -106,8 +110,8 @@ def _in_spaced_word(char: str) -> bool:
     """Whether *char* is part of a word in a script that spaces its words.
 
     A letter, a digit and a combining mark (an Indic vowel sign, an accent) all
-    are; a kana, CJK or Hangul character is not, since a name in those scripts
-    sits right next to other letters.
+    are; a Thai, Lao, Myanmar, Khmer, kana, CJK or Hangul character is not, since
+    a name in those scripts sits right next to other letters.
     """
     return unicodedata.category(char)[0] in "LNM" and not _UNSPACED.match(char)
 

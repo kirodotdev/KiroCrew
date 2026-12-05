@@ -214,6 +214,7 @@ def test_another_persons_turn_never_holds_the_owners_name():
         ("Please call me _Robin_.", "Robin", True),
         (unicodedata.normalize("NFD", "I am José"), "José", True),
         ("私は田中です", "田中", True),
+        ("ผมชื่อสมชายครับ", "สมชาย", True),
         ("I'm Robin.", "Robin", True),
     ),
 )
@@ -265,3 +266,17 @@ def test_the_rule_asks_for_the_name_as_written():
     from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
 
     assert "exactly as the user wrote it, in their script" in PERSON_FACTS_RULE
+
+
+def test_a_held_name_key_passes_even_when_its_new_value_is_unwritten():
+    """A key the store holds takes the existing rules; a new key is dropped."""
+    import logging
+
+    from kiro_crew.consolidation_person_facts import drop_unwritten_names
+
+    answer = {"semantic": [{"key": "user.name", "value": "Robin", "confidence": 1}]}
+    turns = [{"role": "user", "content": "Fix the build"}]
+    logger = logging.getLogger("test")
+    held = drop_unwritten_names(answer, turns, logger, held=frozenset({"user.name"}))
+    assert held["semantic"] == answer["semantic"]
+    assert drop_unwritten_names(answer, turns, logger)["semantic"] == []
