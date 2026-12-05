@@ -11,7 +11,7 @@
           "run_in_background": false
         },
         "title": "Print a test message",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_input": "{\n  \"command\": \"echo hello-from-bundle-route\",\n  \"description\": \"Print a test message\",\n  \"run_in_background\": false\n}",
         "tool_kind": "execute",
         "wire_title": "Print a test message"
@@ -55,7 +55,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "echo hello-from-bundle-route",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_input": "{\n  \"command\": \"echo hello-from-bundle-route\",\n  \"description\": \"Print a test message\",\n  \"run_in_background\": false\n}",
         "tool_name": "run_command"
       }
@@ -79,7 +79,7 @@
           "run_in_background": false
         },
         "title": "Print a test message",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_input": "{\n  \"command\": \"echo hello-from-bundle-route\",\n  \"description\": \"Print a test message\",\n  \"run_in_background\": false\n}"
       }
     ],
@@ -98,7 +98,7 @@
           "run_in_background": false
         },
         "title": "Print a test message",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_input": "{\n  \"command\": \"echo hello-from-bundle-route\",\n  \"description\": \"Print a test message\",\n  \"run_in_background\": false\n}"
       }
     ],
@@ -110,7 +110,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_final": true,
         "tool_output": "Output:\nhello-from-bundle-route\n\n\nExit Code: 0",
         "tool_output_bytes": 46,
@@ -126,7 +126,7 @@
           "run_in_background": false
         },
         "title": "Print a test message",
-        "tool_call_id": "run_command_call-1",
+        "tool_call_id": "tool-call-1",
         "tool_input": "{\n  \"command\": \"echo hello-from-bundle-route\",\n  \"description\": \"Print a test message\",\n  \"run_in_background\": false\n}",
         "wire_title": "Print a test message"
       }
