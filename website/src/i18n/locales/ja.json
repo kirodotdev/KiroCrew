@@ -6510,7 +6510,7 @@
       "pop_chat_body_sign_in_first": "まず Kiro にサインインしてください:「設定 → Kiro アカウント」。その後、質問をしたり、タスクを割り当てたり、単に挨拶したりできます。",
       "pop_chat_body_almost_ready": "もうすぐ完了: メッセージ欄のすぐ上で一度サインインしてください。それから挨拶しましょう。",
       "pop_chat_title": "最初のセッションを開始",
-      "pop_schedule_body": "タスクを自動実行するよう設定して、指一本触れずにすべてが実現します。",
+      "pop_schedule_body": "タスクを自動実行するように設定すれば、手を動かさなくても作業が進みます。",
       "pop_schedule_title": "時間通りに実行される作業",
       "role_data_ml": "データ / ML",
       "role_designer": "UXデザイナー",
