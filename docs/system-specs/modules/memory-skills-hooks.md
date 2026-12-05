@@ -3019,6 +3019,9 @@ placement counter in the sidecar's meta table. Each nonempty `place()` increment
 that counter in the same transaction as its new or moved rows; removals do not
 increment it. A full build starts at zero with its new build time; the reconcile
 before its adoption counts what it places.
+A reply read across a placement of the same build names the newer placement; only one
+read across a rebuild says `changed`. A box count names the revision it was counted at,
+so its hand-off takes exactly the rows counted.
 A reply from another build makes the tab drop its cached nodes and box count
 and read the overview again; a node reply from a newer placement of
 the same build is used as it is, since every other row kept its place. A search
