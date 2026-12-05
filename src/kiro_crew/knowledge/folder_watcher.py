@@ -17,7 +17,11 @@ from typing import Callable, Collection
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import (
+    is_sensitive_path,
+    is_unverifiable_path_refusal,
+    sensitive_path_refusal,
+)
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
@@ -862,15 +866,17 @@ class FolderWatcher:
               unlisted_real: set[str] | None = None) -> list[tuple[str, float]]:
         """Walk directory, return [(file_path, mtime)] for supported files.
 
-        ``unlisted``, when given, receives each directory the walk could not list
-        and each file it could not ``stat``. Neither is a deletion: the file may
-        still be on disk, so the caller keeps what it already indexed there.
+        ``unlisted``, when given, receives each directory the walk could not list,
+        each file it could not ``stat``, and each file the sensitive-path resolver
+        could not judge within its budget (a stalled mount, or its cooldown).
+        None of them is a deletion: the file may still be on disk, so the caller
+        keeps what it already indexed there.
         ``unlisted_real``, when given, receives the same paths resolved,
         normcased and without Windows' extended-length prefix, the form an
         include record names its targets in.
 
         ``screened_out``, when given, receives the resolved path each returned
-        file was screened under (``is_sensitive_path``, ``confine_to_root``).
+        file was screened under (the sensitive-path gate, ``confine_to_root``).
 
         ``pattern_ignored``, when given, receives each file in ``tracked`` that
         ``ignore_patterns`` alone excluded. A pattern drops any other file before
@@ -973,7 +979,17 @@ class FolderWatcher:
                 if include_extensions is not None and ext not in include_extensions:
                     continue
                 resolved = str(Path(full_path).resolve())
-                if is_sensitive_path(resolved):
+                # The refusal tells a MATCH apart from a resolver STALL, which the
+                # boolean cannot: the sensitive-path gate fails closed for both, so
+                # a file it could not judge is skipped either way. Skipping is right
+                # -- the file is not indexed -- but only a match is evidence about
+                # the file. A stall is evidence about the mount, so report the file
+                # unseen (as an unlistable one) and let the caller keep the row and
+                # items it already has, instead of taking the skip as a deletion.
+                refusal = sensitive_path_refusal(resolved)
+                if refusal is not None:
+                    if is_unverifiable_path_refusal(refusal):
+                        _note_unseen(full_path)
                     continue
                 if confine_to_root and not _within(resolved, root_real):
                     logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
