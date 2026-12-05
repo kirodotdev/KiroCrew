@@ -192,7 +192,7 @@ describe('mochi chat panel after a dropped socket', () => {
     await waitFor(() => expect(container.textContent).toContain('Earlier answer'), { timeout: 1000 })
     await startReply(last())
 
-    vi.mocked(fetch).mockImplementation(failedFetch)
+    vi.stubGlobal('fetch', vi.fn(failedFetch))
     const ws = await drop(last())
     await frame(ws, 'slots', [{ key: 'mochi', running: false }])
 
@@ -224,12 +224,12 @@ describe('mochi chat panel after a dropped socket', () => {
     const { container } = await mount()
     await startReply(last())
     let answer: (rows: Record<string, unknown>[]) => void = () => {}
-    vi.mocked(fetch).mockImplementation(async (url) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url !== '/api/chat/slots/mochi') return { ok: true, json: async () => ({}) } as Response
       history.reads++
       const rows = await new Promise<Record<string, unknown>[]>((r) => { answer = r })
       return { ok: true, json: async () => ({ messages: rows }) } as Response
-    })
+    }))
     const ws = await drop(last())
     await frame(ws, 'slots', [{ key: 'mochi', running: false }])
     expect(history.reads).toBe(2)
@@ -307,12 +307,12 @@ describe('mochi chat panel after a dropped socket', () => {
     const { container } = await mount()
     await startReply(last())
     let answer: (rows: Record<string, unknown>[]) => void = () => {}
-    vi.mocked(fetch).mockImplementation(async (url) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url !== '/api/chat/slots/mochi') return { ok: true, json: async () => ({}) } as Response
       history.reads++
       const rows = await new Promise<Record<string, unknown>[]>((r) => { answer = r })
       return { ok: true, json: async () => ({ messages: rows }) } as Response
-    })
+    }))
     const ws = await drop(last())
     await frame(ws, 'slots', [{ key: 'mochi', running: false }])
     expect(history.reads).toBe(2)
