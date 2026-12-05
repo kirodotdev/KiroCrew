@@ -159,6 +159,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     PRODUCT_TREE_DATABASES,
     SECURITY_SENSITIVE_FILES,
     VALID_COMPONENTS,
+    ArchiveCronsUnplaceable,
     ComponentRefused,
     ComponentSpec,
     Purpose,
@@ -1449,7 +1450,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             _audit("state_restore_rejected", f"reason=multiple_roots from={snap_path.name}")
             return 1
         snap = snap_dirs[0]
-        adopt_archive_crons_name(snap)
+        try:
+            adopt_archive_crons_name(snap)
+        except ArchiveCronsUnplaceable as e:
+            print(f"❌ Restore refused: {e}", file=sys.stderr)
+            _audit("state_restore_rejected", f"reason=crons_unplaceable from={snap_path.name}")
+            return 1
         partial_root = snap.name.startswith("kirocrew-partial-")
 
         _print_manifest(snap)

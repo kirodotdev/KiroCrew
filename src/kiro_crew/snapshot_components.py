@@ -56,22 +56,33 @@ def name_crons_for_archive(stage: Path) -> None:
         staged.parent.rmdir()
 
 
+class ArchiveCronsUnplaceable(ValueError):
+    """An unpacked bundle's ``crons.json`` could not be moved to :data:`CRONS_HOME_FILE`."""
+
+
 def adopt_archive_crons_name(snap: Path) -> None:
     """Move an unpacked bundle's ``crons.json`` to :data:`CRONS_HOME_FILE`.
 
     Restore and import address every component file by its data-home path, so the
-    unpacked tree is renamed once, right after unpacking. Never raises: a bundle whose
-    rename fails is read as carrying no crons.
+    unpacked tree is renamed once, right after unpacking, before anything live changes.
+    Raises :class:`ArchiveCronsUnplaceable` when the rename fails (for example a bundle
+    whose ``cron-store`` is a file): reading such a bundle as carrying no jobs would
+    report a restore that dropped them as a success.
     """
     old, new = snap / CRONS_ARCHIVE_FILE, snap / CRONS_HOME_FILE
+    if not os.path.lexists(old) or os.path.lexists(new):
+        return
     try:
-        if os.path.lexists(old) and not os.path.lexists(new):
-            new.parent.mkdir(exist_ok=True)
-            from kiro_crew.atomic_write import replace_with_retry
+        new.parent.mkdir(exist_ok=True)
+        from kiro_crew.atomic_write import replace_with_retry
 
-            replace_with_retry(old, new)
-    except OSError:
-        pass
+        replace_with_retry(old, new)
+    except OSError as exc:
+        raise ArchiveCronsUnplaceable(
+            f"this bundle's {CRONS_ARCHIVE_FILE} could not be placed at {CRONS_HOME_FILE} "
+            f"({exc.strerror or exc}), so its scheduled jobs would not be restored. "
+            "Nothing was changed."
+        ) from exc
 
 
 # Files that must always have 0o600 permissions in snapshots and on restore.
