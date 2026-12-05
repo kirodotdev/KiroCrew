@@ -178,8 +178,9 @@ class TestAgentNodes:
         assert _nodes(plan, "") == [{"kind": "agent", "label": "", "certain": True}]
 
     def test_an_empty_label_loses_to_the_prompt_as_it_does_in_the_run(self):
-        # The runner emits ``label or prompt[:40]``, so a falsy label is no label at all.
-        # Keeping "" draws a nameless box that acquires a name the moment it runs.
+        # The runner emits ``label or _fallback_label(str(prompt))``, so a falsy label is
+        # no label at all. Keeping "" draws a nameless box that acquires a name the moment
+        # it runs.
         plan = _plan('await ctx.agent("read the diff", label="")\n')
         assert _nodes(plan, "")[0]["label"] == "read the diff"
 
