@@ -712,6 +712,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A view of at most DETAIL_ROWS memories reads their titles, links and records
    *  (the picture holds none), then draws its tiles again with them. */
   const detailRead = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
+  /** A detail read answered at another build than the drawn one (the layout was
+   *  rebuilt under the picture): its ids and places are not the picture's, so the
+   *  picture is read again and nothing the answer brought is taken. */
+  const atOtherBuild = (layout: string | undefined) => layout !== undefined && !sameBuild(layout, layoutRef.current)
   const fetchDetails = useCallback(() => {
     const { picture, details } = picRef.current
     if (!picture) return
@@ -722,8 +726,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (run.running) { run.again = true; return }
     run.running = true
     const gen = fetchGen.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows }) => {
+    readDetails(store, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, layout }) => {
       if (gen !== fetchGen.current || picRef.current.picture !== picture) return
+      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       // The view's rows have been read: one that did not come back gets none, and is not asked again.
       const got = new Set(rows.map(r => r.id))
       // Names and links change; the points the canvas holds do not.
@@ -747,7 +752,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     naming.current.add(node.id)
     const e = 0.01, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     let again = false
-    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows }) => {
+    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
+      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === node.id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -1440,6 +1446,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (seq !== tapSeq.current) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
+      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer at the drawn layout that lacks it says it is gone; a build
       // under way or a layout that moved says nothing about it, and it stays.
@@ -1459,7 +1466,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const at = p ? p.ids.indexOf(id) : -1
     if (!p || at < 0) return
     const e = 0.01, x = p.xs[at], y = p.ys[at], stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows }) => {
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
+      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.

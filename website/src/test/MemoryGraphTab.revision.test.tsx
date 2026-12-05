@@ -348,6 +348,21 @@ describe('the stored picture fix pass', () => {
     expect(api.memoryRecords).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['a tap', (g: { config: { onPointClick?: (i: number) => void; onPointMouseOver?: (i: number) => void } }, i: number) => g.config.onPointClick!(i)],
+    ['a hover', (g: { config: { onPointClick?: (i: number) => void; onPointMouseOver?: (i: number) => void } }, i: number) => g.config.onPointMouseOver!(i)],
+  ] as const)('%s answered at a rebuilt layout reads the picture again and takes nothing from the answer', async (_what, act1) => {
+    // The layout was rebuilt under the drawn picture: the answer's ids are another build's.
+    farView(() => Promise.resolve({ status: 'ready', layout: 'L9.1', nodes: [{ ...NODES[1], id: 'other-build-id', label: 'other build' }], cursor: null }))
+    renderTab()
+    const g = await drawn()
+    const reads = vi.mocked(api.memoryGraphDots).mock.calls.length
+    act(() => act1(g, indexOf(g, 50)))
+    await waitFor(() => expect(vi.mocked(api.memoryGraphDots).mock.calls.length).toBeGreaterThan(reads))
+    expect(api.memoryRecords).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('other build')
+  })
+
   it('S5: a memory opened again shows no text until the read made for this open confirms it', async () => {
     renderTab()
     const g = await drawn()
@@ -505,15 +520,16 @@ describe('the fixes of the first CI round', () => {
 
 describe('a forget drops every graph answer started before it and asks again (one counter per store)', () => {
   /** A store of more than a page (dots with no titles). `view` answers the view's
-   *  title read; a read at one dot's place answers that dot's row. */
-  function store(view: () => Promise<unknown>) {
+   *  title read; a read at one dot's place answers that dot's row, at `layout`
+   *  (the build the overview names, as the server answers). */
+  function store(view: () => Promise<unknown>, layout = 'L1') {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
     const dots = NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight }))
     vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
     vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
       if (box[2] - box[0] >= 1) return view()
       const row = NODES.find(n => n.x >= box[0] && n.x <= box[2] && n.y >= box[1] && n.y <= box[3])
-      return Promise.resolve({ status: 'ready', layout: 'L1', nodes: row ? [row] : [], cursor: null })
+      return Promise.resolve({ status: 'ready', layout, nodes: row ? [row] : [], cursor: null })
     }) as never)
   }
   const at = (g: { positions: Float32Array }, x: number) => [...g.positions].findIndex((v, i) => i % 2 === 0 && v === x) / 2
@@ -663,7 +679,7 @@ describe('a forget drops every graph answer started before it and asks again (on
 
   it('path 9, a kept box counted again over a swap: answered after a forget, it is counted again', async () => {
     const dots = (layout: string) => ({ status: 'ready', layout, nodes: NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight })), cursor: null })
-    store(() => new Promise(() => {}))
+    store(() => new Promise(() => {}), 'B1.0')
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), layout: 'B1.0' } as never)
     vi.mocked(api.memoryGraphDots).mockResolvedValue(dots('B1.0') as never)
     vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 3 } as never)
