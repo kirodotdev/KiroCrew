@@ -473,8 +473,10 @@ describe('AppDetailPage — uncovered surfaces', () => {
     // The streaming log panel is dropped: nothing landed on the gateway.
     expect(screen.queryByText('Install complete')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy command' }))
+    const copy = screen.getByRole('button', { name: 'Copy command' })
+    fireEvent.click(copy)
     expect(writeText).toHaveBeenCalledWith(resolved)
+    await waitFor(() => expect(copy.querySelector('.lucide-check')).not.toBeNull())
   })
 
   it('falls back to the app platform block and a host placeholder', async () => {
