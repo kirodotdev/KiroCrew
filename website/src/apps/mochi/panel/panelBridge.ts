@@ -633,7 +633,10 @@ function connect(): void {
     // Slots is global (not slot-scoped); everything else is filtered so the
     // pet never renders another slot's turn.
     if (msg.type === 'slots') {
-      const slots = Array.isArray(data.slots) ? data.slots : []
+      // The gateway sends the list itself as `data` ({"type": "slots", "data":
+      // [...]}); read a `{slots}` envelope too, as crew-companion's sessionWatch does.
+      const list: unknown = msg.data
+      const slots = Array.isArray(list) ? list : Array.isArray(data.slots) ? data.slots : []
       // RE-ARM the bind if our slot is gone. Deleting the slot elsewhere (the
       // dashboard's Chat tab closes it) left this page latched, so the next send
       // posted to /api/chat with no slot -- the gateway then auto-created one
@@ -1121,20 +1124,27 @@ export async function stopGeneration(): Promise<void> {
  * Returns an array so the ported call site's `Array.isArray` check holds.
  */
 export async function getChatHistory(): Promise<Record<string, unknown>[]> {
+  return (await readChatHistory()) ?? []
+}
+
+/** The slot's history, or `null` when it could not be read. A 404 is a slot not
+ *  created yet (first ever open), which has no rows rather than a failed read. */
+export async function readChatHistory(): Promise<Record<string, unknown>[] | null> {
   try {
     const resp = await fetch(`/api/chat/slots/${MOCHI_SLOT}`, {
       credentials: 'same-origin',
     })
-    if (!resp.ok) return [] // 404 = slot not created yet (first ever open)
+    if (resp.status === 404) return []
+    if (!resp.ok) return null
     const data = await resp.json()
-    if (!Array.isArray(data.messages)) return []
+    if (!Array.isArray(data.messages)) return null
     // Same rule as the live frames: persisted tool/system rows must not come
     // back as pet replies when the panel reloads its history.
     return (data.messages as Record<string, unknown>[]).filter((m) =>
       isRenderableChatRole(m.role),
     )
   } catch {
-    return []
+    return null
   }
 }
 

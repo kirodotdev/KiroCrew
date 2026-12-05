@@ -131,7 +131,11 @@ the log, while a confirmed target change (including a new port) logs immediately
 
 - **Reserved `mochi` chat slot.** The chat panel is backed by a dedicated core
   chat slot keyed `mochi`. It is the app's identity for streaming/approvals; do
-  not repurpose it.
+  not repurpose it. The panel reads the slot's `running` from the gateway's
+  `slots` frames, whose `data` is the slot list. After its socket comes back, the
+  first `slots` frame decides: if it shows the slot idle, the panel ends a turn it
+  still shows in flight and reads the slot's history again
+  (`mochiPanelReconnect.test.tsx`).
 - **The app's own contracts live with it.** The owner loop, the behaviour queue, the
   watch list, the MCP reach policy (grants plus `neutralizeAmbient`), the redaction of
   agent-authored data at every browser sink and the owner gate on every mutating route

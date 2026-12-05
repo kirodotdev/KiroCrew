@@ -97,7 +97,13 @@ interface ChatPanelProps {
 interface SlotFrame {
   key?: string
   running?: boolean
+  turn?: unknown
+  turn_gen?: unknown
 }
+
+/** The running turn's identity, as crew-companion's sessionWatch reads it; undefined when the row names none. */
+const turnIdentity = (s: SlotFrame | undefined): string | undefined =>
+  typeof s?.turn === 'number' && typeof s.turn_gen === 'string' ? `${s.turn_gen}:${s.turn}` : undefined
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelVisible, onTogglePinned, pinnedPanelVisible, pinnedFileCount }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -123,7 +129,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   // client-side validation hint, but a send failure is an error (a gateway
   // refusal or a dead connection), so it renders through `ErrorNotice` — the one
   // surface that recovers the request's structured context — rather than the
-  // hand-written drop-hint line. See the `errors-use-error-notice` rule.
+  // hand-written drop-hint line. See the `errors-use-error-notice` rule. A history
+  // read that fails after a reconnect uses the same banner.
   const [sendError, setSendError] = useState('')
   // Queued attachments live HERE, not in the composer text: the reference
   // markdown is composed only at send time so the box the user types in is
@@ -169,6 +176,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const [turnActive, setTurnActive] = useState(false)
   /** Previous `running`, so only a true -> false transition ends the turn. */
   const wasRunningRef = useRef(false)
+  /** The socket went down; the next slots frame is the reconnect snapshot. */
+  const droppedRef = useRef(false)
+  /** The identity of the last running turn a slots frame named. */
+  const runningTurnRef = useRef<string | undefined>(undefined)
+  /** Whether the panel shows a turn in flight, for the socket handlers below. */
+  const inFlightRef = useRef(false)
+  useEffect(() => {
+    inFlightRef.current = turnActive || isWaiting || streaming !== ''
+  }, [turnActive, isWaiting, streaming])
   const [isOnline, setIsOnline] = useState(false)
   const [showOffline, setShowOffline] = useState(false)
   useEffect(() => {
@@ -405,7 +421,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
   useEffect(() => {
     // Load history from KiroCrew slot
-    api?.getChatHistory?.().then((history) => {
+    const showHistory = (history: Record<string, unknown>[] | undefined) => {
       if (Array.isArray(history)) {
         // The bridge answers untyped rows, so the shape is asserted per FIELD here
         // rather than trusted wholesale: the filter is what guarantees `role` is one
@@ -434,10 +450,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         setTimeout(scrollToEnd, 150)
         setTimeout(scrollToEnd, 300)
       }
-    })
+    }
+    api?.getChatHistory?.().then(showHistory)
 
     // Channel 1: streaming chunks — throttled to reduce re-renders
     let streamBuffer = ''
+    /** Rows appended live, so a history read can tell it is older than one of them. */
+    let liveRows = 0
     let streamRaf: number | null = null
     const offChunk = api?.onChatChunk?.((content: string) => {
       setIsWaiting(false)
@@ -516,6 +535,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         streamBuffer = ''
         // Clear streaming FIRST to avoid duplicate display (streaming footer + committed message)
         setStreaming('')
+        liveRows++
         setMessages((prev: ChatMessage[]) => [...prev, withTs])
         setAllHistory((prev: ChatMessage[]) => [...prev, withTs])
         // Message counters for the Memories view. Counted HERE because this is
@@ -557,7 +577,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       }
     })
 
-    const offStatus = api?.onBackendStatus?.((online: boolean) => setIsOnline(online))
+    const offStatus = api?.onBackendStatus?.((online: boolean) => {
+      if (!online) droppedRef.current = true
+      setIsOnline(online)
+    })
     api?.getBackendStatus?.().then((online: boolean) => { if (online != null) setIsOnline(online) })
     const offSwitching = api?.onBackendSwitching?.((switching: boolean) => {
       setCloudAutoConnecting(switching)
@@ -568,6 +591,35 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       const mochiSlot = (slots as SlotFrame[]).find((s) => s.key === 'mochi')
       const running = mochiSlot?.running ?? false
       setSlotRunning(running)
+      const turn = running ? turnIdentity(mochiSlot) : undefined
+      // The first list after the socket comes back. A turn that ended while it was
+      // down sent its reply and `chat_done` to nobody, so drop what it streamed and
+      // read the transcript again, as opening the panel does. The same turn still
+      // running streams on; a different one running means the shown turn ended.
+      // A failed read leaves the transcript as it is and says so through the panel's
+      // error banner, and a row that arrived while the read was out is newer than
+      // it, so the read is dropped.
+      if (droppedRef.current) {
+        droppedRef.current = false
+        const before = runningTurnRef.current
+        // No identity before the drop (an older gateway) counts as the same turn; a
+        // row with none after one was known is a queued next turn, not the shown one.
+        const sameTurn = running && (before === undefined || turn === before)
+        const shown = inFlightRef.current || wasRunningRef.current || streamBuffer !== ''
+        if (!sameTurn && shown) {
+          if (streamRaf) { cancelAnimationFrame(streamRaf); streamRaf = null }
+          streamBuffer = ''
+          setStreaming('')
+          setTurnActive(false)
+          setIsWaiting(false)
+          const rowsAtRead = liveRows
+          api?.readChatHistory?.().then((history) => {
+            if (history === null) setSendError(i18nT('components.chatPane.history_load_failed'))
+            else if (history.length && liveRows === rowsAtRead) showHistory(history)
+          })
+        }
+      }
+      runningTurnRef.current = turn
       // A TRANSITION out of running is the end of a turn. A bare `!running` is not:
       // the backend pushes slot updates while the slot is still idle (right after
       // the user's message lands, for one), and treating those as the end cleared
@@ -1242,9 +1294,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           `var(--*)` so it does not depend on Tailwind at all. The inline
           variant's dismiss ✕ carries `bg-transparent border-none p-0`, also
           stripped here, so a scoped inline `<style>` resets it to a flat icon
-          button rather than the UA's grey-chrome box. No agent hand-off
-          (`askAgent={false}`): the hand-off unmounts this tree and would destroy
-          the restored draft the user is about to retry. */}
+          button rather than the UA's grey-chrome box. */}
+      {/* No hand-off: the hand-off unmounts this tree and would destroy the
+          composer draft beside this banner, for both of its errors -- a failed
+          send (the restored draft the user is about to retry) and a failed
+          history read after a reconnect (whatever the user has typed since). */}
       {sendError !== '' && (
         <div
           className="mochi-send-error-banner"
