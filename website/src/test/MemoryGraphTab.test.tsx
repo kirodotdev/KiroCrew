@@ -137,11 +137,9 @@ import { api } from '../api/client'
 import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
-import { DIM_ALPHA } from '../pages/overview/memoryGraph/graphLight'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
-import { fmtNumber } from '../i18n/format'
 
 /** A store larger than the 50,000 rows the canvas once drew as discs. */
 const BIG = 100_000
@@ -1089,10 +1087,10 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', meaning: true, matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 0.8 }], total: 1 } as never)
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 1 } as never)
     renderTab()
-    const g = await drawn()
+    await drawn()
     fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 200, clientY: 150 })
@@ -1105,17 +1103,6 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalledWith('member-a', 'member-juniper', expect.any(String), '', {
       selection: { query: { q: 'zebra', kind: 'all', filters: { box: bbox.join(','), box_layout: 'L1' }, meaning: true }, exclude: [] },
     }))
-  })
-
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
   it('clears a box selection on Escape anywhere on the page', async () => {
@@ -1623,6 +1610,18 @@ describe('the memory graph over every memory', () => {
   })
 
   /** A memory with a title too long to fit at the topic's centre: zoomed in past the others, the topic is named on it. */
+})
+
+describe('the dots and links follow the camera in the frame it moves', () => {
+  /** The memories view's ink, which the patched shader multiplies into each dot's alpha. */
+  const inkOf = (g: FakeGraph) => (g.config.kcActivity as { ink: number }).ink
+  /** A topic whose dots ink between the clamps from one zoom step out to one in. */
+  const INKED = { id: 0, x: 0, y: 0, r: Math.sqrt(0.75), count: 3, label: 'topic' }
+  /** The dot size and ink at camera scale `k`, on the test canvas (800 by 420) over overview()'s bounds. */
+  const scaleAt = (k: number) => {
+    const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60]))
+    return { px, ink: viewInk([INKED], px, k) }
+  }
 
   it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
     motion.reduced = true
@@ -1672,5 +1671,16 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(g.colorUploads).toBe(colours + 1))
     fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
     await waitFor(() => expect(g.colorUploads).toBeGreaterThan(colours + 1), LAZY_INIT)
+  })
+
+  it('draws a crowded cluster light with the whole store in view and more solid zoomed in', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ id: 0, x: 0, y: 0, r: 0.3, count: 3, label: 'topic' }] } as never)
+    renderTab()
+    const g = await drawn()
+    const crowded = inkOf(g)
+    expect(crowded).toBeLessThan(0.5)
+    for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    await waitFor(() => expect(inkOf(g)).toBeGreaterThan(crowded))
   })
 })
