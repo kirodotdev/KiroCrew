@@ -25,6 +25,7 @@ from kiro_crew.mcp_tools.spawn_parts.schemas import (
 )
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.subagent_ending import STOPPED_AS_IT_FINISHED, STOPPED_BEFORE_COMPLETING
 from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names: the facade serves it
     format_subagent_usage,
     visible_agent_names,
@@ -35,12 +36,18 @@ from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
 
-#: What a read of a stopped run says beside the output it kept, in the completion
-#: event's words (``slack/gateway_runtime/subagent_report.py``). A stop leaves
-#: ``error`` unset on purpose, so without it the partial output reads as a result.
-STOPPED_RUN_NOTE = (
-    "Stopped before completing. Do NOT treat this as a finished result or retry it unprompted."
-)
+
+def stopped_run_note(record: Mapping[str, Any]) -> str:
+    """What a read of a stopped run says beside the output it kept.
+
+    The completion event's words (:mod:`kiro_crew.subagent_ending`). A stop leaves
+    ``error`` unset on purpose, so without it the partial output reads as a result.
+    Exactly True ``answer_finished``: the stop landed as the run finished its whole
+    answer, which the parent may use.
+    """
+    if record.get("answer_finished") is True:
+        return f"Stopped {STOPPED_AS_IT_FINISHED}"
+    return f"Stopped {STOPPED_BEFORE_COMPLETING}"
 
 
 def _queued_why(record: Mapping[str, Any]) -> str:
@@ -94,10 +101,14 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             # ("Check spawn_list", in ``mcp_tools.spawn``) -- it reads as work in progress when
             # the truth is that a human has not approved it yet.
             if a.get("done"):
-                # A stopped run is done, but its output is not a finished result.
+                # A stopped run is done, but its output is not a finished result
+                # unless the stop landed as it finished its answer (stopped_run_note).
                 # An error still wins, as in spawn_status and spawn_sub_agents.
-                stopped = a.get("stopped") is True and not a.get("error")
-                status = "stopped" if stopped else "done"
+                if a.get("stopped") is True and not a.get("error"):
+                    finished = a.get("answer_finished") is True
+                    status = "stopped as it finished its answer" if finished else "stopped"
+                else:
+                    status = "done"
             elif a.get("awaiting_approval"):
                 status = "awaiting-approval"
             else:
@@ -311,7 +322,7 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
     elif d.get("done") is True and d.get("stopped") is True:
-        out = f"[STOPPED · {STOPPED_RUN_NOTE}]\n{out}"
+        out = f"[STOPPED · {stopped_run_note(d)}]\n{out}"
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)

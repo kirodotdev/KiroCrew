@@ -27,22 +27,25 @@ from kiro_crew import mcp_core
 from kiro_crew.mcp_core import _call_tool_inner
 from kiro_crew.mcp_shared import DeferredTool, drive_deferred
 from kiro_crew.mcp_tools.spawn import _SubAgentsStep, spawn_sub_agents
-from kiro_crew.mcp_tools.spawn_parts.listing import STOPPED_RUN_NOTE
 from kiro_crew.subagent import SubagentInfo
+from kiro_crew.subagent_ending import STOPPED_AS_IT_FINISHED, STOPPED_BEFORE_COMPLETING
 
 PARTIAL = "Looked at 3 of 40 modules so far: a.py, b.py, c.py"
 FINISHED = "Audited all 40 modules: no findings."
 PARENT = "dashboard:chat-1"
+STOPPED_RUN_NOTE = f"Stopped {STOPPED_BEFORE_COMPLETING}"
+STOPPED_ANSWER_NOTE = f"Stopped {STOPPED_AS_IT_FINISHED}"
 
 
-def _manager_with(*, stopped: bool, error: str = ""):
+def _manager_with(*, stopped: bool, error: str = "", answer_finished: bool = False):
     mgr = _manager()
     info = SubagentInfo(id="abc123", task="audit the repo", parent_session_key=PARENT)
     info.done = True
     info.error = error
     if stopped:
         info.user_stopped = True
-        info.result = PARTIAL
+        info.result = FINISHED if answer_finished else PARTIAL
+        info._answer_finished = answer_finished
         info._stop_origin = "stopped by user"
     else:
         info.result = FINISHED
@@ -97,6 +100,7 @@ def test_the_route_says_the_run_was_stopped():
         mod.api_spawn_status, _manager_with(stopped=True), match_info={"agent_id": "abc123"}
     )
     assert data["stopped"] is True and data["outcome"] == "stopped" and data["error"] == ""
+    assert data["answer_finished"] is False
 
 
 def test_spawn_status_says_the_run_was_stopped():
@@ -117,6 +121,22 @@ def test_spawn_sub_agents_does_not_call_a_stopped_child_completed(monkeypatch):
     assert record["status"] == "stopped"
     assert record["note"] == STOPPED_RUN_NOTE
     assert record["text"] == PARTIAL
+
+
+def test_a_stop_that_landed_as_the_answer_finished_says_so(monkeypatch):
+    """The completion event's "as it finished its answer": the answer is whole."""
+    mgr = _manager_with(stopped=True, answer_finished=True)
+    data = _route(mod.api_spawn_status, mgr, match_info={"agent_id": "abc123"})
+    assert data["answer_finished"] is True
+    (entry,) = _route(mod.api_spawn_list, mgr)["agents"]
+    assert entry["answer_finished"] is True
+    assert "abc123  [stopped as it finished its answer]" in _read("spawn_list", {}, mgr)
+    status = _read("spawn_status", {"agent_id": "abc123"}, mgr)
+    assert status.startswith(f"[STOPPED · {STOPPED_ANSWER_NOTE}]\n") and FINISHED in status
+    assert STOPPED_RUN_NOTE not in status
+    record = _wave_record(_manager_with(stopped=True, answer_finished=True), monkeypatch)
+    assert record["status"] == "stopped" and record["note"] == STOPPED_ANSWER_NOTE
+    assert record["text"] == FINISHED
 
 
 def test_an_error_wins_over_a_stop(monkeypatch):
