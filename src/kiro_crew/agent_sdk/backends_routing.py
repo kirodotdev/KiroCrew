@@ -407,14 +407,20 @@ ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS: FrozenSet[str] = frozenset(
 #: chat that is not a crew member's. Context assembly asks it by provider label
 #: (``agent_sdk.drivers.acp.crew_loads_spec_steering``).
 #:
-#: claude, codex, opencode and pi are the members: each is handed no spec, reads
-#: no ``.kiro/steering`` tree of its own, and Crew's prompt text reaches each one.
+#: claude, codex, opencode, pi and antigravity are the members: each is handed no spec,
+#: reads no ``.kiro/steering`` tree of its own, and Crew's prompt text reaches each one.
 #: kiro-cli is NOT a member and must never become one: it reads the spec off disk,
 #: so membership would send every document twice. KAS is not either: it reports
 #: ``native_steering`` and loads the trees itself. The other harnesses stay out
 #: until their prompt is shown to carry the documents.
 ACP_BACKENDS_CREW_LOADS_SPEC_STEERING: FrozenSet[str] = frozenset(
-    {ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI}
+    {
+        ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_PI,
+        ACP_BACKEND_ANTIGRAVITY,
+    }
 )
 
 #: Backends that read the project's ``AGENTS.md`` themselves from the session's
@@ -422,12 +428,20 @@ ACP_BACKENDS_CREW_LOADS_SPEC_STEERING: FrozenSet[str] = frozenset(
 #: (``agent_sdk.drivers.acp.reads_project_agents_md``). Crew sends the project as
 #: the ACP ``cwd``. codex is a member: its project-doc discovery reads ``AGENTS.md``
 #: from it. opencode and pi are members: each loads ``AGENTS.md`` from its working
-#: directory and the folders above it into its system prompt. claude is not: it reads
-#: the file only through a project ``CLAUDE.md`` that imports or links to it, and only
-#: when its session loads the project's memory files, so the load leaves it out there
-#: per session (``context_assembly.agent_spec.harness_reads_agents_md``), not by label.
+#: directory and the folders above it into its system prompt. antigravity is a
+#: member: its local harness binary (``localharness_external``) discovers
+#: ``GEMINI.md``, ``AGENTS.md`` and ``.agents/rules/*.md`` hierarchically from ``cwd``
+#: (``Directory & Project Rules``). claude is not: it reads the file only through a
+#: project ``CLAUDE.md`` that imports or links to it, and only when its session loads
+#: the project's memory files, so the load leaves it out there per session
+#: (``context_assembly.agent_spec.harness_reads_agents_md``), not by label.
 ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD: FrozenSet[str] = frozenset(
-    {ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI}
+    {
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_PI,
+        ACP_BACKEND_ANTIGRAVITY,
+    }
 )
 
 
