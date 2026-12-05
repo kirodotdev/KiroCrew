@@ -3805,7 +3805,11 @@
     "restartButton": {
       "apply_restart": "Apply & Restart",
       "restarting": "Restarting…",
-      "sessions_restarted_but_mcp_sync_failed": "Sessions restarted, but MCP sync failed — check gateway logs"
+      "sessions_restarted_but_mcp_sync_failed": "Sessions restarted, but MCP sync failed — check gateway logs",
+      "sessions_restarted_but_mcp_broker_failed": "Sessions restarted, but shared MCP servers didn't restart ({{names}}) — check gateway logs",
+      "sessions_restarted_but_mcp_broker_failed_unnamed": "Sessions restarted, but shared MCP servers didn't restart — check gateway logs",
+      "sessions_restarted_but_mcp_sync_and_broker_failed": "Sessions restarted, but MCP sync failed and shared MCP servers didn't restart ({{names}}) — check gateway logs",
+      "sessions_restarted_but_mcp_sync_and_broker_failed_unnamed": "Sessions restarted, but MCP sync failed and shared MCP servers didn't restart — check gateway logs"
     },
     "runInTerminalBtn": {
       "cancel": "Cancel",

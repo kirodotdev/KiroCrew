@@ -1559,6 +1559,26 @@ reconcile that failed is reported in the danger tint instead of the usual
 user sees is not honesty — the sessions did restart, but against a config that
 may not match the sources, and that is the one thing the caller needs told.
 
+A shared (stubbed) server's launch and env are fixed when the MCP gateway broker
+starts, so the same route also restarts the broker (a running one, or one that
+failed to start) before it resets the sessions: the same stop-then-start as the
+sharing switch, on the set the broker already serves. The rewriter then re-reads
+the synced specs, writes fresh overlays and env sidecars, and the new daemon
+starts each backend with the saved env. That pass records each changed launch it
+admits, as any broker start does, and lists one it refuses for review under MCP
+Servers > Sharing. Only the owner's dashboard restarts the broker, as the
+sharing switch requires; an app token or an internal caller relaunches the chats
+only. The response carries `mcp_broker_restarted` (`null` when no shared server
+is served or no broker can run here, or for a caller other than the owner's
+dashboard; `false` for a broker that failed to start, which the press starts
+again; `true` only when the new daemon runs and answers a ping, while each
+backend still spawns on its first use and a failed launch reports on that tool
+call) and, when it is `false`, `mcp_not_restarted` (the shared servers, none of
+whose restart can be confirmed); `RestartButton` names them in the danger tint,
+in one sentence with a failed MCP sync, and leaves the names out when the list
+is empty. The route answers only once the background relaunch is done, so the
+button reads "Restarting…" until then.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
