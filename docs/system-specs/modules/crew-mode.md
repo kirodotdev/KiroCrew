@@ -6541,7 +6541,12 @@ record would refuse as unknown keys) of a server the gateway lists as switched o
 (`member_capability_catalog._switched_on`). A card's params and plan reach the
 proposing Bot, so the entry's `env` and `headers` values are masked on the card
 (`member_capability_catalog.mask_settings`: each set value reads `[REDACTED]`,
-the keys stay), and an entry that would still show a credential once masked
+the keys stay), as is a `url` that `agent_capabilities.safe_view` hides whole
+(user info, a query string, an address that does not parse, or a credential-shaped
+string or setting value inside it), which the apply fills in from the gateway's own
+entry like the setting values, so the Bot's file gets the main entry's name and
+address byte for byte and a remote server's sign-in carries over; an entry
+that would still show a credential once masked
 (`agent_capabilities.safe_view`: a credential argument such as
 `--api-key <value>`, `--token=<value>` or `-e NAME=<value>`, or a setting value
 repeated in an argument) is refused `carries_settings` and the conductor tells
@@ -6559,11 +6564,12 @@ Bot's): an id only the edition package registry holds is refused
 the conductor asks for it with `source: "gateway"`. A draft of additions takes
 only `additions` and `enroll`
 (`invalid_additions` otherwise): the card folds its raw rows under Details, so a
-raw operation riding along would be folded there unseen. The `crewmate.capabilities` card shows the full launch line, a
+raw operation riding along would be folded there unseen. The `crewmate.capabilities` card shows the full launch line
+(a masked value or url as `[REDACTED]`), a
 "comes from" row per server (this gateway's only while the draft's entry still
 equals, key for key, what a file takes from the gateway's switched-on entry
 (`transport_for_file`: command, args, env, headers, cwd and the rest), as it
-is or with its env and header values masked,
+is or as its card shows it masked (`mask_settings`),
 `member_capability_catalog.gateway_matches`, re-read when the card is built; the
 registry id otherwise). The `origins` map is the gateway's own record:
 `propose_change` (`POST /api/cards/agent/propose`) refuses a

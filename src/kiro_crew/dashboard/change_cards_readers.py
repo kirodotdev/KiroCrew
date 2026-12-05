@@ -388,7 +388,7 @@ def after_shows_the_write(
         from kiro_crew.dashboard.handlers.member_capability_catalog import mask_settings
 
         # Undo removes the record this card wrote: the same card id and entry,
-        # read as the card shows it (the snapshot masks env and header values).
+        # read as the card shows it (the snapshot masks what the card masks).
         written = ev[0].get("card_id") if ev else None
         return (
             bool(written)
