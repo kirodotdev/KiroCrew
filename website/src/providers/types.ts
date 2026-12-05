@@ -1,3 +1,4 @@
+import type { PlanLimits } from '../api/planLimits'
 import type { ChatSlot } from '../types'
 
 // KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
@@ -99,6 +100,8 @@ export interface NormalizedUsage {
   tokenProviderModels?: Record<string, string[]>
   /** The gateway's local calendar day (`YYYY-MM-DD`), the key `tokenDailyHistory` files days under. */
   localDay?: string
+  /** The plan windows Codex reports for its account; absent when the route sends none. */
+  planLimits?: PlanLimits
 }
 
 export interface NormalizedProviderHook {

@@ -166,8 +166,9 @@ async def _send_harness_command(message: str, state: DashboardState, slot: _Chat
         return ""
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     cc_provider = is_claude_code(cfg.agent.provider)
-    key = effective_session_key(slot)
-    forwarded = await _forwards_harness_command(state, key, first_word, cc_provider=cc_provider)
+    forwarded = await _forwards_harness_command(
+        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
+    )
     return first_word if forwarded else ""
 
 

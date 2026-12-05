@@ -478,7 +478,10 @@ def _merge_file_lesson(item: NewItem, repo_scope: str | None, store: str) -> Wri
             repo_scope=repo_scope,
             applies="on_topic" if item.kind == "finding" else "always",
             written_by=written_by_of_meta(item.meta),
-        )
+        ),
+        # A new item met the cap in the provider content screen before ``put``;
+        # a move or restore copies a lesson already stored, as the index branch does.
+        new_lesson=False,
     )
     return WriteResult(outcome if outcome in ("inserted", "unchanged") else "refused")
 

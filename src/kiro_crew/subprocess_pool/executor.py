@@ -117,9 +117,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from concurrent.futures import Executor, Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
+
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -847,14 +849,16 @@ class SubprocessPoolExecutor(Executor):
         # ``select`` cannot watch a pipe: that request runs on ``_bounded_readers``
         # (below) while the caller waits on its future. This pool serves every
         # ``submit``/``map`` callable, which is what keeps the class substitutable for
-        # a ThreadPoolExecutor.
-        self._fallback = ThreadPoolExecutor(
+        # a ThreadPoolExecutor. Both pools only enqueue in ``submit``: the event loop
+        # submits to them, and a stdlib pool's ``submit`` waits while any other
+        # thread starts a stdlib pool worker.
+        self._fallback = EnqueueOnlyThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-inline"
         )
         # Where ``select`` cannot arm a deadline on the pipe (Windows) the read runs on
         # one of THESE threads, kept apart from ``_fallback`` so a reader left blocked
         # on a dead child's pipe cannot starve the callables ``submit`` carries.
-        self._bounded_readers = ThreadPoolExecutor(
+        self._bounded_readers = EnqueueOnlyThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-read"
         )
         self._shutdown = threading.Event()
