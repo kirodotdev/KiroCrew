@@ -22,8 +22,9 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a loopback ``host:port``
-  the OPERATOR listed in ``dashboard.browser_local_origins``, is ever opened.
+* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+  (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
+  ``dashboard.browser_local_origins``, is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the
@@ -102,9 +103,10 @@ _NOT_INSTALLED_TEXT = (
 )
 
 _URL_GATE_TEXT = (
-    "Error: the browser tool only opens public http(s) URLs, plus loopback origins "
+    "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
+    "dev name such as myapp.test:80). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "

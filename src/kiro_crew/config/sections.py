@@ -291,8 +291,11 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
     _BROWSER_LOCAL_HOSTS,
+    _BROWSER_LOCAL_NAME,
+    _BROWSER_LOCAL_NAME_RE,
     _GITHUB_PUBLIC_HOSTS,
     _GITLAB_HOST_NAME_RE,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     _coerce_bitbucket_server_hosts,
