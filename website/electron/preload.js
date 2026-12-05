@@ -324,6 +324,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   restart: () => ipcRenderer.invoke("gateway:restart"),
 });
 
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
