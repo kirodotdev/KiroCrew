@@ -352,8 +352,10 @@ class TestRunChatLocalCommands:
         cfg.save()
         # save() keeps the harness fields as stored, so the choice goes on disk.
         pin_harness_choice(member_acp_backend="claude")
-        member_memory_auth.bind_private_session_store(
-            chat_runner.effective_session_key(slot), store
+        await asyncio.to_thread(
+            member_memory_auth.bind_private_session_store,
+            chat_runner.effective_session_key(slot),
+            store,
         )
         client.capabilities = capabilities_for("")
         client.memory_mode = "persistent"
