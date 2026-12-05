@@ -1232,3 +1232,50 @@ the default path.
 `_BACKGROUND_CC_MODEL` or a `_FALLBACK_` map. Tests live outside `src/kiro_crew/`,
 so they are out of its reach. It reads only the lines a change adds, so an existing
 literal elsewhere in a file does not exempt a new one.
+
+## Per-task-kind defaults (`agent.task_kind_models`, `agent.task_kind_efforts`)
+
+An opt-in, owner-set default model and reasoning effort for a KIND of work. Both
+maps are empty by default, so nothing changes until the owner sets a kind. The
+kinds are a closed vocabulary (`config.sections.TASK_KINDS`: `coding`, `research`,
+`writing`, `review`); a key outside it is dropped on load and has no Settings
+path. Either field of a kind may be omitted, and an omitted field defers to the
+next tier. The code names no model and no level: values are whatever the owner
+sets, validated like every other model pin and effort.
+
+**What names a kind.** Only an explicit signal: `spawn_run`'s `task_kind` (batch
+wide; a `tasks[]` object may override it), carried as `POST /api/spawn`
+`task_kind` into `SubagentInfo.task_kind` and then to the provider factory as
+`task_kind`. There is no classifier, and no Decisions dimension.
+
+**Order, highest first.** A kind sits below every pin that names a session or a
+caller, and above the chat default.
+
+| Tier (model) | Tier (effort) |
+|---|---|
+| explicit per-spawn / per-session `model` | explicit per-spawn / per-session effort |
+| `agent.role_models.subagent` (sub-agent role pin) | `agent.role_efforts.subagent` |
+| the crew's own `model`, the template's `model` (spec pin), an app's `model` | the crew's own `reasoning_effort` |
+| **`agent.task_kind_models.<kind>`** | **`agent.task_kind_efforts.<kind>`** |
+| `agent.model` | role default (background workers), else `agent.reasoning_effort` |
+| installed agent file / backend default | provider default |
+
+The model tier is placed in `resolve_effective_model`, `session._session_model`
+and `KiroCrewConfig.acp_effective_model` (the factory's selection, which the
+effort gate keys on); the effort tier is in `KiroCrewConfig.resolve_session_effort`.
+All take `task_kind`, so the chip, the wire and the spawn receipt agree. A
+session that names no kind resolves exactly as before.
+
+**Safety.** The caller names a KIND, never a model or a level: `task_kind` is an
+allow-list (a model id or a level is refused), and what a kind runs on is the
+owner's map. The map is writable only through `agent.task_kind_models.<kind>`
+(same grammar and entitlement check as `agent.role_models.*`, so an unserved id
+fails at write time) and `agent.task_kind_efforts.<kind>` (the `EFFORT_LEVELS`
+enum, so an unknown level is refused). Both paths are card-editable and listed in
+`_CANNOT_WIDEN_SETTINGS`: they change which model runs, not what an agent may do.
+`model_owner_only` (`auto` / `Auto (decision model)`) is untouched.
+
+**Placement.** A sub-agent whose kind the owner pinned starts its own process,
+like any model or effort pin: the parent's shared runtime cannot switch either
+per session (`run_start._task_kind_pinned`). A pinned kind also keeps an
+otherwise unpinned start out of `model.route`'s derived tiers.

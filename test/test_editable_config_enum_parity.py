@@ -33,6 +33,11 @@ _SCHEMA_DECLARES_NO_ENUM: dict[str, str] = {
     "agent.role_efforts.optimizer": "per-role key of a dict entry",
     "agent.role_efforts.subagent": "per-role key of a dict entry",
     "agent.role_efforts.subagent_light": "per-role key of a dict entry",
+    # ``agent.task_kind_efforts`` is the same shape, keyed by task kind.
+    "agent.task_kind_efforts.coding": "per-kind key of a dict entry",
+    "agent.task_kind_efforts.research": "per-kind key of a dict entry",
+    "agent.task_kind_efforts.review": "per-kind key of a dict entry",
+    "agent.task_kind_efforts.writing": "per-kind key of a dict entry",
     # Onboarding profile slugs: the schema types them as plain strings.
     "dashboard.user_role": "plain string in the schema",
     "dashboard.user_technical_level": "plain string in the schema",

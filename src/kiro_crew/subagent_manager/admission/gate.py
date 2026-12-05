@@ -123,6 +123,7 @@ class _GateMixin(ManagerComponent):
         failover_from: str | None = None,
         label: str = "",
         isolate: str = "",
+        task_kind: str = "",
         _execution_context: dict | None = None,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
@@ -809,6 +810,8 @@ class _GateMixin(ManagerComponent):
             "label": label,
             # Same reason: a queued row would otherwise start in the shared checkout.
             "isolate": isolate,
+            # Same reason: a queued row would otherwise lose the owner's per-kind default.
+            "task_kind": task_kind,
             "allowed_tools": allowed_tools,
             "bare": bare,
             "cwd": resolved_cwd,
@@ -1151,6 +1154,7 @@ class _GateMixin(ManagerComponent):
             "execution_context": execution,
             "cwd": resolved_cwd,
             "isolate": isolate,
+            "task_kind": task_kind or "",
         }
         # A remote session's child works in that workspace; only its engine runs
         # here, and it is never put on its parent's runtime (``_run_inner``).

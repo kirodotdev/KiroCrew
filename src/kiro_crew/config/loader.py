@@ -586,6 +586,7 @@ def resolve_effective_model(
     app_name: str = "",
     backend: str | None = None,
     template: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """Return the model a new session on *agent_name* would start with.
 
@@ -598,8 +599,10 @@ def resolve_effective_model(
        the template's pinned ``model`` (skipped for the built-in ``kirocrew``
        agent, which tracks the global by design)
     3. for a session an app owns (*app_name*), the user's ``apps.<name>.model``
-    4. the global ``agent.model`` default
-    5. the installed ``kirocrew.json`` / bundled ``defaults.json`` model
+    4. for a worker whose caller named a task kind (*task_kind*), the owner's
+       ``agent.task_kind_models.<kind>`` pin
+    5. the global ``agent.model`` default
+    6. the installed ``kirocrew.json`` / bundled ``defaults.json`` model
 
     A per-session pick outranks all of these and is NOT considered here — the
     caller holds it. Returns ``""`` when every tier defers, meaning the backend
@@ -632,6 +635,9 @@ def resolve_effective_model(
     app_pin = _in_scope(app_model_pin(config, app_name))
     if app_pin:
         return app_pin
+    kind_pin = _in_scope(config.agent.task_kind_model(task_kind))
+    if kind_pin:
+        return kind_pin
 
     configured = normalize_agent_model(config.agent.model)
     if _in_scope(configured):

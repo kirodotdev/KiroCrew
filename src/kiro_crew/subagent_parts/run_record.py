@@ -496,6 +496,12 @@ class SubagentInfo:
     # Wins over the ``role_efforts['subagent']`` pin; ``""`` defers to it.
     # Like ``model``, a non-empty value forces the dedicated-process path.
     reasoning_effort: str = ""
+    # The KIND of work the caller named (spawn_run ``task_kind``, one of
+    # ``config.TASK_KINDS``). Only a key into the owner's
+    # ``agent.task_kind_models`` / ``task_kind_efforts`` maps: the caller never
+    # names a model or level through it, and an unpinned kind changes nothing.
+    # A kind the owner pinned forces the dedicated-process path, like a pin.
+    task_kind: str = ""
     # Per-call backend (spawn_run ``backend``): the harness this run starts on
     # instead of the gateway default. ``None`` = the default; ``""`` is Kiro's
     # own id. Like ``model``, a value forces the dedicated-process path -- the

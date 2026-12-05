@@ -74,6 +74,7 @@ from kiro_crew.config.sections import (
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TASK_KINDS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
@@ -229,6 +230,19 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # Per-task-KIND default model (spawn_run task_kind), one row per kind in
+    # ``TASK_KINDS``. Same grammar and entitlement validation as the role pins,
+    # so a kind can never be set to a model the account cannot run; "" / "auto"
+    # unsets the kind.
+    **{
+        f"agent.task_kind_models.{_kind}": {
+            "type": "str",
+            "max_len": 64,
+            "pattern": _MODEL_PIN_PATTERN,
+            "validate_fn": _validate_role_model,
+        }
+        for _kind in TASK_KINDS
+    },
     # Throttle-exhaustion fallback model. Single value: "auto" (default) defers
     # to the backend's availability-aware routing; a concrete id is tried first
     # with "auto" as the final fallthrough; "" disables the feature. Same
@@ -258,6 +272,12 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # Per-task-kind reasoning effort, paired with task_kind_models. Same enum as
+    # the chat default, so an unknown level is refused here with the list.
+    **{
+        f"agent.task_kind_efforts.{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
+        for _kind in TASK_KINDS
+    },
     # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
     "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},

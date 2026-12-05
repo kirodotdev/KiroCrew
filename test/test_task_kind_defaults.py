@@ -1,0 +1,435 @@
+"""Per-task-kind default model and reasoning effort (agent.task_kind_models /
+agent.task_kind_efforts).
+
+Covers: the opt-in default (empty map changes nothing), coercion of unknown
+kinds and levels, the resolution order on the model ladder and the effort chain,
+the spawn surface (a caller names only a KIND, never a model or a level), the
+Settings write gate, and the sub-agent placement rule (an owner-pinned kind
+starts its own process, like any other pin).
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.config.loader import (
+    AgentConfig,
+    KiroCrewAgentConfig,
+    KiroCrewConfig,
+    resolve_effective_model,
+)
+
+# Post-split names are not re-exported by the frozen loader facade
+# (test_config_module_boundaries pins that import block): reach the module.
+from kiro_crew.config.sections import (
+    TASK_KINDS,
+    coerce_task_kind_efforts,
+    coerce_task_kind_models,
+)
+from kiro_crew.session import _session_model
+from kiro_crew.validation import SPAWN_RUN_SCHEMA, ValidationError, validate_tool_args
+
+# Any well-formed ids: the tests pin PRECEDENCE, not a model. Nothing here
+# names a real or a preferred model (model-selection.md).
+KIND_MODEL = "kind-model"
+GLOBAL_MODEL = "global-model"
+TEMPLATE_MODEL = "template-model"
+CREW_MODEL = "crew-model"
+
+
+def _load_from_dict(data: object) -> KiroCrewConfig:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        json.dump(data, f)
+        tmp = Path(f.name)
+    try:
+        with unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=tmp):
+            return KiroCrewConfig.load()
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _cfg(
+    agents: dict,
+    global_model: str = "",
+    *,
+    kind_models: dict | None = None,
+    kind_efforts: dict | None = None,
+    global_effort: str = "",
+) -> KiroCrewConfig:
+    cfg = _load_from_dict({"agents": {"seed": {}}, "default_agent": "seed"})
+    cfg.agent.model = global_model
+    cfg.agent.reasoning_effort = global_effort
+    cfg.agent.task_kind_models = coerce_task_kind_models(kind_models or {})
+    cfg.agent.task_kind_efforts = coerce_task_kind_efforts(kind_efforts or {})
+    cfg.agents = {n: KiroCrewAgentConfig(**a) for n, a in agents.items()}
+    cfg.default_agent = next(iter(agents))
+    return cfg
+
+
+@pytest.fixture
+def specs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A kiro agent spec dir with one template that pins its own model."""
+    d = tmp_path / "agents"
+    d.mkdir()
+    (d / "pinned.json").write_text(
+        json.dumps({"name": "pinned", "model": TEMPLATE_MODEL}), encoding="utf-8"
+    )
+    (d / "unpinned.json").write_text(json.dumps({"name": "unpinned"}), encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.config.loader.kiro_agents_dir", lambda: d)
+    return d
+
+
+# ── coercion and the opt-in default ──────────────────────────────────────────
+class TestCoercion:
+    def test_default_is_empty(self) -> None:
+        """OPT-IN PIN: a fresh config pins nothing for any kind."""
+        agent = AgentConfig()
+        assert agent.task_kind_models == {}
+        assert agent.task_kind_efforts == {}
+        for kind in TASK_KINDS:
+            assert agent.task_kind_model(kind) == ""
+            assert agent.task_kind_effort(kind) == ""
+
+    def test_unknown_kind_is_dropped(self) -> None:
+        assert coerce_task_kind_models({"coding": KIND_MODEL, "cooking": KIND_MODEL}) == {
+            "coding": KIND_MODEL
+        }
+        assert coerce_task_kind_efforts({"review": "high", "cooking": "high"}) == {"review": "high"}
+
+    def test_auto_and_junk_mean_unset(self) -> None:
+        assert coerce_task_kind_models({"coding": "auto", "research": 7, "writing": ""}) == {}
+        assert coerce_task_kind_efforts({"coding": "", "research": None}) == {}
+
+    def test_unknown_effort_level_is_dropped_on_load(self) -> None:
+        """The file-load path degrades; the Settings API refuses (below)."""
+        assert coerce_task_kind_efforts({"coding": "turbo"}) == {}
+
+    def test_readers_coerce_a_directly_built_config(self) -> None:
+        agent = AgentConfig(
+            task_kind_models={"coding": KIND_MODEL, "nope": "x", "writing": "auto"},
+            task_kind_efforts={"coding": "high", "writing": "turbo"},
+        )
+        assert agent.task_kind_model("coding") == KIND_MODEL
+        assert agent.task_kind_model("nope") == ""
+        assert agent.task_kind_model("writing") == ""
+        assert agent.task_kind_effort("coding") == "high"
+        assert agent.task_kind_effort("writing") == ""
+
+    def test_unknown_or_empty_kind_resolves_unset(self) -> None:
+        agent = AgentConfig(task_kind_models={"coding": KIND_MODEL})
+        assert agent.task_kind_model("") == ""
+        assert agent.task_kind_model(None) == ""
+        assert agent.task_kind_model("cooking") == ""
+
+    def test_round_trips_through_the_loader(self) -> None:
+        cfg = _load_from_dict(
+            {
+                "agents": {"seed": {}},
+                "default_agent": "seed",
+                "agent": {
+                    "task_kind_models": {"coding": KIND_MODEL, "bogus": "x"},
+                    "task_kind_efforts": {"coding": "low", "writing": "turbo"},
+                },
+            }
+        )
+        assert cfg.agent.task_kind_models == {"coding": KIND_MODEL}
+        assert cfg.agent.task_kind_efforts == {"coding": "low"}
+
+
+# ── model resolution order ───────────────────────────────────────────────────
+class TestModelPrecedence:
+    def test_no_kind_named_changes_nothing(self, specs_dir: Path) -> None:
+        """A pinned kind is inert for a session that names no kind."""
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert resolve_effective_model(cfg, "crew") == GLOBAL_MODEL
+        assert _session_model(cfg, "unpinned", crew_agent="") == GLOBAL_MODEL
+
+    def test_unpinned_kind_falls_to_the_global(self, specs_dir: Path) -> None:
+        cfg = _cfg({"crew": {"kiro_agent": "unpinned"}}, GLOBAL_MODEL)
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == GLOBAL_MODEL
+
+    def test_kind_outranks_the_global(self, specs_dir: Path) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == KIND_MODEL
+        assert _session_model(cfg, "unpinned", crew_agent="", task_kind="coding") == KIND_MODEL
+
+    def test_other_kind_does_not_apply(self, specs_dir: Path) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert resolve_effective_model(cfg, "crew", task_kind="writing") == GLOBAL_MODEL
+
+    def test_template_pin_outranks_the_kind(self, specs_dir: Path) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "pinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == TEMPLATE_MODEL
+
+    def test_crew_pin_outranks_the_kind(self, specs_dir: Path) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned", "model": CREW_MODEL}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == CREW_MODEL
+        assert _session_model(cfg, "crew", task_kind="coding") == CREW_MODEL
+
+    def test_factory_selection_agrees_with_the_ladder(self, specs_dir: Path) -> None:
+        """``acp_effective_model`` is what the factory keys its effort gate on; it
+        must place the kind where the ladder does: under a template pin, over
+        the global."""
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+        )
+        assert cfg.acp_effective_model("unpinned", None, task_kind="coding") == KIND_MODEL
+        assert cfg.acp_effective_model("pinned", None, task_kind="coding") == TEMPLATE_MODEL
+        assert cfg.acp_effective_model("unpinned", None) == GLOBAL_MODEL
+        # An explicit caller pick (the session's own model) outranks every tier.
+        assert cfg.acp_effective_model("unpinned", "picked", task_kind="coding") == "picked"
+
+
+# ── effort resolution order ──────────────────────────────────────────────────
+class TestEffortPrecedence:
+    def test_no_kind_or_unpinned_kind_inherits_the_chat_default(self) -> None:
+        cfg = _cfg({"crew": {"kiro_agent": "kirocrew"}}, global_effort="low")
+        assert cfg.resolve_session_effort("crew") == "low"
+        assert cfg.resolve_session_effort("crew", task_kind="coding") == "low"
+
+    def test_kind_outranks_the_chat_default(self) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "kirocrew"}},
+            global_effort="low",
+            kind_efforts={"coding": "high"},
+        )
+        assert cfg.resolve_session_effort("crew", task_kind="coding") == "high"
+        assert cfg.resolve_session_effort("crew", task_kind="review") == "low"
+        assert cfg.resolve_session_effort("crew") == "low"
+
+    def test_crew_pin_outranks_the_kind(self) -> None:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "kirocrew", "reasoning_effort": "medium"}},
+            global_effort="low",
+            kind_efforts={"coding": "high"},
+        )
+        assert cfg.resolve_session_effort("crew", task_kind="coding") == "medium"
+
+    def test_either_field_may_be_omitted(self, specs_dir: Path) -> None:
+        """A kind with only an effort leaves the model to the next tier, and the
+        other way round."""
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_efforts={"coding": "high"},
+            global_effort="low",
+        )
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == GLOBAL_MODEL
+        assert cfg.resolve_session_effort("crew", task_kind="coding") == "high"
+        cfg2 = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models={"coding": KIND_MODEL},
+            global_effort="low",
+        )
+        assert resolve_effective_model(cfg2, "crew", task_kind="coding") == KIND_MODEL
+        assert cfg2.resolve_session_effort("crew", task_kind="coding") == "low"
+
+
+# ── the spawn surface: a caller names a KIND, never a model ──────────────────
+class TestSpawnSurface:
+    def test_known_kinds_are_accepted(self) -> None:
+        for kind in TASK_KINDS:
+            got = validate_tool_args({"task": "x", "task_kind": kind}, SPAWN_RUN_SCHEMA)
+            assert got["task_kind"] == kind
+
+    def test_a_model_id_or_a_level_is_refused_as_a_kind(self) -> None:
+        for bad in (KIND_MODEL, "high", "auto", "Coding"):
+            with pytest.raises(ValidationError):
+                validate_tool_args({"task": "x", "task_kind": bad}, SPAWN_RUN_SCHEMA)
+
+    def test_per_task_override_takes_only_a_known_kind(self) -> None:
+        got = validate_tool_args(
+            {"tasks": [{"task": "x", "task_kind": "review"}]}, SPAWN_RUN_SCHEMA
+        )
+        assert got["tasks"][0]["task_kind"] == "review"
+        with pytest.raises(ValidationError):
+            validate_tool_args({"tasks": [{"task": "x", "task_kind": "x"}]}, SPAWN_RUN_SCHEMA)
+
+    def test_spawn_run_forwards_the_kind_and_a_per_task_override(self, monkeypatch) -> None:
+        from kiro_crew import mcp_core
+        from kiro_crew.mcp_shared_calls import DeferredTool, drive_deferred
+        from kiro_crew.mcp_tools.spawn import spawn_run
+
+        posted: list[dict] = []
+
+        def fake_post(path, body, **_kw):
+            posted.append(body)
+            return {"id": f"a{len(posted)}", "status": "spawned", "parent_work_supported": False}
+
+        monkeypatch.setattr(mcp_core, "_post", fake_post)
+        out = spawn_run(
+            "spawn_run",
+            {
+                "tasks": ["one", {"task": "two", "task_kind": "review"}],
+                "task_kind": "coding",
+            },
+        )
+        if isinstance(out, DeferredTool):
+            drive_deferred(out)
+        assert [b.get("task_kind") for b in posted] == ["coding", "review"], posted
+        # Nothing on the wire carries a model or a level the caller did not name.
+        assert all("model" not in b and "reasoning_effort" not in b for b in posted)
+
+
+# ── the Settings write gate ──────────────────────────────────────────────────
+def _make_patch_app() -> web.Application:
+    from kiro_crew.dashboard.handlers import api_kirocrew_config_patch
+
+    @web.middleware
+    async def _owner(request, handler):
+        request["user"] = "local-app"
+        request["app"] = ""
+        state = request.app.get("state")
+        if state is not None:
+            state.owner_id = ""
+        return await handler(request)
+
+    app = web.Application(middlewares=[_owner])
+    app["state"] = SimpleNamespace()
+    app.router.add_patch("/api/config/kirocrew", api_kirocrew_config_patch)
+    return app
+
+
+@pytest.fixture
+def tmp_config(tmp_path: Path):
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "agents": {"kirocrew": {"kiro_agent": "kirocrew"}},
+                "default_agent": "kirocrew",
+                "agent": {"approval_mode": "auto"},
+                "auto_update": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=cfg_path):
+        yield cfg_path
+
+
+async def _patch(client, path, value):
+    return await client.patch("/api/config/kirocrew", json={"path": path, "value": value})
+
+
+class TestSettingsWriteGate:
+    @pytest.mark.asyncio
+    async def test_every_kind_is_an_editable_key(self) -> None:
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+        for kind in TASK_KINDS:
+            assert f"agent.task_kind_models.{kind}" in _EDITABLE_CONFIG
+            assert f"agent.task_kind_efforts.{kind}" in _EDITABLE_CONFIG
+        # A kind outside the vocabulary has no key, so nothing can write it.
+        assert "agent.task_kind_models.cooking" not in _EDITABLE_CONFIG
+
+    @pytest.mark.asyncio
+    async def test_kind_model_nests_under_the_agent_section(self, tmp_config, monkeypatch) -> None:
+        from kiro_crew.dashboard.handlers import core
+
+        monkeypatch.setattr(core, "_active_advertised_ids", lambda req, **_kw: None)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers._model_rejected_reason",
+            lambda m, provider=None, **_kw: None,
+        )
+        async with TestClient(TestServer(_make_patch_app())) as c:
+            resp = await _patch(c, "agent.task_kind_models.coding", KIND_MODEL)
+            assert resp.status == 200, await resp.text()
+            resp = await _patch(c, "agent.task_kind_efforts.coding", "high")
+            assert resp.status == 200, await resp.text()
+        data = json.loads(tmp_config.read_text(encoding="utf-8"))
+        assert data["agent"]["task_kind_models"] == {"coding": KIND_MODEL}
+        assert data["agent"]["task_kind_efforts"] == {"coding": "high"}
+        assert data["agent"]["approval_mode"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_unknown_effort_level_is_refused(self, tmp_config) -> None:
+        async with TestClient(TestServer(_make_patch_app())) as c:
+            resp = await _patch(c, "agent.task_kind_efforts.coding", "turbo")
+            assert resp.status == 400
+            assert "turbo" in await resp.text() or "must be one of" in await resp.text()
+
+    @pytest.mark.asyncio
+    async def test_unknown_model_is_refused_the_way_a_role_pin_is(
+        self, tmp_config, monkeypatch
+    ) -> None:
+        """Same validator as ``agent.role_models.*``: a well-formed id the account
+        is not served fails visibly at write time."""
+        from kiro_crew.dashboard.handlers import core
+
+        monkeypatch.setattr(core, "_active_advertised_ids", lambda req, **_kw: ["served-model"])
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers._model_rejected_reason",
+            lambda m, provider=None, **_kw: None,
+        )
+        async with TestClient(TestServer(_make_patch_app())) as c:
+            resp = await _patch(c, "agent.task_kind_models.coding", "unserved-model")
+            assert resp.status == 400
+            assert "not available" in await resp.text()
+            resp = await _patch(c, "agent.task_kind_models.coding", "bad; rm -rf /")
+            assert resp.status == 400
+
+    @pytest.mark.asyncio
+    async def test_unknown_kind_is_not_editable(self, tmp_config) -> None:
+        async with TestClient(TestServer(_make_patch_app())) as c:
+            resp = await _patch(c, "agent.task_kind_models.cooking", KIND_MODEL)
+            assert resp.status == 400
+
+    def test_a_card_cannot_widen_through_a_kind(self) -> None:
+        """Every editable path is classified for the change card; a kind's
+        model or effort changes which model runs, never what an agent may do."""
+        from kiro_crew.change_card_catalog_kinds import _CANNOT_WIDEN_SETTINGS
+
+        for kind in TASK_KINDS:
+            assert f"agent.task_kind_models.{kind}" in _CANNOT_WIDEN_SETTINGS
+            assert f"agent.task_kind_efforts.{kind}" in _CANNOT_WIDEN_SETTINGS
+
+
+# ── sub-agent placement: an owner-pinned kind is a pin ───────────────────────
+class TestSubagentPlacement:
+    def test_pinned_kind_rules_out_the_shared_runtime(self) -> None:
+        from kiro_crew.subagent_manager import run_start
+
+        cfg = KiroCrewConfig(agent=AgentConfig(task_kind_efforts={"coding": "high"}))
+        assert run_start._task_kind_pinned("coding", cfg) is True
+        assert run_start._task_kind_pinned("writing", cfg) is False
+        cfg2 = KiroCrewConfig(agent=AgentConfig(task_kind_models={"review": KIND_MODEL}))
+        assert run_start._task_kind_pinned("review", cfg2) is True
+        assert run_start._task_kind_pinned("review", KiroCrewConfig(agent=AgentConfig())) is False
+
+    def test_the_run_record_carries_the_kind(self) -> None:
+        from kiro_crew.subagent import SubagentInfo
+
+        assert SubagentInfo(id="a1", task="x", task_kind="coding").task_kind == "coding"
+        assert SubagentInfo(id="a1", task="x").task_kind == ""

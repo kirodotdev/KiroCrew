@@ -6384,3 +6384,14 @@ runs, through the two halves above. The boundary is not re-derived per surface:
 because it rides the release, the dashboard, a channel command and the idle sweep
 all inherit it without a call of their own, and no backend is named anywhere in
 it. `session.md` lists the sites and the two exemptions.
+
+### `task_kind` (spawn_run, `POST /api/spawn`)
+
+`task_kind` (`coding` / `research` / `writing` / `review`, optional, batch-wide,
+overridable per `tasks[]` object) names what the work is. It is only a key into
+the owner's `agent.task_kind_models` / `agent.task_kind_efforts`; it never names a
+model or level, and unpinned it changes nothing. Order and safety:
+[model-selection](../common/model-selection.md#per-task-kind-defaults-agenttask_kind_models-agenttask_kind_efforts).
+It is carried through the stagger queue (`queue_params`) and on `SubagentInfo`. Not
+persisted in the run's `state.json`, so a continuation after a restart resolves
+without it.

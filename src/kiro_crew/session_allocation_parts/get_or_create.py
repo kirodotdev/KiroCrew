@@ -313,9 +313,13 @@ def _is_member_key(key: str) -> bool:
 
 
 async def _crew_pins_effort(
-    self: SessionAllocationService, agent: str | None, crew_agent: object
+    self: SessionAllocationService,
+    agent: str | None,
+    crew_agent: object,
+    task_kind: object = None,
 ) -> bool:
-    """True when the crew this session runs as pins its own reasoning effort.
+    """True when the crew this session runs as, or the task kind the caller
+    named, pins a reasoning effort.
 
     Read off the event loop: ``load_config`` parses (and deep-copies, even on
     a cache hit) the whole config, which is not work to do inline. Only the
@@ -331,7 +335,10 @@ async def _crew_pins_effort(
     try:
         config = await asyncio.to_thread(self._deps.load_config)
         crew = crew_agent if isinstance(crew_agent, str) else None
-        return bool(config.crew_pinned_effort(agent, crew))
+        kind = task_kind if isinstance(task_kind, str) else None
+        # An owner's per-kind effort is applied the same way a crew's pin is:
+        # at spawn, through the factory. A warm claim never re-pushes it.
+        return bool(config.crew_pinned_effort(agent, crew) or config.agent.task_kind_effort(kind))
     except Exception:
         self._deps.logger.warning(
             "Could not read the crew effort pin for agent=%r; pooling as before",
@@ -1032,6 +1039,7 @@ async def _get_or_create_impl(
                 selected,
                 claim_crew,
                 app_name=app_name,
+                task_kind=extra_factory_kwargs.get("task_kind") or None,
                 session_key=key,
                 backend_override=extra_factory_kwargs.get("backend_override"),
             )
@@ -1109,7 +1117,9 @@ async def _get_or_create_impl(
     elif await _session_runs_remotely(key):
         # A pooled child is a LOCAL engine: claiming it would run a remote session here.
         pool_decision = "bypass_remote_environment"
-    elif await self._crew_pins_effort(agent, extra_factory_kwargs.get("crew_agent")):
+    elif await self._crew_pins_effort(
+        agent, extra_factory_kwargs.get("crew_agent"), extra_factory_kwargs.get("task_kind")
+    ):
         # A CREW's pinned effort is fixed at spawn time and the warm-pool
         # claim path never re-pushes it, so a warm hit would silently run
         # this crew at the wrong depth.  Cold-starting is what makes the

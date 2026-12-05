@@ -39,6 +39,7 @@ from kiro_crew.config.sections_agent_fields import (
     coerce_role_models,
     normalize_agent_model,
 )
+from kiro_crew.config.sections_agent_task_kind import TaskKindDefaults
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
@@ -98,7 +99,7 @@ def _chat_runtime_sharing_harness_defaults() -> dict:
 
 
 @dataclass
-class AgentConfig:
+class AgentConfig(TaskKindDefaults):
     approval_mode: str = field(
         default="auto",
         metadata=_meta(
