@@ -46,5 +46,22 @@ def test_other_text_is_left_alone(text):
     assert wm.mirror_text(text) == text
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        f"Start workflow `deploy` in `/w/app` (launch {TOKEN})",
+        f"Reconnect workflow runs (reconnect {TOKEN})",
+        f"[Workflow `deploy` completed] reply (observe {TOKEN})",
+    ],
+)
+def test_a_marker_row_must_be_the_whole_text_and_may_end_in_a_newline(row):
+    # Given: a marker row and its human line
+    line = wm.mirror_line(row)
+    # When / Then: a trailing newline keeps the line, a second line leaves the text alone
+    assert line is not None
+    assert wm.mirror_line(row + "\n") == line
+    assert wm.mirror_line(row + "\nmore text") is None
+
+
 def test_a_non_string_is_not_a_marker():
     assert wm.mirror_line(None) is None  # type: ignore[arg-type]

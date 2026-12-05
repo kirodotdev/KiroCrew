@@ -141,7 +141,7 @@ def rows(self: KasWorkflowRouter) -> list[dict[str, Any]]:
 
 async def recipes(self: KasWorkflowRouter, cwd: str) -> list[dict[str, Any]]:
     runtime = await self._reader()
-    project = _project(cwd)
+    project = await asyncio.to_thread(_project, cwd)
     response = await self._call(runtime, wire.METHOD_LIST_RECIPES, {"workspacePaths": [project]})
     return [r.to_payload(project) for r in wire.parse_recipes(response)]
 
@@ -155,7 +155,7 @@ async def runs(self: KasWorkflowRouter, cwd: str) -> list[dict[str, Any]]:
     this gateway still drives it.
     """
     runtime = await self._reader()
-    project = _project(cwd)
+    project = await asyncio.to_thread(_project, cwd)
     response = await self._call(runtime, wire.METHOD_LIST, {"workspacePaths": [project]})
     summaries = wire.parse_run_list(response)
     changed, forgotten = self.mirror.apply_scoped_list(
