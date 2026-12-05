@@ -119,8 +119,8 @@ def store_path(home: str | os.PathLike[str] | None = None) -> Path:
     """``<crew home>/`` :data:`PROJECT_APPROVALS_LEAF`, following ``KIROCREW_HOME``."""
     if home is not None:
         return Path(home) / PROJECT_APPROVALS_LEAF
-    env_home = os.environ.get("KIROCREW_HOME")
-    return (Path(env_home) if env_home else config_dir()) / PROJECT_APPROVALS_LEAF
+    # The resolver `recent_projects.json` is read through, so both name one home.
+    return config_dir() / PROJECT_APPROVALS_LEAF
 
 
 def _digest(value: Any) -> str:
@@ -468,6 +468,21 @@ def begin_boot_migration() -> Callable[[], None] | None:
     return scan
 
 
+def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
+    """Write an empty record that needs no first scan, when none exists; whether it did.
+
+    For a restore that installs another install's ``recent_projects.json``: the first
+    scan (:func:`begin_boot_migration`) records the servers of those folders as
+    approved, and nobody approved them on this install.
+    """
+    path = store_path(home)
+    with _LOCK:
+        if os.path.lexists(path):
+            return False
+        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
+    return True
+
+
 def _migrate(path: Path, folders: list[str]) -> None:
     """Record the servers of *folders*. Blocking; never raises."""
     try:
@@ -475,6 +490,10 @@ def _migrate(path: Path, folders: list[str]) -> None:
         with _LOCK:
             # An approval made during the scan wrote a record first; it is kept.
             doc = _read_store(path) or {"version": _VERSION, "folders": {}, "migrated": True}
+            if doc.get("migrated") is True and os.path.lexists(path):
+                # Sealed while the scan ran (`seal_without_migration`): the folders
+                # it read may be another install's, so it records none of them.
+                return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
                 if server.name not in recorded:

@@ -1063,6 +1063,14 @@ def _is_gateway_running() -> bool:
     return False
 
 
+def _read_bytes_or_none(path: Path) -> bytes | None:
+    """*path*'s bytes, ``None`` when it cannot be read (absent included)."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
 def _hold_back_executables(
     snap: Path, mc: Path, components: list[str] | None, mode: str
 ) -> dict[str, list[str]]:
@@ -1626,14 +1634,43 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        # The first project-MCP scan treats every folder in the recent list as approved,
+        # so a bundle's list must not become this install's before that record exists.
+        sealed = False
+        recents_before = _read_bytes_or_none(mc / "recent_projects.json")
+        if (
+            _want(components, "dashboard")
+            and (snap / "recent_projects.json").is_file()
+            and (mode == "replace" or not os.path.lexists(mc / "recent_projects.json"))
+        ):
+            from kiro_crew.project_mcp_approvals import seal_without_migration
+
+            try:
+                sealed = seal_without_migration(mc)
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
+                print(f"❌ Could not write the project MCP approvals record: {exc}")
+                print("   Nothing was restored; your current state is unchanged.")
+                return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
         try:
-            if mode == "replace":
-                _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
-            else:
-                _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
+            try:
+                if mode == "replace":
+                    _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
+                else:
+                    _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
+            except BaseException:
+                # The seal stays whenever the bundle's list may have landed.
+                if sealed and _read_bytes_or_none(mc / "recent_projects.json") == recents_before:
+                    from kiro_crew.project_mcp_approvals import store_path
+
+                    try:
+                        store_path(mc).unlink(missing_ok=True)
+                    except OSError:
+                        pass  # left sealed: the user's own servers then ask first
+                raise
         except pinned_fs.PinnedPathRefusal as exc:
             # Same reasoning as the snapshot handler, and this one reuses the event name
             # already established for a declined restore rather than inventing a second.
