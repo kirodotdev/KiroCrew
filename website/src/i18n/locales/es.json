@@ -8773,6 +8773,7 @@
       "terminal_exits": "Reiniciar vuelve a vigilar la misma pull request. Borrar monitor detenido lo elimina definitivamente y deja que esta sesión vigile otra cosa.",
       "restart_skips_also_wake": "Reiniciar no vigila las demás pull requests de la lista anterior.",
       "clear_monitor_question": "¿Eliminar este monitor definitivamente?",
+      "provider_setup_hint": "No se pudo encontrar ni ejecutar la herramienta de línea de comandos {{tool}} en este equipo. Instálalo, inicia sesión con {{command}} y después reinicia el monitor.",
       "also_wakes_on": "También despierta con",
       "also_wake_states": {
         "open": "En espera",

@@ -200,6 +200,15 @@ function describeDuration(secs: number): string {
   return fmtUnit(secs, 'second', { unitDisplay: 'long' })
 }
 
+/* The command-line tool each built-in kind reads its provider through, and the
+   command that signs it in. A `provider_setup` stop names them, so Restart is not
+   offered with nothing to repair first. Tool and command names, not copy. */
+const PROVIDER_SETUP_TOOLS: Readonly<Record<string, { tool: string; command: string }>> = {
+  github_pull_request: { tool: 'gh', command: 'gh auth login' },
+  gitlab_merge_request: { tool: 'glab', command: 'glab auth login' },
+  azure_devops_pull_request: { tool: 'az', command: 'az login' },
+}
+
 function FieldError({ id, message }: { id: string; message?: string }) {
   return message ? <p id={id} role="status" aria-live="polite" className={errorClass}>{message}</p> : null
 }
@@ -683,6 +692,15 @@ export default function SessionAutomationPopover({
                   <div className="mt-0.5 font-mono break-words text-muted" translate="no">
                     {terminal.reason || terminal.outcome}
                   </div>
+                  {terminal.reason === 'provider_setup' && Object.hasOwn(PROVIDER_SETUP_TOOLS, monitor.monitorKind) ? (
+                    // A stopped monitor shows no edit form, so the hand-off loses no draft.
+                    <ErrorNotice
+                      message={i18nT('components.sessionAutomationPopover.provider_setup_hint', PROVIDER_SETUP_TOOLS[monitor.monitorKind])}
+                      askAgent
+                      className="mt-1"
+                      testId="monitor-provider-setup-hint"
+                    />
+                  ) : null}
                   {terminal.stoppedAt > 0 ? (
                     <div className="mt-0.5 text-muted">{fmtDateTimeNumeric(terminal.stoppedAt)}</div>
                   ) : null}
