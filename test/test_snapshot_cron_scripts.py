@@ -348,3 +348,58 @@ def test_executable_jobs_are_paused_only_when_a_script_changes(
         assert "PAUSED" in out and "executable" in out, out
     else:
         assert "PAUSED" not in out, out
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize(
+    "spec", ["{crons}/digest.py:run", "~/.kiro/crew/crons/digest.py:run", "digest.py:run"]
+)
+def test_an_app_job_running_a_script_under_crons_is_paused(tmp_path, monkeypatch, mode, spec):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    svc = CronService(base_dir=dst)
+    svc.add_job(
+        "app-in-crons",
+        "",
+        every_secs=600,
+        script=spec.format(crons=dst / "crons"),
+        created_by="app:x",
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-in-crons": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("link", ["crons-to-bundle", "bundle-to-crons", "no-function"])
+def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypatch, mode, link):
+    from kiro_crew.cron import CronService
+
+    if link == "crons-to-bundle" and mode == "replace":
+        pytest.skip("replace refuses a link under crons/ before it writes anything")
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    app = tmp_path / "app-bundle"
+    app.mkdir()
+    (app / "job.py").write_text(SCRIPT, encoding="utf-8")
+    (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    if link == "crons-to-bundle":
+        (dst / "crons" / "link.py").symlink_to(app / "job.py")
+        spec = f"{dst / 'crons' / 'link.py'}:run"
+    elif link == "bundle-to-crons":
+        (app / "link.py").symlink_to(dst / "crons" / "job.py")
+        spec = f"{app / 'link.py'}:run"
+    else:
+        spec = str(dst / "crons" / "job.py")
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
+
+    assert _restore(bundle, mode) == 0
+
+    assert _jobs(dst) == {"app-job": False}

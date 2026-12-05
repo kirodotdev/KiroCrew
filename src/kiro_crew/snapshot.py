@@ -1173,7 +1173,8 @@ def _cron_scripts_restored(snap: Path, mc: Path, mode: str) -> list[str]:
 def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> None:
     """Pause enabled script and command jobs whenever this restore changes crons/.
 
-    App-owned script-only jobs use their app bundle and are exempt. Run before the
+    An app's script-only job is exempt when its script is outside crons/
+    (:func:`_script_outside_crons`): it runs from the app's bundle. Run before the
     first live write, refusing the restore if the live store cannot be read or paused.
     A replace that swaps in the bundle's crons.json skips this: no live job survives it.
     """
@@ -1194,9 +1195,42 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
     for job in jobs:
         if not (job.command or job.script):
             continue
-        if job.script and not job.command and str(job.created_by or "").startswith("app:"):
+        if (
+            job.script
+            and not job.command
+            and str(job.created_by or "").startswith("app:")
+            and _script_outside_crons(job.script, mc)
+        ):
             continue
         _pause_one(svc, job, held)
+
+
+def _script_outside_crons(spec: str, mc: Path) -> bool:
+    """Whether *spec* names an absolute script path outside ``mc/crons``.
+
+    Both the path as stored and the file it resolves to must be outside: a link
+    under ``crons/`` is replaced by the restore whatever it points at. A relative
+    spec resolves against the running process's directory, and a spec that cannot
+    be read or resolved is unknown, so neither is taken as outside.
+    shortcut: compares case as given, so a case-insensitive file system can call a
+    ``Crons/`` spelling outside; app specs come from the resolver, which never
+    writes one.
+    """
+    from kiro_crew.cron_script_paths import _data_home_spec, _split_script_spec
+    from kiro_crew.platform_compat import strip_extended_length_prefix as plain
+
+    try:
+        module = os.path.expanduser(_data_home_spec(_split_script_spec(spec)[0]))
+        if not os.path.isabs(module):
+            return False
+        crons = mc / "crons"
+        stored, target = Path(os.path.abspath(module)), Path(module).resolve()
+        return not (
+            plain(stored).is_relative_to(plain(Path(os.path.abspath(crons))))
+            or plain(target).is_relative_to(plain(crons.resolve()))
+        )
+    except (ValueError, OSError, RuntimeError):
+        return False
 
 
 def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
