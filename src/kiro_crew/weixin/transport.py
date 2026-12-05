@@ -589,6 +589,14 @@ class WeixinTransport(MessagingTransport):
             )
         return allowed
 
+    def is_guest(self, user_id: str) -> bool:
+        """Whether *user_id* is admitted only by ``dm_policy="open"``.
+
+        ``open`` lets a stranger CHAT; it does not make them the operator. A
+        sender on ``allowed_user_ids`` keeps the full posture under every policy.
+        """
+        return self._dm_policy == "open" and user_id not in self._allowed
+
     def _dedup(self, msg_id: str) -> bool:
         """True if already seen within the TTL window (drop duplicates)."""
         now = time.time()

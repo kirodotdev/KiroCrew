@@ -5742,8 +5742,15 @@ a visible repeat rather than a silent hole.
 
 **Security model.** `authorize` is deny-by-default and owner-only: an empty
 allow-list authorizes nobody, and the only route to "everybody" is the explicit
-`wecom.allow_all_users` opt-in, which still denies a frame with no userid. Two
-further gates run in `receive`, both before a turn is dispatched:
+`wecom.allow_all_users` opt-in, which still denies a frame with no userid. A
+sender admitted ONLY by that opt-in (not the owner, not in `allowed_users`,
+`WeComTransport.is_guest`) is a guest, as is a Weixin sender admitted only by
+`dm_policy="open"` (`WeixinTransport.is_guest`): their turn carries
+`deny_all_tools`, `minimal_context`, INTERACTIVE with no decider and no YOLO
+grant, and their session key is a per-peer bucket under `TOOLLESS_TURN_AGENT`
+(never the operator's `unified` bucket), with `_seed_gen` the max over both
+buckets, as on WhatsApp. Two further gates run in `receive`, both before a turn
+is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
   and SEL-audited (`denied_group_chat`). A WeCom group is a shared disclosure

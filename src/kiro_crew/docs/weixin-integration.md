@@ -38,7 +38,7 @@ are exposed to the dashboard.
 | Value | Behaviour |
 |---|---|
 | `allowlist` | Only user IDs in `weixin.allowed_user_ids` (**default**) |
-| `open` | Anyone who messages the agent |
+| `open` | Anyone who messages the agent. A sender not in `allowed_user_ids` can chat but gets no tools; add your own id to keep yours |
 | `disabled` | All messages ignored |
 
 The default is **`allowlist` with an empty list, which authorizes nobody** — a
