@@ -205,7 +205,7 @@ export const LOCATIONS = {
   'members.profile-tab': {
     kind: 'tab',
     terms: {
-      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace"],
+      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace", 'workspace chip in a Bot chat', 'project chip in a Bot chat'],
       'zh-CN': ['队友资料', '队友简介', '队友的记忆和工作区'],
     },
     placements: [{
@@ -297,7 +297,7 @@ export const LOCATIONS = {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model'],
+      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a Bot chat', 'change the Bot\'s effort'],
       'zh-CN': ['队友设置', '队友的模型', '锁定仪表板布局'],
       ja: ['クルーメイトの設定'],
       ko: ['크루메이트 설정'],
@@ -323,7 +323,7 @@ export const LOCATIONS = {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do'],
+      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do', 'approval mode in a Bot chat', 'change the Bot\'s approval mode'],
       'zh-CN': ['队友权限', '队友能做什么'],
       ja: ['クルーメイトの権限'],
       ko: ['크루메이트 권한'],

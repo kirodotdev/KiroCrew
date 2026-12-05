@@ -197,3 +197,44 @@ def test_menu_items_hang_under_the_add_menu() -> None:
 )
 def test_unrelated_questions_are_no_match(query: str, lang: str) -> None:
     assert ui_index.find_ui(query, lang)["status"] == "no_match"
+
+
+# A Bot's own chat draws none of the session controls of the ordinary message box
+# (CrewComposer's SESSION_CHROME_PROPS): effort, approval mode and workspace are
+# set on the Bot's profile card, so a question about one leads to its place there.
+@pytest.mark.parametrize(
+    ("query", "target", "path"),
+    [
+        ("reasoning effort in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("change the Bot's effort", "members.settings", ["Bots", "Settings"]),
+        ("approval mode in a bot chat", "members.permissions", ["Bots", "Permissions"]),
+        ("change the Bot's approval mode", "members.permissions", ["Bots", "Permissions"]),
+        ("workspace in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+        ("project in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+    ],
+)
+def test_a_session_control_asked_for_in_a_bot_chat_leads_to_the_bots_profile_card(
+    query: str, target: str, path: list[str]
+) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == target
+    assert top["match"] == "search_term"
+    (placement,) = top["placements"]
+    assert _path(placement) == path
+    assert _conditions(placement) == ["crewmate_selected"]
+
+
+@pytest.mark.parametrize(
+    ("query", "first"),
+    [("reasoning effort", "chat.model-picker"), ("approval mode", "composer.approval-mode")],
+)
+def test_a_session_control_asked_for_with_no_bot_named_stays_the_message_boxs(
+    query: str, first: str
+) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    ids = [r["id"] for r in d["results"]]
+    assert ids[0] == first
+    assert not {"members.settings", "members.permissions", "members.profile-tab"} & set(ids)
