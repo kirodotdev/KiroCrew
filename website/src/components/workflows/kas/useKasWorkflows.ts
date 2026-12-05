@@ -53,23 +53,19 @@ export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean }
 }
 
 /**
- * Keep the previous snapshot object when the revision has not moved, so a
- * re-read that brings nothing new (a socket reconnect) re-renders nothing.
+ * The router's live runs and approvals, re-read on each revision frame.
+ *
+ * Every read of `KAS_STATE_KEY` keeps React Query's default structural
+ * sharing, which hands back the previous objects when a re-read brings equal
+ * data, so a socket reconnect that changed nothing re-renders nothing. The
+ * revision is never compared: each gateway process starts it at 0, so after a
+ * restart an equal number can carry other runs and approvals.
  */
-export function keepSameRevision(prev: unknown, next: unknown): unknown {
-  const a = prev as KasRunsSnapshot | undefined
-  const b = next as KasRunsSnapshot | undefined
-  if (a && b && typeof a.revision === 'number' && a.revision === b.revision) return a
-  return next
-}
-
-/** The router's live runs and approvals, re-read on each revision frame. */
 export function useKasState(enabled: boolean) {
   return useQuery({
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled,
-    structuralSharing: keepSameRevision,
   })
 }
 
@@ -383,7 +379,6 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
   return enabled ? data : undefined
@@ -418,7 +413,6 @@ export function useKasComposerApprovals(slotKey: string | null | undefined): {
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })
   return { approvals: enabled ? (data ?? []) : [], answer }
@@ -444,7 +438,6 @@ export function useKasStepStatus(
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: on,
-    structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
   })
   const listed = useKasChatRuns(slotKey, on)

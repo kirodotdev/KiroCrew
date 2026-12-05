@@ -673,7 +673,10 @@ dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
 `kas_step_transcript_changed` frame and on every socket open; nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
-`kas_workflow_triggers.py` entry).
+`kas_workflow_triggers.py` entry). Each answer replaces the cached state by React
+Query's default structural sharing, never by the revision, which each gateway
+process starts at 0: after a restart a read at an equal number still brings the
+new process's runs and approvals.
 
 A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
 first line with text as plain text, and the status it shows is the step's own
