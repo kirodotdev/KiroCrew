@@ -685,6 +685,9 @@ class SignInGuard:
         *moves* it (not a read-only one) takes it to."""
         if moves:
             self._ops[target_id] = self._ops.get(target_id, 0) + 1
+            # The op's page supersedes a re-open the guard still waits on: a bounce
+            # from here on is the op's, not that re-open's answer.
+            self._reopening.discard(target_id)
         if gate is not None:
             self._gates[target_id] = gate
             # Passes are the old gate's: the new one judges again (a revoked site).

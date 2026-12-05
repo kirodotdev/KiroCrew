@@ -1122,6 +1122,31 @@ async def test_a_reopen_whose_reply_times_out_still_waits_for_its_answer() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("moves", [True, False])
+async def test_an_op_that_moves_the_page_ends_the_wait_for_a_reopens_answer(moves: bool) -> None:
+    class Slow(Relay):
+        async def send(self, method: str, params: Any = None, session_id: Any = None) -> Any:
+            got = await super().send(method, params, session_id)
+            if method == "Page.navigate":
+                raise asyncio.TimeoutError
+            return got
+
+    relay, provider = Slow(), Provider()
+    guard = _guard(relay, provider)
+    key = ("C1", "app.example.com")
+    guard._signed[key] = time.monotonic() - 3600
+    await guard.on_event(TAB, SID, _redirect())
+    assert TAB in guard._reopening
+    # A click or back starts on the tab; a read-only op does not move it.
+    guard.note_caller(TAB, "dashboard:chat-1", moves=moves)
+    assert (TAB in guard._reopening) is not moves
+    guard._signed[key] = time.monotonic() - sign_in_guard.RENEW_WINDOW_S - 1
+    await guard.on_event(TAB, SID, _redirect())
+    # The op's bounce is renewed and its page re-opened; the re-open's answer is not.
+    assert len(relay.methods("Page.navigate")) == (2 if moves else 1)
+
+
+@pytest.mark.asyncio
 async def test_a_reopen_sent_back_to_sign_in_after_the_window_is_not_reopened_again() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
