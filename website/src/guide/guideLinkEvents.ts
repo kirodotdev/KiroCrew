@@ -1,7 +1,7 @@
 /**
  * The one window event a guide link press uses to show its notice
- * (`GuideLinkNotice`), and the one a link outside the guide's provider uses to
- * reach it. A leaf module, so the guide context imports no component.
+ * (`GuideLinkNotice`), and the opener a link outside the guide's provider uses
+ * to reach it. A leaf module, so the guide context imports no component.
  */
 import type { GuideLinkRefusal } from './guideLinks'
 
@@ -12,12 +12,23 @@ export function announceGuideLinkNotice(reason: GuideLinkRefusal): void {
   window.dispatchEvent(new CustomEvent(GUIDE_LINK_NOTICE_EVENT, { detail: { reason } }))
 }
 
-/** A press on a guide link rendered outside the guide's provider (the
- *  notification region): the provider in this window answers it. */
-export const GUIDE_LINK_OPEN_EVENT = 'kc:guide-link-open'
+/**
+ * A press on a guide link rendered outside the guide's provider (the
+ * notification region) reaches the provider through this one registered
+ * opener, called from the press's own click handler. Not a window event: any
+ * script in the window could dispatch one without a press.
+ */
+let opener: ((href: string) => void) | null = null
 
-/** Ask this window's guide provider to open *href*. False when none answered. */
+/** The guide provider registers its `openLink` here; the return unregisters it. */
+export function registerGuideLinkOpener(fn: (href: string) => void): () => void {
+  opener = fn
+  return () => { if (opener === fn) opener = null }
+}
+
+/** Hand a press on *href* to this window's guide provider. False when there is none. */
 export function requestGuideLinkOpen(href: string): boolean {
-  const event = new CustomEvent(GUIDE_LINK_OPEN_EVENT, { detail: { href }, cancelable: true })
-  return !window.dispatchEvent(event)
+  if (!opener) return false
+  opener(href)
+  return true
 }

@@ -26,6 +26,7 @@ import type { Guide } from '../api/guide'
 import { GuideProvider } from './GuideContext'
 import GuideLinkNotice from './guideLinkNotice'
 import GoLinkPage from './GoLinkPage'
+import GoLink from './GoLink'
 import { guideLinkPath, isGuideLinkHref, parseGuideLink, resolveGuideLink } from './guideLinks'
 import { isSensitiveSetting, isTrustRootLocationId } from './findTargetPolicy'
 import { LocationProbe } from '../test/GuideLayerTestUtils'
@@ -207,6 +208,38 @@ describe('a press (B5, one step)', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'the setting' }))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(guidable)))
     expect(screen.queryByTestId('guide-link-notice')).toBeNull()
+  })
+})
+
+describe('a link outside the provider', () => {
+  function renderOutside() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/chat/slot-A']}>
+            <NavigationLeaveGuardProvider>
+              <GuideProvider><LocationProbe /></GuideProvider>
+              <GoLink kind="setting" id={guidable.id}>outside</GoLink>
+            </NavigationLeaveGuardProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    )
+  }
+
+  it('hands its press to the provider in the same window', async () => {
+    renderOutside()
+    fireEvent.click(await screen.findByRole('link', { name: 'outside' }))
+    await waitFor(() => expect(opens).toHaveLength(1))
+  })
+
+  it('cannot be started by a script event without a press', async () => {
+    renderOutside()
+    await screen.findByRole('link', { name: 'outside' })
+    act(() => { window.dispatchEvent(new CustomEvent('kc:guide-link-open', { detail: { href: guideLinkPath('setting', guidable.id) }, cancelable: true })) })
+    await act(async () => {})
+    expect(opens).toEqual([])
   })
 })
 

@@ -44,7 +44,7 @@ import {
 import { currentGuideViewport, guideClaimPlacements, replanPlacementFor, resolveGuideActions, subscribeGuideViewport, type GuideStepPlan, type ResolvedGuideAction } from './guideActions'
 import { abortProbes, findReport } from './findByName'
 import { linkWalkableHere, resolveGuideLink } from './guideLinks'
-import { announceGuideLinkNotice, GUIDE_LINK_OPEN_EVENT } from './guideLinkEvents'
+import { announceGuideLinkNotice, registerGuideLinkOpener } from './guideLinkEvents'
 
 /** A `ui.find` step's search, as the gateway may hear it (`findReport`); undefined for any other step. */
 function findReportFor(step: GuideStepPlan | null): ReturnType<typeof findReport> | undefined {
@@ -436,16 +436,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // A guide link pressed outside this provider (the notification region).
   const openLinkRef = useRef(openLink)
   openLinkRef.current = openLink
-  useEffect(() => {
-    const take = (event: Event) => {
-      const href = (event as CustomEvent).detail?.href
-      if (typeof href !== 'string') return
-      event.preventDefault()
-      openLinkRef.current(href)
-    }
-    window.addEventListener(GUIDE_LINK_OPEN_EVENT, take)
-    return () => window.removeEventListener(GUIDE_LINK_OPEN_EVENT, take)
-  }, [])
+  useEffect(() => registerGuideLinkOpener(href => openLinkRef.current(href)), [])
 
   // One report per step: a second tick must not repeat a write the gateway
   // already accepted, and an owner that lost the claim never writes at all.
