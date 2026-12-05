@@ -577,7 +577,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         stored = result.stored
         # The row this write landed on, so the chat's saved-lesson row can open it.
         saved_key = result.key
-        # The row that already held it, on an exact repeat or a covered lesson.
+        # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate, session_key=sk)
@@ -829,8 +829,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # A lesson a person taught is pinned to their chat; that pin draws the one row.
     from kiro_crew.dashboard.handlers.cron_lesson_autopin import maybe_pin
 
-    # A lesson a stored one covers is not ``stored`` as submitted, but the row that
-    # covers it holds what the person taught, so it is the one pinned.
+    # An exact repeat is not ``stored`` as submitted, but the row that already holds
+    # it says what the person taught, so it is the one pinned.
     auto_pin = await maybe_pin(
         request,
         state,
