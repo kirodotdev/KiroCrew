@@ -53,8 +53,19 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     from kiro_crew import remote_dispatch
 
     monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
-    listed = _SERVERS[server]._list_tools()
-    assert {t["name"]: t.get("title") for t in listed} == _table()[server]
+    listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
+    table = _table()[server]
+    assert listed == {name: table.get(name) for name in listed}
+    # A former built-in whose wheel copy is deleted declares its tools through its pin
+    # row's frozen block alone, so kirocrew-core lists them only on a host that adopted
+    # it (none here). Its row may stay for that host (app-kit-platform.md § 30.1); any
+    # other row names a tool nothing declares.
+    unlisted = set(table) - set(listed)
+    if server == "kirocrew-core":
+        from kiro_crew.apps.app_agent_tools import shipped_tools
+
+        unlisted -= {tool.name for tool in shipped_tools()}
+    assert unlisted == set()
 
 
 def test_table_names_only_the_three_own_servers() -> None:
