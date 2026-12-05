@@ -2728,16 +2728,32 @@ async def list_drive(request, ctx):
 | `with staging(prefix="aws-") as folder:` | A private folder the Gateway cuts under its masked staging root, removed when the block ends. Pass it as `staging=folder`; it is the only folder the CLI is shown, and every other folder under that root stays hidden |
 | `await authorize(service, *, profile, region)` | A `ConsentTicket` for `"s3"` or `"ce"`, or `None` when the person has not confirmed that service for that account and region (the refusal is logged). Pass it as `consent=` to every `s3`, `s3api` and `ce` call; it lasts 15 minutes, a changed or withdrawn confirmation voids it at once, and before each such call the Gateway checks the account again (one free STS call), refusing and withdrawing the confirmation if the profile now bills another account |
 | `await probe_identity(profile, region, *, refresh=False)` | Which account the profile resolves to (the free `sts:GetCallerIdentity` probe), as the consent cards show it; needs `sts get-caller-identity` declared |
-| `AWSError`, `Refused` | The engine's error type, and `AwsCliRefused` (its `reason` is the refusal code) |
+| `harden_bucket(bucket)` | Level 51. Locks down a bucket your `s3api create-bucket` call through this `ctx.aws_cli` made in the last five minutes, once (a create of a name that already had a bucket does not count: the Gateway checks the name is free right before the create): the Gateway turns versioning on, then sets the public access block (all four settings), ownership controls (ACLs off) and default encryption, and last tags it `kirocrew:managed=true` and `kirocrew:drive=default`. You pass the bucket name and nothing else; every setting is the Gateway's, and it runs under the create's profile, region and consent ticket. Answers the steps run, each named by its IAM action. Blocking: call it through `asyncio.to_thread`. The bucket-setting commands themselves stay refused by `run` |
+| `AWSError`, `Refused`, `HardeningFailed` | The engine's error type, `AwsCliRefused` (its `reason` is the refusal code), and the `AWSError` that `harden_bucket` raises when a step fails: its `step` names the step, `completed` the steps before it, and no step after it ran |
 
 A refusal raises `AwsCliRefused` before anything runs: `not_declared`, `not_approved` (an
 update added the operation and the owner has not approved it yet), `not_enabled`,
 `operation_not_allowed`, `option_not_allowed`, `file_not_allowed`, `region_mismatch`,
 `account_changed`, `account_unverified`, `invalid_args`, `invalid_profile`,
 `invalid_region`, `consent_required`, `consent_changed`, `staging_not_owned`,
-`staging_shadowed` or `invalid_prefix`. Every call writes one Security Event Log row under
-your app, a refusal as a denial. The person's confirmation itself is recorded only on the
+`staging_shadowed`, `invalid_prefix` or, from `harden_bucket`, `not_just_created` (a
+bucket this `ctx.aws_cli` did not just create new, or one it already hardened). Every call
+writes one Security Event Log row under your app, a refusal as a denial, and
+`harden_bucket` one per step. The person's confirmation itself is recorded only on the
 Gateway's own consent card; an app cannot write it.
+
+```python
+def create_and_harden(aws, profile, region, ticket):
+    bucket = f"my-app-{secrets.token_hex(6)}"
+    create = ["s3api", "create-bucket", "--bucket", bucket]
+    if region != "us-east-1":
+        create += ["--create-bucket-configuration", f"LocationConstraint={region}"]
+    aws.checked(create, profile, action="s3:CreateBucket", consent=ticket)
+    if getattr(aws, "harden_bucket", None) is None:  # a host below level 51
+        raise RuntimeError("this host cannot harden the bucket")
+    aws.harden_bucket(bucket)  # raises aws.HardeningFailed naming the step that failed
+    return bucket
+```
 
 ### Workflows (`ctx.workflows`)
 

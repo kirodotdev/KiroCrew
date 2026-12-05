@@ -290,6 +290,13 @@ owner configured under ``slack.channels``, and replies only under a thread it st
 each call checked against the grant and governance and audited; and the backend
 SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
 classes it raises.
+
+Level 51 adds ``harden_bucket`` on ``ctx.aws_cli``: the gateway locks down a bucket the
+app's own ``create-bucket`` call just made, once, with steps and parameters it sets
+itself (versioning on, then the deploy engine's public access block, ownership
+controls, default encryption and the drive's tags), each step audited and the first
+that fails stopping the run and naming itself. The four bucket-hardening puts stay off
+the ``permissions.awsCli`` table.
 """
 
-APP_SDK_LEVEL = 50
+APP_SDK_LEVEL = 51

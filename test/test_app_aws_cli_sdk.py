@@ -731,6 +731,26 @@ def test_a_withdrawal_during_the_probe_stops_the_paid_call(
     _refused(rows, cli.CONSENT_CHANGED)
 
 
+def test_a_disable_during_the_probe_stops_the_paid_call(granted, consent, rows, monkeypatch):
+    dispatched = []
+
+    def _run_aws(args, profile, timeout=30, **extra):
+        if timeout == cli.PROBE_TIMEOUT_SECS:
+            granted["enabled"] = False  # the owner disables the app while the probe runs
+            return 0, '{"Account": "%s"}' % ACCOUNT, ""
+        dispatched.append(args)
+        return 0, "{}", ""
+
+    sdk = _sdk()
+    ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
+    monkeypatch.setattr(engine, "run_aws", _run_aws)
+    with pytest.raises(cli.AwsCliRefused) as raised:
+        sdk.run(LIST, PROFILE, consent=ticket)
+    assert raised.value.reason == cli.NOT_ENABLED
+    assert dispatched == []
+    _refused(rows, cli.NOT_ENABLED)
+
+
 def test_every_paid_call_checks_the_live_account_first(granted, calls, consent) -> None:
     sdk = _sdk()
     ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))

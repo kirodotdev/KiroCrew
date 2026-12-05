@@ -8829,6 +8829,8 @@ level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph);
 level 48 adds the backend SDK's `stricter_sandbox_mode` (§40);
 level 49 adds the checkout pin and build state to `pod status --json` and the service unit
 and home to each `pod ls --json` row (§40).
+level 51 adds `harden_bucket` on `ctx.aws_cli`, the gateway's own fixed hardening of a
+bucket the app just created (§51).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one
@@ -14319,8 +14321,10 @@ thirteen `s3api` operations the drive and its versions use; besides them
 `sso_start_url` and `credential_process`. The four bucket-hardening puts the deploy
 engine's `_harden_bucket` runs for the app (`put-public-access-block`,
 `put-bucket-ownership-controls`, `put-bucket-encryption`, `put-bucket-tagging`) are
-core's argv, not the app's, and are off the table until #45587 decides between entries
-and a core call (`test_a_deferred_operation_is_refused`). A call runs only as a table
+core's argv, not the app's, and stay off the table (#45587, ruling D18 A): the gateway
+runs them itself on a bucket the app just created (`harden_bucket`, below), and `run`
+refuses each of them as before (`test_a_deferred_operation_is_refused`,
+`test_the_hardening_puts_stay_refused_after_a_hardening`). A call runs only as a table
 entry, and every `--flag` it carries, in any position and as `--name value` or
 `--name=value`, must be one of that entry's own (`operation_not_allowed`,
 `option_not_allowed`); a list-valued flag (`aws_cli_operations.LIST_FLAGS`, such as
@@ -14398,27 +14402,73 @@ before each paid call the gateway reads the grant record (it must still equal th
 ticket's, `consent_changed`), checks the live account with `sts get-caller-identity`
 through the same chokepoint (`account_changed` when it moved, which also withdraws the
 grant compare-and-delete and voids the ticket, as `authorize` withdraws a drifted one;
-`account_unverified` when the probe fails), and then reads the ticket and the grant once
-more, with nothing between that read and the dispatch, so a withdrawal that lands during
-the probe refuses the call. The probe and the call are two processes, so a repoint landing
+`account_unverified` when the probe fails), and then reads the app's own grant for that
+operation, the ticket and the consent grant once more, with nothing between those reads
+and the dispatch, so a disable or a withdrawal that lands during the probe refuses the
+call (`not_enabled`, `consent_changed`). The probe and the call are two processes, so a repoint landing
 between them is one call wide, the residual the built-in copy documented too, and each paid
 call costs one extra free STS call. The grant is still written only by the owner-gated
 consent handler. `probe_identity(profile, region, *, refresh)` is
 `aws_consent.probe_identity`, by reference, for an app that declares
 `sts get-caller-identity`.
 
+**A bucket the app just created, hardened by the gateway (level 51).** The owner's ruling
+on the drive's hardening (D18, option A, "the gateway offers a fixed harden-this-bucket
+call"): the app may ask only to harden the bucket it just created, the gateway runs the
+steps core runs today in today's order with every parameter its own, each step is
+audited, and a failure stops the run and names its step. `harden_bucket(bucket)` is that
+call, and the bucket name is all it takes. A create's exit 0 alone does not prove its
+bucket is new: in us-east-1 S3 answers a create of a bucket the account already owns
+with success. So right before a paid `create-bucket` (after its account probe, before
+the last re-reads) the gateway runs its own `head-bucket` on that name
+(`AwsCliSDK._bucket_absent`), and only its 404 counts as absent; 200 (the account's
+own), 403 (another account's), any other error and a probe that fails count as present.
+A `create-bucket` that exits 0 after an absent answer records its bucket with the
+profile, region and consent ticket it ran under (`aws_cli_sdk.CreatedBucket`); the
+create itself runs either way. `harden_bucket` takes that record once, within
+`HARDEN_WINDOW_SECS` (five minutes) of the create; a name with no live record (any bucket
+this SDK did not create, another app's included, a bucket that existed before its create,
+a create that failed, a second hardening, a stale record) is `not_just_created`, and
+nothing runs. A bucket made under the same name by someone else in the account between
+the `head-bucket` and the create is the one residual, a window of one CLI spawn. The first attempt
+takes the record whatever happens next. The create's own entry must still be declared,
+approved and enabled (`s3api create-bucket`, read again). The steps
+(`apps/aws_cli_harden.run_steps`) are versioning on (`put-bucket-versioning` with
+`Status=Enabled`, the step the drive adds before its tags) and then
+`deploy.engine._harden_bucket` by reference, which takes the runner for its calls as
+`checked`: the public access block with all four settings, ownership controls
+(`BucketOwnerEnforced`, ACLs off), default encryption (`AES256`), and last the tags
+`kirocrew:managed=true` and `kirocrew:drive=default`, which make the bucket
+discoverable. Every value in every argv is the gateway's, and the bucket name is the one
+the create ran with. Each step runs through `deploy.engine.run_aws` in the standard
+sandbox under the create's profile and region, and is a paid call: before it the app's
+grant for `create-bucket`, the ticket and the consent grant are checked, the live account
+is probed, and all three reads are made once more, as before every `run`, so a disable or
+a withdrawal between two steps, or during a step's probe, stops the run at that step. Each step writes one row (`ok`; `failed` with `step_failed` when
+the CLI failed it; `denied` with the refusal code). The first step that does not
+complete raises `BucketHardeningFailed`, an `AWSError` (`ctx.aws_cli.HardeningFailed`),
+with its `step` (the IAM action), its `reason` and the steps `completed` before it; no
+step after it runs, so a stopped run leaves a bucket without its tags, which no discovery
+returns. The CLI's output is never handed back; the answer is the steps run. The seam has
+no declaration of its own: it acts only on the bucket an approved `create-bucket` made and
+applies only settings the gateway fixes, so the `create-bucket` entry the trust prompt and
+the install summary list is what the owner approves. The pin tool counts
+`ctx.aws_cli.harden_bucket` at level 51 (`_CONTEXT_SEAM_METHODS`).
+
 **Every decision is recorded.** Every refusal raises `AwsCliRefused` (its `reason` the
 code; `authorize` answers `None`) having run nothing, and writes one Security Event Log
 denial row; every admitted call (a CLI run, a staging directory, a ticket, an identity
 probe) writes one allowed row naming only the operation and the profile, never the
 arguments. The rows' caller is `app:<name>` and their source
-`app_context`; the operations are `aws_cli_run`, `aws_cli_staging`, `aws_cli_authorize` and
-`aws_cli_probe`, and the two async ones (`authorize`, `probe_identity`) write every row,
+`app_context`; the operations are `aws_cli_run`, `aws_cli_staging`, `aws_cli_authorize`,
+`aws_cli_probe` and `aws_cli_harden_bucket` (one row per hardening step, or one denial),
+and the two async ones (`authorize`, `probe_identity`) write every row,
 allowed or denied, off the event loop. The SDK is a registered redaction sink (`security_posture_sinks_gateway`).
-Nothing here names an app, and the only state is the SDK's own live staging handles and
-tickets, per app context.
+Nothing here names an app, and the only state is the SDK's own live staging handles,
+tickets and the buckets its creates made, each until hardened or stale, per app context.
 
-Pinned by `test/test_app_aws_cli_sdk.py` and `test/test_deploy_transfer_staging.py`.
+Pinned by `test/test_app_aws_cli_sdk.py`, `test/test_app_aws_cli_harden.py` and
+`test/test_deploy_transfer_staging.py`.
 
 ## 52. The live-target cutover: core routes an app reaches by exact entry (seam level 34)
 
