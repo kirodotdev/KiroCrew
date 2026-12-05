@@ -438,6 +438,24 @@ describe('the picture hook', () => {
       expect(result.current.overview?.clusters?.[0].label).toBeNull()
     })
 
+    it('an edit: a Refresh started before it does not write the old title over the edit; it is read again', async () => {
+      const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper('u1') })
+      await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+      let answer: (v: unknown) => void = () => {}
+      vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      act(() => { result.current.refresh() })
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2))
+      // A is edited in the detail and its new row read; the Refresh still holds the old one.
+      act(() => { result.current.edited() })
+      const edited = { ...NODE(A, 0), label: 'A edited' }
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [edited, NODE(B, 0.5)], cursor: null } as never)
+      await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+      // The answer from before the edit is dropped, and the picture is read again.
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(result.current.refreshing).toBe(false))
+      expect(result.current.details?.get(A)?.label).toBe('A edited')
+    })
+
     it("path 2, the names for a kept picture: asked before the forget, they are not taken and are asked again", async () => {
       await savePicture(picture('u1', 's', { savedAt: 5000 }))
       let answer: (v: unknown) => void = () => {}

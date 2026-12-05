@@ -1557,7 +1557,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>}
       {/* One mount per open (keyed by the memory), so every open reads that memory again. */}
       {opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
-        onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => { rereadDot(opened.id); setReloads(n => n + 1) }} />}
+        onClose={() => setOpened(null)} onForgotten={() => gone(opened.id)} onEdited={() => { picRef.current.edited(); rereadDot(opened.id) }} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}
         {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">

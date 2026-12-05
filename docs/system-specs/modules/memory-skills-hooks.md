@@ -2687,7 +2687,9 @@ dot's title and names it when it lands. A memory forgotten
 from the Graph tab's detail leaves the canvas with its name and links in the
 frame the forget succeeds, before any read, and stays when the forget
 fails. The page keeps one forget count per store (`useGraphPicture`'s `forgets`): a forget
-on the page raises it and drops the browser's kept picture of that store (`dropPicture`).
+on the page raises it and drops the browser's kept picture of that store (`dropPicture`);
+an edit in the detail raises it too (`edited`), so no answer begun before it writes the
+memory's old title over the new one.
 Every graph read the page asks for takes the count when it starts, whether its answer
 carries text, ids or only a number, and one that started under an older count is dropped
 whole and asked again (`startedBeforeForget`, the one check): a picture read, the names for

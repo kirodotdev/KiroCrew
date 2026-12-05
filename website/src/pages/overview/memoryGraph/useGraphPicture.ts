@@ -209,6 +209,9 @@ export type GraphPicture = {
   refresh: (o?: { reconcile?: boolean }) => void
   /** A memory gone (forgotten here, or found gone): out of the picture at once. */
   forget: (id: string) => void
+  /** A memory changed in the detail: every answer started before now may hold its
+   *  old title, so it moves the same count as a forget (dropped and asked again). */
+  edited: () => void
   /** Rows read for a view: their titles, links and records join the picture's dots,
    *  in place; true when any changed. `stamp` is `forgetStamp()` from when the read
    *  started: an answer from before a forget is not taken (null), and is asked again. */
@@ -273,6 +276,10 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
   }, [key, store, user, now, every, savedAt, failed])
 
   const refresh = useCallback((o: { reconcile?: boolean } = {}) => { if (user) start(key, store, user, now, true, o.reconcile) }, [key, store, user, now])
+  const edited = useCallback(() => {
+    forgets.set(key, forgetCount(key) + 1)
+    notify()
+  }, [key])
   const forget = useCallback((id: string) => {
     // Every answer started before now is from before this forget, and what the
     // browser kept for this store may hold the memory: it goes.
@@ -314,7 +321,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,
-    refresh, forget, addDetails,
+    refresh, forget, edited, addDetails,
     forgetStamp: () => forgetCount(key),
     forgets: forgetCount(key),
     startedBeforeForget: (stamp: number) => startedBeforeForget(key, stamp),
