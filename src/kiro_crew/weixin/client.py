@@ -293,8 +293,17 @@ class WeixinClient:
             if task is not None and task is not asyncio.current_task():
                 task.cancel()
                 # Shielded: a caller's bound on close() must not cancel the poll a
-                # second time while its inline turn is still releasing the session.
+                # second time while the turns it started are still releasing
+                # their sessions (the poll task ends them on its way out).
                 await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+            # A poll loop that died on its own left its turns running. They
+            # borrow the session closed below, so end them first.
+            current = asyncio.current_task()
+            leftover = [t for t in self._handler_tasks if t is not current and not t.done()]
+            for turn in leftover:
+                turn.cancel()
+            if leftover:
+                await asyncio.shield(asyncio.gather(*leftover, return_exceptions=True))
         finally:
             if self._session is not None and not self._session.closed:
                 await self._session.close()

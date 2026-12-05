@@ -158,6 +158,8 @@ class WeixinTransport(MessagingTransport):
         self._dispatch = dispatch
         self.capabilities = WEIXIN_CAPABILITIES
         self._poll_task: asyncio.Task[None] | None = None
+        # The dispatches the poll loop started that are still running.
+        self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._sync_buf = ""
         self._seen: dict[str, float] = {}
         self._running = False
@@ -422,6 +424,7 @@ class WeixinTransport(MessagingTransport):
             # teardown cancels the poll task without calling ``disconnect()``,
             # so ``_running`` alone cannot distinguish teardown from death.
             cancelled = True
+            await self._end_dispatches()
             raise
         finally:
             # Reached on a normal return and on a non-cancel escape alike: a
@@ -523,7 +526,11 @@ class WeixinTransport(MessagingTransport):
                     if task is not None:
                         self._client._handler_tasks.add(task)
                     try:
-                        await self.receive(msg)
+                        # The dispatch, a whole turn, runs in a task of its own
+                        # so the next poll goes out at once. That task is in the
+                        # set before the ``finally`` below drops this one, so an
+                        # accepted message is never absent from it in between.
+                        await self.receive(msg, dispatch_in_task=True)
                     except asyncio.CancelledError:
                         # Shutdown: let it propagate so teardown is not mistaken
                         # for loop death (see the outer handler).
@@ -601,8 +608,54 @@ class WeixinTransport(MessagingTransport):
         self._seen[msg_id] = now
         return False
 
-    async def receive(self, raw_envelope: Any) -> None:
-        """Normalize one iLink message dict -> authorize -> dispatch."""
+    def _start_dispatch(self, msg: InboundMessage) -> None:
+        """Run one accepted message's dispatch in its own task.
+
+        A dispatch is a whole agent turn. Awaited on the poll task it would hold
+        the next ``getupdates`` until the turn ended, so a ``/stop`` for that
+        turn, a message to fold into it, and every other sender's message would
+        not even be fetched meanwhile. The task is registered in the client's
+        ``_handler_tasks`` like the other channels' turn tasks, which is the set
+        the gateway's census and restart drain read.
+        """
+        task = asyncio.create_task(self._dispatch_guarded(msg))
+        for tasks in (self._dispatch_tasks, self._client._handler_tasks):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    async def _dispatch_guarded(self, msg: InboundMessage) -> None:
+        """One dispatch whose failure costs only its own message."""
+        assert self._dispatch is not None
+        try:
+            await self._dispatch(msg)
+        except Exception:
+            logger.warning("weixin: dropping one message that failed to process", exc_info=True)
+
+    async def _end_dispatches(self) -> None:
+        """Cancel the dispatches still running and wait for their cleanup.
+
+        A turn's cleanup is what hands its session permit back, so the poll
+        task is not done until they are: ``close()`` and a channel restart wait
+        on the poll task alone.
+        """
+        # Snapshot first: a task's done-callback mutates the set as it retires.
+        tasks = list(self._dispatch_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            # Shielded: a second cancellation of the poll task must not reach a
+            # turn that is still releasing its session.
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+
+    async def receive(self, raw_envelope: Any, *, dispatch_in_task: bool = False) -> None:
+        """Normalize one iLink message dict -> authorize -> dispatch.
+
+        The dispatch is awaited to its end unless ``dispatch_in_task`` is set,
+        which is how the poll loop calls this: everything before the dispatch
+        (the dedup, the authorization, the recent-peer note, the reply-context
+        write) still runs here, in arrival order, and the dispatch itself runs
+        in a task of its own (:meth:`_start_dispatch`).
+        """
         if not isinstance(raw_envelope, dict):
             return
         from_user = str(raw_envelope.get("from_user_id") or "").strip()
@@ -675,4 +728,7 @@ class WeixinTransport(MessagingTransport):
         if self._dispatch is not None:
             # Received from a person: its start is FOREGROUND (kiro_crew.start_priority).
             msg.person_origin = True
-            await self._dispatch(msg)
+            if dispatch_in_task:
+                self._start_dispatch(msg)
+            else:
+                await self._dispatch(msg)
