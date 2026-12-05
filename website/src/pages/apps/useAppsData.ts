@@ -198,6 +198,11 @@ export type AppsData = {
    */
   catalogUnavailable: boolean
   /**
+   * True when that offline listing is the operator's choice (the gateway holds
+   * the store off the network), not a failed read.
+   */
+  catalogFetchSkipped: boolean
+  /**
    * The registries whose latest index fetch failed, as the listing reported
    * them: their apps are missing from the shelf, or shown as last synced.
    */
@@ -379,6 +384,7 @@ export async function registryQueryFn(): Promise<{
   apps: RegistryApp[]
   rawApps: unknown[]
   catalogUnavailable: boolean
+  catalogFetchSkipped: boolean
   registryFetchFailures: RegistryFetchFailure[]
   categoryOrder: string[]
   editorialSections: EditorialBlock[]
@@ -461,6 +467,7 @@ export async function registryQueryFn(): Promise<{
       // with its offline listing; the store's listing notice and its refresh
       // report it.
       catalogUnavailable: res.catalogUnavailable === true,
+      catalogFetchSkipped: res.catalogFetchSkipped === true,
       registryFetchFailures: normalizeRegistryFetchFailures(res.registryStatus),
       categoryOrder: publishedOrder,
       editorialSections: publishedSections,
@@ -485,6 +492,7 @@ export default function useAppsData(): AppsData {
   const { data: registryData, isLoading: registryLoading, error: registryError } = useQuery<{
     apps: RegistryApp[]
     catalogUnavailable: boolean
+    catalogFetchSkipped: boolean
     registryFetchFailures: RegistryFetchFailure[]
     categoryOrder: string[]
     editorialSections: EditorialBlock[]
@@ -735,6 +743,7 @@ export default function useAppsData(): AppsData {
     sources,
     registriesUnknown: registriesData === undefined,
     catalogUnavailable: registryData?.catalogUnavailable === true,
+    catalogFetchSkipped: registryData?.catalogFetchSkipped === true,
     registryFetchFailures: registryData?.registryFetchFailures ?? NO_FETCH_FAILURES,
     installedApps,
     updatables,
