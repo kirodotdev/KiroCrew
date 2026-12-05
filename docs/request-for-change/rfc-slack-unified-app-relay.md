@@ -265,7 +265,7 @@ One dedicated check, `shared_slack_owner_write_allowed(request)`, used by those 
 
 Both branches refuse an app token, a teammate, an MCP tool entry and a request through an SSM listener. Every other Settings write keeps `is_direct_local_request`.
 
-Cross-site protection on the relay branch: the remote viewer opens the remote Crew under a per-session `localhost` origin on the viewer's own machine and refuses non-`GET` requests from any other `Origin` there (`src/kiro_crew/relay_viewer/browser_origin.py`). Whether and how that `Origin` header reaches the remote Crew was not verified, so the relay branch does not depend on the Crew's own `Origin` list. KC-4 runs the card end to end through a remote view once.
+Cross-site protection on the relay branch: the remote viewer opens the remote Crew under a per-session `localhost` origin on the viewer's own machine and refuses writes (any method but `GET`, `HEAD` or `OPTIONS`) from any other `Origin` there (`src/kiro_crew/relay_viewer/browser_origin.py`). Whether and how that `Origin` header reaches the remote Crew was not verified, so the relay branch does not depend on the Crew's own `Origin` list. KC-4 runs the card end to end through a remote view once.
 
 SSH port forwarding works today with no change: a loopback request with no forwarding headers is direct-local. The Settings page and docs say: use `ssh -L <dashboard port>:127.0.0.1:<dashboard port>` with the same port on both sides, so the `Origin` matches exactly.
 
