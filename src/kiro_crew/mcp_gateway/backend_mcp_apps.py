@@ -292,8 +292,6 @@ async def _maybe_intercept_ui_result(
             self._apps_declared_uris = declared
         return False
     # Everything below is the RENDER path, which the feature gate owns.
-    if not _mcp_apps_enabled():
-        return False
     if pending.method != "tools/call":
         return False
     result = msg.get("result")
@@ -314,6 +312,11 @@ async def _maybe_intercept_ui_result(
         # SEP-1865 primary form real servers use).
         resource_uri = self._apps_declared_uris.get(pending.tool_name)
     if resource_uri is None:
+        return False
+    # The gate comes last because it loads the whole config, and almost every
+    # reply names no ui:// resource. It is still read on each reply that could
+    # render, so an off switch stops the next render without a restart.
+    if not _mcp_apps_enabled():
         return False
     task = asyncio.create_task(self._fetch_and_deliver_ui(pending, msg, resource_uri))
     self._apps_tasks.add(task)
