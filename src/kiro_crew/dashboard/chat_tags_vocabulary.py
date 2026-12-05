@@ -768,8 +768,8 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                 except Exception:
                     logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
 
-        # A restored grant still pending for this id is the same authority: left in
-        # place, an agent that re-creates the id offers the owner a one-click mint.
+        # A restored grant still pending for this id grants nothing, but left in
+        # place, an id an agent re-creates would offer the owner a one-click mint.
         try:
             await asyncio.to_thread(drop_pending_grant, tid)
         except Exception:

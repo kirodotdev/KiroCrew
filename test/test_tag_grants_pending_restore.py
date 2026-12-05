@@ -425,6 +425,38 @@ def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, mo
     assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
 
 
+def test_a_bundle_carrying_no_grants_still_prunes_gone_tags(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    empty = _rewritten_bundle(tmp_path, bundle, lambda doc: doc["grants"].clear())
+
+    (dst / "tags.json").write_text(json.dumps(TAGS[:1]), encoding="utf-8")
+    assert snap.restore_main([str(empty), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {ADD_REMOVE: ("add-remove", False)}
+
+
+def test_an_unreadable_pending_list_is_kept_not_replaced(tmp_path, monkeypatch, capsys):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    before = pending.read_bytes()
+    real_read = chat_tag_grants._read_bounded_json
+
+    def unreadable(path, limit):
+        if path == pending:
+            raise PermissionError("pending list unreadable")
+        return real_read(path, limit)
+
+    monkeypatch.setattr(chat_tag_grants, "_read_bounded_json", unreadable)
+    capsys.readouterr()
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert pending.read_bytes() == before
+    assert "tag-grants: could not record the carried grants" in capsys.readouterr().out
+
+
 def test_a_restore_that_keeps_nothing_still_prunes_gone_tags(tmp_path, monkeypatch, capsys):
     """Every carried id filtered out: entries already pending for gone tags are dropped too."""
     bundle = _source_bundle(tmp_path, monkeypatch)

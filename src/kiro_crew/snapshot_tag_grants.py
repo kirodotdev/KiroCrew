@@ -92,15 +92,15 @@ def restore_pending_grants(snap: Path) -> None:
     except (OSError, ValueError) as exc:
         print(f"  ↩️  tag-grants: not restored ({exc})")
         return
-    if not carried:
-        return
     if sandbox_launch_mark.launched_in_sandbox():
-        print("  ↩️  tag-grants: not restored inside a sandbox; run the restore outside it")
+        if carried:
+            print("  ↩️  tag-grants: not restored inside a sandbox; run the restore outside it")
         return
     try:
         known = chat_tag_grants.vocabulary_tag_ids()
     except (OSError, ValueError) as exc:
-        print(f"  ↩️  tag-grants: not restored (the tag list could not be read: {exc})")
+        if carried:
+            print(f"  ↩️  tag-grants: not restored (the tag list could not be read: {exc})")
         return
     dropped = carried.keys() - known
     if dropped:

@@ -1118,9 +1118,10 @@ def add_pending_grants(
     The restore's only write in this leaf. Entries already pending stay unless
     the bundle names the same tag, which then takes the bundle's, or *keep* is
     given and does not name it (the tag no longer exists). An existing list that
-    does not verify is replaced: it confirms nothing either way.
+    does not verify is replaced: it confirms nothing either way. One that could
+    not be READ raises instead, so the entries in it are not lost.
     """
-    entries = read_pending_grants()
+    entries = _read_pending_or_raise()
     if keep is not None:
         entries = {tag_id: row for tag_id, row in entries.items() if tag_id in keep}
     entries.update(carried)
