@@ -425,6 +425,21 @@ def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, mo
     assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
 
 
+def test_a_restore_that_keeps_nothing_still_prunes_gone_tags(tmp_path, monkeypatch, capsys):
+    """Every carried id filtered out: entries already pending for gone tags are dropped too."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+
+    # Both tags left this computer's list without the delete route (an edit to tags.json).
+    (dst / "tags.json").write_text("[]", encoding="utf-8")
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {}
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    assert "2 agent permission(s) not restored" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "tags",
     ["not json", json.dumps({"id": ADD_ONLY}), json.dumps([{"id": 1}]), json.dumps(["x"])],

@@ -64,7 +64,7 @@ declares more than the free space where it extracts.
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
 | security | `telemetry_salt` |
-| tag-grants | the custom tags' agent write permissions (`tag-grants/`), carried without their signatures. A restore records them as **pending**, and only for a tag that exists on this computer once the restore finishes (any other is reported as not restored): each one stays off, and the tag human-only, until the dashboard owner confirms it in the tag manager (**Review restored permissions**). The grant is then signed on the restored host. |
+| tag-grants | the custom tags' agent write permissions (`tag-grants/`), carried without their signatures. A restore records them as **pending**, only for a tag already in this computer's tag list when the restore finishes; any other is reported as not restored, and pending entries for tags no longer in the list are dropped. Each one stays off, and the tag human-only, until the dashboard owner confirms it in the tag manager (**Review restored permission**), which shows the permission first; only that confirmation signs a grant, on the restored host. The tag list can be edited by agents, so the check only narrows what is offered: the owner's confirmation is what protects it. Until the tag list itself rides a snapshot, a restore onto a computer without those tags records no pending permissions. |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |

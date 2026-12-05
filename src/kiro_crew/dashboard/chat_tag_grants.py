@@ -1090,7 +1090,9 @@ def read_pending_grants() -> dict[str, tuple[str, bool]]:
 def vocabulary_tag_ids() -> set[str]:
     """The tag ids in the data home's ``tags.json``, read bounded.
 
-    A restore keeps a carried grant only for an id this returns. Raises
+    A restore keeps a carried grant only for an id this returns. That narrows
+    what the owner is offered; it is not authority, since agents can write this
+    file: only the owner's confirm signs a grant. Raises
     ``OSError`` or ``ValueError`` for a list that is missing or not the shape the
     tag store writes, so the caller records nothing rather than guessing.
     """

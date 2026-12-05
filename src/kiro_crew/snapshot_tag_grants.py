@@ -74,12 +74,16 @@ def read_carried_grants(snap: Path) -> dict[str, tuple[str, bool]]:
 def restore_pending_grants(snap: Path) -> None:
     """Add the bundle's carried grants to this host's pending list, and say so.
 
-    Called after a restore succeeded, so ``tags.json`` is the restored one. Only
-    a tag that exists in it keeps its grant: an id absent from it could later be
-    planted there by an agent (the file is agent-writable) and inherit a policy
-    the owner confirms with one click. A failure here leaves every carried tag
-    human-only, which is the state without this component, so it is reported and
-    never turns a finished restore into a failed one.
+    Called after a restore succeeded. Only a tag in this host's ``tags.json`` as
+    it stands then keeps its grant, and pending entries for tags no longer in it
+    are pruned. That file is the restored one only when the bundle carries it;
+    otherwise it is this host's own. The check narrows what is offered, it is not
+    the guard: ``tags.json`` is agent-writable, so an agent can add an id before
+    or after a restore. What keeps a pending grant from authorizing anything is
+    the dashboard owner's confirm, which shows the carried policy and is the only
+    path that signs a grant. A failure here leaves every carried tag human-only,
+    which is the state without this component, so it is reported and never
+    turns a finished restore into a failed one.
     """
     from kiro_crew.dashboard import chat_tag_grants
 
@@ -105,12 +109,14 @@ def restore_pending_grants(snap: Path) -> None:
             "no such tag on this computer"
         )
         carried = {tag_id: row for tag_id, row in carried.items() if tag_id in known}
-    if not carried:
-        return
     try:
+        # Always, even with nothing left to add: this is what prunes pending
+        # entries for tags that left the list without the delete route.
         chat_tag_grants.add_pending_grants(carried, keep=known)
     except (OSError, RuntimeError) as exc:
         print(f"  ↩️  tag-grants: could not record the carried grants ({exc})")
+        return
+    if not carried:
         return
     print(
         f"  ✅ tag-grants: {len(carried)} agent permission(s) carried as pending. "
