@@ -286,6 +286,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LESSON_UPDATED,
         emit_lessons_changed,
         lesson_write_action,
+        lesson_writer_is_automatic,
     )
     from kiro_crew.lesson_validation import (  # noqa: F401
         LESSON_APPLIES_ON_TOPIC,
