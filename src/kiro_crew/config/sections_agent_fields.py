@@ -34,6 +34,28 @@ logger = logging.getLogger("kiro_crew.config.loader")
 #: not this host.
 KAS_BUNDLE_DEFAULT_URL = "https://kas.crew.kiro.dev"
 
+#: ``agent.kas_bundle`` help text, kept here for the same line budget.
+KAS_BUNDLE_HELP = (
+    "When true, the 'kas' backend spawns the @kiro/agent build that "
+    "'kirocrew kas install' laid down under the data home (engines/kas/) "
+    "with its own Node runtime, instead of reaching the engine through "
+    "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
+    "engine takes its credential from Kiro Crew's own sign-in (the "
+    "dashboard's Sign in), never from kiro-cli's store, unless "
+    "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
+    "installed the gateway installs the pinned engine at the first spawn. "
+    "With false, KAS still takes this route when kiro-cli's relay cannot "
+    "run on the host (no kiro-cli, or one that is not signed in). "
+    "When unset, a packaged build (desktop app, wheel or image, not a "
+    "source checkout) prefers the built-in engine: KAS runs on it once Kiro "
+    "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
+    "keeps kiro-cli until then (acp.kas_build_default). If that first move "
+    "to the engine fails, the chat runs on kiro-cli. A saved value always "
+    "wins, and save() leaves the key off disk until it is set. This "
+    "dataclass default stays false so the committed config-schema snapshot "
+    "is the same for every build."
+)
+
 #: ``agent.kas_refuse_plain_http_mcp_headers`` help text, kept here so the
 #: ``agent`` section DTO stays under its line budget.
 KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP = (
@@ -53,6 +75,20 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
     "session notice says so. When false (the default), such an entry is named in the "
     "notice and refuses nothing. Only a JSON true turns it on. Read when a session "
     "starts."
+)
+
+#: ``agent.session_recap`` help text, kept here for the same line budget.
+SESSION_RECAP_HELP = (
+    "Show a short recap of where a KAS chat left off when you reopen it "
+    "in the dashboard. KAS receives the opt-in in the ACP initialize "
+    "request and then generates a recap after every turn, one extra "
+    "model call per turn on every KAS session, although only a reopened "
+    "dashboard chat shows the recap. The recap appears before your first "
+    "new message when the reopened chat's session is prefetched, which "
+    "needs session.eager_spawn (on by default); without that prefetch it "
+    "is not shown. "
+    "Applies to KAS sessions started after the change. "
+    "No effect on any other ACP backend."
 )
 
 

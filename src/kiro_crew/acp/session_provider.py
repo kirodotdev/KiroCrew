@@ -27,6 +27,7 @@ from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
+from kiro_crew.acp import session_provider_kas as _sp_kas
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
 from kiro_crew.acp import session_provider_native_children as _sp_children
@@ -54,7 +55,6 @@ from kiro_crew.acp.runtime import (
     AcpRuntimeStdinStalled,
     AcpSessionHandle,
 )
-from kiro_crew.acp.session_handle_model_selection import kas_auto_judged_ids
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -110,16 +110,6 @@ def _prompts_since(turn: tuple[Any, Any]) -> int:
     if isinstance(before, int) and isinstance(after, int):
         return max(0, after - before)
     return 0
-
-
-def _handle_str(name: str) -> property:
-    """A read-only property forwarding the handle's str field *name*, see ``AcpSessionHandle``."""
-
-    def read(self: AcpSessionProvider) -> str:
-        value = getattr(self._handle, name, "")
-        return value if isinstance(value, str) else ""
-
-    return property(read, doc=f"See ``AcpSessionHandle.{name}``.")
 
 
 class AcpSessionProvider(LLMProvider):
@@ -473,46 +463,29 @@ class AcpSessionProvider(LLMProvider):
         except Exception:  # pragma: no cover - handle types without the attr
             logger.debug("set_keep_transcript: handle rejected attribute", exc_info=True)
 
+    # These read through ``kiro_crew.acp.session_provider_kas``. ``LLMProvider``
+    # declares the first two with their types, so they stay typed properties.
     @property
     def kas_auto_approved_capabilities(self) -> frozenset[str] | None:
-        """See ``AcpSessionHandle.kas_auto_approved``."""
-        return getattr(self._handle, "kas_auto_approved", None)
+        return _sp_kas.kas_auto_approved_capabilities(self)
 
     @property
     def kas_projected_agent(self) -> str:
-        """See ``AcpSessionHandle.kas_projected_agent``."""
-        value = getattr(self._handle, "kas_projected_agent", "")
-        return value if isinstance(value, str) else ""
+        return _sp_kas.kas_projected_agent(self)
 
-    @property
-    def kas_registered_agents(self) -> list[dict[str, Any]]:
-        """A copy of ``AcpSessionHandle.kas_registered_agents``: the batch KAS holds."""
-        value = getattr(self._handle, "kas_registered_agents", None)
-        return [dict(a) for a in value if isinstance(a, dict)] if isinstance(value, list) else []
-
-    @property
-    def kas_auto_judged_ids(self) -> list[str]:
-        """A copy of the ids a KAS ``set_model("auto")`` on this session is judged by.
-
-        ``session_handle_model_selection.kas_auto_judged_ids`` over the handle, for
-        the turn's settle step, which holds this provider rather than the handle.
-        """
-        return list(kas_auto_judged_ids(self._handle))
-
-    @property
-    def kas_active_mode_id(self) -> str:
-        """The last mode id KAS reported for this session, or ``""`` before any switch."""
-        value = getattr(self._handle, "_last_kas_mode_id", "")
-        return value if isinstance(value, str) else ""
+    take_session_recap = _sp_kas.take_session_recap
+    kas_registered_agents = property(_sp_kas.kas_registered_agents)
+    kas_auto_judged_ids = property(_sp_kas.kas_auto_judged_ids)
+    kas_active_mode_id = property(_sp_kas.kas_active_mode_id)
 
     # Each reads the handle's field of the same name, ``""`` when it is not a str.
-    kas_agent_prompt_notice = _handle_str("kas_agent_prompt_notice")
-    kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
-    kas_relay_engine_version = _handle_str("kas_relay_engine_version")
-    kas_untested_version_notice = _handle_str("kas_untested_version_notice")
-    kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
-    kas_telemetry_notice = _handle_str("kas_telemetry_notice")
-    kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
+    kas_agent_prompt_notice = _sp_kas.handle_str("kas_agent_prompt_notice")
+    kas_bundle_engine_version = _sp_kas.handle_str("kas_bundle_engine_version")
+    kas_relay_engine_version = _sp_kas.handle_str("kas_relay_engine_version")
+    kas_untested_version_notice = _sp_kas.handle_str("kas_untested_version_notice")
+    kas_engine_fallback_notice = _sp_kas.handle_str("kas_engine_fallback_notice")
+    kas_telemetry_notice = _sp_kas.handle_str("kas_telemetry_notice")
+    kas_withheld_credentials_notice = _sp_kas.handle_str("kas_withheld_credentials_notice")
 
     @property
     def zero_tool_ban_notice(self) -> str:

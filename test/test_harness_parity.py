@@ -28,6 +28,7 @@ from dataclasses import fields
 from unittest.mock import MagicMock, patch
 
 import pytest
+from harness_parity_helpers import KAS_RECAP_IDENTITY_TESTS
 
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import runtime as acp_runtime
@@ -1587,6 +1588,7 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "KAS emits its own notification discriminants. The positive gate restores those "
     "displays without touching the kiro parser, and returns None for anything not "
     "KAS-specific so shared frames still fall through (H5).",
+    **KAS_RECAP_IDENTITY_TESTS,
 }
 
 

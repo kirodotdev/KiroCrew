@@ -26,11 +26,13 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
     KAS_BUNDLE_DEFAULT_URL,
+    KAS_BUNDLE_HELP,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
+    SESSION_RECAP_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
     coerce_optimizer_instructions,
@@ -329,24 +331,7 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "KAS: run Kiro Crew's own engine bundle",
-            "When true, the 'kas' backend spawns the @kiro/agent build that "
-            "'kirocrew kas install' laid down under the data home (engines/kas/) "
-            "with its own Node runtime, instead of reaching the engine through "
-            "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine takes its credential from Kiro Crew's own sign-in (the "
-            "dashboard's Sign in), never from kiro-cli's store, unless "
-            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
-            "installed the gateway installs the pinned engine at the first spawn. "
-            "With false, KAS still takes this route when kiro-cli's relay cannot "
-            "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, a packaged build (desktop app, wheel or image, not a "
-            "source checkout) prefers the built-in engine: KAS runs on it once Kiro "
-            "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
-            "keeps kiro-cli until then (acp.kas_build_default). If that first move "
-            "to the engine fails, the chat runs on kiro-cli. A saved value always "
-            "wins, and save() leaves the key off disk until it is set. This "
-            "dataclass default stays false so the committed config-schema snapshot "
-            "is the same for every build.",
+            KAS_BUNDLE_HELP,
             # The running KAS runtime keeps its process across the switch, so
             # sessions move routes only once that process is replaced.
             restart=True,
@@ -966,6 +951,10 @@ class AgentConfig:
             "0 with tool_search_min_pct 0 defers always. Matches the kiro-cli "
             "default.",
         ),
+    )
+    session_recap: bool = field(
+        default=False,
+        metadata=_meta("Session Recap", SESSION_RECAP_HELP),
     )
     session_sharing: bool = field(
         default=True,
