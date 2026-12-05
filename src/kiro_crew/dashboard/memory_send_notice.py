@@ -123,6 +123,14 @@ async def post(state: Any, note: dict, job: dict) -> None:
     if slot is None:
         return
     try:
+        # A restored sidebar row reads its transcript on first access: read it off
+        # the event loop, then append only if the chat still holds that slot.
+        if getattr(slot, "window_pending", False) is True:
+            from kiro_crew.dashboard.state import load_window_off_loop
+
+            await load_window_off_loop(slot)
+            if slot_for_session(state, slot_key) is not slot:
+                return
         slot.append(
             "assistant",
             notice_text(sender, counts),
