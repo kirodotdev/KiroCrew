@@ -1,7 +1,8 @@
 """``/api/remote-control``: the personal Remote Control setting, its notice, one-click off.
 
 ``GET`` reports what the setting asks for, whether this build locks it, whether
-the relay is connected now, and (``problem``) why config keeps it from starting.
+the relay is connected now, (``problem``) why config keeps it from starting, and
+(``restart_needed``) whether only a restart connects it.
 
 ``PUT {"enabled": false}`` is one-click off: it writes an explicit ``false`` (so it
 stays off across a restart), answers, and then stops a running relay once the
@@ -33,6 +34,7 @@ from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.remote_control import guard as guard_mod
 from kiro_crew.remote_control import setting
 from kiro_crew.sel import sel
+from kiro_crew.tunnel import publish_disabled
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +48,19 @@ async def _view(request: web.Request) -> dict[str, Any]:
     problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
     guard = guard_mod.current_guard()
     connected = connecting = False
+    # No relay client in this gateway, and none refused at start: the relay was not
+    # selected at boot, or the guard stopped it on an off. Only a restart starts one.
+    waits = guard is None
     if guard is not None:
         try:
             connected = await guard.connected()
             connecting = not connected and await guard.connecting()
+            waits = await guard.waits_for_restart()
         except Exception:  # noqa: BLE001 - a status read must not fail the page
             logger.debug("Remote Control connection probe failed", exc_info=True)
+    # Config asks for the relay and nothing keeps it from starting (a lock, a problem,
+    # or --no-tunnel, which no restart lifts).
+    restart_needed = waits and requested and not (locked or problem or publish_disabled())
     return {
         "requested": requested,
         # This build ignores the setting, so no restart connects (LTS tunnel lock).
@@ -62,6 +71,9 @@ async def _view(request: web.Request) -> dict[str, Any]:
         **({"problem": problem} if problem else {}),
         # Still starting (waiting for its first host token): it connects on its own.
         "connecting": connecting,
+        # Turned on since this gateway started, or off and on again: only a restart
+        # connects it.
+        "restart_needed": restart_needed,
         # Delivered by the Kiro relay: the card shows the state but no Turn off.
         "relayed": published_relay_caller(request) is not None,
     }
