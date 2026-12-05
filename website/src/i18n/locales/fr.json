@@ -6939,6 +6939,7 @@
       "title": "Cela va créer un site web accessible publiquement"
     },
     "publishHub": {
+      "panel_load_failed": "Impossible de charger les options de publication. Vérifie la connexion à la passerelle, puis réessaie.",
       "existing_link_check_failed": "Impossible de vérifier s'il existe déjà un lien public",
       "existing_link_check_failed_hint": "Si cet artefact est déjà sur le web public, publier ici peut ne pas mettre à jour cette page.",
       "check_again": "Vérifier à nouveau",

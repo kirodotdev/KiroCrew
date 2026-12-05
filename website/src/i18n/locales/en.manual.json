@@ -3193,6 +3193,7 @@
       "title": "This will create a publicly accessible website"
     },
     "publishHub": {
+      "panel_load_failed": "The publish options couldn't load. Check the connection to the gateway, then try again.",
       "existing_link_check_failed": "Could not check for an existing public link",
       "existing_link_check_failed_hint": "If this artifact is already on the public web, publishing here may not update that page.",
       "check_again": "Check again",

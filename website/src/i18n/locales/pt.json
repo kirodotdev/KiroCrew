@@ -6939,6 +6939,7 @@
       "title": "Isto criará um site acessível publicamente"
     },
     "publishHub": {
+      "panel_load_failed": "Não foi possível carregar as opções de publicação. Verifique a conexão com o gateway e tente novamente.",
       "existing_link_check_failed": "Não foi possível verificar se já existe um link público",
       "existing_link_check_failed_hint": "Se este artefato já estiver na web pública, publicar aqui pode não atualizar essa página.",
       "check_again": "Verificar novamente",

@@ -6939,6 +6939,7 @@
       "title": "Esto creará un sitio web de acceso público"
     },
     "publishHub": {
+      "panel_load_failed": "No se pudieron cargar las opciones de publicación. Revisa la conexión con el gateway y vuelve a intentarlo.",
       "existing_link_check_failed": "No se pudo comprobar si ya hay un enlace público",
       "existing_link_check_failed_hint": "Si este artefacto ya está en la web pública, publicar aquí puede no actualizar esa página.",
       "check_again": "Volver a comprobar",

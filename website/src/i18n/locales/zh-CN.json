@@ -6637,6 +6637,7 @@
       "title": "即将创建一个可公开访问的网站"
     },
     "publishHub": {
+      "panel_load_failed": "无法加载发布选项。检查与网关的连接，然后重试。",
       "existing_link_check_failed": "无法检查是否已有公开链接",
       "existing_link_check_failed_hint": "如果此产物已在公共网络上，在这里发布可能不会更新那个页面。",
       "check_again": "重新检查",
