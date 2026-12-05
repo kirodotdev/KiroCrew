@@ -1878,17 +1878,20 @@ guard, so repeating the settings takes "Launch another crew".
 
 **A launch that did not start keeps the end of its machine's output.** An
 exception from `provision` may carry `failure_log`, the machine's last output
-before it was removed; `run_launch` stores it on the job as `failure_log`
+before it was removed; when the provision step is the one that failed, `run_launch` stores it on the job as `failure_log`
 (`cloud/launch_failure_log.py`: credentials redacted through
 `redact_via_context`, the user name in a home path replaced by `~`, the last 60
-lines of at most 400 characters). The managed-environment lane passes the output
+lines of at most 400 characters, the truncation marker included). The job's error line and the step detail get the same home-path scrub. The managed-environment lane passes the output
 of the install step that stopped. The failed launch card shows it behind
 **Show log** / **Hide log**, drops the "runs on the gateway" line, and can be
 closed: closing a `left_nothing` job deletes its record (`DELETE
-/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. The
-card stays when the person leaves the page, and the next launch replaces it.
-`LaunchJobStore.create` deletes every earlier `left_nothing` record, so at most one
-such record waits on disk.
+/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. Closing
+a failed card records its `created_at` in this browser (`mc-cloud-launch-closed-before`),
+and no finished launch from then or before gets the card back, so an older one does
+not take its place. The card stays when the person leaves the page, and the next
+launch replaces it. `LaunchJobStore.create` deletes the same lane's earlier
+`left_nothing` records (best effort: one it cannot remove waits for the next launch),
+so at most one such record per lane waits on disk.
 
 **A skip during sign-in startup is honored when startup returns**, even if it
 returns no device-code URL. An unconfirmed login is stopped and marked skipped;

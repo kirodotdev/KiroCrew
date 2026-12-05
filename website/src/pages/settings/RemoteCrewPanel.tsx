@@ -102,6 +102,7 @@ import {
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  readLaunchesClosedBefore, writeLaunchesClosedBefore,
 } from './remoteCrewPanelModel'
 import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
@@ -1104,17 +1105,29 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return next
     })
   }, [])
+  // A failed card closes for good, and so does every finished launch from before
+  // it: the panel would otherwise fall back to the newest one left.
+  const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
-    activeJob && launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id) ? null : activeJob
-  // Closing a failed launch that left nothing also drops its record, so a reload
-  // does not bring it back. A delete that fails leaves the record for the next
-  // launch's own cleanup; the card is closed either way.
+    activeJob && (
+      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      || (isTerminal(activeJob) && activeJob.created_at <= closedBefore)
+    ) ? null : activeJob
+  // Closing a failed launch that left nothing also drops its record. A delete that
+  // fails leaves the record for the next launch's own cleanup; the card is closed
+  // either way.
   const closeLaunchCard = useCallback((id: string) => {
-    dismissLaunch(id)
-    if (cardJob?.id === id && cardJob.left_nothing) {
+    if (cardJob?.id !== id || cardJob.status !== 'failed') {
+      dismissLaunch(id)
+      return
+    }
+    const at = Math.max(closedBefore, cardJob.created_at)
+    setClosedBefore(at)
+    writeLaunchesClosedBefore(at)
+    if (cardJob.left_nothing) {
       api.cloudLaunchDelete(id).catch(() => undefined).finally(reloadLaunches)
     }
-  }, [cardJob, dismissLaunch, reloadLaunches])
+  }, [cardJob, closedBefore, dismissLaunch, reloadLaunches])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {

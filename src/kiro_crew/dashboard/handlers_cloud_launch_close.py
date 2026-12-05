@@ -47,6 +47,8 @@ async def api_cloud_launch_delete(request: web.Request) -> web.Response:
             {"error": "this launch may have left a machine or a crew", "code": "launch_job_kept"},
             status=409,
         )
-    await _in_executor(store.delete, job.id)
+    if not await _in_executor(store.delete, job.id):
+        # Another close, or the next launch's own cleanup, removed it first.
+        return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
     _audit("launch_delete", "success", request_id=job.id)
     return web.json_response({"deleted": job.id})

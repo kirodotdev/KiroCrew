@@ -112,6 +112,28 @@ export function writeDismissedLaunches(ids: string[]): void {
   }
 }
 
+/** When the newest failed launch card closed in this browser was created (epoch
+ *  seconds). No finished launch from then or before gets the card back, so closing
+ *  one does not bring up an older one the panel would otherwise fall back to. */
+export const LAUNCH_CLOSED_BEFORE_KEY = 'mc-cloud-launch-closed-before'
+
+export function readLaunchesClosedBefore(): number {
+  try {
+    const v = Number(localStorage.getItem(LAUNCH_CLOSED_BEFORE_KEY))
+    return Number.isFinite(v) ? v : 0
+  } catch {
+    return 0
+  }
+}
+
+export function writeLaunchesClosedBefore(createdAt: number): void {
+  try {
+    localStorage.setItem(LAUNCH_CLOSED_BEFORE_KEY, String(createdAt))
+  } catch {
+    // Storage full or off: the card still closes for this page.
+  }
+}
+
 /** Whether the Connect step's icon should read as waiting rather than done.
  *  What it answers is "is this crew signed in", NOT "is this job over" — a
  *  registered crew waiting on a code is unsigned for the whole approval, which

@@ -84,6 +84,9 @@ class TestFailureLogText:
         assert "alice" not in out
         assert "~/proj" in out and "~/x" in out and "~/y" in out
 
+    def test_a_windows_path_written_with_forward_slashes_loses_its_user_name(self):
+        assert lfl.failure_log_text("C:/Users/alice/app") == "~/app"
+
     def test_a_windows_user_name_with_a_space_goes_whole(self):
         assert lfl.failure_log_text("C:\\Users\\Alice Smith\\app") == "~\\app"
 
@@ -93,7 +96,7 @@ class TestFailureLogText:
         assert len(lines) == lfl.FAILURE_LOG_LINES
         assert lines[0] == "line 41"
         assert lines[-1].endswith(" [truncated]")
-        assert len(lines[-1]) == lfl.FAILURE_LOG_LINE_CHARS + len(" [truncated]")
+        assert len(lines[-1]) == lfl.FAILURE_LOG_LINE_CHARS
 
     @pytest.mark.parametrize("raw", [None, 7, "", "  \n "])
     def test_no_text_is_no_log(self, raw):
@@ -108,6 +111,22 @@ class TestRunLaunch:
         assert saved.failure_log == "NOT_READY gateway not answering\nlog in ~"
         assert saved.to_dict()["failure_log"] == saved.failure_log
 
+    def test_the_error_line_on_the_card_loses_the_home_user_name_too(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        out = lj.run_launch(job, s, _Engine(_Stopped("cannot read /home/alice/x", "")))
+        assert "alice" not in out.error
+        assert "alice" not in out.step(lj.STEP_PROVISION).detail
+
+    def test_only_a_failed_provision_keeps_a_log(self, tmp_path):
+        class _RegisterFails(_Engine):
+            def register(self, *, instance_id, tag, profile, region):
+                raise _Stopped("register failed", "a later step's output")
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        assert lj.run_launch(job, s, _RegisterFails()).failure_log == ""
+
     def test_a_confirmed_rollback_left_nothing(self, tmp_path):
         s = _store(tmp_path)
         out = s.get(_failed(tmp_path, s).id)
@@ -120,6 +139,13 @@ class TestRunLaunch:
         out = s.get(_failed(tmp_path, s, teardown_confirms=False).id)
         assert out.rolled_back is False
         assert out.left_nothing is False
+
+    def test_a_record_without_its_steps_is_not_left_nothing(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        job.status = lj.FAILED
+        job.steps = [st for st in job.steps if st.key != lj.STEP_CONNECT]
+        assert job.left_nothing is False
 
     def test_a_registered_crew_is_never_left_nothing(self, tmp_path):
         s = _store(tmp_path)
@@ -142,6 +168,25 @@ class TestNextLaunchClears:
         ids = {j.id for j in s.list()}
         assert gone.id not in ids
         assert {kept.id, new.id} <= ids
+
+    def test_another_lane_s_records_are_left_alone(self, tmp_path):
+        s = _store(tmp_path)
+        other = _failed(tmp_path, s)
+        other.provider_id = "other_lane"
+        s.save(other)
+        s.create(profile="dev", region="us-east-1", size_key="balanced")
+        assert s.get(other.id) is not None
+
+    def test_a_record_that_cannot_be_removed_does_not_stop_the_launch(self, tmp_path, monkeypatch):
+        s = _store(tmp_path)
+        _failed(tmp_path, s)
+
+        def refuse(job_id):
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(s, "delete", refuse)
+        new = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        assert s.get(new.id) is not None
 
 
 def _state(tmp_path):
@@ -175,6 +220,14 @@ class TestDeleteRoute:
         assert resp.status == 409
         assert json.loads(resp.body.decode("utf-8"))["code"] == "launch_job_kept"
         assert state.cloud_launch_store.get(out.id) is not None
+
+    @pytest.mark.asyncio
+    async def test_a_record_removed_meanwhile_is_not_found(self, tmp_path, monkeypatch):
+        state = _state(tmp_path)
+        out = _failed(tmp_path, state.cloud_launch_store)
+        monkeypatch.setattr(state.cloud_launch_store, "delete", lambda job_id: False)
+        resp = await close_route.api_cloud_launch_delete(_req(state, out.id))
+        assert resp.status == 404
 
     @pytest.mark.asyncio
     async def test_an_unknown_job_is_not_found(self, tmp_path):

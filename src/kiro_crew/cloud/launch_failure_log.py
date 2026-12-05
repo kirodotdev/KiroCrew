@@ -25,16 +25,23 @@ from kiro_crew.platform.context import (
 
 #: At most this many lines are kept, the last ones.
 FAILURE_LOG_LINES = 60
-#: A longer line is cut and marked.
+#: A longer line is cut and marked; the marker counts toward the length.
 FAILURE_LOG_LINE_CHARS = 400
+_TRUNCATED = " [truncated]"
 
 # A home directory with its user name: /home/<name>, /local/home/<name>,
-# /Users/<name> and C:\Users\<name>. The name goes; the rest of the path stays.
+# /Users/<name> and C:\Users\<name> (or C:/Users/<name>). The name goes; the rest
+# of the path stays.
 _HOME_RE = re.compile(
     r"(?<![\w/\\.-])(?:(?:/local)?/home|/Users)/[^/\s:'\"]+"
-    # A Windows user name may hold spaces, so it runs to the next backslash.
-    r"|(?<![\w\\])[A-Za-z]:\\Users\\[^\\\n:'\"]+"
+    # A Windows user name may hold spaces, so it runs to the next separator.
+    r"|(?<![\w\\/])[A-Za-z]:[\\/]Users[\\/][^\\/\n:'\"]+"
 )
+
+
+def scrub_home(text: str) -> str:
+    """*text* with the user name in every home directory path replaced by ``~``."""
+    return _HOME_RE.sub("~", text)
 
 
 def failure_log_text(raw: object) -> str:
@@ -45,8 +52,12 @@ def failure_log_text(raw: object) -> str:
         text = redact_via_context(raw)
     except PlatformCompositionError:
         return LOG_WITHHELD_PLACEHOLDER
-    lines = [ln.rstrip() for ln in _HOME_RE.sub("~", text).splitlines() if ln.strip()]
-    return "\n".join(
-        ln[:FAILURE_LOG_LINE_CHARS] + (" [truncated]" if len(ln) > FAILURE_LOG_LINE_CHARS else "")
-        for ln in lines[-FAILURE_LOG_LINES:]
-    )
+    lines = [ln.rstrip() for ln in scrub_home(text).splitlines() if ln.strip()]
+    return "\n".join(_cut(ln) for ln in lines[-FAILURE_LOG_LINES:])
+
+
+def _cut(line: str) -> str:
+    """*line*, at most :data:`FAILURE_LOG_LINE_CHARS` long, its marker included."""
+    if len(line) <= FAILURE_LOG_LINE_CHARS:
+        return line
+    return line[: FAILURE_LOG_LINE_CHARS - len(_TRUNCATED)] + _TRUNCATED
