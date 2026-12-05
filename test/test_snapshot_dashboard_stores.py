@@ -213,5 +213,61 @@ def test_the_record_follows_the_data_home_resolver(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("KIROCREW_HOME", "~/tilde-home")
 
-    assert approvals.store_path() == config_dir() / approvals.PROJECT_APPROVALS_LEAF
-    assert approvals.store_path().is_absolute()
+    expected = (tmp_path / "tilde-home").resolve() / approvals.PROJECT_APPROVALS_LEAF
+    assert approvals.store_path() == expected
+    assert config_dir() / approvals.PROJECT_APPROVALS_LEAF == expected
+
+
+def test_a_dangling_record_link_still_stops_the_first_scan(tmp_path, monkeypatch):
+    project, bundle = _project_bundle(tmp_path, monkeypatch)
+    _home(tmp_path, monkeypatch, "fresh")
+    record = approvals.store_path()
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.symlink_to(tmp_path / "nowhere.json")
+
+    assert _restore(bundle, "replace") == 0
+
+    assert approvals.begin_boot_migration() is None
+    assert [s.name for s in approvals.pending_servers(str(project))] == ["tool"]
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_failed_restore_keeps_the_seal_once_it_matters(tmp_path, monkeypatch, landed):
+    project, bundle = _project_bundle(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "fresh")
+
+    def fail_after(*_a, **_k):
+        if landed:
+            (dst / "recent_projects.json").write_text(json.dumps([str(project)]), "utf-8")
+        else:
+            approvals.approve(str(project), ".mcp.json", "tool", _fingerprint(project))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(snap, "_do_replace", fail_after)
+
+    assert _restore(bundle, "replace") != 0
+
+    assert approvals.store_path().exists()
+    assert approvals.begin_boot_migration() is None
+    expected = ["tool"] if landed else []
+    assert [s.name for s in approvals.pending_servers(str(project))] == expected
+
+
+def test_a_merge_that_stops_before_installing_removes_its_record(tmp_path, monkeypatch):
+    _, bundle = _project_bundle(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "fresh")
+
+    def refuse(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(snap, "_do_merge", refuse)
+
+    assert _restore(bundle, "merge") != 0
+
+    assert not (dst / "recent_projects.json").exists()
+    assert not approvals.store_path().exists()
+
+
+def _fingerprint(project: Path) -> str:
+    (server,) = approvals.folder_servers(str(project))
+    return server.fingerprint

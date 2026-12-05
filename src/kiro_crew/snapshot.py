@@ -1664,12 +1664,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             except BaseException:
                 # The seal stays whenever the bundle's list may have landed.
                 if sealed and _read_bytes_or_none(mc / "recent_projects.json") == recents_before:
-                    from kiro_crew.project_mcp_approvals import store_path
+                    from kiro_crew.project_mcp_approvals import remove_seal
 
-                    try:
-                        store_path(mc).unlink(missing_ok=True)
-                    except OSError:
-                        pass  # left sealed: the user's own servers then ask first
+                    remove_seal(mc)
                 raise
         except pinned_fs.PinnedPathRefusal as exc:
             # Same reasoning as the snapshot handler, and this one reuses the event name

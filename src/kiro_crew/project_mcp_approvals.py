@@ -454,7 +454,7 @@ def begin_boot_migration() -> Callable[[], None] | None:
     """
     path = store_path()
     with _LOCK:
-        if os.path.exists(path):
+        if os.path.lexists(path):
             return None
     folders = list(dict.fromkeys(_known_folders()))
     _MIGRATION_SETTLED.clear()
@@ -479,8 +479,30 @@ def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
     with _LOCK:
         if os.path.lexists(path):
             return False
-        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
+        _write_store(path, _sealed_doc())
     return True
+
+
+def _sealed_doc() -> dict[str, Any]:
+    return {"version": _VERSION, "folders": {}, "migrated": True}
+
+
+def remove_seal(home: str | os.PathLike[str] | None = None) -> None:
+    """Remove the record :func:`seal_without_migration` wrote, if it still holds nothing.
+
+    A record that gained an approval since is kept. Never raises: a seal left in
+    place only makes this install's own servers ask once.
+    shortcut: the check and the removal are atomic within this process only; a
+    gateway run with ``--force`` beside the restore can approve between them.
+    """
+    path = store_path(home)
+    with _LOCK:
+        try:
+            if os.path.islink(path) or _read_store(path) != _sealed_doc():
+                return
+            path.unlink()
+        except OSError:
+            logger.warning("project MCP approvals: could not remove the restore's seal")
 
 
 def _migrate(path: Path, folders: list[str]) -> None:
