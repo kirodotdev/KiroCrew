@@ -123,6 +123,20 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
   const failed = !!fault || rereading
   const failure = failed && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
   const pins = data ? (data.enabled ? data.pins : []) : error || rereading ? [] : undefined
+  // A pin a line asked for that a settled read does not hold (it failed, or the
+  // pin is gone) is dropped here, where every pin line reads, not in the tab: a
+  // closed tab never sees it, and a later good read would otherwise pull focus
+  // out of the composer long after the press.
+  const reveal = useSyncExternalStore(subscribe, () => (key ? reveals.get(key) : undefined))
+  const held = pins?.map(p => `${p.kind}:${p.id}`)
+  const heldKeys = held ? held.join('\n') : null
+  useEffect(() => {
+    if (!key || !reveal || isFetching || heldKeys === null) return
+    if (heldKeys.split('\n').includes(`${reveal.kind}:${reveal.id}`)) return
+    if (reveals.get(key)?.nonce !== reveal.nonce) return
+    reveals.delete(key)
+    for (const listener of listeners) listener()
+  }, [key, reveal, isFetching, heldKeys])
   return {
     pins,
     failure,

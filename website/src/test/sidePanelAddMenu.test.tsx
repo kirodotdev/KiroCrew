@@ -266,6 +266,11 @@ describe('newMenuSections', () => {
   const DIAGNOSTICS = new Set(['logs', 'context', 'crewlog'] as const)
   const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean }) =>
     newMenuSections({ summaryEnabled: true, hasWorkflowRuns: true, ...o }).map(g => g.items.map(i => i.kind))
+  // Every gate open: the catalog as the menu offers it. The cases below compare
+  // a gated menu with this one, so a new row needs no edit here.
+  const ungated = () => kinds({ terminalEnabled: true })
+  const without = (groups: string[][], ...gone: string[]) =>
+    groups.map(g => g.filter(k => !gone.includes(k))).filter(g => g.length)
 
   it('partitions every catalogued view exactly once', () => {
     // Both gates open, so nothing is filtered but the auto-pinned views. Any
@@ -296,8 +301,7 @@ describe('newMenuSections', () => {
     expect(flat).not.toContain('summary')
     // Only that row goes — its group still carries the rest, so the group is not
     // dropped and nothing else is collateral.
-    expect(kinds({ terminalEnabled: true, summaryEnabled: false })[0])
-      .toEqual(['command-center', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'])
+    expect(kinds({ terminalEnabled: true, summaryEnabled: false })).toEqual(without(ungated(), 'summary'))
   })
 
   it('keeps each group id fixed however the gates fall', () => {
@@ -331,11 +335,11 @@ describe('newMenuSections', () => {
   })
 
   it('groups by session output, workspaces, then diagnostics', () => {
-    expect(kinds({ terminalEnabled: true })).toEqual([
-      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser', 'terminal'],
-      ['logs', 'context', 'crewlog'],
-    ])
+    const [output, workspaces, diagnostics, ...rest] = ungated()
+    expect(rest).toEqual([])
+    expect(output).toEqual(expect.arrayContaining(['summary', 'pins', 'pinned-memory', 'issues', 'git']))
+    expect(workspaces).toEqual(expect.arrayContaining(['side', 'browser', 'terminal']))
+    expect(new Set(diagnostics)).toEqual(new Set(DIAGNOSTICS))
   })
 
   it('drops a group the gates emptied instead of leaving a stray separator', () => {
@@ -351,16 +355,10 @@ describe('newMenuSections', () => {
     }
     // Terminal off and diagnostics withheld: diagnostics gone outright,
     // Terminal dropped from Workspaces — two groups, not three with a hole.
-    expect(newMenuSections({ terminalEnabled: false, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: DIAGNOSTICS }).map(g => g.items.map(i => i.kind))).toEqual([
-      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser'],
-    ])
+    expect(newMenuSections({ terminalEnabled: false, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: DIAGNOSTICS }).map(g => g.items.map(i => i.kind)))
+      .toEqual(without(ungated(), 'terminal', ...DIAGNOSTICS))
     // Terminal off alone: diagnostics stay.
-    expect(kinds({ terminalEnabled: false })).toEqual([
-      ['command-center', 'summary', 'pins', 'pinned-memory', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser'],
-      ['logs', 'context', 'crewlog'],
-    ])
+    expect(kinds({ terminalEnabled: false })).toEqual(without(ungated(), 'terminal'))
   })
 })
 

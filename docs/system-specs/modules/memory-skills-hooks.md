@@ -6502,7 +6502,8 @@ where it is off is not told to pin anything.
   list on screen): otherwise the + menu does not offer it and a stored tab is withheld.
   While the read fails, a pinned row is still a button, by its own ref: pressing it
   opens the item, opens a closed notice again and reads again, and the notice stays
-  until that read answers. A bot's own chat draws a pin
+  until that read answers. A press that a settled read cannot serve (it failed, or the pin is
+  gone) is dropped, so a later good read moves no focus. A bot's own chat draws a pin
   and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
   as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
   of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save

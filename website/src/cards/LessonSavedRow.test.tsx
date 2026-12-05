@@ -257,6 +257,40 @@ describe('a pin the chat still holds opens the side panel at it', () => {
     expect(screen.getByTestId('pinned-memory-error')).toHaveTextContent(i18nT('components.pinnedMemoryPanel.load_failed'))
   })
 
+  it('drops a press the failed read could not serve, so a later good read moves no focus', async () => {
+    const whole1 = { kind: 'lesson' as const, id: 'lesson.1', pinned_at: 1, text: whole }
+    const read = vi.spyOn(api, 'chatPinnedMemory')
+      .mockRejectedValueOnce(new Error('pinned memory could not be read; try again'))
+      .mockRejectedValueOnce(new Error('pinned memory could not be read; try again'))
+      .mockResolvedValue({ enabled: true, pins: [whole1] })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = (tab: boolean) => (
+      <Provider store={reduxStore}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <PinnedMemoryRevealContext.Provider value={chatPageReveal}>
+              <ConversationCard message={pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } })} slot={SLOT} />
+              {tab && <PinnedMemoryTab slot={SLOT} />}
+            </PinnedMemoryRevealContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>
+    )
+    // The tab is closed: only the line reads.
+    const { rerender } = render(tree(false))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    fireEvent.click(await screen.findByTestId('pinned-memory-open'))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(qc.getQueryState(['chat-pinned-memory', SLOT])?.fetchStatus).toBe('idle'))
+    // Much later a read succeeds and the tab shows again: nothing is marked or focused.
+    await act(async () => { await qc.invalidateQueries({ queryKey: ['chat-pinned-memory', SLOT] }) })
+    rerender(tree(true))
+    const entry = await screen.findByTestId('pinned-memory-entry')
+    await act(async () => {})
+    expect(entry).not.toHaveAttribute('data-revealed')
+    expect(document.activeElement).not.toBe(entry)
+  })
+
   it('stays a plain line once the chat no longer pins it, or for an unpin', async () => {
     const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.2', pinned_at: 1, text: 'another' }] })
     renderRow(pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } }))
