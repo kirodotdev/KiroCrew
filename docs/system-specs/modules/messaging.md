@@ -5009,6 +5009,14 @@ agent switch, or an automatic generation rotation therefore cannot inject its
 model-authored label into the replacement conversation, and a busy queue cannot strip
 the evidence needed to validate it later.
 
+A keyboard answers once. After the authorization, forum and governance gates, and
+with no await between the check and the write, the press claims `chat:message` in
+`TelegramDispatcher._answered_options`, so a second tap that arrives before the
+keyboard removal lands returns without an echo, a refusal or a turn. A press those
+gates refuse takes no claim. Past `_ANSWERED_OPTIONS_MAX` the oldest claims whose
+removal landed are dropped; a claim whose removal failed is kept, because its buttons
+are still on screen. Both rules are Slack's `claim_options_answer`.
+
 ### Telegram's approval nonce
 
 `callback_data` is `a:<request_id>:<nonce>:<1|0|t>` and the nonce is what a press is
