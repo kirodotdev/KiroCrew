@@ -532,6 +532,34 @@ def test_unheard_sets_are_bounded_per_chat(monkeypatch):
     assert memory_send_notice.take_unreported("alice-thread") == ([], 0)
 
 
+def test_a_restored_chat_reads_its_transcript_off_the_loop_before_the_notice(monkeypatch):
+    memory_send_notice.reset()
+    order: list[str] = []
+
+    class Restored:
+        window_pending = True
+
+        def append(self, *args, **kwargs):
+            order.append("append" if not self.window_pending else "append-unloaded")
+
+    slot = Restored()
+
+    async def load(target):
+        order.append("load")
+        target.window_pending = False
+
+    monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda member: "alice-thread")
+    monkeypatch.setattr(memory_send_notice, "_sender_label", lambda member: member)
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.memory_changes.slot_for_session", lambda _s, _k: slot
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.state.load_window_off_loop", load)
+    job = {"copied": 1, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
+    asyncio.run(memory_send_notice.post(None, {"to": "alice", "sender": "bob"}, job))
+    assert order == ["load", "append"]
+    memory_send_notice.reset()
+
+
 def test_a_chat_pushed_out_of_the_pending_set_still_hears_its_count(monkeypatch):
     memory_send_notice.reset()
     monkeypatch.setattr(memory_send_notice, "MAX_PENDING", 2)
