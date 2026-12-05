@@ -81,7 +81,7 @@ describe('AppHost — page refused by a changed startup approval', () => {
     expect(notice.textContent).toContain(REVOKE)
     expect(notice.textContent).not.toContain(IMPORT_ERROR)
     // Read once, with the default credentials the module import sent.
-    expect(bundleReads()).toEqual([['/apps/startup-repro/ui/page.mjs']])
+    expect(bundleReads().map(c => [c[0], c[1]?.credentials])).toEqual([['/apps/startup-repro/ui/page.mjs', undefined]])
     expect(screen.getByRole('button', { name: /Reload page/ })).toBeTruthy()
   })
 
