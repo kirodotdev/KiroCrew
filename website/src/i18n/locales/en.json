@@ -6346,6 +6346,7 @@
     "chatSidebar": {
       "needsMeCard": {
         "card_label": "{{title}}: needs you",
+        "close": "Close",
         "recap": "Recap",
         "recap_none": "No recap yet.",
         "needs_you": "Needs you",

@@ -12834,6 +12834,7 @@
       "sign_in_then_resume": "先登录，再点“恢复”",
       "needsMeCard": {
         "card_label": "{{title}}：需要你处理",
+        "close": "关闭",
         "recap": "概要",
         "recap_none": "还没有概要。",
         "needs_you": "需要你",
