@@ -22,6 +22,8 @@ export const LINK_EXCLUDED_TABS: ReadonlySet<string> = new Set(['security', 'sec
 export const LINK_EXCLUDED_IDS: ReadonlySet<string> = new Set([
   'developer.chat-on-a-crew',
   'skills.require-approval-before-generated-skills-go-live',
+  // Reads by default: every plain New chat auto-approves read-only tools.
+  'chat.approval-mode-for-new-chats',
 ])
 
 /** Id and config-key segments that mark a credential or a ceiling (`_EXCLUDED_SETTING_SEGMENTS`). */
