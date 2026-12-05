@@ -8,6 +8,7 @@ then names the agent the slot holds at commit.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -91,7 +92,7 @@ async def _switch(state, slot):
 
 @pytest.mark.asyncio
 async def test_a_raced_member_never_moves_a_chat_that_has_history(tmp_path, monkeypatch):
-    state, slot = _env(tmp_path, monkeypatch, raced_store="member-store")
+    state, slot = await asyncio.to_thread(_env, tmp_path, monkeypatch, raced_store="member-store")
     slot.append("user", "an earlier turn", "msg msg-u")
     resp = await _switch(state, slot)
     assert resp.status == 200, resp.text
@@ -103,7 +104,7 @@ async def test_a_raced_member_never_moves_a_chat_that_has_history(tmp_path, monk
 async def test_a_raced_agent_past_the_guards_is_recorded_as_the_slot_holds_it(
     tmp_path, monkeypatch
 ):
-    state, slot = _env(tmp_path, monkeypatch, raced_store="default")
+    state, slot = await asyncio.to_thread(_env, tmp_path, monkeypatch, raced_store="default")
     resp = await _switch(state, slot)
     assert resp.status == 200, resp.text
     assert slot.agent == RACED

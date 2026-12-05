@@ -180,7 +180,7 @@ class TestSearchExcludesIncognito:
         log = ConversationLog(base_dir=tmp_path)
         log.append("s", "user", "The budget is unchanged. " + "filler words here. " * 40)
         log.append("s", "assistant", "The timeout is now 30 seconds.")
-        log.set_title("s", "Retry budget discussion")
+        await asyncio.to_thread(log.set_title, "s", "Retry budget discussion")
         q = 'title:"Retry budget discussion" timeout'
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get(

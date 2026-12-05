@@ -588,7 +588,7 @@ async def test_a_member_session_on_the_shared_store_schedules_as_itself(
     shared_bots, tool_calls, sel_calls
 ) -> None:
     session = "dashboard:lead-chat"
-    bind_session_execution(session, shared_bots.conductor)
+    await asyncio.to_thread(bind_session_execution, session, shared_bots.conductor)
     arguments = {"name": "job", "message": "task", "agent": CONDUCTOR_ROW}
 
     status, payload = await _cron_add(APP, session, arguments)
@@ -694,7 +694,9 @@ async def test_cron_tools_allow_legacy_bot_self_and_owner(
 ) -> None:
     session = "dashboard:alias-chat"
     if caller == "same_bot":
-        bind_session_execution(session, resolve_member_execution(KiroCrewConfig.load(), agent))
+        await asyncio.to_thread(
+            bind_session_execution, session, resolve_member_execution(KiroCrewConfig.load(), agent)
+        )
     arguments = {"name": "job", "message": "task", "agent": agent}
     if tool == "cron_update":
         arguments["job_id"] = "abc123"
@@ -768,7 +770,9 @@ async def test_cron_add_judges_the_record_the_create_stores(
     from dataclasses import replace
 
     # A Bot whose own record runs its own file.
-    bind_session_execution(OWN_FILE_SESSION, replace(bot.execution, template_id=BOT_FILE))
+    await asyncio.to_thread(
+        bind_session_execution, OWN_FILE_SESSION, replace(bot.execution, template_id=BOT_FILE)
+    )
     arguments = {
         "name": "job",
         "message": "task",
