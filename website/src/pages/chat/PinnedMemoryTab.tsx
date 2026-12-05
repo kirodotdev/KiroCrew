@@ -14,7 +14,7 @@
  * per chat that every pinned row and this item share. A pin or unpin the agent
  * just made adds a pinned row, and a changed row count reads the list again.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { ChatPinnedMemoryEntry } from '../../api/client/chat'
@@ -158,6 +158,15 @@ export function openPinnedMemory(dispatch: AppDispatch, slot: string, activeSlot
   openPanelView(slot, PINNED_MEMORY_VIEW, { hold: true })
   if (slot !== activeSlot) dispatch(switchSlot({ key: slot, announceOnMissing: true, gesture: true }))
   dispatch(openActivityPanel())
+}
+
+/** How the host opens its side panel at a pin. Only the chat page provides it,
+ *  because only its panel is the one `openPinnedMemory` opens; a line drawn by
+ *  any other host (a bot's chat on the Members page) stays a plain line. */
+export const PinnedMemoryRevealContext = createContext<((slot: string, pin: Pick<ChatPinnedMemoryEntry, 'kind' | 'id'>) => void) | null>(null)
+
+export function usePinnedMemoryReveal(): ((slot: string, pin: Pick<ChatPinnedMemoryEntry, 'kind' | 'id'>) => void) | null {
+  return useContext(PinnedMemoryRevealContext)
 }
 
 export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
