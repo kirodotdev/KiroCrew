@@ -289,8 +289,10 @@ def plan(store: Any, selection: Any, now: str) -> tuple[tuple[dict, dict, int], 
         memory_record_facets.BOX_IDS
     ]
     rest = {key: value for key, value in filters.items() if key not in _BOX_KEYS}
-    skip = {"filters", "meaning", "q"} if meaning else {"filters"}
-    terms = {key: value for key, value in query.items() if key not in skip}
+    terms = {key: value for key, value in query.items() if key not in {"filters", "meaning"}}
+    if meaning:
+        # The ids already answer the meaning; empty words take every one of them.
+        terms["q"] = ""
     if rest:
         terms["filters"] = rest
     entries = [[None, identity] for identity in sorted(inside)]
