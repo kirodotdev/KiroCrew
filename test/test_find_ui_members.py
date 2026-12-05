@@ -197,3 +197,67 @@ def test_menu_items_hang_under_the_add_menu() -> None:
 )
 def test_unrelated_questions_are_no_match(query: str, lang: str) -> None:
     assert ui_index.find_ui(query, lang)["status"] == "no_match"
+
+
+# A bot's own chat draws none of the session controls of the ordinary message box
+# (CrewComposer's SESSION_CHROME_PROPS): its model, effort, approval mode and
+# workspace are set on the bot's profile card, so a question about one leads to
+# its place there.
+@pytest.mark.parametrize(
+    ("query", "target", "path"),
+    [
+        ("model picker in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("model chip bot thread", "members.settings", ["Bots", "Settings"]),
+        ("reasoning effort in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("change the bot's effort", "members.settings", ["Bots", "Settings"]),
+        ("approval mode in a bot chat", "members.permissions", ["Bots", "Permissions"]),
+        ("change the bot's approval mode", "members.permissions", ["Bots", "Permissions"]),
+        ("workspace in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+        ("project in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+        ("workspace chip in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+        ("where is the project chip in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+    ],
+)
+def test_a_session_control_asked_for_in_a_bot_chat_leads_to_the_bots_profile_card(
+    query: str, target: str, path: list[str]
+) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == target
+    assert top["match"] == "search_term"
+    (placement,) = top["placements"]
+    assert _path(placement) == path
+    assert _conditions(placement) == ["crewmate_selected"]
+
+
+_BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile-tab"}
+
+
+# The same controls asked about with no bot named belong to the ordinary chat. A
+# term carrying a single bot word answers these too, so each shape is pinned: the
+# bare name, the name in a chat or thread, a possessive, a profile, the bare
+# words "bot chat", and mixed-script input that holds "bot" only inside "Robot".
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("model picker", "en"),
+        ("reasoning effort", "en"),
+        ("approval mode", "en"),
+        ("model picker in chat", "en"),
+        ("model chip in a thread", "en"),
+        ("project chip in chat", "en"),
+        ("workspace chip in chat", "en"),
+        ("approval mode picker in chat", "en"),
+        ("this chat's model picker", "en"),
+        ("the agent's reasoning effort", "en"),
+        ("model chip on my profile", "en"),
+        ("bot chat", "en"),
+        ("Robot workspace在哪里？", "zh-CN"),
+    ],
+)
+def test_a_session_control_asked_for_with_no_bot_named_never_leads_to_the_bots_profile_card(
+    query: str, lang: str
+) -> None:
+    ids = [r["id"] for r in ui_index.find_ui(query, lang).get("results") or []]
+    assert not _BOT_PROFILE_CARD & set(ids)
