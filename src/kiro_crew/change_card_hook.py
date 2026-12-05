@@ -111,7 +111,7 @@ def _does_line(p: dict[str, Any]) -> str:
             "invalid_param",
             "'does' must say in plain words what the person will see this hook stop "
             "or do, for someone who will not read the command, not list commands or "
-            "repeat its name; e.g. 'Stops the agent from switching or resetting branches in /home/alex/app'",
+            "repeat its name; e.g. 'Stops the agent from switching or resetting branches in /work/app'",
         )
     return does
 

@@ -123,10 +123,20 @@ def test_a_does_line_that_does_not_say_what_the_hook_does_is_refused(does):
 def test_the_does_row_sits_above_the_command_and_is_not_stored():
     preview = _preview(_params())
     fields = [c.get("field") for c in preview["changes"]]
-    assert fields == ["hook_matcher", "hook_does", "hook_effect", "hook_command", "hook_scope_offer"]
+    assert fields == [
+        "hook_matcher",
+        "hook_does",
+        "hook_effect",
+        "hook_command",
+        "hook_scope_offer",
+    ]
     assert preview["changes"][1] == {"field": "hook_does", "label": "Does", "after": DOES}
     # What happens when it matches is the system's, from the event, never agent text.
-    assert preview["changes"][2] == {"field": "hook_effect", "label": "When it matches", "after": "can_stop"}
+    assert preview["changes"][2] == {
+        "field": "hook_effect",
+        "label": "When it matches",
+        "after": "can_stop",
+    }
     assert "does" not in preview["apply"][0]["body"]
 
 

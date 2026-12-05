@@ -157,7 +157,7 @@ def schemas() -> list[dict[str, Any]]:
                     "does": {
                         "type": "string",
                         "maxLength": 200,
-                        "description": "One plain sentence for a person who will not read the command: the effect they will see, such as what the agent can no longer do, and where. Say it in their words, not as a list of commands or tool names. The card shows it above the command. Not the name again, and not 'runs a check'. E.g. 'Stops the agent from switching or resetting branches in /home/alex/app'.",
+                        "description": "One plain sentence for a person who will not read the command: the effect they will see, such as what the agent can no longer do, and where. Say it in their words, not as a list of commands or tool names. The card shows it above the command. Not the name again, and not 'runs a check'. E.g. 'Stops the agent from switching or resetting branches in /work/app'.",
                     },
                     "matcher": {
                         "type": "string",

@@ -16,7 +16,7 @@
    "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
    "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
    "offer_bot": "m-1",
-   "offer_folder": "/home/alex/projects/app",
+   "offer_folder": "/work/projects/app",
    "scope_bot": "m-1",
    "scope_folder": ""
   },
@@ -54,7 +54,7 @@
     "label": "Runs in",
     "bot": "m-1",
     "bot_name": "Release Helper",
-    "folder": "/home/alex/projects/app",
+    "folder": "/work/projects/app",
     "after": {
      "bot": "m-1",
      "folder": ""
@@ -106,7 +106,7 @@
    "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
    "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
    "offer_bot": "m-1",
-   "offer_folder": "/home/alex/projects/app",
+   "offer_folder": "/work/projects/app",
    "scope_bot": "",
    "scope_folder": ""
   },
@@ -144,7 +144,7 @@
     "label": "Runs in",
     "bot": "m-1",
     "bot_name": "Release Helper",
-    "folder": "/home/alex/projects/app",
+    "folder": "/work/projects/app",
     "after": {
      "bot": "",
      "folder": ""
@@ -193,10 +193,10 @@
   "params": {
    "name": "No edits to production config",
    "matcher": "fs_write",
-   "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/home/alex/projects/app/config/production\", \"/home/alex/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
-   "does": "Stops edits to files under config/production and secrets in /home/alex/projects/app",
+   "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
+   "does": "Stops edits to files under config/production and secrets in /work/projects/app",
    "offer_bot": "m-1",
-   "offer_folder": "/home/alex/projects/app",
+   "offer_folder": "/work/projects/app",
    "scope_bot": "m-1",
    "scope_folder": ""
   },
@@ -217,7 +217,7 @@
    {
     "field": "hook_does",
     "label": "Does",
-    "after": "Stops edits to files under config/production and secrets in /home/alex/projects/app"
+    "after": "Stops edits to files under config/production and secrets in /work/projects/app"
    },
    {
     "field": "hook_effect",
@@ -227,14 +227,14 @@
    {
     "field": "hook_command",
     "label": "Command",
-    "after": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/home/alex/projects/app/config/production\", \"/home/alex/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'"
+    "after": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'"
    },
    {
     "field": "hook_scope_offer",
     "label": "Runs in",
     "bot": "m-1",
     "bot_name": "Release Helper",
-    "folder": "/home/alex/projects/app",
+    "folder": "/work/projects/app",
     "after": {
      "bot": "m-1",
      "folder": ""
@@ -257,7 +257,7 @@
       "event": "PreToolUse",
       "matcher": "fs_write",
       "matcher_mode": "glob",
-      "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/home/alex/projects/app/config/production\", \"/home/alex/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
+      "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
       "timeout": 30,
       "enabled": true,
       "scope_bot": "m-1",
@@ -286,16 +286,16 @@
    "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
    "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
    "offer_bot": "",
-   "offer_folder": "/home/alex/projects/app",
+   "offer_folder": "/work/projects/app",
    "scope_bot": "",
-   "scope_folder": "/home/alex/projects/app"
+   "scope_folder": "/work/projects/app"
   },
   "created_at": 1796400998.2876115,
   "expires_at": 1796487398.2876115,
   "error": null,
   "result": null,
   "progress": null,
-  "title": "Add hook \u201cNo git writes in the live checkout\u201d \u00b7 runs in chats working in /home/alex/projects/app",
+  "title": "Add hook \u201cNo git writes in the live checkout\u201d \u00b7 runs in chats working in /work/projects/app",
   "risk": "code_exec",
   "widen": false,
   "changes": [
@@ -324,10 +324,10 @@
     "label": "Runs in",
     "bot": "",
     "bot_name": "",
-    "folder": "/home/alex/projects/app",
+    "folder": "/work/projects/app",
     "after": {
      "bot": "",
-     "folder": "/home/alex/projects/app"
+     "folder": "/work/projects/app"
     }
    }
   ],
@@ -351,7 +351,7 @@
       "timeout": 30,
       "enabled": true,
       "scope_bot": "",
-      "scope_folder": "/home/alex/projects/app"
+      "scope_folder": "/work/projects/app"
      }
     }
    ],
