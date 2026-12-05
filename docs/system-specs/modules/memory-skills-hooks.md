@@ -6525,7 +6525,8 @@ where it is off is not told to pin anything.
   `pinned_by_starter`; a starter pin of a record the worker pinned first takes it
   over. The worker's block tags each with `, from your starter` and opens with
   "Memories pinned for this chat"; `_fit` sends a starter's pins first; the left-out
-  line names only the chat's own pins, and the starter's `pin` answer carries `fits`
+  line and the upkeep reminder's left-out names (`measure`, `_measured`) name only the
+  chat's own pins, and the starter's `pin` answer carries `fits`
   (`starter_pins_fit`, which settles the list as the next send would; it writes
   no list and gives no notice). A takeover of a record saved again since the worker pinned it pins the
   life it has now. A replaced lesson keeps `by`, and a lesson dropped because its
