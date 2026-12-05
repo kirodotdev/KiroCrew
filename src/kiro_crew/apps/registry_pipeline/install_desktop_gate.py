@@ -171,11 +171,25 @@ _DESKTOP_BUILD_REFUSAL = (
     "from that interpreter."
 )
 
+_INPROCESS_BUILD_REFUSAL = (
+    "Python apps that require a build step are not supported: the build step installs "
+    "packages into Kiro Crew's own interpreter, which is read-only to the sandboxed build. "
+    "A requirements.txt is provisioned at runtime into the app's own deps directory in the "
+    "cases described in the backend.hooks section of docs/app-kit/manifest-reference.md. "
+    "A requirements.txt in an app that declares backend.hooks is refused too, because hook "
+    "code runs inside Kiro Crew and imports from that interpreter."
+)
+
 
 def _desktop_build_refusal(
     build_dir: Path, manifest: AppManifest, *, self_managed: bool, final: bool
 ) -> str:
-    """The desktop app's build-step refusal for this checkout, or ``""`` when it may install.
+    """The Python build-step refusal for this checkout, or ``""`` when it may install.
+
+    Applies on every interpreter: no install-time pip step writes into the gateway's
+    own interpreter. The text names the desktop bundle on the bundled interpreter
+    and the read-only site-packages elsewhere; only the bundled refusal carries
+    :data:`DESKTOP_BUILD_STEP_UNSUPPORTED`, which the callers attach.
 
     The ONE owner of that verdict. :func:`_run_app_build` asks it before planning
     any Python build command (``final=False``), and :func:`install_from_registry`
@@ -194,8 +208,7 @@ def _desktop_build_refusal(
     ``KIROCREW_HOME`` can sit on a network mount that stalls, which on the event
     loop would freeze the gateway and its liveness heartbeat with it.
 
-    Judges the same layout the build detects, in the same order: nothing on a
-    gateway that is not the bundled interpreter; nothing when ``package.json``
+    Judges the same layout the build detects, in the same order: nothing when ``package.json``
     selects the JavaScript build (the Python files are not examined then); the
     refusal for ``pyproject.toml`` / ``setup.py``, which install INTO this
     interpreter; then, for a ``requirements.txt`` that is present, the refusal
@@ -238,12 +251,15 @@ def _desktop_build_refusal(
     ever read it, and the build's own detection (``is_file``, on every host)
     sees no file: it passes, as it does on a source install.
     """
-    if not platform_compat.is_bundled_interpreter():
-        return ""
+    refused = (
+        _DESKTOP_BUILD_REFUSAL
+        if platform_compat.is_bundled_interpreter()
+        else _INPROCESS_BUILD_REFUSAL
+    )
     if (build_dir / "package.json").is_file():
         return ""
     if (build_dir / "pyproject.toml").is_file() or (build_dir / "setup.py").is_file():
-        return _DESKTOP_BUILD_REFUSAL
+        return refused
     requirements = build_dir / "requirements.txt"
     if not os.path.lexists(requirements):
         return ""
@@ -253,20 +269,20 @@ def _desktop_build_refusal(
         # requirements.txt with nothing of ours to provision it is the
         # silent-broken install; a dangling link with no consumer is what the
         # build's detection already calls "no file".
-        return _DESKTOP_BUILD_REFUSAL if requirements.is_file() else ""
+        return refused if requirements.is_file() else ""
     with _installed_tree_preview(build_dir, manifest.name) as installed:
         if not _requirements_owned_by_the_runtime(
             manifest, installed, source=build_dir, self_managed=self_managed, final=final
         ):
             # The tree-reading half of the same union: no consumer the copy carries.
-            return _DESKTOP_BUILD_REFUSAL if requirements.is_file() else ""
+            return refused if requirements.is_file() else ""
         if requirements_in_tree(installed, installed / "requirements.txt") is None:
             if not final and os.path.islink(requirements) and not requirements.exists():
                 # Dangling NOW, in the checkout, before `setup.onInstall` has had
                 # its window to create the target; the final pass judges the
                 # post-script checkout and refuses if it is still dangling there.
                 return ""
-            return _DESKTOP_BUILD_REFUSAL
+            return refused
     return ""
 
 

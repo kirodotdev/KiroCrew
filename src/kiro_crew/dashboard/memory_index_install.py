@@ -3,10 +3,12 @@
 ``memory.index.mode`` set to ``shadow`` or ``on`` with the ``local`` backend needs
 usearch (the ``memory-index`` extra), which is no core dependency: its wheels need
 glibc 2.28+ on Linux. Turning the index on from Settings -> Advanced, the CLI or
-``config.json`` reaches the gateway through the live config watcher, and the
-gateway installs the extra into its own interpreter here, in the background, the
-same sandboxed way Enable installs ``faiss-cpu`` (``memory_embeddings``). Gateway
-start does the same for an index that was already on.
+``config.json`` reaches the gateway through the live config watcher. A sandboxed
+child downloads the pinned wheel into a staging area (the network fetch stays
+confined), then the gateway verifies it against the checked-in hash table and
+unpacks it into its own prefix, in the background -- the same download, verify and
+promote split Enable uses for ``faiss-cpu`` (``memory_embeddings``,
+``provisioning_wheels``). Gateway start does the same for an index already on.
 
 Recall never waits for it: until the install lands, recall reads every memory, as
 it does with the index off. Once it lands, :func:`store_index.note_backend_installed`
@@ -33,8 +35,11 @@ import os
 from typing import Any
 
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.dashboard.handlers.memory import _ensure_pip_available, _redact_pip_stderr
-from kiro_crew.extras import requirements_for_extra
+from kiro_crew.dashboard.handlers.memory import (
+    _ensure_pip_available,
+    _pip_env,
+    _redact_pip_stderr,
+)
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_index import store_index
 from kiro_crew.platform_compat import is_bundled_interpreter, isolated_python_argv, kill_and_reap
@@ -90,24 +95,37 @@ async def _pip_install() -> str:
     pip_ok, pip_err = await _ensure_pip_available()
     if not pip_ok:
         return pip_err
+    from kiro_crew.provisioning_wheels import (
+        USEARCH_DISTS,
+        USEARCH_DOWNLOAD,
+        PromoteError,
+        pip_download_args,
+        promote_staged_wheels,
+        reset_staging_dir,
+    )
+    from kiro_crew.sandbox_site_prefix import gateway_site_dir, provisioning_staging_dir
+
+    staging = provisioning_staging_dir("usearch")
+    try:
+        await asyncio.to_thread(reset_staging_dir, staging)
+    except OSError as exc:
+        return f"could not prepare the download area: {exc}"
     try:
         argv, cleanup = await wrap_argv_async(
-            isolated_python_argv(
-                "-m", "pip", "install", "-q", *requirements_for_extra(EXTRA), "--only-binary=:all:"
-            ),
+            isolated_python_argv("-m", "pip", *pip_download_args(staging, *USEARCH_DOWNLOAD)),
             mode="standard",
             _prepare=wrap_argv,
         )
     except SandboxUnavailableError:
-        return "this computer has no sandbox to install packages in"
+        return "this computer has no sandbox to download packages in"
     try:
         proc = await create_subprocess_limited(
             *cgroup_scope_argv(argv),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            # The same allowlist as the faiss-cpu install: no channel tokens or
+            # The same allowlist as the faiss-cpu download: no channel tokens or
             # owner id reach a child that runs packaging code.
-            env=minimal_env(),
+            env=await asyncio.to_thread(_pip_env, minimal_env()),
         )
         try:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=INSTALL_TIMEOUT_SECS)
@@ -119,13 +137,24 @@ async def _pip_install() -> str:
             raise
         if proc.returncode != 0:
             return _failure_reason(_redact_pip_stderr(stderr))
-        return ""
     finally:
         if cleanup:
             try:
                 os.unlink(cleanup)
             except OSError:
                 pass
+    # Gateway-side (unsandboxed): verify the staged wheels against the pinned hash
+    # table and unpack it into the gateway-owned prefix. The sandboxed child only
+    # downloaded; the gateway is the legitimate writer of the directory it imports from.
+    try:
+        await asyncio.to_thread(
+            promote_staged_wheels, staging, gateway_site_dir(), expected_dist=USEARCH_DISTS
+        )
+    except PromoteError as exc:
+        logger.warning("memory index: usearch not promoted: %s", exc)
+        return str(exc)[:200]
+    await asyncio.to_thread(importlib.invalidate_caches)
+    return ""
 
 
 def _failure_reason(stderr: str) -> str:

@@ -129,6 +129,18 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # kiro-cli's MCP registry rides the agents tree's field; its own tests pin that, and
     # pinning it off here keeps these goldens to the output they were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The gateway's start-up-surface files resolve to this machine's venv, so pin them off
+    # to keep the golden machine-independent; test_sandbox_startup_surface_seal covers the
+    # seal. Same reasoning as the kiro-cli MCP registry pinned off above.
+    monkeypatch.setattr(sandbox, "_resolved_startup_surface_targets", lambda: ())
+    # The gateway's site-packages directories resolve to this machine's venv, so pin them
+    # off to keep the golden machine-independent; test_sandbox_startup_surface_seal covers
+    # the seal. Same reasoning as the start-up-surface files pinned off above.
+    monkeypatch.setattr(sandbox, "_resolved_site_package_dir_targets", lambda: ())
+    # The gateway provisioning prefix resolves under this machine's data home, so pin it
+    # off to keep the golden machine-independent; test_sandbox_site_prefix_seal covers the
+    # seal. Same reasoning as the site-packages directories pinned off above.
+    monkeypatch.setattr(sandbox, "_resolved_gateway_site_targets", lambda: ())
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards

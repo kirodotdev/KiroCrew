@@ -158,7 +158,10 @@ async def test_the_app_build_spawn_hides_every_secret_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pip_importable: None
 ) -> None:
     secrets = _seed_secret_files()
-    (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+    # The JavaScript build is the install-time step that runs (a Python build step is
+    # refused before any spawn).
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
     seen = _spy_registry(monkeypatch)
 
     result = await registry._run_app_build(
@@ -166,7 +169,7 @@ async def test_the_app_build_spawn_hides_every_secret_file(
     )
 
     assert result == {"ok": True}
-    build = [h for kind, argv, h in seen if kind == "wrap" and "pip" in argv]
+    build = [h for kind, argv, h in seen if kind == "wrap" and "/usr/bin/npm" in argv]
     assert len(build) == 1, seen
     _assert_hides(build[0], secrets, "app build step")
 

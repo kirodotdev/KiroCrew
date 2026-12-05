@@ -2030,25 +2030,17 @@ same rule that keeps `-m kiro_crew...` servers off the app deps, and it binds
 your hook code too: do not push your own tree onto `sys.path` ahead of the
 Gateway's modules from inside a hook.
 
-What serves hooks instead is the **install-time build step**: a registry
-install (which clones the app's git source) runs `pip install .` (or
-`pip install -r requirements.txt` when there is no `pyproject.toml`/`setup.py`)
-into the Gateway's own interpreter — the one that imports your hooks (see the
-publishing guide's install flow) — but only when the app's source directory
-(the `subdirectory` when one is declared) has no `package.json`, which takes
-precedence and routes the build to npm instead. Two caveats: a failed `pip` run
-fails the install, and **the desktop app's bundled interpreter cannot be
-installed into at all** — it lives inside the signed application bundle, so on
-that build the step is refused with a loud error for anything that would have to
-land in the Gateway's interpreter (`pyproject.toml`, `setup.py`). A Gateway
-interpreter with no `pip` module instead logs a soft skip, so an app that truly
-requires those dependencies must detect their absence rather than assuming the
-build ran. An app installed by other means, one whose `package.json` routed the
-build to npm, or one declaring no
-`requirements.txt`/`pyproject.toml`/`setup.py` at all, imports only the stdlib
-plus whatever the Gateway's environment already provides.
+**No install-time Python build step runs**, on any build: the Gateway's own
+interpreter, the one that imports your hooks, is not installed into. Its
+`site-packages` is read-only to the sandboxed build, and in the desktop app it
+lives inside the signed application bundle. So a registry install refuses, with
+a loud error, an app whose source directory (the `subdirectory` when one is
+declared) has a `pyproject.toml` or `setup.py`, or a `requirements.txt` outside
+the exception below, unless a `package.json` routes the build to npm instead.
+Hook code imports only the stdlib plus whatever the Gateway's environment
+already provides.
 
-**The one desktop exception** is a root `requirements.txt` that the runtime
+**The one exception** is a root `requirements.txt` that the runtime
 provisions itself, and it is exactly the runtime's own condition: the app
 declares an out-of-process consumer in a shape the runtime provisions for — a
 **Python script** `backend.entryPoint` (`server.py`, `backend/app.py`: a `.py`

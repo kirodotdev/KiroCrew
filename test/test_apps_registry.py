@@ -17,7 +17,6 @@ import asyncio
 import importlib.machinery
 import importlib.util
 import json
-import sys
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -1079,47 +1078,35 @@ def _pin_pip_importable(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_python_build_uses_the_running_interpreter_not_path_pip(tmp_path, monkeypatch):
-    """A Python app must install into the interpreter that will IMPORT it.
-
-    The first pip on PATH is routinely not the gateway's (``service_path()`` puts
-    ``~/.local/bin`` first). A different pip reports success but installs where the
-    gateway venv, with ``ENABLE_USER_SITE = False``, can never import it.
-    """
+async def test_python_build_is_refused_and_never_runs_pip(tmp_path, monkeypatch):
+    """A Python app whose build would install into the gateway's interpreter is
+    refused on a source install, with no pip command planned, whatever pip is first
+    on PATH."""
     captured = _build_cmds_for(
         tmp_path, monkeypatch, {"pyproject.toml": "[project]\nname='x'\nversion='0'\n"}
     )
-    # A PATH pip that is not the gateway's interpreter.
     monkeypatch.setattr(registry.shutil, "which", lambda name: f"/usr/bin/{name}")
 
-    await registry._run_app_build(
+    result = await registry._run_app_build(
         tmp_path, "x", [], manifest=AppManifest.from_dict({}), self_managed=False
     )
 
-    assert captured, "a pyproject.toml must produce a build command"
-    argv = captured[0]
-    assert argv[0] == sys.executable, f"build must use the running interpreter, got {argv[0]!r}"
-    assert argv[1:4] == ["-s", "-m", "pip"], f"expected `-s -m pip`, got {argv[1:4]!r}"
+    assert result == {"ok": False, "name": "x", "error": registry._INPROCESS_BUILD_REFUSAL}
+    assert captured == [], f"no build command may be planned, got {captured}"
 
 
 @pytest.mark.asyncio
-async def test_python_build_soft_skips_when_the_interpreter_has_no_pip(tmp_path, monkeypatch):
-    """A gateway interpreter without a ``pip`` module skips the Python build with a warning.
-
-    "No npm / no pip" is a soft skip, as for npm; ``-m pip`` on a ``--without-pip`` venv
-    would otherwise fail the whole install.
-    """
-    log_lines: list[str] = []
+async def test_python_build_refusal_does_not_depend_on_a_pip_module(tmp_path, monkeypatch):
+    """A gateway interpreter without a ``pip`` module reaches the same refusal: no
+    install-time pip step runs on any interpreter, so pip's presence decides nothing."""
     captured: list[list[str]] = []
 
     async def _fake_exec(*argv, **_kwargs):  # pragma: no cover - must NOT run
         captured.append(list(argv))
-        raise AssertionError("no build command may be planned when pip is unavailable")
+        raise AssertionError("no build command may be planned")
 
     monkeypatch.setattr(registry, "create_subprocess_limited", _fake_exec)
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\nversion='0'\n", encoding="utf-8")
-
-    # This interpreter has no importable `pip` — exactly a `--without-pip` venv.
     real_find_spec = importlib.util.find_spec
 
     def _no_pip(name, *args, **kwargs):
@@ -1130,14 +1117,11 @@ async def test_python_build_soft_skips_when_the_interpreter_has_no_pip(tmp_path,
     monkeypatch.setattr(registry.importlib.util, "find_spec", _no_pip)
 
     result = await registry._run_app_build(
-        tmp_path, "x", log_lines, manifest=AppManifest.from_dict({}), self_managed=False
+        tmp_path, "x", [], manifest=AppManifest.from_dict({}), self_managed=False
     )
 
-    assert result == {"ok": True}, f"a pip-less interpreter must soft-skip, got {result}"
-    assert captured == [], f"no build command may be planned, got {captured}"
-    assert any(
-        "pip not available" in line for line in log_lines
-    ), f"the skip must be logged, log was {log_lines}"
+    assert result == {"ok": False, "name": "x", "error": registry._INPROCESS_BUILD_REFUSAL}
+    assert captured == []
 
 
 @pytest.mark.asyncio

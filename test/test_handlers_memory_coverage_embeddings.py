@@ -532,65 +532,19 @@ class TestWriteEmbedModelConfig:
 
 class TestEnsurePipEdgeCases:
     @pytest.mark.asyncio
-    async def test_sandbox_unavailable_is_a_normal_not_ok_result(self) -> None:
-        from kiro_crew.sandbox import SandboxUnavailableError
-
-        def _refuse(argv: Any, **kw: Any) -> Any:
-            raise SandboxUnavailableError("no backend", kind="no_backend", detail="not Linux")
-
+    @pytest.mark.parametrize("wheel", ["/py/ensurepip/_bundled/pip-25.whl", ""])
+    async def test_a_missing_pip_never_spawns_a_child(self, wheel: str) -> None:
+        """No pip installed: the answer comes from ensurepip's bundled wheel alone,
+        and no child runs (nothing is installed into the interpreter)."""
         with (
             patched_sys_modules({"pip": None}),
-            patch(f"{_MOD}.wrap_argv", side_effect=_refuse),
+            patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=wheel),
             patch(f"{_MOD}.create_subprocess_limited") as spawn,
         ):
             ok, err = await mem_mod._ensure_pip_available()
-        assert ok is False
-        assert "sandbox" in err
+        assert ok is bool(wheel)
+        assert (err == "") is bool(wheel)
         spawn.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_timeout_reaps_the_child_and_reports_not_ok(self) -> None:
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        proc.kill = MagicMock()
-        proc.wait = AsyncMock()
-
-        async def _timeout(coro: Any, *, timeout: Any = None) -> Any:
-            coro.close()
-            raise asyncio.TimeoutError
-
-        with (
-            patched_sys_modules({"pip": None}),
-            patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)),
-            patch(f"{_MOD}.create_subprocess_limited", AsyncMock(return_value=proc)),
-            patch("asyncio.wait_for", side_effect=_timeout),
-        ):
-            ok, err = await mem_mod._ensure_pip_available()
-        assert ok is False
-        assert "timed out" in err
-        proc.kill.assert_called_once()
-        # The critical pin: the reap drains pipes via a SECOND communicate();
-        # a bare wait() on a killed child blocked writing into a full stderr
-        # pipe would hang the handler forever.
-        assert proc.communicate.call_count == 2
-        proc.wait.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_temp_wrapper_is_unlinked_even_when_already_gone(self, tmp_path: Path) -> None:
-        """The cleanup path tolerates an OSError from a vanished wrapper file."""
-        ghost = tmp_path / "wrapper.sh"  # never created
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-
-        with (
-            patched_sys_modules({"pip": None}),
-            patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, str(ghost))),
-            patch(f"{_MOD}.create_subprocess_limited", AsyncMock(return_value=proc)),
-        ):
-            ok, err = await mem_mod._ensure_pip_available()
-        assert (ok, err) == (True, "")
 
 
 # enable / disable embeddings — guards and the download done-callback

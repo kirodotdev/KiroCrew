@@ -6428,10 +6428,16 @@ which each such index opens once more.
 (`dashboard/memory_index_install.py`): at start when the config has `on` or `shadow`
 with `local` (the default), and through the `memory.index` live-config applier when
 any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs in the
-background, never in a config apply or a recall: the same sandboxed, wheels-only,
-minimal-environment `pip install` as Enable's `faiss-cpu`, with a 300-second bound,
-and never into the desktop app's bundled interpreter. One attempt per switch-on and
-per gateway start. A failure (no network, a proxy set only in the environment, a
+background, never in a config apply or a recall, as the same download, verify and
+promote split Enable uses for `faiss-cpu`: a sandboxed, wheels-only,
+minimal-environment `pip download` of the pinned versions of usearch and its native
+dependency numkong into a staging area (bounded at 300 seconds), then the gateway
+verifies each wheel's sha256 against the committed table and unpacks them into its own
+prefix (`provisioning_wheels`). Their pure-Python dependencies (tqdm for usearch,
+packaging for `faiss-cpu`) are core install requirements, so the download passes
+`--no-deps`. The download is the sandboxed step; with no sandbox backend it is
+skipped, not run unsandboxed. Never into the desktop app's bundled interpreter. One
+attempt per switch-on and per gateway start. A failure (no network, a proxy set only in the environment, a
 read-only or managed interpreter, the desktop bundle, no wheel for the platform) is
 one WARNING in the gateway log with the reason and no notification, because the
 person can do nothing about it from the dashboard; recall keeps scanning, and

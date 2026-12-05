@@ -194,31 +194,18 @@ def _fake_proc(returncode: int) -> MagicMock:
 
 
 # ---------------------------------------------------------------------------
-# memory_embeddings.py -- the two pip spawns
+# memory_embeddings.py -- the pip download environment and spawn
 # ---------------------------------------------------------------------------
-def test_pip_bootstrap_spawn_env_is_scrubbed(monkeypatch):
-    """``memory._ensure_pip_available`` runs ``python -m ensurepip``."""
+def test_pip_download_env_is_scrubbed(monkeypatch):
+    """``memory._pip_env`` (the download's environment) keeps the scrub when it adds
+    ensurepip's bundled pip wheel for an interpreter with no pip."""
     from kiro_crew.dashboard.handlers import memory
 
     monkeypatch.setenv(_PLANTED_KEY, _PLANTED_VALUE)
-    # A None entry in sys.modules makes ``import pip`` raise ImportError, which
-    # is the branch that spawns, without touching the real package.
-    monkeypatch.setitem(sys.modules, "pip", None)
-
-    async def _no_launcher(argv, *a, **kw):
-        return list(argv), None
-
-    monkeypatch.setattr(memory, "wrap_argv_async", _no_launcher)
-    monkeypatch.setattr(memory, "cgroup_scope_argv", lambda argv: list(argv))
-
-    async def _capture(*args, **kwargs):
-        raise _Captured(kwargs)
-
-    monkeypatch.setattr(memory, "create_subprocess_limited", _capture)
-
-    with pytest.raises(_Captured) as excinfo:
-        asyncio.run(memory._ensure_pip_available())
-    _assert_scrubbed_and_usable(excinfo.value.kwargs, "memory._ensure_pip_available")
+    monkeypatch.setattr(memory, "_bundled_pip_wheel_or_none", lambda: "/py/pip.whl")
+    env = memory._pip_env(memory.minimal_env())
+    assert env["PYTHONPATH"].startswith("/py/pip.whl")
+    _assert_scrubbed_and_usable({"env": env}, "memory._pip_env")
 
 
 def test_faiss_install_spawn_env_is_scrubbed(monkeypatch):

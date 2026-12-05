@@ -618,17 +618,14 @@ The store's Install button (`POST /api/apps/registry/install`, or the SSE varian
 3. Check `minKiroCrewVersion`.
 4. Clone into `~/.kiro/crew/app-sources/{name}/` (persistent, one workspace per
    app; 60s timeout) and run a detected build: `npm install` plus `npm run build`
-   when `package.json` declares a build script, or `pip install .` /
-   `pip install -r requirements.txt` for a Python source tree. A missing
-   `npm` is a logged skip, and so is a gateway interpreter with no `pip`
-   module; when pip is present the step runs on the gateway's own interpreter
-   and a failed run fails the install. **An official-catalog entry does
+   when `package.json` declares a build script. A missing `npm` is a logged
+   skip. **An official-catalog entry does
    not clone a branch**: it fetches exactly the commit the published catalog
    pins and hard-fails on any mismatch, never reuses a pre-existing checkout
    (the old one is set aside and restored if the install fails), and clones
-   credential-free. On the desktop app the bundled interpreter cannot be
-   installed into, so this step refuses a Python build, except for the
-   `requirements.txt` waiver described under "The one desktop exception" in the
+   credential-free. The gateway's own interpreter is not installed into, so
+   this step refuses a Python build (`pyproject.toml`, `setup.py`), except for
+   the `requirements.txt` waiver described under "The one exception" in the
    [manifest reference](manifest-reference.md) (`backend.hooks` section).
 5. Run `setup.onInstall` (300s). On the desktop app a final desktop-gate pass
    then re-checks the checkout as the script left it, and a refusal fails the

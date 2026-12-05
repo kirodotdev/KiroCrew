@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -125,7 +126,7 @@ class TestFaissInstallSuccess:
 
             mock_exec.assert_called_once()
             args = mock_exec.call_args[0]
-            assert "faiss-cpu" in args
+            assert "faiss-cpu==1.16.0" in args
             assert "--only-binary=:all:" in args
             # Model already present — no download attempted.
             mgr.ensure_model.assert_not_awaited()
@@ -151,7 +152,7 @@ class TestFaissInstallFailure:
             # Contract of the install seam: a faiss-cpu install on a host with
             # no compatible wheel exits 1 with pip's resolver error on stderr.
             spawned.append(argv)
-            assert "faiss-cpu" in argv
+            assert "faiss-cpu==1.16.0" in argv
             return _mock_proc(
                 1,
                 b"ERROR: Could not find a version that satisfies the requirement faiss-cpu\n"
@@ -176,7 +177,7 @@ class TestFaissInstallFailure:
         assert len(spawned) == 1
         # The card polls embedding-status, so the reason must surface there.
         warning = status["setup_warning"]
-        assert warning.startswith("faiss install failed:")
+        assert warning.startswith("faiss download failed:")
         assert "No matching distribution found for faiss-cpu" in warning
         # The embed wiring and index load still ran.
         assert store.embed_fn is not None
@@ -556,59 +557,62 @@ class TestEnsurePipBootstrap:
         mock_exec.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_bootstraps_pip_when_missing(self) -> None:
-        # pip absent -> ensurepip runs; success returns ok.
-        proc = _mock_proc(rc=0)
+    async def test_runs_from_the_bundled_wheel_when_pip_missing(self) -> None:
+        # pip absent but ensurepip's wheel ships -> ok, and nothing is spawned:
+        # pip runs from the wheel on PYTHONPATH, nothing is installed.
         with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
-             patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
+             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value="/py/ensurepip/_bundled/pip-25.whl"), \
+             patch("asyncio.create_subprocess_exec") as mock_exec:
             ok, err = await mem_mod._ensure_pip_available()
+            env = mem_mod._pip_env({"PATH": "/usr/bin", "PYTHONPATH": "/keep"})
         assert ok is True
         assert err == ""
-        argv = mock_exec.call_args[0]
-        assert "ensurepip" in argv
-        assert "--upgrade" in argv
+        mock_exec.assert_not_called()
+        assert env["PYTHONPATH"].split(os.pathsep) == ["/py/ensurepip/_bundled/pip-25.whl", "/keep"]
+        assert env["PATH"] == "/usr/bin"
 
     @pytest.mark.asyncio
-    async def test_returns_error_when_ensurepip_fails(self) -> None:
-        # pip absent and ensurepip exits non-zero -> ok=False with a message.
-        proc = _mock_proc(rc=1, stderr=b"ensurepip is not available")
+    async def test_pip_env_is_unchanged_when_pip_is_installed(self) -> None:
+        with patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""):
+            assert mem_mod._pip_env({"PATH": "/usr/bin"}) == {"PATH": "/usr/bin"}
+
+    @pytest.mark.asyncio
+    async def test_returns_error_when_neither_pip_nor_wheel(self) -> None:
         with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
-             patch("asyncio.create_subprocess_exec", return_value=proc):
+             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""), \
+             patch("asyncio.create_subprocess_exec") as mock_exec:
             ok, err = await mem_mod._ensure_pip_available()
         assert ok is False
-        assert "ensurepip" in err
+        assert "pip is not available" in err
+        mock_exec.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_enable_returns_500_when_pip_bootstrap_fails(self, tmp_path: Path) -> None:
-        # End-to-end: faiss missing AND pip bootstrap fails -> handler 500s
-        # before attempting the faiss install, with status reset to idle.
+    async def test_enable_returns_500_when_pip_unavailable(self, tmp_path: Path) -> None:
+        # End-to-end: faiss missing AND no pip -> handler 500s before attempting
+        # the faiss download, with status reset to idle.
         cfg_path = tmp_path / "kirocrew.json"
         cfg_path.write_text("{}", encoding="utf-8")
-        # faiss_available=False, but do NOT inject a fake pip -> force the
-        # bootstrap path; make ensurepip (the only subprocess) fail.
         store = MagicMock()
         store.embed_fn = None
         store.load_faiss_index = MagicMock()
-        proc = _mock_proc(rc=1, stderr=b"ensurepip is not available")
 
         with patch(f"{_MOD}.model_download_manager", return_value=_mock_mgr()), \
              patch(f"{_MOD}.model_file_present", return_value=True), \
              patch(f"{_MOD}.KiroCrewConfig.load", return_value=MagicMock()), \
              patch(f"{_MOD}.config_path", return_value=cfg_path), \
-             patch("asyncio.create_subprocess_exec", return_value=proc), \
+             patch("asyncio.create_subprocess_exec") as mock_exec, \
              patched_sys_modules({"faiss": None, "pip": None}), \
+             patch(f"{_MOD}._bundled_pip_wheel_or_none", return_value=""), \
              patch(f"{_MOD}._get_vector_store", return_value=store), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)):
             async with TestClient(TestServer(_make_app())) as c:
                 resp = await c.post("/api/memory/enable-embeddings")
                 assert resp.status == 500
                 body = await resp.json()
-                assert "pip bootstrap" in body["error"]
-
+                assert "pip is not available" in body["error"]
+        mock_exec.assert_not_called()
         assert mem_mod._embedding_setup_status["step"] == "idle"
-        assert "pip bootstrap" in str(mem_mod._embedding_setup_status["error"])
+        assert "pip is not available" in str(mem_mod._embedding_setup_status["error"])
 
 
 class TestSetMigratedFailClosed:
@@ -653,7 +657,7 @@ class TestSetMigratedFailClosed:
 
 
 class TestPipStderrRedaction:
-    """pip/ensurepip stderr must not reach the gateway log
+    """pip stderr must not reach the gateway log
     unredacted. A private index configured with userinfo credentials leaks the
     token into pip's stderr on an auth failure; both warning sites must route
     the decoded stderr through ``redact_and_truncate`` (redact the FULL text
@@ -688,78 +692,31 @@ class TestPipStderrRedaction:
                 assert resp.status == 200
                 assert self._SECRET not in await resp.text()
 
-        messages = [r.getMessage() for r in caplog.records if "faiss-cpu install failed" in r.getMessage()]
+        messages = [r.getMessage() for r in caplog.records if "faiss-cpu download failed" in r.getMessage()]
         assert messages, "expected the faiss-cpu install-failed warning to be logged"
         for msg in messages:
             assert self._SECRET not in msg
             assert self._MASK in msg
 
-    @pytest.mark.asyncio
-    async def test_ensurepip_failure_log_masks_userinfo_credential(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        proc = _mock_proc(rc=1, stderr=self._auth_failure_stderr())
-        with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
-             patch("asyncio.create_subprocess_exec", return_value=proc), \
-             caplog.at_level(logging.WARNING, logger=_MOD):
-            ok, err = await mem_mod._ensure_pip_available()
-
-        assert ok is False
-        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
-        assert messages, "expected the ensurepip bootstrap-failed warning to be logged"
-        for msg in messages:
-            assert self._SECRET not in msg
-            assert self._MASK in msg
-
-    @pytest.mark.asyncio
-    async def test_non_utf8_stderr_does_not_raise(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_non_utf8_stderr_does_not_raise(self) -> None:
         # A pip failure on a non-UTF-8 console (Windows codepage, mangled index
-        # response) must not raise UnicodeDecodeError on the failure path:
-        # decode(errors="replace") keeps the warning best-effort.
-        proc = _mock_proc(rc=1, stderr=b"\xff\xfe broken " + self._auth_failure_stderr())
-        with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
-             patch("asyncio.create_subprocess_exec", return_value=proc), \
-             caplog.at_level(logging.WARNING, logger=_MOD):
-            ok, err = await mem_mod._ensure_pip_available()
+        # response) must not raise UnicodeDecodeError on the failure path.
+        msg = mem_mod._redact_pip_stderr(b"\xff\xfe broken " + self._auth_failure_stderr())
+        assert self._SECRET not in msg
+        assert self._MASK in msg
 
-        assert ok is False
-        assert "ensurepip" in err
-        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
-        assert messages
-        for msg in messages:
-            assert self._SECRET not in msg
-
-    @pytest.mark.asyncio
-    async def test_credential_straddling_log_bound_does_not_leak_fragment(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_credential_straddling_log_bound_does_not_leak_fragment(self) -> None:
         # Redact-before-bound invariant: plant the credential so it straddles
-        # the log bound. The old ``stderr.decode()[:500]`` head slice
-        # would have emitted a raw unredacted prefix of the token; redacting the
-        # full text first means no fragment of the secret can survive.
+        # the log bound; redacting the full text first means no fragment of the
+        # secret can survive the bound.
         bound = mem_mod._PIP_STDERR_LOG_CHARS
         prefix = "E" * (bound - len("https://ci-bot:") - 5)  # token crosses the bound
         stderr = (
             prefix + "https://ci-bot:" + self._SECRET + "@pypi.corp.example/simple/\n"
         ).encode()
-        proc = _mock_proc(rc=1, stderr=stderr)
-        with patched_sys_modules({"pip": None}), \
-             patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
-             patch("asyncio.create_subprocess_exec", return_value=proc), \
-             caplog.at_level(logging.WARNING, logger=_MOD):
-            ok, _ = await mem_mod._ensure_pip_available()
-
-        assert ok is False
-        messages = [r.getMessage() for r in caplog.records if "ensurepip bootstrap failed" in r.getMessage()]
-        assert messages
-        for msg in messages:
-            # No prefix of the token may appear (the old slice leaked one).
-            for n in range(3, len(self._SECRET) + 1):
-                assert self._SECRET[:n] not in msg
+        msg = mem_mod._redact_pip_stderr(stderr)
+        for n in range(3, len(self._SECRET) + 1):
+            assert self._SECRET[:n] not in msg
 
 
 class TestAppTokenRefused:

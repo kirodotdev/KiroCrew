@@ -90,9 +90,12 @@ from kiro_crew.sandbox_tiers import (
     _crew_home_alias_roots,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
+    _resolved_gateway_site_targets,
     _resolved_install_root_targets,
     _resolved_kiro_agents_targets,
     _resolved_mate_ledger_targets,
+    _resolved_site_package_dir_targets,
+    _resolved_startup_surface_targets,
     _sandbox_policy,
     configured_readonly_layer,
 )
@@ -545,6 +548,12 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
     install_root_targets = tuple(_resolved_install_root_targets())
+    startup_surface_targets = tuple(_resolved_startup_surface_targets())
+    # Both the gateway's own site-packages and its provisioning prefix are directories
+    # the gateway imports from, so both are sealed read-only to every sandboxed child.
+    sealed_site_dir_targets = tuple(
+        dict.fromkeys((*_resolved_site_package_dir_targets(), *_resolved_gateway_site_targets()))
+    )
     # A renamed parent carries a seal away on both backends, so every entry resolving a
     # seal steps on is guarded, and so are the parents of its own spelling, which keep a
     # name below one not created yet guarded on Seatbelt (the namespace launcher skips an
@@ -559,6 +568,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             *(os.path.join(home, rel) for rel in (*_CREW_READONLY_TARGETS, *app_readonly)),
             *relocated_crew_readonly,
             *install_root_targets,
+            *startup_surface_targets,
+            *sealed_site_dir_targets,
         )
         for entry in (
             os.path.dirname(os.path.normpath(target)),
@@ -743,6 +754,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *project_targets,
         *mate_ledger_targets,
         *install_root_targets,
+        *startup_surface_targets,
+        *sealed_site_dir_targets,
         *readonly_ancestor_guards,
         *project_ancestor_guards,
     ]
@@ -773,6 +786,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         project_mcp_targets=project_targets,
         mate_ledger_targets=mate_ledger_targets,
         install_root_targets=install_root_targets,
+        startup_surface_targets=startup_surface_targets,
+        sealed_site_dir_targets=sealed_site_dir_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
         project_ancestor_guards=project_ancestor_guards,
         caller_ancestor_guards=caller_ancestor_guards,

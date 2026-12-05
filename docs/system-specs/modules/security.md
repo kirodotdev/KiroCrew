@@ -3045,7 +3045,9 @@ with coverage unproven, so that pass reclaims no directory. The rest is carved i
 job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
 withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's mask lists
-and carve-outs (the install-root, kiro-agents and app-backend targets), the environment
+and carve-outs (the install-root, the gateway's start-up-surface files and its
+``site-packages`` directories, kiro-agents and
+app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
 leaves the launcher may create or no-follow pin before sealing, and what it creates them
 with; `sandbox_seals` the absent-ceiling seals, the refusal of a linked or aliased
@@ -3177,6 +3179,59 @@ one inside an existing app `data/`, so its seal is not vacuous. Only the app's o
 (`sandbox_tiers.app_declared_readonly_targets`, exact spelling, never a core leaf).
 Tightening only: no read+write row, mask or core disposition reads a declaration, so
 `test_sandbox_governance_mask.py`'s pin is unchanged.
+
+The gateway's own start-up files are read-only to every sandboxed child, in every tier,
+on both launchers. These are the files the gateway's interpreter loads at start-up: the
+whole `site-packages` directory (carried on `PlanHost.sealed_site_dir_targets` from
+`sandbox_tiers._resolved_site_package_dir_targets`, so every file in it, present or new,
+is covered), plus the venv `pyvenv.cfg`, the `bin` entry script, and the
+`~/.local/bin/kirocrew` command (and its target when it is a symlink; carried on `PlanHost.startup_surface_targets` from
+`_resolved_startup_surface_targets`). Each target is resolved per process and listed only
+where it exists now, in both spellings. The legitimate writer of all of them is the
+installer or the gateway's own updater, which runs in the gateway process and is never
+wrapped, so the seal costs it nothing. They ride the same read-only floor as the
+install-root seal: not liftable by `extra_visible_dirs`, and an operator write exception
+that holds the venv is refused for holding them.
+
+The `memory-index` (usearch) and FAISS accelerators are optional wheels the gateway
+imports in its own process, provisioned on demand in a download, verify and promote split
+that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
+child runs `pip download --only-binary=:all: --no-deps` of the pinned wheels (usearch with
+its native dependency numkong, or faiss-cpu; their pure-Python dependencies are core
+install requirements) into `<data home>/provisioning-staging/<dist>`
+(`sandbox_site_prefix.provisioning_staging_dir`; one subdirectory per accelerator, so two
+steps never reset each other's download), a plain writable directory that is NEVER
+on the gateway's `sys.path`, so the network fetch stays confined and nothing in it is ever
+imported; no install runs in the sandbox. The gateway then verifies each staged wheel's
+sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEEL_SHA256`,
+refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
+into `<data home>/gateway-site/<cache tag>` (`gateway_site_dir`, one prefix per
+interpreter version, so a changed Python provisions again), which the gateway adds to its own
+`sys.path` at start, AFTER the main `site-packages` (so a shipped distribution always wins)
+and with a PLAIN append rather than `site.addsitedir`, so the prefix only adds an import
+location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
+staging area are not. Each staged file is read once, as a bounded regular file and never
+through a link, and unpacked from those same bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
+and nothing is promoted. Because the staging area is child-writable, the gateway never
+holds a listing the child sized: the promote reads at most `MAX_STAGED_WHEELS` entries,
+and the reset before a download empties the directory one streamed entry at a time
+through no-follow directory descriptors (`reset_staging_dir`), never entering a link,
+and refuses with an error once it passes `MAX_STAGING_ENTRIES` entries or
+`MAX_STAGING_DEPTH` levels, so the step reports the staging area unusable instead. `gateway-site` is sealed read-only to every sandboxed
+child exactly as the `site-packages` directories are (carried on
+`PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside
+`_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports
+from is the gateway. "Provisioning runs sandboxed" still holds: the download is the
+sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
+Editable and from-source installs import their code from a source tree the gateway
+process (never wrapped) keeps writing; their venv's `site-packages` is read-only to
+sandboxed children like any other, so a sandboxed reinstall into that venv is refused
+and the gateway's own updater, which runs unwrapped, does it instead. No install-time pip
+step runs for a Python app on any interpreter: an app whose build would install into the
+gateway's interpreter (`pyproject.toml` / `setup.py`, or a `requirements.txt` with no
+out-of-process consumer) is refused with a reason
+(`registry_pipeline/install_desktop_gate._desktop_build_refusal`), and a `requirements.txt`
+the runtime provisions into the app's own deps directory passes.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

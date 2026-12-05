@@ -226,6 +226,17 @@ class PlanHost:
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
     install_root_targets: tuple[str, ...] = ()
+    #: The running gateway's start-up files (both spellings): ``pyvenv.cfg``, the path
+    #: configuration and customization files in ``site-packages``, the venv ``bin`` entry
+    #: script and ``~/.local/bin/kirocrew`` -- each a FILE the interpreter loads at
+    #: start-up and the installer owns, read-only to sandboxed children. Only paths that
+    #: exist now.
+    startup_surface_targets: tuple[str, ...] = ()
+    #: The directories the gateway imports from (both spellings): its ``site-packages``
+    #: and the promoted ``gateway-site`` prefix, read-only to sandboxed children so the
+    #: gateway and its installer are their only writers
+    #: (:mod:`kiro_crew.sandbox_site_prefix`). Only directories that exist now.
+    sealed_site_dir_targets: tuple[str, ...] = ()
     #: Every entry resolving a read-only seal (``run``, the kiro agents tree, the Bot-move
     #: ledger, the crew-home ceilings, the install tree) steps on, links included, and the
     #: parents of its own spelling: renaming one carries the seal away. Seatbelt gets every
@@ -1280,6 +1291,12 @@ def _namespace_plan(
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
     # updater that legitimately writes it runs in the gateway process, unwrapped.
     readonly.extend(path for path in host.install_root_targets if path not in kept)
+    # The gateway's own start-up files, listed file by file. Their writer is the
+    # installer/updater, which runs unwrapped.
+    readonly.extend(path for path in host.startup_surface_targets if path not in kept)
+    # The directories the gateway imports from (site-packages and gateway-site). Their
+    # writers are the installer and the gateway's own promote step, both unwrapped.
+    readonly.extend(path for path in host.sealed_site_dir_targets if path not in kept)
     # The seals an operator's write exception is refused for holding: every one above,
     # and not the git control files below (:attr:`PlanHost.git_control_readonly`).
     exception_guards = list(readonly)
@@ -1513,6 +1530,8 @@ def _seatbelt_plan(
         + list(host.kiro_agents_targets)
         + list(host.mate_ledger_targets)
         + list(host.install_root_targets)
+        + list(host.startup_surface_targets)
+        + list(host.sealed_site_dir_targets)
     )
     readonly = exception_guards + list(host.git_control_readonly)
     caller_targets = list(
