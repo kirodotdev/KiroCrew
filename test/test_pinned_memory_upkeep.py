@@ -72,6 +72,15 @@ class TestContextStages:
         assert not _turn(20.0)
         assert _turn(61.0)
 
+    def test_a_compaction_before_the_warn_point_ends_the_fill(self):
+        assert not _turn(40.0)
+        up.pin_changed(KEY, pinned=True)
+        up.rebuilt(KEY)
+        assert not _turn(12.0)
+        (earlier,) = up.summary(KEY)["earlier"]
+        assert earlier["pinned"] == 1
+        assert up.summary(KEY)["current"]["pinned"] == 0
+
     def test_a_compaction_drops_an_armed_line(self):
         up.observe(KEY, 61.0, 70.0, 10.0)
         up.rebuilt(KEY)
@@ -125,6 +134,17 @@ class TestSizeStages:
         assert not up.take(KEY)
         up.measured(KEY, TOTAL + 900, ["fact a", "fact b"], TOTAL)
         assert "fact b" in up.take(KEY)
+
+    def test_a_fill_keeps_its_newest_reminders_and_counts_the_rest(self):
+        full = int(up.FULL_SHARE * TOTAL)
+        extra = 3
+        for _ in range(up._REMINDERS_KEPT + extra):
+            up.measured(KEY, full - 1, [], TOTAL)
+            up.measured(KEY, full, [], TOTAL)
+            assert up.take(KEY)
+        current = up.summary(KEY)["current"]
+        assert len(current["reminders"]) == up._REMINDERS_KEPT
+        assert current["omitted"] == extra
 
     def test_the_summary_counts_reminders_pins_and_size(self):
         assert _turn(61.0)
@@ -263,6 +283,12 @@ class TestListAnswer:
             },
         )
         assert "24,000" in out and "80%" in out and "61%" in out and "pinned 2" in out
+
+    def test_the_list_answer_counts_the_reminders_not_kept(self):
+        from kiro_crew.mcp_tools import learn
+
+        fill = {"reminders": [{"stage": "full", "context_pct": None}], "omitted": 4}
+        assert "reminders full, and 4 earlier;" in learn._upkeep_fill(fill)
 
 
 @pytest.mark.parametrize("on", [True, False])

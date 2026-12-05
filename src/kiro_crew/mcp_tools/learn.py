@@ -822,6 +822,9 @@ def _upkeep_fill(fill: Any) -> str:
         for r in fill.get("reminders") or []
         if isinstance(r, dict)
     ]
+    omitted = fill.get("omitted")
+    if reminders and isinstance(omitted, int) and omitted > 0:
+        reminders.append(f"and {omitted} earlier")
     return (
         f"reminders {', '.join(reminders) or 'none'}; "
         f"pinned {fill.get('pinned', 0)}, unpinned {fill.get('unpinned', 0)}"

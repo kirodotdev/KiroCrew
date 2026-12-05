@@ -6297,8 +6297,10 @@ where it is off is not told to pin anything.
   `CompactionCoordinator.check_context_usage` on every turn, whatever the backend
   decides about compacting, so KAS and Claude Code chats that compact themselves get
   them from their own readings. A backend with no reading counts turns since the last
-  compaction instead (40 and 60). A reading back under the warn point starts a new
-  fill; a chat with no reading starts one when its context is re-sent. A context
+  compaction instead (40 and 60). A reading back under the warn point after a stage
+  fired starts a new fill, and so does the first reading after a context re-send that
+  is lower than the fill's highest (a `/compact` before the warn point; a rules edit
+  does not lower it); a chat with no reading starts one when its context is re-sent. A context
   re-send (a compaction, a rules edit, a resume) also tells the chat again, so a custom
   agent whose prompt has no `pinned_memory` line gets it on its next turn. A stage
   armed on a turn that cannot carry it (pinning off, a minimal or read-blocked turn) is
@@ -6307,7 +6309,8 @@ where it is off is not told to pin anything.
   under that share. `over`: the size guard leaves pins out; the line names them, and is
   given again when that set changes. One line a turn, the most urgent; the others are
   dropped. The tool's `list` answer reports the block's size against `HARD_CHARS`, and
-  per fill the reminders given and the pins and unpins made, for the agent's own
+  per fill the reminders given (the newest 20; older ones are counted) and the pins
+  and unpins made, for the agent's own
   review; this state lives in the gateway process and a restart starts a fresh fill.
 
 - **Which chats, and one binding.** Pinned memory serves ordinary dashboard chats, bot
