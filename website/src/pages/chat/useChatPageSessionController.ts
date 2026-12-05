@@ -39,6 +39,7 @@ import { focusComposer } from './composerFocus'
 import { closedOutsideHere, sharedCrewInUse, slotLineage } from './closedOutsideHere'
 import { firstChatFallback, useSharedCrewLanding } from './sharedCrewLanding'
 import { useLaunchedDraftDiscard } from './useLaunchedDraftDiscard'
+import { resumeClosedLink, type LinkJump } from './resumeClosedLink'
 import { PENDING_OPEN_LEASE_MS, resumeStillOpening } from '../../store/chatSlice'
 import { isUntitledSession } from '../../utils/sessionDisplayTitle'
 
@@ -303,6 +304,7 @@ export function useChatPageSessionController({
   const deepLinkPendingRef = useRef(!!initialSidRef.current && initialSidRef.current !== activeSlot)
   const initialMsgRef = useRef(searchParams.get('msg'))
   const initialMidRef = useRef(searchParams.get('mid'))
+  const linkJumpRef = useRef<LinkJump | null>(initialMsgRef.current && initialSidRef.current ? { sid: initialSidRef.current, ts: initialMsgRef.current, mid: initialMidRef.current ?? undefined } : null)
   const initialNewRef = useRef(searchParams.get('new') === '1')
   const newRequestConsumedRef = useRef(false)
   const appDraftAgentRef = useRef<string | undefined>(undefined)
@@ -1035,13 +1037,12 @@ export function useChatPageSessionController({
     }, 5000)
     return () => clearTimeout(timer)
   }, [connected, slotsLoaded, activeSlotRef, queryClient])
-  // Offered only while the notice still shows that session's sentence, and
-  // hidden offline, as a closed-session chip is.
+  // Offered only while the notice still shows that session's sentence, and hidden offline, as a closed-session chip is.
   const resumeSidClosed = connected && sidClosed && sidClosed.error === sidError
     ? () => {
       if (!connectedRef.current) return
       setSidError('')
-      void dispatch(resumeFromHistory({ key: sidClosed.key, title: sidClosed.title }))
+      resumeClosedLink(dispatch, store.getState, sidClosed, linkJumpRef.current)
     }
     : null
 

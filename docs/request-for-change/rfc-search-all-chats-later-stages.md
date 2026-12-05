@@ -1,12 +1,12 @@
 ---
 title: Search all chats, later stages -- message links, matches by meaning, tool output
-status: accepted
+status: partial
 author: RohanK6
 created: 2026-11-24
-last-audited: 2026-11-24
-audited-at: 50fe0f6cf2
-doc-pr: null
-implementation-prs: []
+last-audited: 2026-12-04
+audited-at: 32187cf1c0
+doc-pr: 42015
+implementation-prs: [47299]
 tracking-issues: [38023]
 supersedes: []
 superseded-by: []
@@ -16,12 +16,13 @@ superseded-by: []
 
 **Status:** accepted on 2026-11-25 by maintainer bolichen97's sign-off on
 [#42015](https://github.com/kirodotdev/KiroCrew/pull/42015#pullrequestreview-6063857145)
-("Bolin accepts this RFC as written"). Nothing is built yet.
+("Bolin accepts this RFC as written"). Stage A (copy a link to a hit) is
+built; stages B and C are not.
 On 2026-11-16 KiroCrewCaptain wrote on
 [#38023](https://github.com/kirodotdev/KiroCrew/issues/38023) that the deferred
 stages are not on the current plan and that a design goes through this
 request-for-change process. That decision is now recorded in
-[§13](#13-decision); nothing here is built yet. Every main-side
+[§13](#13-decision); only stage A is built. Every main-side
 reference was read at `50fe0f6cf2`.
 
 Credit: stages 1 and 2 of Search all chats shipped in
@@ -36,8 +37,8 @@ were parked in #38023. The cost review of archive search on
 ## 1. Summary
 
 Search all chats (⌘⇧F / Ctrl+Shift+F) finds the messages that match across
-every chat and jumps to the one the person picks. Three things it does not do
-yet, in the order this document proposes them:
+every chat and jumps to the one the person picks. Three things it did not do
+when this document was written, in the order this document proposes them:
 
 - **Stage A, message links (the concrete first stage):** copy a link to a hit
   from the result list, the same link a chat message's "Copy link to message"
