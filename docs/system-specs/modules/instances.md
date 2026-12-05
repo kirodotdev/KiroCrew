@@ -799,9 +799,9 @@ tunnel read it. `POST /api/instances/{id}/connect` answers `409` with
 `code: restarting` before the manager is called, and the startup revive stops
 at the next instance (the `was_connected` intent stays, so the new image
 revives the rest). `?only_if_connected=1` starts nothing and is answered as
-usual. The seam stops the tunnels one after another inside `shutdown()`, so its
-10 s bound covers about two forwarders that ignore SIGTERM (each costs its 5 s
-wait), not an arbitrary number.
+usual. `shutdown()` stops every tunnel at once, so the 5 s wait of each
+forwarder that ignores SIGTERM runs beside the others' and the seam's 10 s
+bound covers any number of them.
 
 The seam is for owners that supervise a child process. A cleanup hook whose
 resources end with the exec (in-memory state, files, sockets the exec closes)
@@ -822,9 +822,8 @@ that lock, so it stops nothing. The connect gate above stops new connects from
 starting, but a connect already in flight keeps its lock. Making `shutdown()`
 independent of that lock is separate work.
 
-A forwarder the seam does not stop in time (the lock wait above, or more
-forwarders ignoring SIGTERM than the bound covers) outlives the exec as before
-this seam existed, and that leak is accepted. The new image does not reclaim it
+A forwarder the seam does not stop in time (the lock wait above) outlives the
+exec as before this seam existed, and that leak is accepted. The new image does not reclaim it
 at startup. On POSIX the exec keeps both the pid and the process start time, so kernel facts cannot tell
 a child of the old image from one of the new image. Telling them apart would
 need an in-process boot mark compared against each platform's start token, on
