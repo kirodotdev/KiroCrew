@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 def job_creators(crons_json: Path) -> dict[str, str]:
     """``{"cron:<id>": creator}`` for every job in *crons_json*: its app and job, or ``""``.
 
-    A file that is missing or unreadable names none, so a chat it cannot map keeps its
-    creator.
+    A file that is missing, unreadable or not a regular file (a FIFO would block the
+    read) names none, so a chat it cannot map keeps its creator.
     """
+    if not crons_json.is_file():
+        return {}
     try:
         jobs = json.loads(crons_json.read_text(encoding="utf-8")).get("jobs")
     except (OSError, ValueError, AttributeError):

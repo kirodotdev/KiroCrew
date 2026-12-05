@@ -70,8 +70,8 @@ def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
     # App dependencies are provisioned from the installed app's requirements on this host.
     if len(parts) >= 4 and parts[0] == APPS_DIR and parts[2] == "data":
-        # Function-local: the app manager is not on the snapshot module's import path.
-        from kiro_crew.apps.manager_tree import _is_generated_deps_artifact_name
+        # Function-local, so loading this module does not load the app manager.
+        from kiro_crew.apps.manager import _is_generated_deps_artifact_name
 
         if _is_generated_deps_artifact_name(parts[3]):
             return True

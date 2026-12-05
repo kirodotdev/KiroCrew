@@ -121,6 +121,10 @@ using the ids in the bundle's `crons.json`, so unpack a sessions archive there b
 you run `kirocrew restore`. A chat whose id names a different schedule on this
 machine keeps it.
 
+An app's schedule is known by its name, so renaming one an app owns is refused. A new
+name for the job in the app's own `app.json` makes a new schedule, which does not reach
+the chats the old one opened.
+
 `kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
 (`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
 its "Include agent templates" box is on. Keys and passwords in their tool settings
