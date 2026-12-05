@@ -229,6 +229,30 @@ describe('MarkdownPanel — annotation selection highlight', () => {
     expect(document.querySelector('mark')).toBeNull()
   })
 
+  it('Escape from outside an open comment box reaches the box, not the file (#25202)', async () => {
+    // The panel's Escape layer ranks above the toolbar's; it must pass a
+    // press while the box is open, or the walk ends before the box hears it.
+    const props = panelProps(BODY)
+    render(<><MarkdownPanel {...props} /><textarea aria-label="Message" /></>, { wrapper })
+    await selectInPreview('beta')
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('Comment on the selected text')).toBeNull())
+    expect(props.onClose).not.toHaveBeenCalled()
+  })
+
+  it('Escape from outside an open comment box in full screen reaches the box (#25202)', async () => {
+    const props = panelProps(BODY)
+    render(<MarkdownPanel {...props} />, { wrapper })
+    fireEvent.click(await screen.findByTestId('markdown-panel-more-options'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /full screen/i }))
+    const dialog = await screen.findByRole('dialog', { name: /full screen/i })
+    selectWordInParagraph(await within(dialog).findByText(/alpha beta gamma/), 'beta')
+    await screen.findByLabelText('Comment on the selected text')
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('Comment on the selected text')).toBeNull())
+    expect(screen.getByRole('dialog', { name: /full screen/i })).toBeInTheDocument()
+  })
+
   it('a content re-render completes while the highlight is live', async () => {
     const props = panelProps(BODY)
     const { rerender } = render(<MarkdownPanel {...props} />, { wrapper })
