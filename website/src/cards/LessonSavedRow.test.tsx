@@ -147,13 +147,13 @@ describe('the row', () => {
   })
 })
 
-function pinnedRow(card: Record<string, unknown>): ChatMessage {
+function pinnedRow({ memory, ...card }: Record<string, unknown>): ChatMessage {
   return {
     role: 'card',
     content: 'Pinned: reply in Chinese',
     cls: 'msg msg-card',
     ts: '2026-12-03T10:00:00Z',
-    meta: { mid: 'm-2', kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: SLOT, text: 'reply in Chinese', status: 'pinned', ...card } },
+    meta: { mid: 'm-2', kind: 'pinned_memory_notice', ...(memory ? { memory } : {}), card: { surface: 'pinned', id: 'p1', slot: SLOT, text: 'reply in Chinese', status: 'pinned', ...card } },
   }
 }
 

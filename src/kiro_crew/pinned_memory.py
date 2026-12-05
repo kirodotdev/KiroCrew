@@ -562,16 +562,13 @@ def row_meta(
     """
     from kiro_crew.dashboard.chat_cards import pinned_memory_card
 
-    memory = {"kind": pin.kind, "id": pin.id} if pin is not None else None
     meta: dict[str, Any] = {
         "kind": NOTICE_KIND,
         "reason": reason,
-        "card": pinned_memory_card(
-            session_key.removeprefix("dashboard:"), reason, text, memory=memory
-        ),
+        "card": pinned_memory_card(session_key.removeprefix("dashboard:"), reason, text),
     }
-    if memory is not None:
-        meta["memory"] = memory
+    if pin is not None:
+        meta["memory"] = {"kind": pin.kind, "id": pin.id}
     return meta
 
 

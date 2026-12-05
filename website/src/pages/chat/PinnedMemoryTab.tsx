@@ -25,6 +25,7 @@ import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { isNotFoundError } from '../../api/apiError'
 
 /** How long the pin a chat line opened stays marked. */
 const REVEAL_MARK_MS = 1600
@@ -104,7 +105,9 @@ export function useChatPinnedMemoryState(slot: string | null | undefined): ChatP
     if (seen !== undefined && seen !== rows) void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory', key] })
   }, [rows, key, queryClient])
   const closed = useSyncExternalStore(subscribeDismiss, () => (key ? dismissedAt.get(key) : undefined))
-  const failure = error && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
+  // A 404 is a chat the gateway has not registered yet: nothing to show, not a fault.
+  const fault = error && !isNotFoundError(error) ? error : null
+  const failure = fault && closed !== errorUpdatedAt ? i18nT('components.pinnedMemoryPanel.load_failed') : null
   const pins = data ? (data.enabled ? data.pins : []) : error ? [] : undefined
   return {
     pins,

@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../../store'
 import { api } from '../../api/client'
+import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import PinnedMemoryTab, { findPinnedMemory, openPinnedMemory } from './PinnedMemoryTab'
 
@@ -61,6 +62,15 @@ describe('the Pinned memory item', () => {
     expect(notice).toHaveTextContent(i18nT('components.pinnedMemoryPanel.load_failed'))
     fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
     await vi.waitFor(() => expect(container).toBeEmptyDOMElement())
+  })
+
+  it('takes a chat the gateway has not registered yet (404) for no pins, not a fault', async () => {
+    vi.spyOn(api, 'chatPinnedMemory').mockRejectedValue(new ApiError(404, 'not found', '{"code":"slot_not_found"}'))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = renderTab(qc)
+    await vi.waitFor(() => expect(qc.getQueryState(['chat-pinned-memory', SLOT])?.status).toBe('error'))
+    await act(async () => {})
+    expect(container).toBeEmptyDOMElement()
   })
 
   it('keeps the last good list on screen when a read again fails', async () => {

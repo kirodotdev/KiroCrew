@@ -67,7 +67,8 @@ export function pinnedMemoryCaptureMessages(scene) {
         mid: `pin-row-${i}`,
         kind: 'pinned_memory_notice',
         reason: 'pinned',
-        card: { surface: 'pinned', id: `row${i}`, slot: 'slot-a', status: 'pinned', text: quote(pin.text), memory: { kind: pin.kind, id: pin.id } },
+        memory: { kind: pin.kind, id: pin.id },
+        card: { surface: 'pinned', id: `row${i}`, slot: 'slot-a', status: 'pinned', text: quote(pin.text) },
       },
     })
   })
