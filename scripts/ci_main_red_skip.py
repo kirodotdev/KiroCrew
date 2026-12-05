@@ -103,6 +103,16 @@ _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
 def valid_nodeid(value: Any) -> bool:
     """True for one exact pytest node id this module may deselect."""
     return (
@@ -394,17 +404,20 @@ def fetch_open_issues(
 def changed_paths(base_sha: str) -> set[str] | None:
     if _SHA.fullmatch(base_sha) is None:
         return None
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte.
     done = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", base_sha, "HEAD"],
+        _git_names().git_argv("diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD"),
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=60,
         check=False,
+        env=_git_names().git_env(),
     )
     if done.returncode != 0:
         return None
-    return {line for line in done.stdout.splitlines() if line}
+    return {name for name in done.stdout.split("\0") if name}
 
 
 def _append(path: str | None, text: str) -> None:

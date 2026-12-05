@@ -329,10 +329,25 @@ class Violation:
 
     def render(self) -> str:
         excerpt = self.text.strip()[:160]
-        out = f"{self.path}:{self.line_no}: [{self.rule.rule_id}] {self.rule.message}"
+        out = f"{_shown(self.path)}:{self.line_no}: [{self.rule.rule_id}] {self.rule.message}"
         if excerpt:
             out += f"\n    {excerpt}"
         return out + f"\n    fix: {self.rule.fix}"
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
 
 
 def in_scope(path: str) -> bool:
@@ -557,17 +572,19 @@ def scan_file(path: str) -> list[Violation]:
 
 def git(args: list[str]) -> str:
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
         encoding="utf-8",
-        errors="replace",
+        errors="replace", env=_git_names().git_env(),
     ).stdout
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -940,13 +957,13 @@ def _deletion_anchor_probe() -> tuple[bool, str]:
 
         def run(*args: str) -> str:
             return subprocess.run(
-                ["git", *args],
+                _git_names().git_argv(*args),
                 cwd=repo,
                 capture_output=True,
                 check=True,
                 encoding="utf-8",
                 errors="replace",
-                env=probe_env,
+                env=_git_names().git_env(probe_env),
             ).stdout
 
         run("init", "-q")

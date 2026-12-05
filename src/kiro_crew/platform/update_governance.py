@@ -614,6 +614,35 @@ _GIT_LOCATION_VARS = frozenset(
 )
 
 
+#: Config that changes what git prints, pinned on each git call whose output is
+#: parsed. The same set as ``scripts/git_names.SAFE_CONFIG`` (a test keeps the copies
+#: equal); this package cannot import the repository's scripts.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showSignature=false",
+)
+_PATCH_COMMANDS = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files"})
+
+
+def git_output_args(*args: str) -> list[str]:
+    """``-c`` for each ``GIT_OUTPUT_CONFIG`` entry, then *args*, with no external diff
+    or text converter when *args* is a patch subcommand."""
+    words = list(args)
+    if words and words[0] in _PATCH_COMMANDS:
+        words[1:1] = ["--no-ext-diff", "--no-textconv"]
+    return [part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting)] + words
+
+
 def git_command_env(*, human_transport: bool = False) -> dict[str, str]:
     """A complete environment for running git against a discovered checkout.
 
@@ -1352,12 +1381,15 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
 
     ``None`` means git could not answer, which the caller must treat as unsafe.
     """
-    listing = _git_probe(proj, "ls-files", "-v")
+    # `-z` names each path verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte, and HEAD has no blob
+    # at the quoted spelling, so such an entry could never be compared.
+    listing = _git_probe(proj, *git_output_args("ls-files", "-v", "-z"))
     if listing is None:
         return None
 
     flagged: list[str] = []
-    for line in listing.splitlines():
+    for line in listing.split("\0"):
         # "<tag> <path>"; lowercase tag == assume-unchanged, "S" == skip-worktree.
         if len(line) < 3 or line[1] != " ":
             continue

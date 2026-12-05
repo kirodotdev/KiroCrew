@@ -27,6 +27,45 @@ import shutil
 # What cmd.exe expands inside an argument when it runs a .cmd/.bat file.
 CMD_META = '^&|<>%!"\r\n'
 
+# Config that changes what git prints, pinned on each git call whose output a
+# script parses (``git_output``). The same set as ``scripts/git_names.SAFE_CONFIG``;
+# a test keeps the copies equal, since these scripts load alone.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showSignature=false",
+)
+_PATCH_COMMANDS = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files"})
+
+
+def git_output(args):
+    """``["git", <-c pins>, *args[1:]]`` for an ``args`` that starts with ``git``, with
+    no external diff or text converter for a patch subcommand."""
+    words = list(args[1:])
+    if words and words[0] in _PATCH_COMMANDS:
+        words[1:1] = ["--no-ext-diff", "--no-textconv"]
+    return ["git"] + [p for setting in GIT_OUTPUT_CONFIG for p in ("-c", setting)] + words
+
+
+def git_output_env(environ):
+    """*environ* without the pathspec modes, under which git refuses a literal
+    pathspec or reads a pattern as a name, and without ``GIT_DIFF_OPTS``, which
+    outranks a ``--unified`` on the command line. ``GIT_CONFIG_*`` entries stay: a
+    ``-c`` pin outranks them, and they can carry a ``safe.directory`` git needs."""
+    return {
+        k: v for k, v in environ.items() if not k.endswith("_PATHSPECS") and k != "GIT_DIFF_OPTS"
+    }
+
+
 # Shell conventions for "could not run": 127 not found, 126 refused to execute.
 RC_NOT_FOUND = 127
 RC_REFUSED = 126

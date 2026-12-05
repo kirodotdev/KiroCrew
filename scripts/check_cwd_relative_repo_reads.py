@@ -109,6 +109,16 @@ PRAGMA = "# cwd-ok:"
 _EXCLUDED_PARTS = frozenset({"_vendor", "node_modules", "__pycache__", ".git"})
 
 
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
 def repo_top_level(root: Path) -> set[str]:
     """The repository's own top-level entries, read from the repository.
 
@@ -117,17 +127,20 @@ def repo_top_level(root: Path) -> set[str]:
     checkout without ``.git`` (a source archive) offers.
     """
     try:
+        # `-z` prints each name verbatim: line output C-quotes a name holding a
+        # quote, a backslash, a control character or a non-ASCII byte.
         completed = subprocess.run(
-            ["git", "ls-tree", "--name-only", "HEAD"],
+            _git_names().git_argv("ls-tree", "-z", "--name-only", "HEAD"),
             cwd=root,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=True,
+            env=_git_names().git_env(),
         )
     except (OSError, subprocess.CalledProcessError):
         return {entry.name for entry in root.iterdir()} - _EXCLUDED_PARTS
-    entries = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
+    entries = {name for name in completed.stdout.split("\0") if name}
     return entries - _EXCLUDED_PARTS
 
 
