@@ -433,8 +433,9 @@ async def _on_permission_prompt(
                 state, session_key, slot._slack_channel, turn=turn, notice=APPROVAL_NOTICE
             )
     # A thread an app linked takes the prompt only while a post of the app's there would
-    # pass. Asked here, BEFORE the card's future exists, as the reconnect wait is, and
-    # with no await from here to the post below, so the thread asked is the one posted to.
+    # pass. Asked here, BEFORE the card's future exists, as the reconnect wait is. The
+    # answer is for the destination the slot holds when the ask returns, and there is no
+    # await from there to the post below, so the destination asked is the one posted to.
     _approval_link_withheld = bool(
         "resolved" not in perm_meta
         and _override_offer is None

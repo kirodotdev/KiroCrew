@@ -631,7 +631,7 @@ def test_the_dispatch_verdicts_cover_the_mirror_and_the_approval_prompt(granted,
     # The slot's own thread differs from the session's (it is read by the approval leg).
     slot = SimpleNamespace(_slack_thread_ts=PERSON_TS, _slack_channel=CHANNEL)
     verdicts = _run(chat_runner.app_link_verdicts(state, slot, "dashboard:1"))
-    assert verdicts == {TS: True, PERSON_TS: False}
+    assert verdicts == {(TS, CHANNEL): True, (PERSON_TS, CHANNEL): False}
     turn = SimpleNamespace(_slack_link_verdicts=verdicts)
 
     def _approval(thread_ts: str) -> bool:
@@ -665,6 +665,55 @@ def test_a_thread_linked_after_dispatch_is_asked_at_prompt_time(granted, rows) -
     # A links file that cannot be read says nothing about any thread: both withhold.
     app_slack_posts._links_path(APP).write_text("{not json", encoding="utf-8")
     assert _approval(PERSON_TS) is True and _approval(TS) is True
+
+
+def _rebind_during_the_first_ask(monkeypatch, slot: Any, to: tuple[str, str]) -> list[str]:
+    """The slot is rebound to *to* while the first app-link ask is still out."""
+    from kiro_crew.dashboard import chat_runner
+
+    real = chat_runner.app_link_withheld
+    asked: list[str] = []
+
+    async def _ask(channel_id: Any, thread_ts: Any) -> bool:
+        answer = await real(channel_id, thread_ts)
+        if not asked:
+            slot._slack_thread_ts, slot._slack_channel = to
+        asked.append(str(thread_ts))
+        return answer
+
+    monkeypatch.setattr(chat_runner, "app_link_withheld", _ask)
+    return asked
+
+
+def test_a_prompt_destination_that_moves_during_its_ask_is_asked_again(
+    granted, rows, monkeypatch
+) -> None:
+    """A person's thread is asked; meanwhile the slot moves to a revoked app's thread."""
+    from kiro_crew.dashboard import chat_runner
+
+    _app_link()
+    granted["refusal"] = slack.NOT_ENABLED
+    slot = SimpleNamespace(_slack_thread_ts=PERSON_TS, _slack_channel=CHANNEL)
+    asked = _rebind_during_the_first_ask(monkeypatch, slot, (TS, CHANNEL))
+    turn = SimpleNamespace(_slack_link_verdicts={})
+    assert _run(chat_runner.slack_approval_withheld(turn, slot)) is True
+    assert asked == [PERSON_TS, TS]
+
+
+def test_a_mirror_destination_that_moves_during_dispatch_is_asked_again(
+    granted, rows, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_runner
+
+    _app_link()
+    granted["refusal"] = slack.NOT_ENABLED
+    slot = SimpleNamespace(_slack_thread_ts=PERSON_TS, _slack_channel=CHANNEL)
+    asked = _rebind_during_the_first_ask(monkeypatch, slot, (TS, CHANNEL))
+    state = SimpleNamespace(sessions=None)
+    verdicts = _run(chat_runner.app_link_verdicts(state, slot, "dashboard:1"))
+    # The destination the slot holds when the vet returns is answered, and withheld.
+    assert verdicts[(slot._slack_thread_ts, slot._slack_channel)] is True
+    assert asked == [PERSON_TS, TS]
 
 
 def _linked_mid_turn(monkeypatch, thread_ts: str) -> None:

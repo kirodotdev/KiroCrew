@@ -15629,15 +15629,19 @@ posts a turn into a linked thread asks `slack_sdk.linked_thread_refusal(channel,
 `""` for a thread no app linked, which keeps the person's rules; for an app's thread, a link
 of the app's current install, the grant, a configured channel and governance as a post asks
 them, with a `slack_mirror` denial row on a refusal (any error refuses). The dispatch gate
-asks it once, off the loop, for the session's link and the slot's own
-(`chat_turn/turn_dispatch_gates.py`, through `recipient.app_link_verdicts`), with no await
-between that answer and the mirror read, so a refusal empties the mirror for the echo, the
+asks it off the loop for the session's link and the slot's own, keyed by thread and
+channel (`chat_turn/turn_dispatch_gates.py`, through `recipient.app_link_verdicts`). Each
+ask awaits, so the destinations are read again after it and one that moved is asked too,
+until a read finds each answered; there is no await from that read to the mirror read, so
+the answer covers the destination posted to, and one still moving after three reads is
+withheld. A refusal empties the mirror for the echo, the
 placeholder, the tool stream, the reply and the teardown at once, as a disconnect does; the
 turn's notices to the thread ask it too (`recipient._deliver_linked_slack_message`), and an
 approval prompt asks before its card's future exists (`recipient.slack_approval_withheld`):
-the dispatch's answer when it covers the slot's thread, else the same check asked then, so a
-thread a person linked during the turn takes its prompt as on any linked thread and one an
-app linked is held to the app's rules. The turn itself still runs and shows on the
+the dispatch's answer when it covers the slot's destination, else the same check asked
+then and re-asked if the destination moved during it, so the answer is for the destination
+posted to; a thread a person linked during the turn takes its prompt as on any linked thread
+and one an app linked is held to the app's rules. The turn itself still runs and shows on the
 dashboard. A revocation after the link therefore holds from
 the next turn. The scope is the turn mirror's, the one `chat_utils.slack_mirror_is_paused`
 documents: a delivery that only uses the thread as an address (a cron result, a subagent

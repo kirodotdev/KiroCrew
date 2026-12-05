@@ -605,9 +605,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     ):
         await wait_for_slack_reconnect(state)
     # A thread an app linked (``ctx.slack.link_thread``) takes this turn only while a post
-    # of the app's there would still pass: asked once here, off the loop, for the session's
-    # link and the slot's own, with no await from here to the mirror read below, and read
-    # by the approval prompt too (``recipient.app_link_verdicts``).
+    # of the app's there would still pass: asked here, off the loop, for the session's
+    # link and the slot's own, until a read after the asks finds each answered, with no
+    # await from that read to the mirror read below; the approval prompt reads it too
+    # (``recipient.app_link_verdicts``).
     turn._slack_link_verdicts = await app_link_verdicts(state, slot, session_key)
     if (
         state.slack_client
@@ -615,7 +616,9 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and not slack_mirror_is_paused(state, session_key)
     ):
         _mirror_thread, _mirror_chan = state.sessions.get_slack_link(session_key)
-        if _mirror_thread and turn._slack_link_verdicts.get(_mirror_thread, True):
+        if _mirror_thread and turn._slack_link_verdicts.get(
+            (_mirror_thread, _mirror_chan or ""), True
+        ):
             # Withheld here, it is withheld for every leg below, as a disconnect is.
             _mirror_thread, _mirror_chan = None, None
         turn._mirror_chan = _mirror_chan

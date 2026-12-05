@@ -640,6 +640,11 @@ async def app_link_withheld(channel_id: Any, thread_ts: Any) -> bool:
     return bool(refusal)
 
 
+#: How many times a vet re-reads a Slack destination that moved while it was asked before
+#: it gives up and withholds: a destination churning that fast is answered on the dashboard.
+_LINK_VET_ROUNDS = 3
+
+
 def _slack_link_pair(value: Any) -> tuple[str, str] | None:
     """``(thread_ts, channel_id)`` from a ``get_slack_link`` answer, or ``None`` for no link."""
     try:
@@ -651,15 +656,9 @@ def _slack_link_pair(value: Any) -> tuple[str, str] | None:
     return thread_ts, channel_id if isinstance(channel_id, str) else ""
 
 
-async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[str, bool]:
-    """Whether each Slack thread this turn could post into is withheld, keyed by thread.
-
-    Asked once, when the turn is dispatched (:func:`app_link_withheld`), for the session's
-    link (``get_slack_link``, the thread the mirror posts into) and for the slot's own
-    (``_slack_thread_ts``, the one an approval prompt posts under) when they differ. The
-    mirror reads its thread's answer, and :func:`slack_approval_withheld` the slot's.
-    """
-    pairs: dict[str, str] = {}
+def _turn_link_pairs(state: Any, slot: Any, session_key: str) -> list[tuple[str, str]]:
+    """The Slack destinations a turn could post into now: the session's link and the slot's."""
+    pairs: list[tuple[str, str]] = []
     sessions = getattr(state, "sessions", None)
     if sessions is not None:
         try:
@@ -668,35 +667,70 @@ async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[str
             logger.debug("the session's Slack link could not be read", exc_info=True)
             pair = None
         if pair is not None:
-            pairs[pair[0]] = pair[1]
+            pairs.append(pair)
     own = _slack_link_pair(
         (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
     )
-    if own is not None:
-        pairs.setdefault(own[0], own[1])
-    return {thread: await app_link_withheld(chan, thread) for thread, chan in pairs.items()}
+    if own is not None and own not in pairs:
+        pairs.append(own)
+    return pairs
+
+
+async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[tuple[str, str], bool]:
+    """Whether each Slack destination this turn could post into is withheld.
+
+    Keyed by ``(thread_ts, channel_id)``, asked when the turn is dispatched
+    (:func:`app_link_withheld`) for the session's link (``get_slack_link``, where the mirror
+    posts) and the slot's own (``_slack_thread_ts``, where an approval prompt posts). Each
+    ask awaits, so the destinations are read again after it and any that moved meanwhile is
+    asked too, until the read finds every one answered; the caller reads its destination
+    with no await after this returns, so the answer it finds is for the destination it
+    posts to. One still moving after :data:`_LINK_VET_ROUNDS` reads has no answer, which
+    its reader takes as withheld.
+    """
+    verdicts: dict[tuple[str, str], bool] = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        pending = [
+            pair for pair in _turn_link_pairs(state, slot, session_key) if pair not in verdicts
+        ]
+        if not pending:
+            break
+        for thread_ts, channel_id in pending:
+            verdicts[(thread_ts, channel_id)] = await app_link_withheld(channel_id, thread_ts)
+    return verdicts
 
 
 async def slack_approval_withheld(turn: Any, slot: Any) -> bool:
     """Whether an approval prompt may not go into the slot's Slack thread, as an app's link.
 
     The answer :func:`app_link_verdicts` gave when the turn was dispatched when it covers
-    the slot's thread, with no await. A thread the slot was linked to after that is asked
-    now (:func:`app_link_withheld`), so a thread a person linked during the turn takes its
-    prompt as before and one an app linked is held to the app's rules. The caller asks
-    before the card's future exists: the prompt's post is the one cancellable await
-    between that future and the block that pops it.
+    the slot's destination, with no await. A destination the slot was linked to after that
+    is asked now (:func:`app_link_withheld`), so a thread a person linked during the turn
+    takes its prompt as before and one an app linked is held to the app's rules. That ask
+    awaits, so the destination is read again after it and asked again if it moved; the
+    answer returned is for the destination the slot holds when this returns, which the
+    caller posts to with no await between. One still moving after
+    :data:`_LINK_VET_ROUNDS` reads withholds. The caller asks before the card's future
+    exists: the prompt's post is the one cancellable await between that future and the
+    block that pops it.
     """
-    thread_ts = getattr(slot, "_slack_thread_ts", "")
-    if not thread_ts:
-        return False
     try:
         verdicts = turn._slack_link_verdicts
     except (AttributeError, NameError):
         verdicts = {}
-    if isinstance(verdicts, dict) and thread_ts in verdicts:
-        return bool(verdicts[thread_ts])
-    return await app_link_withheld(getattr(slot, "_slack_channel", ""), thread_ts)
+    if not isinstance(verdicts, dict):
+        verdicts = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        destination = _slack_link_pair(
+            (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+        )
+        if destination is None:
+            return False
+        if destination in verdicts:
+            return bool(verdicts[destination])
+        withheld = await app_link_withheld(destination[1], destination[0])
+        verdicts = {**verdicts, destination: withheld}
+    return True
 
 
 async def _deliver_linked_slack_message(
