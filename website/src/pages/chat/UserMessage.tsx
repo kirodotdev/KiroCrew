@@ -921,8 +921,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           (<br>). Container pre-wrap is avoided because react-markdown emits
           literal "\n" text nodes between block elements; under pre-wrap those
           render as visible blank lines and inflate the gaps between list
-          items and paragraphs. Assistant markdown keeps standard
-          CommonMark soft-break-collapse. */}
+          items and paragraphs. Agent replies pass `softBreaks` too
+          (AssistantMessage), so both sides keep their lines. */}
       {isSteer ? (
         <>
           {/* Injected into the RUNNING turn — badge + accent bubble + one-shot

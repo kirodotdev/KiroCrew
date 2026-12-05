@@ -3721,6 +3721,15 @@ Its review button uses “Review and run in terminal” for its tooltip. The vis
 language. The confirmation dialog's execution button remains “Run”. Code-block triggers keep
 their existing “Run in terminal” label.
 
+An assistant chat turn keeps its single line breaks: `AssistantMessage` passes
+MarkdownRenderer `softBreaks`, as user messages do, so a reply written one item per
+line draws each item on its own line, streaming or complete. The sent quote card
+(`QuoteCard`) does the same for a quoted reply. Blank-line paragraph and list spacing is
+unchanged. While a reply streams, the reveal fade (`rehypeStreamingReveal`) leaves a newline
+as plain text, so its edge draws the same breaks the settled reply does. Docs, skill bodies,
+issue and PR text and release notes leave the prop off and keep CommonMark's soft-break
+collapse.
+
 In an assistant chat turn, a closed `run-yourself` fence renders as `RunYourselfCard` (a
 fence that never closed, `ContentBlock.unclosed`, stays a plain block: its body may be a
 cut-off command or the rest of the reply)
