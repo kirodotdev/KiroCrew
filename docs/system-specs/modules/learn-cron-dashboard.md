@@ -5499,7 +5499,7 @@ owns them:
 | `_pending_monitor_wake`, `_pending_floor_tick` | charge-on-delivery claims: taken by `gate`, charged by `firing`, dropped by `timers` and a `mutations` retarget |
 | `_rearm_fail_count`, `_start_failure_deferred` | written by `firing`, dropped by `timers` on a landed turn (the deferral) and by `mutations.remove_sync` |
 | `_accepted_monitor_turns`, `_accepted_monitor_completion_authorities`, `_deferred_monitor_replacements` | kept by `monitor_records`; the authority map owns only the accepted task and its one correlated completion, and `stop()` clears accepted-turn runtime state |
-| `_maintenance_quiescing`, `_maintenance_quiesce_events` | set by `maintenance`, honoured by the `timers` reconciler, cleared by `stop()` |
+| `_maintenance_quiescing`, `_maintenance_quiesce_events`, `_maintenance_quiesce_waiters` | set by `maintenance`, honoured by the `timers` reconciler; `stop()` clears the quiescing set and the Event map, while each waiter count is owned by the waits in `_acquire_mutation_lock`, which drop it as they leave; a loop's Event leaves with the last mutation waiting on it unless the loop is quiescing, so ended loops keep none |
 | `_reconciler`, `_reconcile_candidates` | started and stopped by `start()` / `stop()`, advanced by `timers` |
 | `_inflight_adds` | supervised detached writes of `mutations`, `timers`, `judge_tick`, `monitor_records` and the service |
 | `_store_dirty` | the loader's repair flag, flushed by `start()` |
