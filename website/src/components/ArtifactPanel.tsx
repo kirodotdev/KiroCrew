@@ -286,6 +286,11 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   // the press stays with its owner and no other layer acts on it either.
   useEscapeLayer(visible, e => {
     if (e.isComposing) return 'yield'
+    // A held key's auto-repeats are not a next press: the first keydown may
+    // have closed an annotation box, and the repeats would then close or exit
+    // the panel right behind it. Only the first keydown of a press acts.
+    // Mirrors MarkdownPanel.
+    if (e.repeat) return 'yield'
     // While the discard prompt is open, Escape belongs to it: Modal answers on
     // window bubble, after the stack, so re-running the guard here would ask
     // again under the prompt. Mirrors MarkdownPanel.

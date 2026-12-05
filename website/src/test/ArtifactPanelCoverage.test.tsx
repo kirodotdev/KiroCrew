@@ -541,6 +541,20 @@ describe('ArtifactPanel', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('a held Escape that closed the comment box does not close the panel on its auto-repeats', async () => {
+      stubComposerOpen = true
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      // The toolbar closed the box on that first keydown; the key is still held.
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
     it('leaves Escape to an open discard prompt: only the prompt closes', async () => {
       // The panel's document listener runs before Modal's window listener, so
       // without the guard one Escape re-runs requestClose under the prompt.
@@ -772,6 +786,18 @@ describe('ArtifactPanel', () => {
       expect(guardCalls).toBe(1)
       expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
       expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('a held Escape that closed the comment box does not exit full screen on its auto-repeats', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      await act(async () => {})
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
     })
 
     it('exits fullscreen on Escape before closing the panel', async () => {
