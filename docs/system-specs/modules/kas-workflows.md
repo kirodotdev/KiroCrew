@@ -436,7 +436,10 @@ such a chat's process still expires on `session.timeout_secs`.
   chat's live process. A run KAS reconciled to paused with
   `STALE_RUNNING_PAUSE_REASON` is resumed there, which is where KAS hands that process
   ownership. A run paused on a plan approval KAS kept across the restart is attached,
-  its step session is loaded so KAS asks again, and the run stays paused. A run
+  its step session is loaded so KAS asks again, and the run stays paused. That load
+  replays the step's history, so the step's kept transcript starts over before it and
+  is complete once it answers, under the same one-load-per-step guard as a step chat
+  read. A run
   paused for any other reason is attached and left paused, since that pause is
   someone's decision. A run still `running` belongs to another live process and is
   left for a later try.
