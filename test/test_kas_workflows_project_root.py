@@ -51,7 +51,7 @@ def test_handler_refuses_a_dotdot_escape_from_home(roots):
 
 def test_handler_refuses_a_symlink_in_home_that_leads_outside(roots):
     home, outside = roots
-    (home / "link").symlink_to(outside, target_is_directory=True)
+    make_dir_link(home / "link", outside)
     assert kas_handlers._project_dir(str(home / "link")) is None
 
 
