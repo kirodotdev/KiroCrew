@@ -174,7 +174,10 @@ export function usePinnedMemoryReveal(): ((slot: string, pin: Pick<ChatPinnedMem
 
 export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
   const { pins, failure, retry, dismiss } = useChatPinnedMemoryState(slot)
-  const [attachScroll, edges] = useScrollEdgesY<HTMLOListElement>()
+  const [attachScroll, edges, remeasure] = useScrollEdgesY<HTMLOListElement>()
+  // A pin added or removed changes the list's height without resizing its
+  // box, which no observer reports, so the fades are measured again here.
+  useEffect(() => { remeasure() }, [pins, remeasure])
   const reveal = useSyncExternalStore(subscribe, () => (slot ? reveals.get(slot) : undefined))
   const reducedMotion = useReducedMotion()
   const listRef = useRef<HTMLOListElement | null>(null)

@@ -4,7 +4,7 @@
  * when the chat pins nothing or the preview is off.
  */
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../../store'
@@ -55,6 +55,34 @@ describe('the Pinned memory item', () => {
     expect(screen.getByTestId('pinned-memory-entry')).toHaveTextContent('reply in Chinese')
   })
 
+  it('measures the edge fades again when the pins change', async () => {
+    // The list's box keeps its size while pins come and go, so only its
+    // content height moves: 40px a pin in a 100px box.
+    const proto = HTMLOListElement.prototype
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')
+    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLOListElement) { return this.children.length * 40 } })
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get: () => 100 })
+    onTestFinished(() => {
+      delete (proto as unknown as Record<string, unknown>).scrollHeight
+      delete (proto as unknown as Record<string, unknown>).clientHeight
+      if (scroll) Object.defineProperty(Element.prototype, 'scrollHeight', scroll)
+      if (client) Object.defineProperty(Element.prototype, 'clientHeight', client)
+    })
+    const one = { kind: 'fact' as const, id: 'pref.lang', pinned_at: 20, text: 'reply in Chinese' }
+    const many = [1, 2, 3, 4].map(n => ({ kind: 'fact' as const, id: `f.${n}`, pinned_at: 20 + n, text: `pin ${n}` }))
+    vi.spyOn(api, 'chatPinnedMemory')
+      .mockResolvedValueOnce({ enabled: true, pins: [one] })
+      .mockResolvedValueOnce({ enabled: true, pins: [...many, one] })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderTab(qc)
+    await screen.findByTestId('pinned-memory-entry')
+    expect(screen.queryByTestId('pinned-memory-fade-bottom')).toBeNull()
+    await act(async () => { await qc.invalidateQueries({ queryKey: ['chat-pinned-memory', SLOT] }) })
+    await waitFor(() => expect(screen.getAllByTestId('pinned-memory-entry')).toHaveLength(5))
+    expect(screen.getByTestId('pinned-memory-fade-bottom')).toBeInTheDocument()
+  })
+
   it('says a failed read in a notice the person can close, never as no pins', async () => {
     vi.spyOn(api, 'chatPinnedMemory').mockRejectedValue(new Error('pinned memory could not be read; try again'))
     const { container } = renderTab()
@@ -68,8 +96,7 @@ describe('the Pinned memory item', () => {
     vi.spyOn(api, 'chatPinnedMemory').mockRejectedValue(new ApiError(404, 'not found', '{"code":"slot_not_found"}'))
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const { container } = renderTab(qc)
-    await vi.waitFor(() => expect(qc.getQueryState(['chat-pinned-memory', SLOT])?.status).toBe('error'))
-    await act(async () => {})
+    await waitFor(() => expect(qc.getQueryState(['chat-pinned-memory', SLOT])?.status).toBe('error'))
     expect(container).toBeEmptyDOMElement()
   })
 
