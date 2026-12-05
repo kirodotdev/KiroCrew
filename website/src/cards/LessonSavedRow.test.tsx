@@ -11,6 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { store as reduxStore } from '../store'
 import '../api/client'
+import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
 import ConversationCard, { readLessonSavedRef, readPinnedMemoryRef } from './ConversationCard'
 import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
@@ -161,6 +162,16 @@ describe('a pinned memory change, a plain line', () => {
     expect(readPinnedMemoryRef(pinnedRow({ status: 'left_out', text: 'a' }))).toBeNull()
     expect(readPinnedMemoryRef({ ...pinnedRow({}), role: 'notice' })).toBeNull()
     expect(readLessonSavedRef(pinnedRow({}))).toBeNull()
+  })
+
+  it('draws a pinned change in the reader\'s language', async () => {
+    await i18next.changeLanguage('de')
+    try {
+      renderRow(pinnedRow({ status: 'unpinned' }))
+      expect(screen.getByTestId('pinned-memory-text').textContent).toBe('Entpinnt: reply in Chinese')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
   })
 
   it('draws the change with nothing to press', () => {
