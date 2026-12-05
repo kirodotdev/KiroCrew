@@ -89,6 +89,22 @@ class TestWho:
         assert _call(world, monkeypatch, _KEY, _pin(), _state(world)) == refused
         assert pm.load(_KEY).pins == ()
 
+    def test_each_reach_into_another_chat_is_audited(self, world, monkeypatch):  # noqa: F811
+        from kiro_crew.dashboard.session_control_parts import caller_access
+
+        seen = []
+        monkeypatch.setattr(caller_access, "_audit", lambda **kw: seen.append(kw))
+        _fact(world.store(""))
+        _call(world, monkeypatch, _OTHER, _pin(), _state(world))
+        _call(world, monkeypatch, _STARTER, _pin(), _state(world))
+        _call(world, monkeypatch, _STARTER, {**_pin(), "chat": 7}, _state(world))
+        assert [(a["caller_session_key"], a["outcome"]) for a in seen] == [
+            (_OTHER, "denied"),
+            (_STARTER, "allowed"),
+        ]
+        assert {a["operation"] for a in seen} == {"pinned_memory_pin"}
+        assert {a["slot_key"] for a in seen} == {_WORKER}
+
     def test_a_worker_not_held_in_memory_is_reached_by_its_creation_record(
         self, world, monkeypatch  # noqa: F811
     ):
