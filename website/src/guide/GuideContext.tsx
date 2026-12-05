@@ -189,8 +189,10 @@ interface GuideContextValue {
   /** A press on the guide link *href* (`/go/...`): start its guide in this tab
    *  in one step, open the plain route when the guide cannot run here, or show
    *  the link notice when the link may not open its place. `replace`: the
-   *  `/go` page itself, which every navigation replaces in the history. */
-  openLink: (href: string, opts?: { replace?: boolean }) => void
+   *  `/go` page itself, which every navigation replaces in the history.
+   *  `waitForTab`: the page just loaded, so its socket may not be registered on
+   *  the gateway yet; a `not_own_tab` refusal is retried a few times. */
+  openLink: (href: string, opts?: { replace?: boolean; waitForTab?: boolean }) => void
 }
 
 const GuideContext = createContext<GuideContextValue | null>(null)
@@ -223,6 +225,10 @@ export function useGuideSaveLifecycle(actionId: string): { sync: () => Promise<b
 
 /** How long a save waits for an in-flight guide report before going ahead. */
 export const GUIDE_SYNC_WAIT_MS = 3_000
+/** A `/go` page's press, refused because the gateway has not registered this
+ *  tab's socket yet, is retried this many times, this far apart. */
+export const LINK_TAB_RETRIES = 6
+export const LINK_TAB_RETRY_MS = 500
 /** Cancel attempts, for the person's Cancel and for closing a guide whose save
  *  went through without it. After a 409 the next one waits for the re-read to
  *  land, not for a timer. */
@@ -396,7 +402,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // The latest press wins: an answer to an earlier one neither navigates nor
   // starts its guide.
   const linkPress = useRef(0)
-  const openLink = useCallback((href: string, opts?: { replace?: boolean }) => {
+  const openLink = useCallback((href: string, opts?: { replace?: boolean; waitForTab?: boolean }) => {
     const replace = opts?.replace === true
     const press = ++linkPress.current
     const res = resolveGuideLink(href)
@@ -414,7 +420,16 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       setBusy(true)
       setError(null)
       try {
-        const next = await guideApi.open(res.action, here.placements)
+        let next: Guide | null = null
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            next = await guideApi.open(res.action, here.placements)
+            break
+          } catch (err) {
+            if (!opts?.waitForTab || attempt >= LINK_TAB_RETRIES || apiErrorCode(err) !== 'not_own_tab' || press !== linkPress.current) throw err
+            await new Promise(resolve => window.setTimeout(resolve, LINK_TAB_RETRY_MS))
+          }
+        }
         store(next)
         if (press !== linkPress.current) {
           // A later press superseded this one: end the guide this answer opened.

@@ -14,8 +14,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import '../api/client'
 import { store } from '../store'
-import { sseConnected, sseDisconnected, sseSlots } from '../store/dashboardSlice'
-import type { ChatSlot } from '../types'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { TAB_ID } from '../api/tabId'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -285,7 +284,6 @@ describe('review fixes', () => {
 
   it('the notice survives the automatic redirects of a direct load', async () => {
     store.dispatch(sseConnected())
-    store.dispatch(sseSlots([{ key: 'slot-A', title: 'A' } as unknown as ChatSlot]))
     renderWith(<Routes><Route path="/go/:kind/:id" element={<GoLinkPage />} /><Route path="/" element={<Navigate to="/chat" replace />} /><Route path="*" element={null} /></Routes>, '/go/setting/no.such-setting')
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat'))
     expect(screen.getByTestId('guide-link-notice').textContent).toContain(i18nT('components.guideLinkNotice.unknown'))
@@ -319,17 +317,25 @@ describe('the notice leaves', () => {
 })
 
 describe('the /go page', () => {
+  it('retries while the gateway has not registered this tab yet', async () => {
+    let refusals = 1
+    server.use(http.post('/api/guide/open', async ({ request }) => {
+      opens.push((await request.json()) as Record<string, unknown>)
+      if (refusals > 0) { refusals -= 1; return HttpResponse.json({ error: 'no', code: 'not_own_tab' }, { status: 403 }) }
+      return HttpResponse.json(opened(guidable.id))
+    }))
+    store.dispatch(sseConnected())
+    renderWith(<Routes><Route path="/go/:kind/:id" element={<GoLinkPage />} /><Route path="*" element={null} /></Routes>, guideLinkPath('setting', guidable.id))
+    await waitFor(() => expect(opens).toHaveLength(2), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(guidable)))
+  })
+
   it('waits for the socket, then opens the guide and leaves /go', async () => {
     store.dispatch(sseDisconnected(null))
     renderWith(<Routes><Route path="/go/:kind/:id" element={<GoLinkPage />} /><Route path="*" element={null} /></Routes>, guideLinkPath('setting', guidable.id))
     await act(async () => {})
     expect(opens).toEqual([])
     store.dispatch(sseConnected())
-    await act(async () => {})
-    // Connected, but the gateway has not registered the socket until its
-    // first snapshot: still nothing asked.
-    expect(opens).toEqual([])
-    store.dispatch(sseSlots([{ key: 'slot-A', title: 'A' } as unknown as ChatSlot]))
     await waitFor(() => expect(opens).toHaveLength(1))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(settingsRoute(guidable)))
   })
