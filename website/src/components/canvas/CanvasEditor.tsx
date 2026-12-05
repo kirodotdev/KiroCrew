@@ -1002,7 +1002,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     // A line under the pointer (the first click captured the pointer, so the event
     // lands on the canvas).
     const under = document.elementsFromPoint?.(e.clientX, e.clientY) ?? []
-    const line = ((e.target as Element).closest('[data-conn-id]') ?? under.map(el => el.closest('[data-conn-id]')).find(Boolean)) as HTMLElement | null | undefined
+    // Only when the event landed on the canvas itself: anything stacked above the line (a shape's text) wins.
+    const line = ((e.target as Element).closest('[data-conn-id]') ?? (e.target === e.currentTarget ? under[0]?.closest('[data-conn-id]') : null)) as HTMLElement | null | undefined
     if (line) {
       setSelected(new Set())
       setSelectedConn(line.dataset.connId!)

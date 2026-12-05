@@ -146,6 +146,13 @@ describe('typing a line label', () => {
     other.remove()
   })
 
+  it('a double-click on a shape\'s text edits the shape, not a line passing under it', () => {
+    render(<Harness initial={board()} />)
+    const text = screen.getAllByTestId('canvas-shape')[0]
+    fireEvent.doubleClick(text, at(100, 100))
+    expect(screen.queryByTestId('canvas-connector-label-input')).toBeNull()
+  })
+
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()
