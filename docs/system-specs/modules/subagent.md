@@ -1980,7 +1980,7 @@ and their workers, channels). A KAS child never reaches this manager: it starts 
 process, so the memory gate, `agent.max_subagents` and the per-child usage row do
 not apply to it, nor do `agent.subagent_max_turns`, `agent.subagent_timeout_secs`
 and a spawn's `max_turns` (the engine's own bounds hold it: 300 model calls, or an
-hour with no progress, KAS engine 0.66.119), and it ends with its parent's turn. The KAS engine (0.66.117) has no
+hour with no progress, KAS engine 0.66.119), and it ends with its parent's turn. The KAS engine (0.66.117 and 0.66.127) has no
 request that stops one of its sub-agents, or all of a turn's, while the turn goes on,
 so a KAS child stops with the turn's Stop. Stop all (`POST /api/spawn/stop-all`)
 stops this manager's runs as before and, only while the slot's running turn is on a
@@ -2166,7 +2166,7 @@ KAS dispatch's request carries only its `Sub-agent: <name>` title, and the dispa
 frame never reaches the tool-input cache (`_handle_kas_subagent` routes it to the
 roster), so without the task the card had nothing under its title. No gate, grant,
 trust key, Slack mirror or audit reads either key; an engine that does not name the
-asker (the bundled 0.66.117) leaves the card as it was, and only KAS writes either
+asker (0.66.117) leaves the card as it was, and only KAS writes either
 input, so no other harness's card gains one. Tests: `test_engine_subagent_approval_card.py`,
 `website/src/test/ChatInput.engineSubagentApproval.test.tsx`.
 
@@ -3311,19 +3311,19 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 
 ## Stop reason → state (`classify_stop_reason`)
 
-`EVENT_COMPLETE` only says the stream ENDED. The ACP layer sets `stop_reason` on it (`acp/types.py`: `end_turn`, `cancelled`, `stale_recover`, `refusal`, `max_turn_requests`, `max_tokens`, `error: tool stall`, `error: compaction failed`, `error: …`), and every completion consumer — the main chat (`_on_complete` in `dashboard/chat_turn/turn_stats.py`), the sub-agent run (`subagent_manager/run_turn.py` and `run_yields.py`), nested children (same path) and the task runner (`task_executor.py`) — maps it through ONE function, `acp.types.classify_stop_reason(stop_reason, *, compaction_transient=False) -> StopClass`. No entry spells its own `startswith("error:")` or a private retry budget; `test_subagent_stop_reason_consistency.py` pins both the table and each entry's use of it.
+`EVENT_COMPLETE` only says the stream ENDED. The ACP layer sets `stop_reason` on it (`acp/types.py`: `end_turn`, `cancelled`, `stale_recover`, `refusal`, `max_turn_requests`, `max_tokens`, `error: tool stall`, `error: compaction failed`, `error: …`), and every completion consumer — the main chat (`_on_complete` in `dashboard/chat_turn/turn_stats.py`), the sub-agent run (`subagent_manager/run_turn.py` and `run_yields.py`), nested children (same path), the task runner (`task_executor.py`) and an agent cron run (`_cron_stopped_early` in `slack/gateway_runtime/cron_verdict.py`) — maps it through ONE function, `acp.types.classify_stop_reason(stop_reason, *, compaction_transient=False) -> StopClass`. No entry spells its own `startswith("error:")` or a private retry budget; `test_subagent_stop_reason_consistency.py` pins both the table and each entry's use of it; `test_cron_turn_request_cap.py` pins the cron column.
 
-| `stop_reason` | `StopClass.name` | recoverable | Sub-agent run | Main chat | Task runner |
-|---|---|---|---|---|---|
-| `end_turn`, absent | `succeeded` | — | `outcome=completed`, `record_success`, taskq `done` | normal completion | step `PASSED` |
-| `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck" | attempt fails → existing bounded retry ladder (retry prompt names the stall) |
-| `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim | attempt fails → retry ladder |
-| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder |
-| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + nothing emitted → re-queue | attempt fails |
-| `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails |
-| `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails |
-| other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`) | attempt fails |
-| anything else | `failed` (`known=False`) | no | `failed`, error names the unexpected reason | logged as unexpected, handled as `failed` | attempt fails |
+| `stop_reason` | `StopClass.name` | recoverable | Sub-agent run | Main chat | Task runner | Cron run |
+|---|---|---|---|---|---|---|
+| `end_turn`, absent | `succeeded` | — | `outcome=completed`, `record_success`, taskq `done` | normal completion | step `PASSED` | `ok`, `record_success` (through the gate verdict) |
+| `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck" | attempt fails → existing bounded retry ladder (retry prompt names the stall) | not a failure here (the gate verdict decides) |
+| `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
+| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
+| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + nothing emitted → re-queue | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
+| `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
+| `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
+| other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`) | attempt fails | same as `max_turn_requests`, not re-run; not read as a failure when a cancel or the reaper already took the run (`error: cancel unacked`) |
+| anything else | `failed` (`known=False`) | no | `failed`, error names the unexpected reason | logged as unexpected, handled as `failed` | attempt fails | same as `max_turn_requests` |
 
 `STOP_RECOVERY_MAX_RETRIES` (3) is the one continue-nudge budget shared by the main chat and the sub-agent run. It is a re-export of `recovery.ladder.SESSION_RECOVERY_MAX_ATTEMPTS`, the ladder's L3 in-place budget, which the main chat's pipe-death re-queue (`slot._acp_pipe_death_retries`) reads as well — one number for every "continue this session on the same runtime" count (`test_runloop_integration.py` pins the identity).
 

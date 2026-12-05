@@ -48,6 +48,7 @@ from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.slack_sdk import AppSlackSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -217,6 +219,11 @@ class AppContext:
     # Redacted copies of the person's data the gateway makes into ``data_dir/exports``
     # (``host_exports_sdk``). None unless the manifest declares an ``export.*`` entry.
     host_exports: HostExportsSDK | None = None
+    # The app's own messages in a Slack channel the owner configured, and its replies
+    # under a thread it started (seam level 50, ``slack_sdk``). None unless the manifest
+    # declares ``permissions.slack``; every call re-reads that declaration, the owner's
+    # approval and the owner's enable.
+    slack: AppSlackSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -225,10 +232,17 @@ class AppContext:
     # and writes only under the data directory the app can already write, and it
     # builds its store on first use, so a context that never touches it costs nothing.
     appearance_packs: AppearancePacks = field(init=False)
+    # This app's one record in the sealed ``host-exec-grants/`` folder, which every
+    # sandbox mounts read-only and only the gateway writes (seam level 54,
+    # ``sealed_record_sdk``). Unconditional, like `untrusted`: built from `name`, it
+    # reads and writes that app's own record and no other, from code that already runs
+    # in the gateway.
+    sealed_record: SealedRecordSDK = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
+        self.sealed_record = SealedRecordSDK(self.name)
 
     @property
     def browser(self) -> BrowserSDK | None:
@@ -694,6 +708,13 @@ def build_app_context(
 
         members = AppMembersSDK(app_name, turn_host)
 
+    slack = None
+    if perms.get("slack") is True:
+        # Deferred: only an app that declares the grant imports the Slack seam.
+        from kiro_crew.apps.slack_sdk import AppSlackSDK
+
+        slack = AppSlackSDK(app_name, http_app=turn_host or http_app)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -724,4 +745,5 @@ def build_app_context(
         artifact_library=artifact_library,
         chat_launch=chat_launch,
         host_exports=host_exports,
+        slack=slack,
     )

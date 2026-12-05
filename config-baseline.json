@@ -19,6 +19,7 @@
         "model": "auto",
         "role_models": {},
         "role_efforts": {},
+        "optimizer_instructions": "",
         "model_context_tokens": {},
         "spec_pins": {},
         "fallback_model": "auto",
@@ -262,6 +263,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "agent.optimizer_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Optimize prompt instructions",
+      "help": "The rewrite rules and examples Optimize prompt follows; blank uses the built-in ones. At most 4000 characters; a longer one is ignored.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "agent.model_context_tokens",
@@ -7175,7 +7190,8 @@
       "defaultValue": {
         "max_runtime_secs": 604800,
         "prefer_structured_arming": false,
-        "budget_notice_pct": 0
+        "budget_notice_pct": 0,
+        "require_system_cli": false
       }
     },
     {
@@ -7219,6 +7235,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "monitoring.require_system_cli",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Monitors run only system-installed gh, glab and az",
+      "help": "Which gh, glab and az the pull request and workflow-run monitors may run with the owner's sign-in. Off, the default: the copy the gateway user could run in a terminal, under the rule Issue Radar and the pull request sidebar use, so a user-owned install (Homebrew, a package manager's own bin directory) works. On: only a copy owned by root, unwritable by this account through every parent, at a path with no symbolic links. Set it with kirocrew config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns it on. Read on every probe, so no restart is needed.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "browser",
@@ -12713,8 +12743,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show all bots in my Sessions",
-      "help": "List the sessions your bots open in your Sessions list, each in its bot's folder. While on, no bot's own switch applies.",
+      "label": "Show every bot's sessions in Sessions",
+      "help": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder. While on, no bot's own switch applies.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14657,11 +14687,11 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show in my Sessions list",
-      "help": "List the sessions this bot opens in your Sessions list. Show all bots in my Sessions lists every bot's, whatever this says.",
+      "label": "Show this bot's sessions in Sessions",
+      "help": "Sessions this bot opens for its work also show on the Sessions page, in its folder. While Show every bot's sessions in Sessions is on in Settings, every bot's show there, whatever this says.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "agents.*.starters",
@@ -15062,6 +15092,24 @@
       "defaultValue": false
     },
     {
+      "path": "apps.*.auto_update",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update automatically",
+      "help": "Overrides 'Update apps automatically' for this app. Empty follows the global setting, 'always' updates this app automatically whatever the global setting says, and 'never' keeps it at its installed version.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "always",
+        "never"
+      ],
+      "defaultValue": ""
+    },
+    {
       "path": "templates",
       "kind": "core",
       "type": "object",
@@ -15102,6 +15150,39 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "app_updates",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Installed app updates",
+      "help": "Whether installed apps update themselves when a newer version is published.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "mode": "off"
+      }
+    },
+    {
+      "path": "app_updates.mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update apps automatically",
+      "help": "'off' tells you once when a new version of an installed app is published. 'on' checks every 6 hours and installs it once the app is idle, through the same steps as the Update button. An update that asks for new permissions always waits for you.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "on"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "auto_update",

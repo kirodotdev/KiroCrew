@@ -118,7 +118,8 @@ export function useChatSession(opts: ChatSessionOptions): ChatSessionState {
       // deliberately not acted on -- a seed that did not go out is a session
       // that starts empty, not a lost user message -- so creation must not
       // wait out the transport deadline for an answer it will ignore.
-      void sendTurn({ message: seedMsg, slot: slot.key, wire: appApiSendWire(api, agent) })
+      // No person typed the seed, so it goes out as context.
+      void sendTurn({ message: seedMsg, slot: slot.key, wire: appApiSendWire(api, agent), launchOrigin: 'software' })
       folderAssignedRef.current = slot.key
       await assignFolder(slot.key)
       return slot

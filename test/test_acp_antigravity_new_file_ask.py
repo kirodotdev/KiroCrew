@@ -311,6 +311,24 @@ async def test_one_prompt_vouches_for_one_step_ever(armed, ws, first_end: str) -
 
 
 @pytest.mark.asyncio
+async def test_a_bound_step_flushed_by_a_step_error_then_completed_keeps_the_session(
+    armed, ws
+) -> None:
+    """A step error reports the still-running write ``failed``; agy re-opens it under
+    the same id and completes it once, which the allowed ask still vouches for."""
+    build, audited = armed
+    client = build()
+    f = _Frames(ws)
+    await _feed(client, f.announce, f.ask)
+    assert await client.approve_tool(f.ask["id"])
+    flushed = copy.deepcopy(f.done)
+    flushed["params"]["update"]["status"] = "failed"
+    await _feed(client, f.step, flushed, copy.deepcopy(f.step), f.done)
+    client._kill_process.assert_not_awaited()
+    assert audited == []
+
+
+@pytest.mark.asyncio
 async def test_an_existing_file_edit_announcement_binds_nothing(armed, ws) -> None:
     """After an allowed create ask, an existing-file edit's own ``Run edit_file?``
     announcement for the same path, and its same-id ``Running edit_file`` update,

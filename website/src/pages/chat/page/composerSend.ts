@@ -27,6 +27,7 @@ import { addNotification } from '../../../store/notificationsSlice'
 import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
 import { loadChatConfig } from '../ChatSettings'
 import { api } from '../../../api/client'
+import type { LaunchOrigin } from '../../../api/client/chat'
 import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
 import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
@@ -38,7 +39,7 @@ import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { NO_SLOT_TOKEN_KEY } from '../../../utils/chatFileTokenDrafts'
 import { pasteDraftsSaveFailed, setPasteDraft } from '../../../utils/chatPasteDrafts'
 import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
-import { extractKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
+import { splitKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
 import { slashRefusal, type RefusedPressAction } from './turnActions'
@@ -334,7 +335,10 @@ export function useComposerSend({
   // `ownFiles` is for an isolated send that carries its own uploaded files (a
   // discussion card's pictures): only these paths go with it, never what the
   // composer has staged. Ignored on a composer send.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = []): Promise<boolean> => {
+  // `launchOrigin` is for an isolated send of text the person did not type (an
+  // armed launch, a one-click follow-up Start): it goes out as context. A typed
+  // send never passes it.
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -498,11 +502,12 @@ export function useComposerSend({
     }
 
     // Knowledge fetch: intercept @knowledge prefix, show picker instead of sending
-    const kq = extractKnowledgeQuery(raw)
-    if (kq && !optionText) {
-      knowledgeFetchRef.current.searchKnowledge(kq)
-      setInput('')
-      noteComposerInput(true)
+    const kq = splitKnowledgeQuery(raw)
+    if (kq?.query && !optionText) {
+      knowledgeFetchRef.current.searchKnowledge(kq.query)
+      // The lines after the prefix are the person's draft, so they stay.
+      setInput(kq.rest)
+      noteComposerInput(!kq.rest)
       // Not a send: the staged quote stays staged for the real one.
       restageOrPark()
       return false
@@ -936,6 +941,7 @@ export function useComposerSend({
       colorTheme: colorThemeRef.current,
       race: { baseRevision, sendNow, idempotencyKey: sendIdempotencyKey(sendId) },
       stopHold,
+      ...(isolated && launchOrigin ? { launchOrigin } : {}),
     })
     const { body } = receipt
     // - `transport-error`: the fetch rejected. Restore and report only when

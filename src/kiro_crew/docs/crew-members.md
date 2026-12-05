@@ -45,16 +45,17 @@ opens the Bot as clicking its roster row does.
 
 A per-session pick wins over the Bot's model and reasoning effort, and the
 Bot's values win over the global defaults. In the Bot's own chat your latest
-choice wins: saving the Bot's model clears the model that chat picked for
-itself (with `/model`, for example), and saving its reasoning effort clears
-the chat's own effort, so the chat's next reply uses the Bot's values. This
-happens on every save from the Bot's editor, which always sends both fields,
-so renaming the Bot or saving it unchanged resets them too. A change of the
+choice wins: changing the Bot's model clears the model that chat picked for
+itself (with `/model`, for example), and changing its reasoning effort clears
+the chat's own effort, so the chat's next reply uses the Bot's values. Only a
+change does this: saving the Bot's name, description, folder or color, or saving
+the model or effort it already has, keeps the chat's own picks. A change of the
 Bot's model or effort made outside the dashboard, with
 `kirocrew agent update --model` or by editing `config.json`, resets them the
 same way once the running Kiro Crew picks up the file; a change made while Kiro
-Crew is stopped does not, so save the Bot in its editor. A `/model` typed in the chat
-after the save wins again until the next save.
+Crew is stopped does not, so pick the model again with `/model` in the chat. A
+`/model` typed in the chat after the change wins again until the Bot's model
+next changes.
 Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
@@ -146,15 +147,14 @@ Tapping it opens a page with two cards:
   Last used can fall just after Paused since, and what the card does not count
   can run without moving Last used.
 
-The sessions a Bot opens are listed in its **Sessions** tab and, by default,
-in your own Sessions list too. Two switches at the top of that tab decide:
-**Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, on by
-default) lists that Bot's sessions, and turning it off leaves them out of your
-list. **Show all bots in my Sessions**
-(`dashboard.show_bot_sessions_in_list`, off by default, also in
-Settings > Chat > Sessions) lists every Bot's. While the global switch is on, no Bot's own
-switch applies.
-A listed session sits in its Bot's folder in your Sessions list.
+The sessions a Bot opens are listed in its **Sessions** tab. To see them on
+the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
+top of that tab (the Bot's `show_sessions_in_list`, off by default).
+**Show every bot's sessions in Sessions**
+(`dashboard.show_bot_sessions_in_list`, off by default, in
+Settings > Chat > Sessions) lists every Bot's. While that Settings switch is on,
+no Bot's own switch applies, and the Bot's switch says so.
+A listed session sits in its Bot's folder on the Sessions page.
 
 A few situations make Kiro Crew refuse to open a thread rather than guess:
 

@@ -57,7 +57,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from kiro_crew.github_runner import resolve_gh, run_gh
+from kiro_crew.github_runner import run_gh
 from kiro_crew.irq import Probe, Tick, sanitize_label
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET,
@@ -65,6 +65,7 @@ from kiro_crew.monitoring.models import (
     PULL_REQUEST_SUPERSEDED_CHECK_FIELD,
     PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
 )
+from kiro_crew.monitoring.provider_cli import resolve_monitor_gh
 from kiro_crew.monitoring.pull_request import (
     ProviderErrorKind,
     classify_provider_error_text,
@@ -706,7 +707,7 @@ class _Transport:
                 break
             try:
                 proc = run_gh(
-                    [resolve_gh(), *args],
+                    [resolve_monitor_gh(), *args],
                     timeout=min(_GH_TIMEOUT_SECS, remaining),
                     audit_caller=_AUDIT_CALLER,
                     pin_host=self.host,

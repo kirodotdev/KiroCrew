@@ -1384,6 +1384,7 @@ def test_resolve_provider_cli_uses_only_validated_candidates(monkeypatch):
         provider_cli_module.resolve_provider_cli("unknown")
 
     monkeypatch.delenv("KIROCREW_GLAB_BIN", raising=False)
+    monkeypatch.setattr(provider_cli_module, "monitors_require_system_cli", lambda: True)
     monkeypatch.setattr(
         provider_cli_module,
         "provider_executable_candidates",
@@ -1405,30 +1406,10 @@ def test_resolve_provider_cli_uses_only_validated_candidates(monkeypatch):
         provider_cli_module.resolve_provider_cli("glab")
 
 
-def test_monitor_provider_resolution_requires_a_protected_provider_binary(monkeypatch):
-    """Credential-bearing monitor probes reject same-user provider CLIs."""
-    validations: list[tuple[str, bool]] = []
-    monkeypatch.delenv("KIROCREW_AZ_BIN", raising=False)
-    monkeypatch.setattr(
-        provider_cli_module,
-        "provider_executable_candidates",
-        lambda _executable: ("/provider/az",),
-    )
-
-    def validate(candidate: str, *, require_protected: bool = False) -> str:
-        validations.append((candidate, require_protected))
-        return candidate
-
-    monkeypatch.setattr(provider_cli_module, "validate_provider_executable", validate)
-
-    assert provider_cli_module.resolve_provider_cli("az") == "/provider/az"
-    assert validations == [("/provider/az", True)]
-
-
-def test_github_monitor_retains_the_same_user_cli_resolver():
+def test_github_monitor_resolves_gh_through_the_monitor_rule():
     provider = github_module.GitHubPullRequestProvider()
 
-    assert provider._resolver is github_runner.resolve_gh
+    assert provider._resolver is provider_cli_module.resolve_monitor_gh
 
 
 def test_run_provider_cli_audits_resolution_denial(monkeypatch):

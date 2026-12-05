@@ -35,6 +35,7 @@ import { FollowDefaultModelAction } from './FollowDefaultModelAction'
 import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
+import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
@@ -298,6 +299,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     memberEffortPinOverrides, showEffortPinNotice, resolvedEffortLabel, clearAgentEffortPinMut,
     clearAgentEffortPinError, shownOptimizerModel, optimizerModelOpts, optimizerModelLabels,
     optimizerModelMut, shownOptimizerEffort, optimizerEffortLabels, optimizerEffortSupported,
+    optimizerResolvedQ,
     optimizerEffortMut,
   } = useChatPanelModelDefaults({
     qc, setPathSaveError, clearOwnPathError, overlay, dashCfg, mcCfg, optimisticConfigOpts,
@@ -423,10 +425,11 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
         </div>
       )}
-      {(mcQ.isError || agentsQ.isError || resolvedQ.isError) && (
+      {(mcQ.isError || agentsQ.isError || resolvedQ.isError || optimizerResolvedQ.isError) && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
           {/* No hand-off: same drafts as above share this panel. One row for
-              the config, the agent roster and the resolved-model reads: they
+              the config, the agent roster and the resolved-model reads (the
+              default agent's and Optimize prompt's): they
               fail the same way to the user, so they share one notice and one
               Retry, which re-asks whichever of them failed. Always the generic
               lead: the kiro-cli sign-in flag is set only by the model-list
@@ -436,7 +439,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             className="flex-1 min-w-[16rem]"
             {...loadFailure(
               i18nT('pages.settings.chatPanel.failed_to_load_config'),
-              [mcQ, agentsQ, resolvedQ].map(q => q.error?.message).find(Boolean),
+              [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
             )}
           />
           <Btn
@@ -444,6 +447,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               if (mcQ.isError) mcQ.refetch()
               if (agentsQ.isError) agentsQ.refetch()
               if (resolvedQ.isError) resolvedQ.refetch()
+              if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
             }}
           >
             {i18nT('pages.settings.chatPanel.retry')}
@@ -1032,6 +1036,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             onChange={v => optimizerEffortMut.mutate(v)}
             disabled={!mcQ.isSuccess || !optimizerEffortSupported}
           />
+          <OptimizerInstructionsSetting />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_pasted_text_in_full')} description={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc_summary')} hint={i18nT('pages.settings.chatPanel.show_pasted_text_in_full_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.showFullPastes} onChange={v => setChat('showFullPastes', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.paste_code_as_code_block')} hint={i18nT('pages.settings.chatPanel.paste_code_as_code_block_desc', { chord: platformShortcut('Cmd+Shift+V') })} checked={chatCfg.fencePastedCode} onChange={v => setChat('fencePastedCode', v)} />
           <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.follow_up_bar_layout')} hint={i18nT('pages.settings.chatPanel.multiline_wraps_suggestions_onto_multiple_rows_s')} value={chatCfg.followUpLayout} options={[{ value: "multiline", label: i18nT('pages.settings.chatPanel.multiline') }, { value: "scroll", label: i18nT('pages.settings.chatPanel.single_line') }]} onChange={v => setChat('followUpLayout', v as ChatConfig['followUpLayout'])} />

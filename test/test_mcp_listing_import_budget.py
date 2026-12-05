@@ -198,6 +198,9 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
 #: when the security package loads; the module count rose by that one file and nothing new
 #: loads.
+#: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
+#: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
+#: longer pays the handler import (and, with a relay, not the boot either) before its list.
 #: Raised by 1 for each server: ``config.paths.ensure_data_home`` puts the gateway's
 #: provisioned-accelerator prefix on ``sys.path`` through ``kiro_crew.sandbox_site_prefix``
 #: (stdlib-only imports); that one file is the whole rise.
@@ -206,6 +209,7 @@ PACKAGE_MODULE_CEILING = {
     "mcp-cron": 386,
     "mcp-guide": 380,
     "mcp-mate": 383,
+    "mcp-work": 381,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

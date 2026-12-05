@@ -627,10 +627,20 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
+     | The row admits it, the route is in `APP_SERVED_ROUTES`, the grant is paused (`LocalCredential.paused`) and the route is not in `PAUSED_SERVED_ROUTES` | `403 grant_paused` | `grant_paused` |
      | The row admits it and the route is in `APP_SERVED_ROUTES` | The request goes to the handler | none; the row's `outcome` is `allowed` |
 
      Only an `owner_only` answer carries `X-Auth-Required: true`: signing in again
-     cures no missing scope or entitlement.
+     cures no missing scope, entitlement or pause.
+
+     A paused grant's token verifies: `LocalAuthorization.verify` answers it with
+     `paused` set, and its refresh token still rotates. So every check above it runs
+     as for an active grant, the 401s of a forged, expired or revoked token included,
+     and `grant_paused` is the last refusal, before any handler reads the path: the
+     answer is the same whichever resource the request names. A route that joins
+     `APP_SERVED_ROUTES` is covered without a change of its own;
+     `test_crew_api_grant_pause_auth.py` walks the set. `PAUSED_SERVED_ROUTES` holds
+     `GET /v1/crew/grant` alone, so the app can read why it stopped.
 
      `crew_api_auth.APP_SERVED_ROUTES` lists the routes that serve an app credential,
      by their key in the table. It holds `GET /v1/models`, which serves an app

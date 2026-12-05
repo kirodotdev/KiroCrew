@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -268,7 +269,7 @@ _NAMESAKE_EDIT = (
 
 
 @pytest.mark.parametrize(
-    ("patch", "expected"),
+    ("patch", "expected", "labels"),
     [
         pytest.param(
             "diff --git a/old.cfg b/x b/y.cfg\n"
@@ -287,6 +288,7 @@ _NAMESAKE_EDIT = (
                 + _EDIT_AT_LINE_4,
                 _NAMESAKE_EDIT,
             ],
+            ["x b/y.cfg (rename)", "x b/y.cfg:4", "y.cfg:6"],
             id="moved-beside-the-file-its-tail-names",
         ),
         pytest.param(
@@ -301,6 +303,7 @@ _NAMESAKE_EDIT = (
                 "diff --git a/x b/run.sh b/x b/run.sh\n--- a/x b/run.sh\n+++ b/x b/run.sh\n"
                 + _EDIT_AT_LINE_4,
             ],
+            ["x b/run.sh (mode)", "x b/run.sh:4"],
             id="mode-change-and-edit",
         ),
         pytest.param(
@@ -327,6 +330,7 @@ _NAMESAKE_EDIT = (
                 "--- a/y b/x b/y\n"
                 "+++ b/y b/x b/y\n" + _EDIT_AT_LINE_4,
             ],
+            ["x b/y:4", "y b/x b/y (rename)", "y b/x b/y:4"],
             id="rename-printing-a-modified-file's-line",
         ),
         pytest.param(
@@ -349,20 +353,22 @@ _NAMESAKE_EDIT = (
                 "diff --git a/x b/y b/z\nsimilarity index 97%\nrename from x b/y\nrename to z\n",
                 "diff --git a/z b/z\n--- a/z\n+++ b/z\n" + _EDIT_AT_LINE_4,
             ],
+            ["y b/z (rename)", "y b/z:4", "z (rename)", "z:4"],
             id="two-renames-printing-one-line",
         ),
     ],
 )
 def test_split_hunks_reverts_a_path_holding_b_slash_by_itself(
-    patch: str, expected: list[str]
+    patch: str, expected: list[str], labels: list[str]
 ) -> None:
-    """A path that holds `` b/`` is headed at its own name and grouped with no other file.
-
-    Only the patches are compared: the labels still come from the header's last `` b/``.
-    """
+    """A path that holds `` b/`` is headed at its own name, grouped with no other file
+    and named by its labels."""
     prove = _load_prove()
 
-    assert [text for _, _, text in prove.split_hunks(patch)] == expected
+    hunks = prove.split_hunks(patch)
+
+    assert [text for _, _, text in hunks] == expected
+    assert [label for label, _, _ in hunks] == labels
 
 
 @pytest.mark.parametrize(
@@ -377,7 +383,7 @@ def test_split_hunks_reverts_a_path_holding_b_slash_by_itself(
             id="both-halves-hold-b-slash",
         ),
         pytest.param(
-            ['diff --git "a/q\\"t.sh" "b/q\\"t.sh"\n', "old mode 100644\n"], None, id="quoted"
+            ['diff --git "a/q\\"t.sh" "b/q\\"t.sh"\n', "old mode 100644\n"], 'q"t.sh', id="quoted"
         ),
         pytest.param(
             [
@@ -385,8 +391,21 @@ def test_split_hunks_reverts_a_path_holding_b_slash_by_itself(
                 'rename from "q\\"t"\n',
                 'rename to "q\\"t.cfg"\n',
             ],
-            None,
+            'q"t.cfg',
             id="quoted-rename",
+        ),
+        pytest.param(
+            ['diff --git "a/x b/q\\fy\\001" "b/x b/q\\fy\\001"\n', "deleted file mode 100644\n"],
+            "x b/q\fy\x01",
+            id="quoted-with-b-slash-and-escapes",
+        ),
+        pytest.param(
+            ['diff --git "a/q\\\\101" "b/q\\\\101"\n', "old mode 100644\n"],
+            "q\\101",
+            id="quoted-backslash-before-digits",
+        ),
+        pytest.param(
+            ["diff --git a/x b/y\n", "copy from x\n", "copy to y\n"], None, id="different-halves"
         ),
     ],
 )
@@ -394,6 +413,14 @@ def test_the_post_image_path_is_read_exactly_or_not_at_all(
     lines: list[str], expected: str | None
 ) -> None:
     assert _load_prove()._post_image_path(lines) == expected
+
+
+def test_split_hunks_refuses_a_block_whose_path_it_cannot_read() -> None:
+    """A guessed path would judge the revert by another file's kind."""
+    prove = _load_prove()
+
+    with pytest.raises(EnvironmentError, match="diff --git a/x b/y"):
+        prove.split_hunks("diff --git a/x b/y\ncopy from x\ncopy to y\n")
 
 
 def test_split_hunks_keeps_a_file_with_no_hunk_as_one_patch() -> None:
@@ -959,32 +986,142 @@ def _two_moves_whose_headers_read_alike(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "builder",
+    ("builder", "expected_uncaught"),
     [
-        pytest.param(_a_move_into_a_path_holding_b_slash, id="move-and-edit"),
+        pytest.param(
+            _a_move_into_a_path_holding_b_slash,
+            ("x b/y.cfg:1", "x b/y.cfg:28", "y.cfg:3"),
+            id="move-and-edit",
+        ),
         pytest.param(
             _a_mode_change_and_an_edit_on_a_path_holding_b_slash,
+            ("x b/run.sh:1", "x b/run.sh:28"),
             id="mode-change-and-edit",
             marks=_WINDOWS_MODE_SKIP,
         ),
         pytest.param(
             _a_move_whose_header_reads_like_a_modified_file,
+            ("x b/y:3", "y b/x b/y:1", "y b/x b/y:28"),
             id="move-printing-a-modified-file's-line",
         ),
-        pytest.param(_two_moves_whose_headers_read_alike, id="two-moves-printing-one-line"),
+        pytest.param(
+            _two_moves_whose_headers_read_alike,
+            ("y b/z:1", "y b/z:28", "z (rename)", "z:3"),
+            id="two-moves-printing-one-line",
+        ),
     ],
 )
-def test_a_file_whose_path_holds_b_slash_is_reverted_by_itself(tmp_path: Path, builder) -> None:
+def test_a_file_whose_path_holds_b_slash_is_reverted_by_itself(
+    tmp_path: Path, builder, expected_uncaught: tuple[str, ...]
+) -> None:
     """Its edits are reverted in that file, so a test that sees only the move or the
-    mode leaves them uncaught. Only the verdict is compared: the labels still come from
-    the header's last `` b/``.
-    """
+    mode leaves them uncaught, and each uncaught line names that file."""
     repo = _repo(tmp_path)
     builder(repo)
 
     result = _run(repo, "--per-hunk")
 
     assert result.returncode == EXIT_NOT_PROVEN, result.stdout + result.stderr
+    assert sorted(
+        line[len("  uncaught: ") :]
+        for line in result.stdout.splitlines()
+        if line.startswith("  uncaught: ")
+    ) == sorted(expected_uncaught)
+
+
+_WINDOWS_QUOTED_NAME_SKIP = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a Windows file name cannot hold a control character or a double quote",
+)
+
+
+def _an_edit_no_test_checks(repo: Path, name: str) -> None:
+    _base_then_feature(repo, {name: _PER_HUNK_VALUES})
+    _commit_files(repo, {name: _PER_HUNK_EDITED, "test_mod.py": _ADDED_TEST})
+
+
+def _a_mode_change_and_an_edit_no_test_checks(repo: Path, name: str) -> None:
+    _base_then_feature(repo, {name: _PER_HUNK_VALUES})
+    (repo / name).write_text(_PER_HUNK_EDITED, encoding="utf-8")
+    _make_executable(repo / name)
+    _commit_files(repo, {"test_mod.py": _ADDED_TEST})
+
+
+def _a_move_and_an_edit_no_test_checks(repo: Path, old: str, new: str) -> None:
+    _base_then_feature(repo, {old: _PER_HUNK_VALUES})
+    (repo / old).unlink()
+    _commit_files(repo, {new: _PER_HUNK_EDITED, "test_mod.py": _ADDED_TEST})
+
+
+def _a_deletion_no_test_checks(repo: Path, name: str) -> None:
+    _base_then_feature(repo, {name: _PER_HUNK_VALUES})
+    (repo / name).unlink()
+    _commit_files(repo, {"test_mod.py": _ADDED_TEST})
+
+
+@pytest.mark.parametrize(
+    ("builder", "expected_exit", "expected_lines"),
+    [
+        pytest.param(
+            partial(_an_edit_no_test_checks, name="tool b/docs/helper.py"),
+            EXIT_NOT_PROVEN,
+            ["  uncaught: tool b/docs/helper.py:1", "  uncaught: tool b/docs/helper.py:28"],
+            id="b-slash",
+        ),
+        pytest.param(
+            partial(_an_edit_no_test_checks, name="notes\f.md"),
+            EXIT_NOTHING_TO_PROVE,
+            ['  unprovable: "notes\\f.md":1', '  unprovable: "notes\\f.md":28'],
+            id="form-feed",
+            marks=_WINDOWS_QUOTED_NAME_SKIP,
+        ),
+        pytest.param(
+            partial(_a_mode_change_and_an_edit_no_test_checks, name='run"me.sh'),
+            EXIT_NOT_PROVEN,
+            [
+                '  uncaught: "run\\"me.sh" (mode)',
+                '  uncaught: "run\\"me.sh":1',
+                '  uncaught: "run\\"me.sh":28',
+            ],
+            id="double-quote",
+            marks=[_WINDOWS_QUOTED_NAME_SKIP, _WINDOWS_MODE_SKIP],
+        ),
+        pytest.param(
+            partial(_a_move_and_an_edit_no_test_checks, old="helper.py", new='tool"s/helper.py'),
+            EXIT_NOT_PROVEN,
+            [
+                '  uncaught: "tool\\"s/helper.py" (rename)',
+                '  uncaught: "tool\\"s/helper.py":1',
+                '  uncaught: "tool\\"s/helper.py":28',
+            ],
+            id="rename",
+            marks=_WINDOWS_QUOTED_NAME_SKIP,
+        ),
+        pytest.param(
+            partial(_a_deletion_no_test_checks, name="tool b/docs/helper.py"),
+            EXIT_NOT_PROVEN,
+            ["  uncaught: tool b/docs/helper.py:0"],
+            id="deletion",
+        ),
+    ],
+)
+def test_per_hunk_reads_a_path_that_holds_b_slash_or_that_git_quotes(
+    tmp_path: Path, builder, expected_exit: int, expected_lines: list[str]
+) -> None:
+    """Each revert is judged by the file it reverts, so per-hunk agrees with the whole
+    diff, and each line names that file as git prints it. ``docs/helper.py`` would be
+    prose, and the whole quoted header names no file."""
+    repo = _repo(tmp_path)
+    builder(repo)
+
+    per_hunk = _run(repo, "--per-hunk")
+    whole = _run(repo)
+
+    assert per_hunk.returncode == expected_exit, per_hunk.stdout + per_hunk.stderr
+    assert [line for line in per_hunk.stdout.splitlines() if line.startswith("  ")] == (
+        expected_lines
+    )
+    assert whole.returncode == expected_exit, whole.stdout + whole.stderr
 
 
 @pytest.mark.parametrize(

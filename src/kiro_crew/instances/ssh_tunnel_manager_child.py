@@ -496,7 +496,7 @@ class _SshTunnel:
         """Poll the forward end-to-end while CONNECTED; tear down on repeated failure.
 
         Sleeps ``_PROBE_INTERVAL`` between probes (interruptible by ``stop()``).
-        A successful check resets the failure counter and fires ``on_healthy``
+        A successful check resets the failure counter and fires ``_on_healthy``
         (so the manager clears the self-heal attempt counter on proven
         end-to-end health); after ``_PROBE_FAILS`` consecutive failures the
         tunnel is treated as a zombie (alive child, no forwarding) and the child

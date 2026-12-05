@@ -1452,7 +1452,9 @@ both emitted spellings, with and without the colon — and the `[System: …]`
 regenerate line): a marker absent from `_MARKERS` does NOT surface as its own
 bucket, it
 folds into the PRECEDING recognised block and mislabels those bytes, so the set
-must stay complete.
+must stay complete. The line-start openers are found in one pass of one pattern
+built from `_MARKERS`, and the request header in a second, so no two markers may
+match at one position (`test_every_opener_matches_exactly_one_marker`).
 
 **Budget cuts beside the breakdown (`context/composed.omitted`).** Block sizes say how
 big each block was, not whether a budget dropped anything to reach that size, and the
@@ -3243,7 +3245,9 @@ the dashboard shows it as "downloads", deliberately separate from DAI.
 
 `context_blocks.measure_prompt` reuses the existing marker classifier and an
 authoritative user span to report exact characters and UTF-8 bytes at the
-`crew_assembly` boundary. `ContextBuilder.build_message` emits both through the
+`crew_assembly` boundary. It scans the prompt for the block markers once and
+sizes each block in both units from those hits.
+`ContextBuilder.build_message` emits both through the
 existing recorder as the histograms `kirocrew.context.block.chars` and `.bytes`
 (units `chars` and `bytes`), with bounded `section`, `domain`, `boundary`
 (`crew_assembly`) and `lifecycle` attributes. Their names are built with an

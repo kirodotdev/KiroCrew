@@ -4229,11 +4229,16 @@ change card, and the server is written to the template's additions record
   agent then asks for it with `source: "gateway"`. A card's params reach the
   agent that asked, so a gateway entry's env and header values are masked on
   the card (`member_capability_catalog.mask_settings`: each set value reads
-  `[REDACTED]`, the keys stay). An entry that would show any other credential
-  is refused `carries_settings`, judged by `agent_capabilities.safe_view` on
-  the real entry: a credential argument, a URL with user info or a query
-  string, a redacted setting name, or an env or header value repeated anywhere
-  else in the entry, which also refuses a short value such as `1` or `true`
+  `[REDACTED]`, the keys stay), and so is a `url` that
+  `agent_capabilities.safe_view` hides whole (one with user info or a query
+  string, such as a hosted server's `?project_ref=`, one that does not parse,
+  or one holding a credential-shaped string or a setting value): the card shows
+  `url: [REDACTED]` and Apply records the gateway's own address, read then,
+  exactly as it does the setting values. An entry that would show any other
+  credential is refused `carries_settings`, judged by
+  `agent_capabilities.safe_view` on the real entry: a credential argument, a
+  redacted setting name, or an env or header value repeated anywhere else in
+  the entry but its `url`, which also refuses a short value such as `1` or `true`
   that an argument happens to contain; such a server is added on the MCP page.
   The entry then passes
   `template_mcp_additions.validate_entry`, masked and as the gateway holds it
@@ -4561,8 +4566,9 @@ first reading for the life of the server process.
 An agent engine starts every MCP server of a session when the session starts, and
 holds the first prompt until each has answered `initialize` and `tools/list`.
 Whatever a server imports before those two answers is paid on every session
-start, once per server. So `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide` and
-`kirocrew-mate` answer both before they import the code that runs their tools.
+start, once per server. So `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`,
+`kirocrew-mate` and `kirocrew-work` answer both before they import the code that runs
+their tools.
 There is one listing path, for every launch mode:
 
 - **One builder per answer.** `mcp_shared_listing.initialize_result` builds the

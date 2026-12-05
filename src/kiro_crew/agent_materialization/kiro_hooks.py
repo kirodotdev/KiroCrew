@@ -246,7 +246,8 @@ _HOOK_EVENT_CANONICAL = {
 # at blob ``2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`` (twelve canonical triggers with
 # their identity rows, the IDE's legacy camelCase spellings, the CLI aliases and one
 # Open Plugins legacy alias), plus ``PreCompact`` and ``PostCompact`` from the same table
-# in the pinned engine 0.66.117's bundle: fourteen in all. Re-read both to add a name.
+# in engine 0.66.117's bundle: fourteen in all. Re-read both to add a name. The pinned
+# 0.66.127 bundle adds ``SubagentStop``, which is not accepted here.
 #
 # One deliberate difference: kiro-agent matches the spelling exactly, while the
 # keys here are lowercased so a spec's casing does not matter — the same leniency

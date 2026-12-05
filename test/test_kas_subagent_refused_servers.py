@@ -1,9 +1,11 @@
-"""A sub-agent run on KAS does not mount ``kirocrew-mate``.
+"""A sub-agent run on KAS does not mount ``kirocrew-mate`` or ``kirocrew-guide``.
 
 Every ``kirocrew-mate`` tool refuses a ``subagent:`` caller (403
 ``subagent_caller``), so the server was a process each child started and could
-never use. These tests pin that only a ``subagent:`` session loses it, server
-and refs together, and that every other session gets its batch back as is.
+never use. ``kirocrew-guide`` guides the person, whom a sub-agent never talks
+to (owner ruling). These tests pin that only a ``subagent:`` session loses
+them, servers and refs together, and that every other session gets its batch
+back as is.
 """
 
 from __future__ import annotations
@@ -20,21 +22,37 @@ from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_serv
 
 MATE = {"command": "kirocrew", "args": ["mcp-mate"]}
 CORE = {"command": "kirocrew", "args": ["mcp-core"]}
+GUIDE = {"command": "kirocrew", "args": ["mcp-guide"]}
 
 
 def _batch() -> list[dict]:
     return [
         {
             "name": "kirocrew",
-            "tools": ["read", "@kirocrew-core", "@kirocrew-mate", "@kirocrew-mate/goal_read"],
-            "allowedTools": ["read", "@kirocrew-mate/set_goal", "@kirocrew-core/wait"],
-            "mcpServers": {"kirocrew-core": dict(CORE), "kirocrew-mate": dict(MATE)},
+            "tools": [
+                "read",
+                "@kirocrew-core",
+                "@kirocrew-mate",
+                "@kirocrew-mate/goal_read",
+                "@kirocrew-guide",
+            ],
+            "allowedTools": [
+                "read",
+                "@kirocrew-mate/set_goal",
+                "@kirocrew-core/wait",
+                "@kirocrew-guide/find_ui",
+            ],
+            "mcpServers": {
+                "kirocrew-core": dict(CORE),
+                "kirocrew-mate": dict(MATE),
+                "kirocrew-guide": dict(GUIDE),
+            },
         },
         {"name": "reviewer", "tools": ["read"], "mcpServers": {"kirocrew-core": dict(CORE)}},
     ]
 
 
-def test_a_subagent_run_loses_mate_and_its_refs() -> None:
+def test_a_subagent_run_loses_mate_guide_and_their_refs() -> None:
     batch = _batch()
     before = copy.deepcopy(batch)
     out = without_subagent_refused_servers(batch, "subagent:abc123")
@@ -43,7 +61,7 @@ def test_a_subagent_run_loses_mate_and_its_refs() -> None:
     assert head["mcpServers"] == {"kirocrew-core": CORE}
     assert head["tools"] == ["read", "@kirocrew-core"]
     assert head["allowedTools"] == ["read", "@kirocrew-core/wait"]
-    assert out[1] is batch[1], "an entry without mate is passed through"
+    assert out[1] is batch[1], "an entry without either is passed through"
 
 
 @pytest.mark.parametrize(
@@ -51,7 +69,7 @@ def test_a_subagent_run_loses_mate_and_its_refs() -> None:
     ["dashboard:chat-12", "dashboard:member-ar-tpm-bot", "member-mate.worker-1", ""],
     ids=["plain-chat", "bot-chat", "bot-worker", "no-key"],
 )
-def test_every_other_session_keeps_mate(key) -> None:
+def test_every_other_session_keeps_mate_and_guide(key) -> None:
     batch = _batch()
     assert without_subagent_refused_servers(batch, key) is batch
 
@@ -67,8 +85,12 @@ async def test_the_kas_session_start_applies_it(monkeypatch, tmp_path, key, moun
     spec = {
         "name": "w",
         "prompt": "p",
-        "tools": ["read", "@kirocrew-mate", "@kirocrew-core"],
-        "mcpServers": {"kirocrew-mate": dict(MATE), "kirocrew-core": dict(CORE)},
+        "tools": ["read", "@kirocrew-mate", "@kirocrew-guide", "@kirocrew-core"],
+        "mcpServers": {
+            "kirocrew-mate": dict(MATE),
+            "kirocrew-guide": dict(GUIDE),
+            "kirocrew-core": dict(CORE),
+        },
     }
     user = tmp_path / "agents"
     user.mkdir()
@@ -79,8 +101,9 @@ async def test_the_kas_session_start_applies_it(monkeypatch, tmp_path, key, moun
     extras = await KasHarness().session_extras("w", work_dir=None, session_key=key)
 
     entry = next(a for a in extras.custom_agents if a.get("id") == "w")
-    assert ("kirocrew-mate" in entry["mcpServers"]) is mounted
-    assert ("@kirocrew-mate" in entry["tools"]) is mounted
+    for name in ("kirocrew-mate", "kirocrew-guide"):
+        assert (name in entry["mcpServers"]) is mounted
+        assert (f"@{name}" in entry["tools"]) is mounted
     assert "kirocrew-core" in entry["mcpServers"]
     assert entry["mcpServers"]["kirocrew-core"]["env"]["KIROCREW_SESSION_KEY"] == key
 

@@ -6,8 +6,8 @@ translates canonical -> per-provider id and looks up context windows. The same
 data file (``model_registry.json``) is imported by the frontend so both sides
 agree without an API round-trip.
 
-Translation boundary: canonical->provider-id happens once at the
-``config.loader._claude_code`` factory; everything below uses provider ids.
+Translation boundary: canonical->provider-id happens once, in
+``KiroCrewConfig.acp_effective_model``; everything below uses provider ids.
 
 Lookups are O(1): the immutable registry is indexed into precomputed dicts once
 at import (canonical/alias/provider-id -> canonical key, canonical -> provider

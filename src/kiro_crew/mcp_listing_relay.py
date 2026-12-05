@@ -85,6 +85,7 @@ _LISTING_BUILDERS = (
     "mcp_cron_tool_list.py",
     "mcp_guide_tool_list.py",
     "mcp_mate_tool_list.py",
+    "mcp_work_tool_list.py",
     "mcp_instructions.py",
     "mcp_shared_listing.py",
     "mcp_tool_titles.py",
@@ -154,6 +155,8 @@ _LISTING_IMPORTS = (
     "validation_parts/field_engine.py",
     "validation_parts/input_bounds.py",
     "validation_parts/wire_envelopes.py",
+    "work_preview.py",
+    "work_vocab.py",
 )
 #: The package's own marker and this module, which is what the two sides agree by.
 _STAMPED_BESIDES = ("__init__.py", "mcp_listing_relay.py")

@@ -63,7 +63,8 @@ async function openProfileTab() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // Reset, not clear: one test's paused worker list would reach the next test.
+  vi.resetAllMocks()
   localStorage.clear()
   vi.mocked(api.viewerOwnerOk).mockReset()
 })

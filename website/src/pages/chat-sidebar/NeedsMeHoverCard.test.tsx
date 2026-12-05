@@ -6,7 +6,6 @@ import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MotionGlobalConfig } from 'framer-motion'
 import type { ChatMessage, ChatSlot } from '../../types'
 
 const sendTurn = vi.hoisted(() => vi.fn())
@@ -369,7 +368,7 @@ describe('NeedsMeHoverCard', () => {
     const box = await screen.findByTestId('needs-me-reply')
     fireEvent.change(box, { target: { value: 'half typed' } })
     fireEvent.focusOut(box, { relatedTarget: null })
-    // Let any exit animation finish: a closed card would be gone after this.
+    // Long enough that a closed card would be gone by now.
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     expect(screen.getByTestId('needs-me-card')).toBeTruthy()
     expect((screen.getByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
@@ -382,7 +381,7 @@ describe('NeedsMeHoverCard', () => {
     fireEvent.change(box, { target: { value: 'half typed' } })
     box.focus()
     fireEvent.pointerDown(screen.getByTestId('needs-me-card'))
-    // Let any exit animation finish: a closed card would be gone after this.
+    // Long enough that a closed card would be gone by now.
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     expect(screen.getByTestId('needs-me-card')).toBeTruthy()
     fireEvent.pointerDown(document.body)
@@ -523,44 +522,81 @@ describe('NeedsMeHoverCard', () => {
   })
 
   it('stays open when the pointer moves from the row onto the card, and closes after leaving both', async () => {
-    // No exit animation, so a closed card is gone at once rather than fading out.
-    MotionGlobalConfig.skipAnimations = true
-    try {
-      const { container } = mount()
-      hover('gate')
-      const card = await screen.findByTestId('needs-me-card')
-      // A browser's order for one move off the row onto the card: the row's out (which
-      // React turns into the card's pointer-enter), then the sidebar's own leave. The
-      // leave is dispatched raw: RTL's pointerLeave also fires a pointerout, which would
-      // run the card's pointer-enter a second time, after the leave, as no browser does.
-      fireEvent.pointerOut(screen.getByTestId('row-gate'), { relatedTarget: card })
-      container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
-      await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
-      expect(screen.getByTestId('needs-me-card')).toBe(card)
-      fireEvent.pointerOut(card, { relatedTarget: document.body })
-      await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
-      expect(screen.queryByTestId('needs-me-card')).toBeNull()
-    } finally {
-      MotionGlobalConfig.skipAnimations = false
-    }
+    const { container } = mount()
+    hover('gate')
+    const card = await screen.findByTestId('needs-me-card')
+    // A browser's order for one move off the row onto the card: the row's out (which
+    // React turns into the card's pointer-enter), then the sidebar's own leave. The
+    // leave is dispatched raw: RTL's pointerLeave also fires a pointerout, which would
+    // run the card's pointer-enter a second time, after the leave, as no browser does.
+    fireEvent.pointerOut(screen.getByTestId('row-gate'), { relatedTarget: card })
+    container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
+    await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
+    expect(screen.getByTestId('needs-me-card')).toBe(card)
+    fireEvent.pointerOut(card, { relatedTarget: document.body })
+    await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
+    expect(screen.queryByTestId('needs-me-card')).toBeNull()
   })
 
   it('keeps the card when the pointer crosses another needs-me row on its way onto it', async () => {
-    MotionGlobalConfig.skipAnimations = true
-    try {
+    const { container } = mount()
+    hover('gate')
+    const card = await screen.findByTestId('needs-me-card')
+    // Crossing the 'ask' row arms a swap to its card; landing on this card cancels it.
+    fireEvent.pointerOver(screen.getByTestId('row-ask'))
+    fireEvent.pointerOut(screen.getByTestId('row-ask'), { relatedTarget: card })
+    container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
+    await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
+    expect(screen.getByTestId('needs-me-card')).toBe(card)
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+  })
+
+  describe('closing leaves nothing on screen', () => {
+    it('removes the card in the same update as a press outside it', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+    })
+
+    it('removes the card in the same update as the pointer leaving it', async () => {
       const { container } = mount()
       hover('gate')
-      const card = await screen.findByTestId('needs-me-card')
-      // Crossing the 'ask' row arms a swap to its card; landing on this card cancels it.
-      fireEvent.pointerOver(screen.getByTestId('row-ask'))
-      fireEvent.pointerOut(screen.getByTestId('row-ask'), { relatedTarget: card })
-      container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
-      await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
-      expect(screen.getByTestId('needs-me-card')).toBe(card)
-      expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
-    } finally {
-      MotionGlobalConfig.skipAnimations = false
-    }
+      await screen.findByTestId('needs-me-card')
+      container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: document.body }))
+      act(() => { vi.advanceTimersByTime(CLOSE_GRACE_MS + 10) })
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+    })
+
+    it('swaps to the next row with one card on screen at every step', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.pointerOver(screen.getByTestId('row-choice'))
+      act(() => { vi.advanceTimersByTime(100) })
+      await waitFor(() => expect(screen.getByTestId('needs-me-card').getAttribute('aria-label')).toContain('Pick a plan'))
+      expect(screen.getAllByTestId('needs-me-card')).toHaveLength(1)
+    })
+
+    it('Close button removes the card and returns focus to the row', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByTestId('row-gate'))
+    })
+
+    it('Close button closes even while a draft holds the card', async () => {
+      mount()
+      hover('gate')
+      fireEvent.change(await screen.findByTestId('needs-me-reply'), { target: { value: 'half typed' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+      hover('gate')
+      expect((await screen.findByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
+    })
   })
 
   it('renders the ask body as markdown, the way the chat does', async () => {

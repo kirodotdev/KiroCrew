@@ -75,6 +75,8 @@ def _sibling(filename: str, name: str) -> Any:
 _tool_argv = _sibling("_tool_argv.py", "_prepare_pr_gate_tool_argv")
 # How --base is read, the same in every prepare-pr script.
 _base_ref = _sibling("_base_ref.py", "_prepare_pr_gate_base_ref")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _sibling("_bounded_run.py", "_prepare_pr_gate_bounded_run")
 
 SKIP_CODE = re.compile(
     r"^(?:tool-missing:[\w.+-]+|no-network|unsupported-os|red-on-base:[0-9a-f]{7,40}"
@@ -93,7 +95,7 @@ PROOF_LINE = re.compile(
 def run(args: list[str], env: dict[str, str] | None = None, cwd: str | None = None):
     """Run a command; return (rc, stdout, stderr). Never raises."""
     try:
-        done = subprocess.run(
+        done = _bounded_run.run(
             args,
             capture_output=True,
             text=True,
@@ -183,7 +185,7 @@ def git_argv(args: list[str], top: str | None = None) -> list[str]:
 
 def _git_stdout(args: list[str], top: str | None) -> bytes:
     try:
-        done = subprocess.run(
+        done = _bounded_run.run(
             git_argv(args, top), capture_output=True, timeout=GATE_TIMEOUT_S, env=clean_environ()
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

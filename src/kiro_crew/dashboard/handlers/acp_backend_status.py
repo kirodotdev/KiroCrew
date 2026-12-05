@@ -243,19 +243,25 @@ def _sandbox_refusal(backend: str) -> str:
     session of *backend* starts at (``agent.sandbox`` raised to its
     ``agent.harness_sandbox`` floor), so the row cannot disagree with a session start. ``"setting"``
     when the host has a sandbox backend that ``agent.sandbox`` leaves off, ``"host"``
-    when it has none (native Windows): the split first-run setup makes
-    (``sandbox_facts`` in ``kiro_prerequisite_service``), because the remedies are
-    opposite.
+    when it has none: the split first-run setup makes (``sandbox_facts`` in
+    ``kiro_prerequisite_service``), because the remedies are opposite. ``"platform"``
+    on native Windows for a harness the Windows harness mask does not run: no host
+    or setting change there can start it.
     """
-    from kiro_crew import sandbox
+    from kiro_crew import platform_compat, sandbox
     from kiro_crew.agent_sdk.tool_gate import (
+        WINDOWS_MASK_STATE_FOLDERS,
         configured_harness_sandbox_mode,
         sandbox_floor_refusal,
     )
 
     if not sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend)):
         return ""
-    return "setting" if sandbox.detect_backend() != "none" else "host"
+    if sandbox.detect_backend() != "none":
+        return "setting"
+    if platform_compat.IS_WINDOWS and backend not in WINDOWS_MASK_STATE_FOLDERS:
+        return "platform"
+    return "host"
 
 
 def _snapshot() -> List[Dict[str, Any]]:

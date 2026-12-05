@@ -3953,6 +3953,7 @@
       "open_app_details": "앱 세부 정보 열기",
       "reload_page": "페이지 새로 고침",
       "retry": "다시 시도",
+      "startup_approval_changed": "시작 모듈이 승인된 후 이 앱의 파일이 변경되었거나 해당 승인을 확인할 수 없습니다. {{approve}}을(를) 실행해 현재 코드를 승인하거나 {{revoke}}을(를) 실행해 승인을 철회한 다음 페이지를 다시 로드하세요.",
       "this_app_is_disabled": "이 앱은 비활성화되어 있습니다",
       "this_app_provides_agents_and_skills_but_no_visua": "이 앱은 에이전트와 스킬을 제공하지만 시각적 인터페이스는 없습니다.\n 채팅에서 이 앱의 에이전트를 사용하세요."
     },
@@ -4133,6 +4134,8 @@
         "members_desc": "크루에 Bot을 추가하고, 작업을 맡기고, 다시 제거할 수 있습니다. 사용자나 다른 앱이 만든 Bot은 절대 변경하거나 제거하지 않습니다.",
         "unattended_heading": "이 앱의 자체 에이전트는 아무도 지켜보지 않을 때도 작업합니다",
         "unattended_desc": "이 앱의 자체 에이전트는 아무도 지켜보지 않을 때 작업을 실행할 수 있습니다. 도구 호출은 작업이 그 도구를 허용하고, 건드리는 모든 파일이 앱 자체 폴더 안에 있으며, 정책이 허용할 때만 묻지 않고 실행됩니다. 그 밖의 모든 호출은 거부되고 절대 묻지 않으며, 모든 결정은 감사 기록이 남습니다.",
+        "slack_heading": "이 앱은 Slack에도 게시합니다",
+        "slack_desc": "{{productName}}용으로 설정한 Slack 채널에서 자체 메시지를 게시하고 편집할 수 있으며, 직접 시작한 스레드에 답글을 달 수 있습니다. 다른 메시지를 편집하거나 다른 채널에 게시하지 않으며, 모든 게시는 감사 기록에 남습니다.",
         "host_data_heading": "이 앱은 AWS 프로필과 아티팩트도 사용할 수 있습니다",
         "host_data_desc": "{{productName}}이(가) 앱을 대신해 각 작업을 직접 하므로 앱이 그 파일을 열지 않습니다.",
         "host_data_aws_profiles_read": "저장된 AWS 프로필 보기: 이름, 리전, AWS 계정 ID를 볼 수 있으며 키는 절대 보지 않습니다. AWS 설정 파일에 있는 프로필 이름도 봅니다.",
@@ -5343,8 +5346,6 @@
       "scroll_suggestions_right": "제안을 오른쪽으로 스크롤",
       "send_now": "지금 전송",
       "send_now_2": "지금 전송: {{option}}",
-      "action_closes_this_session": "세션 종료 — {{label}}",
-      "action_click_again_to_close": "다시 클릭하여 종료 — {{label}}",
       "action_note": "채팅에 메모로 추가: {{label}}",
       "action_note_failed": "메모를 저장하지 못했습니다. 다시 시도하세요."
     },
@@ -5916,6 +5917,7 @@
       "agent_unverified_detail": "{{productName}}이(가) {{name}}의 설치를 확인하지 못했습니다. 이 에이전트를 사용하기 전에 ‘다시 확인’을 눌러 설치를 확인하세요. 선택한 에이전트가 준비될 때까지 설정 화면은 열린 상태로 유지됩니다. 에이전트는 여기에서 전환할 수도 있고, 나중에 설정 > 에이전트 하네스에서 전환할 수도 있습니다.",
       "agent_ready_to_use": "{{name}}이(가) 설치되어 있으며 바로 사용할 수 있습니다.",
       "sandbox_blocked_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 이 호스트는 지금 그 샌드박스를 제공할 수 없으므로, 제공할 수 있을 때까지 {{name}}을(를) 사용할 수 없습니다.",
+      "sandbox_windows_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 네이티브 Windows에서는 {{productName}}이(가) {{name}}용 샌드박스를 만들 수 없으므로 여기서는 {{name}}을(를) 실행할 수 없습니다. 여기에서 Windows에서 실행되는 에이전트를 선택하거나, {{name}}을(를) 사용하려면 {{productName}}을(를) WSL, Linux 또는 macOS에서 실행하세요.",
       "workload_pod_no_sandbox": "이 호스트는 샌드박스를 만들 수 없습니다(예: Kubernetes Restricted 파드). 컨테이너를 유일한 경계로 삼으려면 이 값을 설정하고 {{productName}}을(를) 다시 시작하세요.",
       "container_boundary_guide": "공유 Crew 파드: 컨테이너가 경계",
       "sandbox_off_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행하지만, {{productName}} 설정(agent.sandbox)에서 샌드박스가 꺼져 있습니다. {{name}}을(를) 사용하려면 샌드박스를 다시 켜세요.",
@@ -6381,7 +6383,11 @@
         "kiro_cli_on_kas_title": "이제 Kiro CLI가 Kiro Agent에서 실행됩니다",
         "kiro_cli_on_kas_body": "이제 Kiro CLI가 Kiro Agent에서 실행되므로 새 세션은 이미 Kiro Agent를 사용합니다. 에이전트 하네스를 열어 Kiro Agent를 설정으로 저장하세요.",
         "bots_follow_settings_harness_title": "이제 Bot이 {{harness}}을(를) 사용합니다",
-        "bots_follow_settings_harness_body": "이제 Bot은 자체 에이전트가 설정되지 않은 한 Kiro Agent가 아니라 설정 → 에이전트 하네스에서 고른 에이전트({{harness}})를 사용합니다. Bot의 다음 메시지부터 새 대화가 시작됩니다. Bot을 Kiro Agent에서 계속 실행하려면 Bot 페이지에서 해당 Bot의 프로필 → 설정에 있는 에이전트 하네스를 설정하세요."
+        "bots_follow_settings_harness_body": "이제 Bot은 자체 에이전트가 설정되지 않은 한 Kiro Agent가 아니라 설정 → 에이전트 하네스에서 고른 에이전트({{harness}})를 사용합니다. Bot의 다음 메시지부터 새 대화가 시작됩니다. Bot을 Kiro Agent에서 계속 실행하려면 Bot 페이지에서 해당 Bot의 프로필 → 설정에 있는 에이전트 하네스를 설정하세요.",
+        "terminal_exited_title": "터미널이 비정상적으로 종료되었습니다",
+        "terminal_exited_code_body": "셸이 종료 코드 {{code}}(으)로 종료되었습니다.",
+        "terminal_exited_signal_body": "셸이 {{signal}}에 의해 강제 종료되었습니다.",
+        "terminal_exited_signal_number_body": "셸이 시그널 {{signal}}에 의해 강제 종료되었습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
@@ -6632,6 +6638,7 @@
       "title": "누구나 접근할 수 있는 웹사이트가 만들어집니다"
     },
     "publishHub": {
+      "panel_load_failed": "게시 옵션을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "existing_link_check_failed": "기존 공개 링크를 확인할 수 없습니다",
       "existing_link_check_failed_hint": "이 아티팩트가 이미 공개 웹에 있다면 여기서 게시해도 그 페이지가 업데이트되지 않을 수 있습니다.",
       "check_again": "다시 확인",
@@ -9610,6 +9617,7 @@
       "line_curve": "곡선",
       "line_dashed": "파선",
       "line_elbow": "꺾은선",
+      "line_label": "선 레이블",
       "line_straight": "직선",
       "menu_bring_forward": "앞으로 가져오기",
       "menu_bring_to_front": "맨 앞으로 가져오기",
@@ -10208,6 +10216,7 @@
       "grants_reconsent_link_open_full_url": "여는 링크의 전체 주소: 앱이 링크의 ? 또는 # 뒤 부분도 봅니다. 여기에 로그인 코드가 들어 있을 수 있습니다.",
       "grants_reconsent_members": "크루에 자체 Bot을 추가하고, 작업을 맡기고, 다시 제거합니다.",
       "grants_reconsent_unattended": "아무도 지켜보지 않을 때 자체 에이전트의 작업을 실행합니다. 각 작업의 도구만 사용하고 앱 자체 폴더 안에서만 실행합니다.",
+      "grants_reconsent_slack": "설정한 Slack 채널에서 자체 메시지를 게시하고 편집하며, 직접 시작한 스레드에 답글을 답니다.",
       "grants_reconsent_worker_auto_approve": "자체 백그라운드 세션에서 도구 호출을 승인해 아무도 지켜보지 않을 때도 계속 작업하게 합니다.",
       "worker_auto_approve_desc": "직접 시작한 백그라운드 세션에서 도구 호출을 승인할 수 있으며, 내 채팅에서는 승인하지 않습니다. 각 권한은 만료되고, 감사 기록이 남으며, 앱을 끄면 종료됩니다.",
       "chat_slots_desc": "앱 아래에 표시되는 자체 채팅 세션을 실행하고 타이머로 계속 진행시킬 수 있습니다. 내 채팅은 절대 해당되지 않습니다.",
@@ -10252,7 +10261,15 @@
       "browser_sites_add_back_title": "이 탐색 사이트를 다시 추가할까요?",
       "browser_sites_restore_risk": "그러면 앱 자체 에이전트가 매번 묻지 않고 브라우저에서 내 로그인 상태로 이 페이지들을 열고, 읽고, 입력하고, 클릭할 수 있습니다. 신뢰하는 사이트만 허용하세요.",
       "bots_scope_tools": "이 앱에 체크한 Bot이 자기 채팅에서 그 도구를 사용할 수 있도록 합니다. 다른 Bot은 변경되지 않습니다.",
-      "bots_scope_tools_preview_off": "기능 미리 보기에서 <preview>Bot 채팅의 앱 도구</preview>를 켜기 전까지, 체크한 Bot은 이 앱의 도구를 받지 못합니다."
+      "bots_scope_tools_preview_off": "기능 미리 보기에서 <preview>Bot 채팅의 앱 도구</preview>를 켜기 전까지, 체크한 Bot은 이 앱의 도구를 받지 못합니다.",
+      "auto_update_title": "업데이트",
+      "auto_update_label": "자동 업데이트",
+      "auto_update_hint": "항상: 묻지 않고 이 앱의 새 버전을 설치합니다. 안 함: 이 버전으로 유지합니다. 새 권한을 요청하는 업데이트는 항상 사용자의 확인을 기다립니다.",
+      "auto_update_follow_on": "설치된 앱 업데이트와 같게(켬)",
+      "auto_update_follow_off": "설치된 앱 업데이트와 같게(끔)",
+      "auto_update_always": "항상",
+      "auto_update_never": "안 함",
+      "auto_update_save_failed": "이 앱의 업데이트 설정을 저장하지 못했습니다."
     },
     "appPage": {
       "loading_app": "앱을 불러오는 중…",
@@ -12834,6 +12851,7 @@
       "sign_in_then_resume": "로그인한 다음 ‘재개’",
       "needsMeCard": {
         "card_label": "{{title}}: 처리가 필요합니다",
+        "close": "닫기",
         "recap": "요약",
         "recap_none": "아직 요약이 없습니다.",
         "needs_you": "처리 필요",
@@ -16140,6 +16158,27 @@
         "provider": "제공자",
         "provider_2": "제공자:"
       },
+      "planLimits": {
+        "title": "요금제 한도",
+        "intro": "각 에이전트 제공자가 계정에 대해 보고하는 사용량 기간입니다. 아래의 토큰 및 비용 합계는 이 설치의 턴만 셉니다.",
+        "window_hours": "{{hours}}시간",
+        "window_days": "{{days}}일",
+        "window_minutes": "{{minutes}}분",
+        "window_label": "{{window}} 기간",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "아직 값 없음",
+        "summary_no_limits": "요금제 한도 없음",
+        "used_left": "{{used}} 사용 · {{left}} 남음",
+        "resets_at": "{{time}}에 초기화",
+        "reset_passed": "이 값 이후인 {{time}}에 초기화되었습니다. 아직 새 값이 없습니다.",
+        "reset_unknown": "제공자가 초기화 시간을 보고하지 않았습니다.",
+        "reported_at": "{{relative}} 보고됨",
+        "reported_unknown": "보고 시간 알 수 없음",
+        "source_codex": "Codex가 이 컴퓨터에 쓰는 세션 로그에서 가져온 값입니다.",
+        "no_reading_codex": "ChatGPT로 로그인한 경우 Codex는 턴마다 요금제 한도를 세션 로그에 씁니다. 이 컴퓨터의 로그에는 아직 한도가 없습니다.",
+        "no_windows_codex": "Codex는 현재 로그인에 요금제 한도가 없다고 보고합니다. API 키나 다른 모델 제공자로 로그인하면 한도가 없습니다.",
+        "details_label": "{{provider}} 요금제 한도"
+      },
       "usageTab": {
         "avg_messages_session": "세션당 평균 메시지",
         "billing": "청구",
@@ -17778,10 +17817,18 @@
         "optimize_before_sending": "보내기 전에 최적화",
         "optimize_before_sending_desc": "전송을 누르면 먼저 '프롬프트 최적화'를 실행하고 다시 쓴 내용을 메시지 입력란에 남깁니다. 확인하거나 수정한 뒤 전송을 한 번 더 누르면 전송됩니다. {{chord}} 로 입력한 내용을 되돌릴 수 있습니다. 슬래시 명령, 음성으로 보내는 메시지, 에이전트가 작업 중일 때 보내는 메시지는 입력한 그대로 전송됩니다. 메시지마다 최적화 호출이 한 번 추가됩니다.",
         "optimize_prompt_model": "프롬프트 최적화 모델",
-        "optimize_prompt_model_hint": "“프롬프트 최적화”가 실행되는 모델입니다. ‘백그라운드와 동일’은 백그라운드 작업이 쓰는 모델에서 실행합니다. 모델을 고르면 프롬프트 최적화만 그 모델에서 실행됩니다.",
+        "optimize_prompt_model_hint": "‘프롬프트 최적화’가 실행되는 모델입니다. 설정하지 않으면 백그라운드 모델을 쓰고, 백그라운드 모델이 자동인 동안에는 기본 모델을 씁니다. 모델을 고르면 프롬프트 최적화만 그 모델에서 실행됩니다.",
         "optimize_prompt_effort": "프롬프트 최적화 추론 강도",
-        "optimize_prompt_effort_hint": "“프롬프트 최적화”가 실행되는 추론 강도입니다. ‘백그라운드와 동일’은 모델 탭의 백그라운드 추론 강도를 사용합니다. 추론 가능한 모델에만 적용됩니다.",
+        "optimize_prompt_effort_hint": "‘프롬프트 최적화’가 실행되는 추론 강도입니다. 설정하지 않으면 백그라운드 추론 강도를 쓰고, 그것이 모델 기본값이면 모델 자체의 강도가 적용되며 기본 추론 강도는 쓰이지 않습니다. 추론을 지원하는 모델에만 적용됩니다.",
         "same_as_background": "백그라운드와 동일",
+        "same_as_background_model": "백그라운드와 동일 ({{model}})",
+        "same_as_background_auto": "백그라운드와 동일 (자동)",
+        "same_as_background_effort": "백그라운드와 동일 ({{effort}})",
+        "same_as_background_model_default": "백그라운드와 동일 (모델 기본값)",
+        "optimize_prompt_instructions": "프롬프트 최적화 지침",
+        "optimize_prompt_instructions_hint": "‘프롬프트 최적화’가 초안을 다시 쓸 때 따르는 규칙과 예시입니다. 수정하면 다시 쓰는 방식이 바뀝니다. ‘전체 프롬프트 보기’에 표시되는 틀은 고정되며, 붙여넣기 자리표시자와 @ 멘션을 그대로 유지합니다.",
+        "failed_to_load_optimize_prompt_instructions": "프롬프트 최적화 지침을 불러오지 못했습니다",
+        "failed_to_save_optimize_prompt_instructions": "프롬프트 최적화 지침을 저장하지 못했습니다",
         "show_optimize_prompt": "프롬프트 최적화 표시",
         "show_optimize_prompt_desc": "메시지 입력란 메뉴에 “프롬프트 최적화”를 표시하고 {{chord}}(으)로 입력한 내용을 최적화할 수 있게 합니다. 끄면 숨겨지고 보내기 전에 최적화도 꺼집니다.",
         "show_pasted_text_in_full": "붙여넣은 텍스트를 전체로 표시",
@@ -18505,6 +18552,11 @@
         "recordMetricsSaveRefusedEgress": "기록을 켜지 않았습니다: 수집기가 설정되어 있어 여기에서 켜면 메트릭이 이 컴퓨터 외부로 전송되기 시작합니다. 대신 config.json에서 켜세요.",
         "recordMetricsStatusUnavailable": "메트릭 기록 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 잠깁니다."
       },
+      "promptInstructionsEditor": {
+        "save": "저장",
+        "reset_to_default": "기본값으로 재설정",
+        "see_the_full_prompt": "전체 프롬프트 보기"
+      },
       "notificationsPanel": {
         "deliver_floor_all": "모든 우선순위",
         "deliver_floor_critical": "긴급만",
@@ -18950,9 +19002,9 @@
         "sandbox_guide_link": "샌드박스 가이드",
         "sandbox_off": "꺼짐",
         "sandbox_off_note": "켜면 에이전트가 내 Docker, GPG, gcloud, Azure 로그인을 볼 수 없습니다. 열려 있는 채팅은 다음 메시지에서 다시 시작됩니다.",
-        "sandbox_raised_note": "정책에 따라 내 설정보다 높게 적용됩니다.",
+        "sandbox_raised_note": "조직의 보안 정책에 따라 내 설정보다 높게 적용됩니다.",
         "sandbox_refused_note": "이 호스트는 샌드박스를 만들 수 없어 샌드박스가 필요한 에이전트를 시작할 수 없습니다.",
-        "sandbox_unavailable": "사용 불가",
+        "sandbox_unavailable": "거부됨",
         "sandbox_unenforced": "적용 안 됨",
         "sandbox_unenforced_note": "설정은 켜져 있지만 이 호스트는 샌드박스를 만들 수 없어 에이전트가 샌드박스 없이 실행됩니다.",
         "search_rules_placeholder": "규칙·패턴·카테고리 검색…",
@@ -20070,6 +20122,8 @@
         "on": "원격 제어가 켜져 있습니다. Kiro 계정으로 다른 기기에서 {{productName}}에 접속할 수 있습니다.",
         "not_connected": "원격 제어가 켜져 있지만 연결되지 않았습니다. {{productName}}을(를) 마지막으로 시작한 뒤 원격 제어를 켜거나 설정했다면 {{productName}}을(를) 다시 시작하세요. 개요의 터널 타일에 오류가 표시되면 그 오류에 이유가 나와 있습니다. 원격 제어가 이 Crew의 Kiro 로그인을 사용하고 그 로그인이 유효한 회사 SSO 로그인이 아니라면 설정 → Kiro 계정에서 회사 SSO로 로그인하세요.",
         "connecting": "원격 제어가 켜져 있고 연결 중입니다. 자동으로 연결되므로 다시 시작할 필요가 없습니다.",
+        "restart_needed": "원격 제어가 켜져 있으며 {{productName}}을(를) 다시 시작하면 연결됩니다. 아래에서 다시 시작하거나 {{productName}}이(가) 실행 중인 머신의 터미널에서 <command/>을(를) 실행하세요.",
+        "cannot_host_yet": "원격 제어가 원격 액세스가 허용된 회사 SSO 로그인을 기다리고 있습니다(설정 → Kiro 계정). 그때까지는 아무것도 이 Crew에 접속할 수 없습니다.",
         "locked": "원격 제어는 이 빌드에서 관리하므로 여기서 켤 수 없습니다.",
         "turn_off": "끄기",
         "turning_off": "끄는 중…",
@@ -20443,6 +20497,13 @@
         "row_label": "{{app}}이(가) 여는 세션 음소거",
         "failed_to_save": "{{app}}의 음소거 설정을 저장하지 못했습니다.",
         "config_load_failed": "저장된 앱 음소거 설정을 불러오지 못했습니다. 불러올 때까지 스위치를 사용할 수 없습니다."
+      },
+      "appUpdates": {
+        "title": "설치된 앱 업데이트",
+        "mode_label": "앱 자동 업데이트",
+        "mode_hint": "6시간마다 확인하고 앱이 유휴 상태일 때 새 버전을 설치합니다. 새 권한을 요청하는 업데이트는 사용자의 확인을 기다립니다.",
+        "save_failed": "앱 업데이트 설정을 저장하지 못했습니다.",
+        "load_failed": "앱 업데이트 설정을 불러오지 못했습니다."
       }
     },
     "settingsPage": {
@@ -21207,8 +21268,11 @@
       "profile_dashboard_card_send_failed_off": "원클릭 전송을 끄지 못했습니다. 아직 켜져 있습니다. 다시 시도해 보세요.",
       "goals_loading": "목표를 불러오는 중…",
       "goals_load_failed": "목표를 불러오지 못했습니다.",
-      "bot_sessions_all_switch": "내 세션에 모든 bot 표시",
-      "bot_sessions_this_switch": "내 세션에 {{name}} 표시",
+      "bot_sessions_all_switch": "모든 bot의 세션을 '세션'에 표시",
+      "bot_sessions_all_switch_desc": "bot이 작업하려고 연 세션도 '세션' 페이지에 각 bot의 폴더로 표시됩니다.",
+      "bot_sessions_this_switch": "{{name}}의 세션을 '세션'에 표시",
+      "bot_sessions_this_switch_desc": "{{name}}이(가) 작업하려고 연 세션도 '세션' 페이지의 {{name}} 폴더에 표시됩니다.",
+      "bot_sessions_this_switch_all_on": "{{place}}에서 모든 bot에 켜져 있습니다.",
       "goals_save_failed": "변경 사항을 저장하지 못했습니다. 다시 시도해 주세요.",
       "goals_page_gone": "이 항목은 다른 곳에서 삭제되어 저장할 수 없습니다. 보관하려면 텍스트를 복사하세요.",
       "goals_page_gone_draft": "저장되지 않은 텍스트",
@@ -22333,7 +22397,7 @@
       "composer_approval_mode": "메시지 입력창 컨트롤 줄에 있는 승인 모드 선택기입니다. 찾아보는 일만 묻지 않고 실행할지, 자신의 메모리, 채팅, 스킬, 지식 검색도 실행할지, 이 세션을 신뢰할지, 모두 자동 승인할지(YOLO)를 정합니다.",
       "composer_project_aws_profile": "프로젝트 선택기 아래쪽의 AWS 프로필 행입니다. 선택기는 메시지 입력창 아래의 폴더 버튼으로 엽니다. 이 채팅의 폴더와 그 폴더의 새 채팅이 쓰는 AWS 프로필을 보여 줍니다. 열면 AWS Control 앱에 등록한 프로필이나 aws.project_profiles에서 폴더에 연결된 프로필을 고르거나, 다른 프로필 이름을 입력하거나, 게이트웨이 자체 AWS 로그인으로 되돌릴 수 있습니다. 컴퓨터의 AWS 설정에만 있는 프로필은 나열되지 않습니다. 두 곳 모두 프로필이 없으면 이 행이 표시되지 않으니 AWS Control → 계정 추가 → 선택한 항목 등록에서 등록하세요. 문서의 Configuration 페이지, An AWS profile per project 절에서 설명합니다.",
       "composer_voice_input": "메시지 입력창의 마이크 버튼입니다. 누르면 타이핑 대신 음성으로 입력합니다. 터치스크린에서는 키보드와 길게 눌러 말하기를 전환합니다.",
-      "members_bot_sessions_switch": "bot 프로필 카드의 세션 탭 맨 위에 있는 스위치입니다. 레이블에 그 bot의 이름이 들어갑니다. 켜면 그 bot의 세션이 내 세션 목록에도 표시됩니다."
+      "members_bot_sessions_switch": "bot 프로필 카드의 세션 탭 맨 위에 있는 스위치입니다. 레이블에 그 bot의 이름이 들어갑니다. 켜면 그 bot이 연 세션도 '세션' 페이지에 그 bot의 폴더로 표시됩니다. 기본값은 꺼짐입니다."
     }
   },
   "sessionEnvironments": {

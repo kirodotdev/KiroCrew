@@ -80,7 +80,7 @@ else:
 # margin of 3 or more would let a whole new module land without the floor ever being
 # raised, and the floor would start drifting again by exactly the mechanism this file
 # exists to stop. Two is the largest value that still forces a floor edit in the
-# commit that adds a module. ``_the_margin_is_smaller_than_the_smallest_module`` in
+# commit that adds a module. ``test_the_margin_is_smaller_than_the_smallest_module`` in
 # the repository's ``test_ci_surface_tests`` pins that derivation against the tree, so
 # widening this reddens a test rather than quietly buying more drift.
 _FLOOR_MARGIN = 2

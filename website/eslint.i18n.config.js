@@ -743,6 +743,15 @@ export default [
               // when the gateway has no boto3: typed into a terminal, so the
               // same wire-string class, and enumerated for the same reason.
               '^pip install "boto3>=1\\.34,<2"$',
+              // The restart command the Remote Control card shows, with a copy
+              // button, when only a restart connects it: the same wire-string
+              // class, enumerated for the same reason.
+              '^kirocrew restart$',
+              // The startup-approval command AppHost names when the gateway
+              // refuses an app's page for a changed startup approval: the
+              // person types it with the app's name (and `--revoke`), so the
+              // same wire-string class, and enumerated for the same reason.
+              '^kirocrew app startup$',
               // A `mc:`-NAMESPACED BROWSER-STORAGE KEY, e.g.
               // `mc:notif:activeKinds:v2`, `mc:notif:seenChannels`. The dashboard
               // namespaces every localStorage key it owns under `mc:`, and such

@@ -1152,6 +1152,7 @@ from kiro_crew.dashboard.handlers.onboarding_import import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.optimizer import (  # noqa: E402, F401
     handle_optimize,
+    handle_optimizer_instructions,
 )
 
 # The per-folder project-hooks choice (see ``kiro_crew.project_hooks_consent``).

@@ -217,7 +217,9 @@ def _register_config_watch(
             # otherwise an eager refetch can cache the old spec indefinitely.
             recovered = default_model_failure_notified
             default_model_failure_notified = False
-            state.push_refresh("agents")
+            from kiro_crew.dashboard import agent_folders
+
+            await agent_folders.announce_written(state)
             if recovered:
                 try:
                     state.notify(
