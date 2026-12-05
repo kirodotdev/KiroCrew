@@ -250,6 +250,59 @@ cannot reach the hardcoded shadow value.
    serialized so staging never clobbers a live pack. **Re-install overwrites**
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
+5. **Record** — under the same per-slug lock, right after the swap, the install
+   writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
+   (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
+   the `url` exactly as accepted or the resolved local `path`, the commit the
+   clone checked out (`git rev-parse HEAD` through the same sandbox chokepoint;
+   `null` when it cannot be read, which never fails the install), a SHA-256 of
+   the validated snapshot, and the install time. A zip upload records no
+   locator: its unpacked folder is temporary. The record sits beside the pack,
+   not in it, because the swap replaces `<slug>/` whole and an in-pack file
+   would be served by the asset route; the list skips dot-prefixed entries and a
+   slug cannot start with `.`. Records are read, written and removed only
+   through a descriptor for `.sources/` opened as a real directory (no link
+   followed; the leaf is reached relative to it on POSIX), so a link or file in
+   its place means "no record" and nothing is written or removed through it. A
+   record that cannot be written leaves the install in place, removes any older
+   record for the slug (it would name the previous source), and adds
+   `"source_recorded": false` to the response; the pack then reads as not
+   recorded until it is installed again.
+   `DELETE` removes the record with the pack. A pack installed before records
+   existed has none until it is installed again; nothing is migrated.
+
+### Refresh from source
+
+`POST /api/themes/{slug}/refresh` re-runs the install of an installed pack from
+its record: the Display panel's **Refresh** button on an installed row whose
+list entry says `refreshable` (a `github` or `local` record). It is the same
+install, not a second path:
+
+- It asks the same owner gate as the other theme writes first (the owner or a
+  teammate; another dashboard session gets `403 owner_only`), then the same
+  governance admission (`capabilities.theme_install`, fail-closed), audited
+  with `tool_name: "api_themes_refresh"`. It is in no internal-path list.
+- It accepts no body (an empty object at most): the locator comes only from the
+  server-side record, which only a successful install writes. The URL re-enters
+  `_clone_github` and the path `_resolve_local_source`, so a record edited by
+  hand is refused exactly where an install request naming it would be.
+- Inside the promotion lock it refuses an upstream whose manifest now derives a
+  different slug (`409 theme_refresh_slug_changed`, no twin is forked) and a
+  pack deleted or re-installed since its record was read
+  (`409 theme_refresh_conflict`, no resurrection).
+- `404 theme_not_found` when no pack is installed under the slug, `409
+  theme_source_not_recorded` for a pack with no record, `409
+  theme_source_not_refreshable` for a zip upload. Every install error passes
+  through with its own status, and with its own code where it has one, else
+  `theme_refresh_failed`. Every refusal happens before the swap, so the old pack
+  and its old record stay.
+- Success answers as install does, plus `refresh: {type, url | path,
+  previous_commit, commit, changed}`. `changed` compares commits when both are
+  known, else the snapshot digests; an unchanged source still re-installs.
+- The UI refetches the catalog and keeps the current selection. A list request
+  landing between the swap's two renames can still miss the pack and reset the
+  selection to the default; that window is the same one any reinstall has, and
+  it is accepted rather than closed with more lock work.
 
 ## HTTP Routes
 
@@ -262,6 +315,7 @@ Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/
 |---|---|---|
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
+| `POST` | `/api/themes/{slug}/refresh` | Re-install a pack from its recorded GitHub or local source (no body) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
 | `GET` | `/api/themes` | List custom + installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |

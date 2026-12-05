@@ -21,6 +21,7 @@ from theme_install_helpers import _VALID_VARS, _make_theme, _write
 import kiro_crew.dashboard.handlers.themes as th_mod
 import kiro_crew.dashboard.theme_validate as tv_mod
 from conftest import requires_symlinks
+from kiro_crew.dashboard.theme_sources import SOURCES_DIR_NAME
 from kiro_crew.dashboard.theme_validate import (
     _THEME_FILE_CAPS,
     _safe_theme_slug,
@@ -131,8 +132,11 @@ class TestLegacyCustomPackContinuity:
 
         assert (status, err) == (200, None)
         assert theme is not None and theme["slug"] == "custom"
-        # No hashed twin: the legacy directory is the only record.
-        assert sorted(p.name for p in themes.iterdir() if p.is_dir()) == ["custom"]
+        # No hashed twin, and no staging or backup residue: the legacy directory
+        # is the only one besides `.sources/` (source records, never listed).
+        assert sorted(
+            p.name for p in themes.iterdir() if p.is_dir() and p.name != SOURCES_DIR_NAME
+        ) == ["custom"]
 
     def test_a_different_pack_at_the_legacy_slug_is_not_adopted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -147,7 +151,7 @@ class TestLegacyCustomPackContinuity:
         assert theme is not None and theme["slug"] == _slugify_theme_name(_LEGACY_A)
         # The unrelated pack is untouched, not overwritten.
         assert json.loads((legacy / "theme.json").read_text("utf-8"))["name"] == _LEGACY_B
-        assert len([p for p in themes.iterdir() if p.is_dir()]) == 2
+        assert len([p for p in themes.iterdir() if p.is_dir() and p.name != SOURCES_DIR_NAME]) == 2
 
     def test_no_legacy_directory_derives_the_hashed_slug(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

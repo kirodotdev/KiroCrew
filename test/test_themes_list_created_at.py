@@ -110,4 +110,7 @@ def test_each_row_keeps_the_values_it_was_read_with(themes_dir: Path) -> None:
         "created_at": NEW,
         "source": "installed",
         "level": 3,
+        # No source record (installed by hand, not through install): not refreshable.
+        "refreshable": False,
+        "install_source": None,
     }

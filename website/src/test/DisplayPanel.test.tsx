@@ -1261,3 +1261,46 @@ describe('DisplayPanel – Scheduled mode times', () => {
     expect(screen.queryByTitle(FALLBACK_HINT)).toBeNull()
   })
 })
+
+describe('DisplayPanel – refresh an installed theme', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+    vi.clearAllMocks()
+  })
+
+  it('refreshes a refreshable pack from its row, refetches the catalog and keeps the selection', async () => {
+    const user = userEvent.setup()
+    const loadCustomThemes = vi.fn(async () => true)
+    const setColorTheme = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme: 'custom-lcars',
+      setColorTheme,
+      loadCustomThemes,
+      allThemes: [
+        { value: 'default', label: 'Default', custom: false },
+        {
+          value: 'custom-lcars', label: '🖖 LCARS', custom: true, installed: true,
+          refreshable: true, sourceRecorded: true, sourceLabel: 'https://github.com/o/lcars',
+        },
+        { value: 'custom-sunset', label: '🌇 Sunset', custom: true, installed: false },
+      ],
+    }))
+    const spy = vi.spyOn(api, 'refreshTheme').mockResolvedValue({
+      ok: true,
+      slug: 'lcars',
+      refresh: { type: 'github', url: 'https://github.com/o/lcars', previous_commit: null, commit: null, changed: false },
+    })
+    renderPanel()
+
+    // One Refresh: the editor-created theme has none.
+    const refresh = screen.getByRole('button', { name: 'Refresh' })
+    await user.click(refresh)
+
+    await waitFor(() => expect(loadCustomThemes).toHaveBeenCalledTimes(1))
+    expect(spy).toHaveBeenCalledWith('lcars')
+    expect(await screen.findByText('Already up to date')).toBeInTheDocument()
+    expect(setColorTheme).not.toHaveBeenCalled()
+    spy.mockRestore()
+  })
+})

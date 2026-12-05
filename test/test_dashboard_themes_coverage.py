@@ -931,8 +931,9 @@ class TestDoInstallPromotion:
         assert theme["source"] == "local"
         assert theme["level"] == 0
         assert (themes_dir / "lcars" / "theme.json").is_file()
-        # No staging or backup residue is left behind.
-        assert [p.name for p in themes_dir.iterdir()] == ["lcars"]
+        # No staging or backup residue is left behind: only the pack and the
+        # directory of source records.
+        assert sorted(p.name for p in themes_dir.iterdir()) == [".sources", "lcars"]
 
     def test_reinstall_replaces_the_installed_pack(
         self, themes_dir: Path, tmp_path: Path
@@ -943,7 +944,7 @@ class TestDoInstallPromotion:
         theme, err, status = th._do_install("local", {"path": str(src)})
         assert err is None and status == 200 and theme is not None
         assert (themes_dir / "lcars" / "readme.md").is_file()
-        assert [p.name for p in themes_dir.iterdir()] == ["lcars"]
+        assert sorted(p.name for p in themes_dir.iterdir()) == [".sources", "lcars"]
 
     def test_custom_record_with_the_same_slug_is_409(
         self, themes_dir: Path, tmp_path: Path
@@ -988,7 +989,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_kw: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403
@@ -1009,7 +1010,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_kw: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403

@@ -357,6 +357,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/themes"),
         ("POST", "/api/themes/install"),
         ("POST", "/api/themes/install-zip"),
+        ("POST", "/api/themes/{slug}/refresh"),
         ("PUT", "/api/themes/{slug}"),
         ("DELETE", "/api/themes/{slug}"),
         # speech
