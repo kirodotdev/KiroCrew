@@ -375,6 +375,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._pending_reset_history_key = None
     # True only while the queued reset is a project clear's, so a model-only reset keeps the cwd.
     self._pending_reset_clears_cwd = False
+    # True while only project changes armed the queued reset (arm_project_reset); any
+    # other arm clears it. Such a reset is spent with no teardown once the session
+    # already runs in the chat's project.
+    self._pending_reset_project_only = False
     # Set by the reset_conversation directive; consumed alongside the
     # project-change reset above. Deferred for the same reason: the tool is
     # called from inside the turn it wants to end, and the immediate route

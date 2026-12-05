@@ -605,6 +605,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_stream_handoffs": ("value", "{}"),
     "_pending_reset_clears_cwd": ("value", "False"),
     "_pending_reset_history_key": ("value", "None"),
+    "_pending_reset_project_only": ("value", "False"),
     "_pending_rewrite": ("value", "False"),
     "_pending_steers": ("value", "[]"),
     "_pending_subagent_failures": ("value", "[]"),
