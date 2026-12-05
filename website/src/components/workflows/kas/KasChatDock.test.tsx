@@ -39,6 +39,7 @@ vi.mock('framer-motion', async importOriginal => {
 })
 
 import { api } from '../../../api/client'
+import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasAwaitingRow, kasIncludeRow, kasRow } from '../../../test/kasFixtures'
 import { KasChatDockView } from './KasChatDock'
@@ -107,21 +108,39 @@ describe('stack', () => {
     const dock = screen.getByTestId('kas-dock')
     const toggle = screen.getByTestId('kas-dock-toggle')
     const holder = screen.getByTestId('kas-dock-holder')
-    const frontStop = holder.querySelector('[data-control="stop"]')
-    expect(frontStop).not.toBeNull()
+    const frontMore = within(holder).getByTestId('kas-run-more')
     expect(toggle).toHaveTextContent('+2 more')
     // When: the person clicks "+2 more"
     fireEvent.click(toggle)
     // Then: the same toggle, in the same front card, is the dock's last control,
-    // and every Stop, the front card's own included, comes before it
+    // the front card's "..." stays where it was, and every unfolded row's Stop comes before it
     expect(screen.getByTestId('kas-dock-toggle')).toBe(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kas-dock-holder')).toBe(holder)
     expect(dock.lastElementChild).toBe(holder)
     expect(within(dock).getAllByRole('button').at(-1)).toBe(toggle)
-    expect(holder.querySelector('[data-control="stop"]')).toBe(frontStop)
-    expect(stops(dock)).toHaveLength(3)
+    expect(within(holder).getByTestId('kas-run-more')).toBe(frontMore)
+    expect(stops(dock)).toHaveLength(2)
     for (const stop of stops(dock)) expect(precedes(stop, toggle)).toBe(true)
+  })
+
+  it('the front card holds two controls, its run\'s "..." and "+2 more", and its run controls open from "..."', async () => {
+    // Given: three live runs in the stacked dock, collapsed, the paused one that needs the person in front
+    renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="stack" />)
+    const holder = screen.getByTestId('kas-dock-holder')
+    const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: 'Review and fix' })
+    // When: the person opens the front card's "..." menu
+    fireEvent.pointerDown(within(holder).getByRole('button', { name: moreLabel }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const menu = await screen.findByRole('menu')
+    // Then: beside the run's own line the card holds "..." and "+2 more", the menu holds Resume and Stop run, and Stop run asks first
+    const [line, ...controls] = within(holder).getAllByRole('button', { hidden: true })
+    expect(line).toHaveAccessibleName(i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Review and fix' }))
+    expect(controls.map(c => c.getAttribute('aria-label'))).toEqual([moreLabel, i18nT('apps.workflows.kas.dock_expand')])
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual(['Resume', 'Stop run'])
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Stop run' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(i18nT('apps.workflows.kas.stop_title'))).toBeInTheDocument()
+    expect(api.kasRunControl).not.toHaveBeenCalled()
   })
 
   it('the toggle keeps both of its faces in one cell, so its width does not change when it flips', () => {
