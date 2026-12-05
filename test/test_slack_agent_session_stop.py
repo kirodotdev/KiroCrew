@@ -1401,6 +1401,7 @@ class TestStopParityWithBangStop:
 
         sessions.on_stop = bang_stop_by_another_member
         assert await session_events.handle_stopped(orch, stop_event()) == "soft"
+        await _drain_tasks(orch)
         assert mine not in sessions.restored and mine in sessions.cleared
 
     @pytest.mark.asyncio

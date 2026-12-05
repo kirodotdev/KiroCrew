@@ -330,6 +330,7 @@ async def _dispatch_events(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
                             _silent.silence,
+                            req_id=req_id,
                             stalled=_silent.state,
                         ):
                             yield ev
@@ -604,7 +605,7 @@ async def _dispatch_events(
                         window=_cancel_window,
                     )
                     async for ev in self._end_stalled_tool(
-                        verdict, evidence, _tool_idle, status=_input_wait
+                        verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
                         yield ev
                     return

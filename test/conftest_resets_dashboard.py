@@ -97,6 +97,8 @@ _CLEARED_IN_PLACE = {
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # Each test sees its own first scoped-hook miss logged.
+    "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -121,6 +123,8 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
+    "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
 }
 
 

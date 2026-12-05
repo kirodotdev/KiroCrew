@@ -17,6 +17,7 @@ from kiro_crew.dashboard import (
     handlers_channel,
     handlers_cloud,
     handlers_cloud_instance_types,
+    handlers_cloud_launch_close,
     handlers_cloud_signin_skip,
     handlers_crew_turn,
     handlers_instances,
@@ -201,6 +202,9 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/cloud/launch", handlers_cloud.api_cloud_launch_list)
     app.router.add_post("/api/cloud/launch", handlers_cloud.api_cloud_launch_create)
     app.router.add_get("/api/cloud/launch/{id}", handlers_cloud.api_cloud_launch_get)
+    app.router.add_delete(
+        "/api/cloud/launch/{id}", handlers_cloud_launch_close.api_cloud_launch_delete
+    )
     # The ECS task a Fargate launch started, read live: the cloud panel's
     # liveness source for that lane (the EC2 lane's is the Instances registry).
     app.router.add_get("/api/cloud/launch/{id}/task", handlers_cloud.api_cloud_launch_task)

@@ -127,7 +127,9 @@ command in `~/.kiro/crew/config.json` and restart the gateway:
 ```
 
 The command is an argument list, run without a shell in the run's work
-directory after every step; exit 0 verifies the step. Each step reports one
+directory after every step; exit 0 verifies the step. On Windows a `.cmd` or
+`.bat` program, such as `npm`, `pnpm` or `yarn`, starts through `cmd.exe`,
+which reads its arguments as a terminal does. Each step reports one
 verdict: `passed`, `failed`, `skipped` (tests turned off with `--no-test`, or
 the command could not start) or `not_configured`, and the completion summary
 counts only `passed` as verified. A failing run is retried like any other step

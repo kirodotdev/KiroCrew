@@ -247,7 +247,7 @@ It includes markdown/plain-text (`.md`/`.txt`/`.org`, AsciiDoc `.adoc`/`.asciido
 
 **`SUPPORTED` must be a superset of `ingestion.CODE_EXTS`.** The two sets are hand-maintained and overlap: `SUPPORTED` gates the folder scan (`folder_watcher._walk`, and a source's `include_extensions` can only narrow it), while `CODE_EXTS` picks the code-aware chunker. A code extension present in `CODE_EXTS` but absent from `SUPPORTED` is therefore skipped before any reader runs — a folder source over such a repo ingests only its README and config, with no error. `test/test_knowledge.py` pins the subset relation so the two cannot drift again.
 
-**Dispatch (`_DISPATCH`, `readers.py`)** routes only `.pdf`/`.pptx`/`.xlsx`/`.docx`/`.msg`/`.html`/`.htm`/`.adoc`/`.asciidoc` to specialized readers. Anything else — including `.org`, `.txt`, `.md`, and every source-code extension — falls through to the generic `_read_text` path and into the generic chunker downstream. So `.org` is treated as plain text; there is no Org-mode-specific parser. Text decoding (shared by `_read_text` and `_read_html` via `_decode_text_bytes`) is a single-open buffer decode: BOM-sniffed UTF-16 LE/BE first, otherwise UTF-8 with a latin-1 fallback. The UTF-16 branch is extension-agnostic — any text format arriving as BOM'd UTF-16 decodes correctly, not only the PowerShell files (Windows tooling writes UTF-16LE) that motivated it.
+**Dispatch (`_DISPATCH`, `readers.py`)** routes only `.pdf`/`.pptx`/`.xlsx`/`.docx`/`.msg`/`.html`/`.htm`/`.adoc`/`.asciidoc` to specialized readers. Anything else — including `.org`, `.txt`, `.md`, and every source-code extension — falls through to the generic `_read_text` path and into the generic chunker downstream. So `.org` is treated as plain text; there is no Org-mode-specific parser. Text decoding (shared by `_read_text` and `_read_html` via `_decode_text_bytes`) is a single-open buffer decode: BOM-sniffed UTF-16 LE/BE first, otherwise UTF-8 with a latin-1 fallback. The UTF-16 branch is extension-agnostic — any text format arriving as BOM'd UTF-16 decodes correctly, not only the PowerShell files (Windows tooling writes UTF-16LE) that motivated it. Every reader opens the file it is given through `platform_compat.open_file_for_shared_read` (`readers.open_shared`; an AsciiDoc include still opens through `open_fenced_for_read`), and the change hashes (`KnowledgeWatcher._hash_file`, `FolderWatcher._hash_file`) do the same, so a Word, Excel or PowerPoint document that is open in its application still reads on Windows, where the CRT open grants no delete sharing and fails against it.
 
 **A format with a reader outside `SUPPORTED`** is not supported: the folder scan skips it, and the upload route (`POST /api/knowledge/ingest`) refuses it with 400 `unsupported_file_type` before it streams the file. A drop or pick closes the Knowledge page's Add Source panel, and a failed upload row opens it again (`SourcesList.tsx`), so that refusal's `error` text is in view. An upload with any other unlisted extension still reads as text through `_read_text`. Every `_DISPATCH` extension is in `SUPPORTED` today.
 
@@ -297,8 +297,16 @@ Base metadata always carries `format`, `title` (file stem), `file_size`, `extens
 **Scan bookkeeping (`_do_scan`)**:
 - **Embedding attendance is call-scoped.** Scheduled `KnowledgeWatcher` folder and
   single-file re-ingest pass `PRIORITY_BULK` through `FolderWatcher` and
-  `IngestionPipeline`, so background work uses the reduced bulk inference pool.
-  Dashboard/manual `scan_source` and `ingest_file` calls omit the argument and retain
+  `IngestionPipeline`, so background work uses the reduced bulk inference pool. The
+  artifact auto-sync passes `PRIORITY_BULK` too, from a save event
+  (`ArtifactKnowledgeSync._handle`) and from the start-time reconcile
+  (`_run_reconcile`): nobody waits on those vectors, and a person's embed stops a
+  bulk text but waits behind a normal one. A bulk embed never waits for a cold
+  model load, so chunks saved while the model is idle-unloaded rank by keyword
+  until the watcher's self-heal embeds them, as folder files do. The manual Sync on
+  the Artifacts source (`reconcile_now` with no `embed_priority`) keeps
+  `PRIORITY_NORMAL`. Dashboard/manual `scan_source` and `ingest_file` calls omit
+  the argument and retain
   `PRIORITY_NORMAL`. The priority is never stored on the shared pipeline, so a
   concurrent attended ingest cannot be downgraded by a watcher sweep.
 - Discovered files above `props["max_files"]` (default `DEFAULT_MAX_FILES` = 5000) are capped **newest-first** (sort by mtime desc); the surplus count is reported as `capped`. `properties` is stored as sent, so the scan uses an int cap as stored (0 caps every file) and reads any other shape through `max_files_prop`, shared with the preview and spend estimate, which also treats a positive cap below 1 as the default; it reads the patterns through `_prop_patterns`, shared with the add-source preview, so a non-list `ignore_patterns` (or a non-string entry in it) means no pattern. A malformed value neither raises nor ignores every file.

@@ -40,8 +40,8 @@ review's base-side files through one `git cat-file --batch` process, and leaves 
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
 the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py`,
-`local_review.py` and `pre_push_gate.py` run their timed children through the sibling
-`_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
+`local_review.py`, `pre_push_gate.py`, `pr_status.py` and `_review_pushes.py` run their
+timed children through the sibling `_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
 or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
 past its timeout.
 `prove.py` locks its throwaway worktree for the

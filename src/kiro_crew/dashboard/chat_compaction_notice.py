@@ -308,6 +308,9 @@ async def _deliver_via_transport(
     if target is None:
         return
     resolved, transport = target
+    # The fixed compaction wording is markdown (its commands are code spans on the
+    # channels that take them); caller text is sent as written.
+    markdown = text is None
     if text is None:
         text = notice_text(resolved.channel_type, pct, success=success, outcome=outcome)
     # Outside the best-effort ``try``: ``redact_via_context`` re-raises an invalid
@@ -316,7 +319,11 @@ async def _deliver_via_transport(
     parts = await channel_egress_parts(text, transport.capabilities)
     try:
         await send_channel_parts(
-            transport, resolved.channel_id, parts, thread_id=resolved.thread_id
+            transport,
+            resolved.channel_id,
+            parts,
+            thread_id=resolved.thread_id,
+            markdown=markdown,
         )
     except Exception:
         logger.debug(

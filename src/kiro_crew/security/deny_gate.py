@@ -35,6 +35,7 @@ from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
+from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
 from .deny_gate_narrowing import (
     _deny_exception_mechanism_for,
     _file_body_narrows,
@@ -595,7 +596,9 @@ def refused_for_case_names(
     renamed = _submodule("diagnostics").case_distinct_names(command)
     if renamed is None:
         return False
-    return _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled) is None
+    # A reading the substitution budget cut short is no ground for the hint.
+    hit = _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled)
+    return hit is None and not substitution_budget_spent()
 
 
 def _self_protection_floor_hit(
@@ -1114,6 +1117,12 @@ def is_denied(
             rule=argv_rule_id,
             component="argv-floor",
         )
+    # Past the substitution budget a resolver left a use as written, so the floors read
+    # less than the shell runs: refused, whatever rows are on. Never waived (self-guard).
+    if substitution_budget_spent():
+        # The raw input, not ``lower``: see the audit note below.
+        _emit_deny_event(tool_name, _SUBSTITUTION_REFUSAL, tool_name)
+        return _reason(_SUBSTITUTION_REFUSAL, _SUBSTITUTION_NOTE)
     # All windows cleared the deny passes — the input is allowed.  If it was a
     # feature-branch push, emit the deferred allow audit now (final outcome).
     #

@@ -3,9 +3,10 @@
 Claude Code approves some file edits on its own (the ``auto`` classifier, an allow rule,
 ``acceptEdits`` inside the work dir), and such a call never reaches Crew's gate. A
 ``permissions.ask`` rule for ``Edit`` on each
-:func:`~kiro_crew.security.write_protected_home_targets` entry sends it there, where the
-write floor refuses it. Claude Code applies an ``Edit`` rule to every built-in that
-edits a file. No ``Read`` rule: these rows stay readable.
+:func:`~kiro_crew.security.write_protected_home_targets` entry, and on a project's own
+harness config and MCP files by name in any folder, sends it there, where the write
+floor refuses it. Claude Code applies an ``Edit`` rule to every built-in that edits a
+file. No ``Read`` rule: these rows stay readable.
 
 Built apart from the credential-path asks (``client_claude_session``), with its own
 bound and its own warning, so a failure of either build leaves the other's rules in
@@ -25,6 +26,8 @@ import re
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
+from kiro_crew import project_mcp_files
+from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
 
 if TYPE_CHECKING:
@@ -61,16 +64,25 @@ def _claude_root_pattern(path: str, *, windows: bool = os.name == "nt") -> str:
 
 
 def _claude_write_ask_rules() -> tuple[str, ...]:
-    """One ``Edit`` ask rule per write-protected target, as itself and everything under it.
+    """One ``Edit`` ask rule per write-protected target, as itself and everything under it,
+    then one per project config or MCP file name, in any folder.
 
-    Spelled from the filesystem root (:func:`_claude_root_pattern`). Blocking (resolves
-    the roots); call it off the loop.
+    A target is spelled from the filesystem root (:func:`_claude_root_pattern`). A name
+    from ``PROJECT_ALLOW_STORES`` or ``PROJECT_MCP_FILES`` matches under any folder from
+    the root, a directory entry (trailing ``/``) with everything under it, as the write
+    floor matches them (``matches_store``, ``project_mcp_write``). Blocking (resolves the
+    roots); call it off the loop.
     """
     rules: list[str] = []
     for target in write_protected_home_targets():
         pattern = _claude_root_pattern(target)
         rules.extend((f"Edit({pattern})", f"Edit({pattern}/**)"))
-    return tuple(rules)
+    names = (*native_allow_stores.PROJECT_ALLOW_STORES, *project_mcp_files.PROJECT_MCP_FILES)
+    for name in names:
+        # A Windows separator is a gitignore escape; the names carry no pattern character.
+        rel = name.replace("\\", "/")
+        rules.append(f"Edit(//**/{rel}**)" if rel.endswith("/") else f"Edit(//**/{rel})")
+    return tuple(dict.fromkeys(rules))
 
 
 async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:

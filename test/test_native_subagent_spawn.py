@@ -339,12 +339,19 @@ class TestNativeSubagentCloseAll:
 class TestEmptyTaskSkip:
     """Cards with empty initialQuery/sessionName are skipped entirely."""
 
-    def test_empty_task_card_not_broadcast(self):
+    @pytest.mark.parametrize(
+        ("name", "query"),
+        [
+            pytest.param("", "", id="empty_task_card_not_broadcast"),
+            pytest.param("  ", " \n\t", id="whitespace_task_also_skipped"),
+        ],
+    )
+    def test_blank_task_card_not_broadcast(self, name, query):
         state = _make_state()
         state._native_cards = {}
         tracker: dict = {}
         _native_subagent_sync(
-            state, _make_slot(), [_sub("s1", "", "worker", "", "working")], tracker
+            state, _make_slot(), [_sub("s1", name, "worker", query, "working")], tracker
         )
         assert "subagent_spawn" not in _ws_calls(state)
         # Marked done so subsequent updates never re-process it
@@ -355,16 +362,6 @@ class TestEmptyTaskSkip:
         state._native_cards = {}
         _native_subagent_sync(state, _make_slot(), [_sub("s1", "", "worker", "", "working")], {})
         assert state._native_cards == {}
-
-    def test_whitespace_task_also_skipped(self):
-        state = _make_state()
-        state._native_cards = {}
-        tracker: dict = {}
-        _native_subagent_sync(
-            state, _make_slot(), [_sub("s1", "  ", "worker", " \n\t", "working")], tracker
-        )
-        assert "subagent_spawn" not in _ws_calls(state)
-        assert tracker["s1"]["done"] is True
 
 
 class TestStalenessTimeout:

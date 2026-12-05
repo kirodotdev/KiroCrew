@@ -204,12 +204,21 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for each server: ``config.paths.ensure_data_home`` puts the gateway's
 #: provisioned-accelerator prefix on ``sys.path`` through ``kiro_crew.sandbox_site_prefix``
 #: (stdlib-only imports); that one file is the whole rise.
+#: ``mcp-panel`` joined at 456 (455 loaded): it declares itself in
+#: ``kiro_crew.mcp_panel_tool_list`` and lists before ``kiro_crew.mcp_panel`` loads. Its
+#: ``dashboard_save`` text reads ``dashboard_agentic.AGENTIC_RETRY_BUDGET``, so the crew log
+#: entry types and the template manifest load with the list; with a relay none of it does.
+#: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
+#: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
+#: rows to them by name after the list is out.
 PACKAGE_MODULE_CEILING = {
     "mcp-core": 523,
     "mcp-cron": 386,
     "mcp-guide": 380,
     "mcp-mate": 383,
     "mcp-work": 381,
+    "mcp-panel": 456,
+    "mcp-dashboard": 383,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

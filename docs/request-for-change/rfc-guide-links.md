@@ -1,12 +1,12 @@
 ---
 title: Guide links -- one link form that takes a person to a registered place
-status: accepted
+status: in-progress
 author: buluoray
 created: 2026-12-04
 last-audited: 2026-12-04
 audited-at: 63aa18de6e7
 doc-pr: 47503
-implementation-prs: []
+implementation-prs: [47580]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,8 +14,9 @@ superseded-by: []
 
 # RFC: Guide links
 
-**Status:** accepted. buluoray decided its open questions on 2026-12-04
-(section 11). Nothing built; this document changes no code. Every claim
+**Status:** in-progress. buluoray decided its open questions on 2026-12-04
+(section 11). Phase 1 is open in
+[#47580](https://github.com/kirodotdev/KiroCrew/pull/47580). Every claim
 was checked at `origin/main` `63aa18de6e7`. Citations name a file and a
 symbol.
 
@@ -150,8 +151,9 @@ Why a gateway record and not a walk that lives only in the tab: the walk is
 driven by the gateway. `GuideContext.tsx` sends `claim`, `progress`,
 `heartbeat`, `replan`, `refuse` and `cancel` and takes the next state from
 each reply. A tab-only walk would need a second copy of that state machine.
-The record also keeps what guides already have: a reload resumes it, and one
-tab holds one guide.
+The record also keeps what guides already have: one tab holds one guide. A
+reload does not resume a link's guide: the reloaded page is a new tab, so the
+guide ends when the old tab's lease lapses.
 
 ### 5.4 Surfaces
 
@@ -212,7 +214,7 @@ the rules below are a real boundary and are not relaxed for it.
 |---|---|---|
 | B1 | A link resolves only `settings.show` and `ui.show`. `crewmate.create` (fills in a name and goal), `mcp.open_add` (opens a form) and `ui.find` (a free-text label the link author chooses) are refused, in the tab and at `/api/guide/open`. A `ui.show` link takes only a curated `GUIDE_PLANS` id: `auto:` ids are refused, because their plans exist only on a gateway record and the tab cannot check them first. | Each action id outside the two is refused by both; one `auto:` id is refused. |
 | B2 | `ui.show` from a link takes `location_id` only: no `pick`, which binds a step to a named entity. The gateway's `ui.show` validator accepts `pick` for agents, so this is a check of `/api/guide/open` itself. | `pick` in a link is refused at both. |
-| B3 | The ceiling gets no link. For settings the rule is the gateway's, which is wider than the tab's `isSensitiveSetting`: `guidable_settings()` in `guide_catalog.py` also excludes the `connections` tab and ids with segments such as `allowed`, `who`, `owner`, `approve`, `trust`, `key` (who may reach the agent, OAuth clients). 33 settings pass the tab's rule today and fail the gateway's. The settings generator writes a `guidable` flag on each registry entry from the gateway's rule, and the tab's link check reads it, so an older gateway that answers 404 still cannot be used to open one. For places, the generator gives no plan to a trust-root control (approval prompts, the approval-mode picker, the ceiling tabs), and `isTrustRootLocationId` refuses the ceiling tabs' ids. A gate step never names a sensitive setting. Text names all of these in words only, as the guide rule already says. | The tab's flag and `guidable_settings()` agree for every entry; a link to each excluded tab and to one id per excluded segment is refused; no `GUIDE_PLANS` step location sits in a `data-guide-trust-root` region or carries a ceiling key; no gate step names a sensitive setting; the dead-link tests refuse them in authored strings. |
+| B3 | The ceiling gets no link. For settings the rule is the gateway's, which is wider than the tab's `isSensitiveSetting`: `guidable_settings()` in `guide_catalog.py` also excludes the `connections` tab and ids with segments such as `allowed`, `who`, `owner`, `approve`, `trust`, `key` (who may reach the agent, OAuth clients). 33 settings pass the tab's rule today and fail the gateway's. The tab runs the same rule (`guideLinkRule.ts`), and the settings generator writes its answer as a `guidable` flag on each agent registry entry, which a test pins equal to the gateway's rule, so an older gateway that answers 404 still cannot be used to open one. For places, the generator gives no plan to a trust-root control (approval prompts, the approval-mode picker, the ceiling tabs), and `isTrustRootLocationId` refuses the ceiling tabs' ids. A gate step never names a sensitive setting. Text names all of these in words only, as the guide rule already says. | The generated flag and `guidable_settings()` agree for every entry; a link to each excluded tab and to one id per excluded segment is refused; no `GUIDE_PLANS` step location sits in a `data-guide-trust-root` region or carries a ceiling key; no gate step names a sensitive setting; the dead-link tests refuse them in authored strings. |
 | B4 | A link never points at a removal: a location in `GUIDE_CAUTION_LOCATIONS` (10 today) or one whose last step is `caution` is refused. | One caution location is refused. |
 | B5 | Nothing moves without the person's press. Rendering a message that holds a link does nothing. In the dashboard, only a click runs 5.3. A direct load of a `/go/` address starts the guide only when the browser marked the load as the person's own (`Sec-Fetch-User: ?1`, read by the gateway when it serves `/go/*`). Page script cannot set it: `Sec-Fetch-*` are forbidden request headers, and the browser sets this one only on a navigation the person activated. A load started by script or a redirect (`window.open`, `location`, a 30x from another page) gets the registry route with no guide. | Rendering a message with a link sends no request and changes no route; a `/go/` load without `Sec-Fetch-User: ?1` starts no guide. |
 | B6 | A link creates no guide by itself. The record is made only by `/api/guide/open`, behind the same owner auth and CSRF check as every dashboard POST (`security_middleware.py`). The route accepts a `tab_id` only when it names a live dashboard socket of the same authenticated caller, so one person (a Shared Crew teammate, or a local program holding owner auth) cannot start a guide in another person's tab. A request that carries the agent session identity `_resolve_agent_caller` reads is refused. | A cross-site POST is refused; a `tab_id` of another caller's socket is refused; an agent caller is refused. |
@@ -293,7 +295,7 @@ step (decision 8).
   serves `apps/detail/<name>`). Does nothing in a browser or on a phone, and
   chat markdown drops unknown schemes.
 - **A walk that lives only in the tab.** Section 5.3: it duplicates the
-  gateway's state machine and loses reload and one-guide-per-tab.
+  gateway's state machine and loses one-guide-per-tab.
 
 ## 11. Decisions
 

@@ -795,14 +795,19 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    for doc, spec_name in with_stable_names(normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)):
+    docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
+    unfired = ("PreCompact", "PostCompact", "SubagentStop")
+    names = iter(with_stable_names([d for d in docs if d.get("trigger") not in unfired]))
+    for doc in docs:
         trigger = doc.get("trigger")
         raw_action = doc.get("action")
         action: dict = raw_action if isinstance(raw_action, dict) else {}
         command = action.get("command")
-        if trigger in ("PreCompact", "PostCompact"):  # unnumbered: policy names are by index
+        # kept out of numbering and name uniqueness: other hooks' policy names are as without it
+        if trigger in unfired:
             _reject(agent_id, trigger, command, "no Crew hook event can run this trigger or action")
             continue
+        spec_name = next(names)[1]
         index += 1
         if past_cap is not None and len(out) >= _MAX_SPEC_HOOKS:
             past_cap.append(str(trigger))
@@ -1862,7 +1867,7 @@ async def hook_projection_stale(
         # A built-in mode with no spec: only the Hooks page's hooks count.
         checkout = kas_hook_checkout(provider) if project_hooks else None
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout)
-        matchers = pre_tool_hook_matchers(agent_id, spec)
+        matchers = pre_tool_hook_matchers(agent_id, spec, session_key=session_key or "")
         still: set[str] = set()
         for part in parts:
             covered = hook_gated_capabilities(

@@ -98,16 +98,29 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
-  const hasStagedGrants = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length > 0 || stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack
+  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack
+  const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
   // (an install approves none), not an update asking for more.
   const firstKiroApproval = stagedKiroOperations.length > 0 && !(app?.kiroOperationsGrant?.approved || []).length
-    && stagedKiroOperations.length === stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
-    && !stagedFullUrl && !stagedOpenFullUrl && !stagedWorkerAutoApprove && !stagedMembers && !stagedUnattended && !stagedSlack
+    && stagedKiroOperations.length === stagedCount && !stagedFlag
+  // The same for the families an install leaves to the owner (the gateway's
+  // `_OWNER_APPROVED_FAMILIES`; a `browserRecipeWatch` recipe is approved in its own box,
+  // not in this banner): while only they wait and none of the entries they declare is
+  // approved, the page asks for them as first-time permissions. That is every fresh install,
+  // and an update that adds such a family while none is approved. An install approves the
+  // agent tools its card listed, so approved tools, and ones the owner turned off since,
+  // count only while another tool waits.
+  const stagedBots = stagedBotScopes(app)
+  const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const firstApproval = ownerStaged > 0 && ownerStaged === stagedCount + stagedBots.length && !stagedFlag
+    && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
+      ...(stagedAgentTools.length ? [app?.agentToolsGrant?.approved, app?.agentToolsGrant?.revoked] : [])].some(a => (a || []).length > 0)
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
   }
 }

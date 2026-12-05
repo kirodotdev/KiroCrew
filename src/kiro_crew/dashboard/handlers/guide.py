@@ -53,6 +53,7 @@ from kiro_crew.dashboard.guide_observe import (
     observation_hub_for,
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
+from kiro_crew.dashboard.handlers.guide_link import api_guide_open
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -805,3 +806,4 @@ def register_guide_routes(app: web.Application) -> None:
     app.router.add_post("/api/guide/refuse", api_guide_refuse)
     app.router.add_post("/api/guide/replan", api_guide_replan)
     app.router.add_post("/api/guide/observe", api_guide_observe)
+    app.router.add_post("/api/guide/open", api_guide_open)

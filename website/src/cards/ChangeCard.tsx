@@ -453,7 +453,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           <div ref={footerRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3" data-testid="change-card-footer">
             {card.status === 'pending' && !expired && (
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={cancel}
                 disabled={busy}
                 data-testid="change-card-cancel"
@@ -465,7 +465,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
             )}
             {(card.status === 'failed' || expired) && (
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={dismiss}
                 disabled={running !== null}
                 data-testid="change-card-dismiss"

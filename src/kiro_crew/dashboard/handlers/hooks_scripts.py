@@ -55,6 +55,9 @@ def _get_hook_store(state: DashboardState):
 
         state._hook_store = ScriptHookStore()
         set_global_hook_store(state._hook_store)
+        from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+        install_hook_scope_projects(state)
     return state._hook_store
 
 

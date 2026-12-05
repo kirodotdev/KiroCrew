@@ -625,8 +625,10 @@ class TokenStore:
         (:func:`kiro_crew.auth.bridge.vault_identity_claims`). Two accounts of the
         same kind can come back with the same ``profileArn``, so none of the
         fingerprinted claims tells them apart; this marker does, because every
-        sign-in writes a new value and a token refresh writes none. An unreadable
-        marker reads as ``""``.
+        sign-in writes a new value and a token refresh writes none. A company
+        sign-in waiting for a profile pick reads it at approval too, and its pick
+        saves only while it is unchanged (``KasLoginService._save_token``). An
+        unreadable marker reads as ``""``.
         """
         try:
             return self._signin_generation_path().read_text(encoding="utf-8").strip()

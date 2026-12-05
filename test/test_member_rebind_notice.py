@@ -279,7 +279,7 @@ async def test_a_bots_own_thread_has_the_bot_tell_its_user_after_the_turn(
     home, surfaced, dispatched
 ):
     """The notice is offered inside the thread's turn and runs once that turn ends."""
-    state, slot, key = _bot_thread(_record("fixer", MATE_CONDUCTOR_AGENT))
+    state, slot, key = await asyncio.to_thread(_bot_thread, _record("fixer", MATE_CONDUCTOR_AGENT))
     cfg = _config(fixer="beta-agent")
     bindings = await asyncio.to_thread(
         resolve_session_agent_bindings, resolve_agent_bindings, cfg, key, None
@@ -316,7 +316,7 @@ async def test_a_notice_its_flush_could_not_deliver_waits_for_the_next_turn_end(
     home, surfaced, dispatched
 ):
     """A thread busy with a queued message and no running turn gets the notice at that turn's end."""
-    state, slot, key = _bot_thread(_record("fixer", MATE_CONDUCTOR_AGENT))
+    state, slot, key = await asyncio.to_thread(_bot_thread, _record("fixer", MATE_CONDUCTOR_AGENT))
     cfg = _config(fixer="beta-agent")
     bindings = await asyncio.to_thread(
         resolve_session_agent_bindings, resolve_agent_bindings, cfg, key, None

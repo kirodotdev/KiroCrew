@@ -213,7 +213,7 @@ async def _prepare_builtin(store: str, provider: MemoryProvider) -> web.Response
     """Open a named store before Crew's own memory reads it, as the lesson routes do."""
     if provider is not builtin.BUILTIN or not store:
         return None
-    from kiro_crew.dashboard.handlers.cron_lessons import _prepare_member_lesson_store
+    from kiro_crew.dashboard.handlers.cron import _prepare_member_lesson_store
 
     return await _prepare_member_lesson_store(store)
 

@@ -40,6 +40,20 @@ function sessionOrigin(): string {
  */
 const SESSION_KEY_RE = /^chat-\d+-\d+$/
 
+/**
+ * The slot key a chat link's `?sid=` names for a transcript key, as the chat
+ * page's roster holds it: the stem's `dashboard_` prefix dropped, and a
+ * persistent cron job's `cron_<job id>` (its `cron:<job id>` session folded)
+ * named as the tab that shows it, `cron-<job id>`. That is the exact inverse of
+ * the backend's `slot_transcript_key`, which also resolves `cron-<job id>` back
+ * to the transcript for a link to a closed cron chat. Any other key is kept.
+ */
+export function linkSlotKey(key: string): string {
+  const folded = normalizeRunSessionKey(key)
+  const cron = /^cron_([0-9a-f]{8})$/.exec(folded)
+  return cron ? `cron-${cron[1]}` : folded
+}
+
 /** The slot key `raw` names, or null. Surrounding whitespace is trimmed; nothing
  *  else about the span is tolerated. */
 export function sessionKeyFrom(raw: string): string | null {

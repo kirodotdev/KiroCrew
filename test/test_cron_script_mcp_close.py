@@ -216,6 +216,115 @@ def test_close_deletes_the_capture_only_after_a_tail_read_of_it_ends(tmp_path, m
     assert not capture.exists(), "close() tried to delete the capture during the tail read"
 
 
+class _ServerTeardown:
+    """A server process as Windows reports it while ``taskkill /F`` stops it.
+
+    ``TerminateProcess`` starts the stop and returns. From then on the kernel refuses
+    another ``TerminateProcess`` (ACCESS_DENIED, a process already in teardown) and
+    the exit code reads back, but the process object is signalled, and the handles the
+    server inherited (its stderr capture among them) are closed, only when the
+    teardown ends, which the test releases.
+    """
+
+    def __init__(self):
+        self.stopping = False
+        self.waited = threading.Event()
+        self.ended = threading.Event()
+
+    def terminate_process(self):
+        if self.stopping:
+            raise PermissionError(13, "Access is denied")
+        self.stopping = True
+
+    def exit_code(self):
+        return 1 if self.stopping else 259  # 259 is STILL_ACTIVE
+
+    def wait(self, timeout):
+        self.waited.set()
+        return self.ended.wait(timeout)
+
+
+class _WindowsPopen:
+    """``subprocess.Popen``'s Windows ``kill``, ``poll`` and ``wait`` (CPython 3.12,
+    ``Lib/subprocess.py``), with :class:`_ServerTeardown` standing in for ``_winapi``."""
+
+    args = ["server"]
+    pid = UNALLOCATABLE_PID
+
+    def __init__(self, server):
+        self._server = server
+        self.returncode = None
+
+    def kill(self):
+        if self.returncode is not None:
+            return
+        try:
+            self._server.terminate_process()
+        except PermissionError:
+            rc = self._server.exit_code()
+            if rc == 259:
+                raise
+            self.returncode = rc
+
+    def poll(self):
+        if self.returncode is None and self._server.ended.is_set():
+            self.returncode = self._server.exit_code()
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            if not self._server.wait(timeout):
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            self.returncode = self._server.exit_code()
+        return self.returncode
+
+
+def test_windows_close_deletes_the_capture_only_once_the_stopped_server_lets_go_of_it(
+    tmp_path, monkeypatch, caplog
+):
+    """``taskkill`` starts the server's teardown; the tree kill's ``Popen.kill()`` that
+    follows is refused and reads the exit code, so ``Popen`` counts the server as
+    finished while it still holds the stderr capture it inherited, and Windows refuses
+    to delete a file that is open."""
+    server = _ServerTeardown()
+    monkeypatch.setattr(
+        cron_script,
+        "platform_compat",
+        SimpleNamespace(IS_WINDOWS=True, kill_popen_tree=platform_compat.kill_popen_tree),
+    )
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(
+        platform_compat, "kill_process_tree", lambda pid: server.terminate_process()
+    )
+
+    class WindowsPath:
+        def __init__(self, name):
+            self._path = Path(name)
+
+        def unlink(self, missing_ok=False):
+            if not server.ended.is_set():
+                raise PermissionError(13, "the server still holds the file open", str(self._path))
+            self._path.unlink(missing_ok=missing_ok)
+
+    monkeypatch.setattr(cron_script, "Path", WindowsPath)
+    capture = tmp_path / "mcp-stderr-held.log"
+    capture.write_text("", encoding="utf-8")
+    client = _client(stderr_name=capture)
+    client._proc = _WindowsPopen(server)
+
+    with caplog.at_level(logging.WARNING, logger=cron_script_mcp.logger.name):
+        closer = threading.Thread(target=client.close, daemon=True)
+        closer.start()
+        try:
+            wait_until(lambda: server.waited.is_set() or not closer.is_alive())
+        finally:
+            server.ended.set()
+            closer.join(default_timeout())
+    assert not closer.is_alive()
+    assert not capture.exists(), "close() deleted the capture before the server let go of it"
+    assert not [r for r in caplog.records if "stderr capture" in r.getMessage()]
+
+
 def test_a_failed_stop_never_replaces_the_calls_own_error(monkeypatch):
     class StuckClient:
         def __init__(self, server, session_key="", answer_by=None):

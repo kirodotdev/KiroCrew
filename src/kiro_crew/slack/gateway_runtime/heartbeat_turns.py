@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         ToolApprovalPolicy,
         _annotate_model_fallback,
         _build_heartbeat_hooks,
+        classify_stop_reason,
         configured_fallback_chain,
         consume_reinjection,
         declared_mcp_not_ready_change,
@@ -270,6 +271,20 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 result_text = (
                     "_Heartbeat task turn wrote no reply. It stays in HEARTBEAT.md "
                     "and runs again next beat._"
+                )
+            elif _turn_stop["reason"] and not classify_stop_reason(_turn_stop["reason"]).is_success:
+                # The engine cut the turn (request or output cap, refusal, a
+                # cancel, an error): its text is a partial answer, so the task
+                # is not finished. ``end_turn`` and an empty reason stay done.
+                logger.info(
+                    "Heartbeat task turn stopped early (%s), keeping: %s",
+                    _turn_stop["reason"],
+                    redact_log_via_context(task_text)[:80],
+                )
+                kept_unfinished = True
+                result_text = (
+                    f"_Heartbeat task turn stopped early ({_turn_stop['reason'][:60]}). "
+                    "It stays in HEARTBEAT.md and runs again next beat._\n\n" + result_text
                 )
             result_text = _annotate_model_fallback(
                 result_text, client, stop_reason=_turn_stop["reason"]

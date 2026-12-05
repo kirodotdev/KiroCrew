@@ -591,6 +591,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     [
         {"agentSpawn": [{"command": "x"}], "userPromptSubmit": [{"command": "y"}]},
         [{"event": "stop", "command": "x"}, {"event": "postToolUse", "command": "y"}],
+        [{"trigger": "SubagentStop", "action": {"type": "command", "command": "x"}}],
     ],
 )
 def test_a_held_hook_that_sees_no_call_before_it_runs_holds_no_call(ledger, hooks):

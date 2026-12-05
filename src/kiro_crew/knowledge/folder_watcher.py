@@ -26,7 +26,7 @@ from .folder_extraction_backfill import backfill_for_scan, backfill_last, backfi
 from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
-from .readers import FileReader
+from .readers import FileReader, open_shared
 from .store import is_auto_registered
 
 logger = logging.getLogger(__name__)
@@ -1592,7 +1592,7 @@ class FolderWatcher:
             if is_sensitive_path(resolved):
                 return None
             h = hashlib.sha256()
-            with open(resolved, "rb") as f:
+            with open_shared(resolved) as f:
                 for chunk in iter(lambda: f.read(8192), b""):
                     h.update(chunk)
             return h.hexdigest()

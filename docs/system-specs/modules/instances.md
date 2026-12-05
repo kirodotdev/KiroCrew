@@ -799,9 +799,9 @@ tunnel read it. `POST /api/instances/{id}/connect` answers `409` with
 `code: restarting` before the manager is called, and the startup revive stops
 at the next instance (the `was_connected` intent stays, so the new image
 revives the rest). `?only_if_connected=1` starts nothing and is answered as
-usual. The seam stops the tunnels one after another inside `shutdown()`, so its
-10 s bound covers about two forwarders that ignore SIGTERM (each costs its 5 s
-wait), not an arbitrary number.
+usual. `shutdown()` stops every tunnel at once, so the 5 s wait of each
+forwarder that ignores SIGTERM runs beside the others' and the seam's 10 s
+bound covers any number of them.
 
 The seam is for owners that supervise a child process. A cleanup hook whose
 resources end with the exec (in-memory state, files, sockets the exec closes)
@@ -822,9 +822,8 @@ that lock, so it stops nothing. The connect gate above stops new connects from
 starting, but a connect already in flight keeps its lock. Making `shutdown()`
 independent of that lock is separate work.
 
-A forwarder the seam does not stop in time (the lock wait above, or more
-forwarders ignoring SIGTERM than the bound covers) outlives the exec as before
-this seam existed, and that leak is accepted. The new image does not reclaim it
+A forwarder the seam does not stop in time (the lock wait above) outlives the
+exec as before this seam existed, and that leak is accepted. The new image does not reclaim it
 at startup. On POSIX the exec keeps both the pid and the process start time, so kernel facts cannot tell
 a child of the old image from one of the new image. Telling them apart would
 need an in-process boot mark compared against each platform's start token, on
@@ -1343,7 +1342,9 @@ running when the modal closes, and shows as a row of My Crews. A
 `kirocrew://remote-crew/add` link opens the modal on the add form.
 
 A crew row, collapsed, shows its icon, name, status (Connected, Disconnected,
-Stopped, Connections: Off) and source badges (**EC2** and **SSM** or **SSH**),
+Stopped, Connections: Off; Deleting… or Stopping… while a delete or stop of
+that cloud crew is in flight, since its tunnel reports Connected until the
+machine is gone) and source badges (**EC2** and **SSM** or **SSH**),
 any blocking tag (**Needs sign-in**, **Can't connect** for a tunnel error, the
 **Behind** version badge), and ONE main action for its state, in this order:
 an armed confirm or a teardown in progress holds the slot; then **Start** for
@@ -1844,6 +1845,7 @@ when AWS is reachable.
 | `GET /api/cloud/launch` | List launch jobs, in progress and finished. |
 | `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
 | `GET /api/cloud/launch/{id}` | Poll one job: per-step state plus the device-code prompt while signing in. |
+| `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
 | `GET /api/cloud/launch/{id}/task` | The current ECS state of the container task a finished Fargate launch recorded: one `describe-tasks` for that ARN, answered as `{job_id, task_arn, read_at, task}` where `task` is the sighting (cluster, task id, `last_status`, `desired_status`, `started_at`, `stopped_at`, `stopped_reason`) or `null` when ECS does not list the ARN, and `read_at` is when this read happened. Read-only and owner-only; POSIX-gated like every route here that runs the AWS CLI. Refusals name their cause: `launch_job_not_found` (404), `launch_task_not_recorded` and `unknown_provisioner` (400), `provisioner_cannot_describe` (400, a lane without this read, by capability rather than by id), `aws_call_failed` (502). |
 | `POST /api/cloud/launch/{id}/cancel` | Request cancellation; honored between steps and inside the sign-in wait. A cancel during provisioning is acted on when the provision step returns; the EC2 engine ends its deploy within about a second of the cancel (a launch resumed after a restart still waits for its stack), and the stack it created is rolled back. It also stops the remote `kiro-cli login` **before** that rollback and regardless of whether the rollback confirms: teardown can end in `DELETE_FAILED`, and an instance that survives with a login still polling would sign the crew in minutes after the owner cancelled. Stopping the login is deliberately not a `logout` — the box may hold an older session the cancelled attempt never touched. The job is saved `cancelled` at once with the provision step `active` and "Removing <tag>…" until the delete confirms, then `done` with "Removed <tag> after cancellation.", or `failed` with the error on the job; the dashboard keeps polling a cancelled job while that step is active. The cancel is written to the job file before the `200`, so a gateway restart before the worker acts on it still rolls the stack back (the `launch_job.py` row of [cloud.md](cloud.md)). |
 | `POST /api/cloud/launch/{id}/signin` | Acknowledge the device-code prompt (`409` when none is pending). |
@@ -1874,6 +1876,23 @@ saves `never_created: true`. The built-in `aws_ec2` Set up form treats that job
 like a failure before provisioning: its line says how to retry and Launch itself
 is the retry. Any other failure from provisioning on keeps its same-settings
 guard, so repeating the settings takes "Launch another crew".
+
+**A launch that did not start keeps the end of its machine's output.** An
+exception from `provision` may carry `failure_log`, the machine's last output
+before it was removed; when the provision step is the one that failed, `run_launch` stores it on the job as `failure_log`
+(`cloud/launch_failure_log.py`: credentials redacted through
+`redact_via_context`, the user name in a home path replaced by `~`, the last 60
+lines of at most 400 characters, the truncation marker included). The job's error line and the step detail get the same home-path scrub. The managed-environment lane passes the output
+of the install step that stopped. The failed launch card shows it behind
+**Show log** / **Hide log**, drops the "runs on the gateway" line, and can be
+closed: closing a `left_nothing` job deletes its record (`DELETE
+/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. Closing
+a failed card records its `created_at` in this browser (`mc-cloud-launch-closed-before`),
+and no finished launch from then or before gets the card back, so an older one does
+not take its place. The card stays when the person leaves the page, and the next
+launch replaces it. `LaunchJobStore.create` deletes the same lane's earlier
+`left_nothing` records (best effort: one it cannot remove waits for the next launch),
+so at most one such record per lane waits on disk.
 
 **A skip during sign-in startup is honored when startup returns**, even if it
 returns no device-code URL. An unconfirmed login is stopped and marked skipped;
@@ -2547,9 +2566,13 @@ Two SSM-specific behaviours:
   `terminate()` on the `aws` wrapper alone orphans it and wedges the port. Doing
   this with raw `os.killpg`/`os.getpgid` would silently degrade to
   wrapper-only termination on Windows, which Kiro Crew supports. Windows records
-  no process group, so a plugin that outlives an already-exited wrapper is not
-  reaped there; when either pipe is still open after the settle wait, teardown
-  logs a WARNING naming the instance and `127.0.0.1:<port>`, and signals nothing.
+  no process group and `taskkill /T` cannot walk a tree whose root has exited,
+  so the wrapper's creation time is read at spawn. When either pipe is still
+  open after the settle wait, teardown drains what the exited wrapper anchors
+  through `platform_compat.kill_process_tree_pinned` against that identity, off
+  the loop, and waits for the forward to settle. Only when the identity is
+  missing, the drain refuses or raises, or the pipes stay open does it log one
+  WARNING naming the instance and `127.0.0.1:<port>`.
 - **Readiness timeout.** `session-manager-plugin` completes a WebSocket handshake
   with the SSM service before binding, so the SSM transport uses a longer default
   connect timeout than a direct ssh TCP connect. An explicit caller-supplied
@@ -2560,10 +2583,11 @@ credentials, `ssm:StartSession` denial, missing plugin, target not a connected
 managed node, local bind conflict) rather than running SSM stderr through the ssh
 auth/transport matchers, which would mislabel an `AccessDenied` as an ssh auth
 failure. The detail it quotes is cut to 200 characters (`_BANNER_DETAIL_MAX_CHARS`),
-except an `ssm:StartSession` denial, which keeps 400
-(`_SSM_DENIAL_DETAIL_MAX_CHARS`) so AWS's one sentence still names the action,
-the resource to grant and the policy gap. A denial whose text names StartSession
-(not, say, a refused AssumeRole) also sets
+except an IAM denial, which is kept whole up to the stderr buffer's own bound
+(`_MAX_STDERR_CHARS`), so AWS's one sentence still names the action, the
+resource to grant and the policy gap however long the role, session or resource
+name. A denial whose text names StartSession (not, say, a refused AssumeRole)
+also sets
 `TunnelStatus.error_code = "ssm_start_session_denied"`, kept beside the reason
 after the failed tunnel is dropped (`last_error_code`, read only while
 `last_error` still answers that reason). Settings → Remote Crew shows a plain

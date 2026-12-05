@@ -110,7 +110,11 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # run's own failure. Imported here: these functions run with the
     # gateway's module globals.
     from kiro_crew.preview_text import clip_preview
-    from kiro_crew.subagent_ending import SubagentEnding
+    from kiro_crew.subagent_ending import (
+        STOPPED_AS_IT_FINISHED,
+        STOPPED_BEFORE_COMPLETING,
+        SubagentEnding,
+    )
 
     ending = info.ending
     if ending is SubagentEnding.INTERRUPTED_BY_PARENT:
@@ -164,15 +168,10 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         _origin = getattr(info, "_stop_origin", "") or "stopped by user"
         _who = "Stopped by the user" if _origin == "stopped by user" else f"Stopped ({_origin})"
         if _finished_answer:
-            detail = (
-                f"{_who} as it finished its answer. Do NOT retry it unprompted."
-                f"\n\nIts answer:\n{_finished_answer}"
-            )
+            detail = f"{_who} {STOPPED_AS_IT_FINISHED}\n\nIts answer:\n{_finished_answer}"
         else:
-            detail = (
-                f"{_who} before completing. Do NOT treat this as "
-                "a finished result or retry it unprompted."
-                + (f"\n\nPartial output:\n{_partial}" if _partial else "")
+            detail = f"{_who} {STOPPED_BEFORE_COMPLETING}" + (
+                f"\n\nPartial output:\n{_partial}" if _partial else ""
             )
     elif info.error:
         detail = f"Error: {info.error}"

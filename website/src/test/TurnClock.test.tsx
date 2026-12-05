@@ -57,6 +57,11 @@ describe('TurnClock', () => {
     localStorage.clear()
   })
 
+  it('shows no clock while the turn still waits in fair admission', () => {
+    renderWith(<TurnClock slot="slot-1" />, [slot({ admission_queued: true })])
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+  })
+
   it("counts on the gateway's clock, so a browser running behind it shows no skew", () => {
     // The gateway's clock is 90 s ahead of this browser's: the run began 90 s ago.
     noteServerNow(T0_SECS + 90)

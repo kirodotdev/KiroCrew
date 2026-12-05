@@ -760,6 +760,8 @@ export default function OpsMissionControlPage() {
             <CardTitle>{i18nT('apps.opsMissionControl.opsMissionControlPage.board')}</CardTitle>
             {stateQuery.isLoading ? (
               <p className="text-sm text-muted">{i18nT('apps.opsMissionControl.opsMissionControlPage.loading')}</p>
+            ) : stateQuery.isError && !state ? (
+              <ErrorNotice message={stateQuery.error.message} askAgent />
             ) : incidents.length === 0 ? (
               /* An empty board is a claim about the world, and this used to make it
                  unconditionally: "Nothing is firing" was rendered whenever the incident
@@ -1440,7 +1442,9 @@ export default function OpsMissionControlPage() {
           <CardTitle>
             <BookOpen className="lucide-inline" /> {i18nT('apps.opsMissionControl.opsMissionControlPage.knowledge_ledger')}
           </CardTitle>
-          {ledgerEntries.length === 0 ? (
+          {ledgerQuery.isError && !ledgerQuery.data ? (
+            <ErrorNotice className="mt-2" message={ledgerQuery.error.message} askAgent />
+          ) : ledgerEntries.length === 0 ? (
             <p className="text-sm text-muted mt-2">
               {i18nT('apps.opsMissionControl.opsMissionControlPage.empty_each_investigation_that_finds_a_reusable_f')}
             </p>

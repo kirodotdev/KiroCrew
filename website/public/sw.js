@@ -243,6 +243,10 @@ self.addEventListener('fetch', e => {
   // Leave navigation and failures to the browser. Electron app-window hosts
   // already fail closed on 4xx/5xx and transport errors.
   if (url.pathname.startsWith('/app-windows/')) return
+  // A guide link opened as an address. The gateway starts its guide only for a
+  // navigation the browser marks as the person's own (`Sec-Fetch-User: ?1`),
+  // and a worker's re-fetch carries no such mark, so the browser fetches it.
+  if (url.pathname.startsWith('/go/')) return
   // App backends (e.g. /apps/dev-fleet/api/*)
   if (url.pathname.startsWith('/apps/')) return
   // Vite content-hashed assets — the immutable HTTP cache still owns them, so

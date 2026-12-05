@@ -391,6 +391,20 @@ describe('shared change card layout', () => {
     expect(L('cancel')).toBe('Decline')
     expect(screen.getByTestId('change-card-apply').textContent).toBe(L('primary_crewmate_goal'))
   })
+
+  // A muted, borderless label beside the filled accept button reads as
+  // disabled, so the footer's decline and dismiss are the shared secondary
+  // Btn as it is drawn, with only the 44px height added.
+  it('draws the decline and the dismiss as the shared secondary button, not muted', async () => {
+    pending = [card({ id: 'k1' }), card({ id: 'k2', expires_at: NOW - 1000 })]
+    renderCards()
+    const buttons = [await screen.findByTestId('change-card-cancel'), await screen.findByTestId('change-card-dismiss')]
+    for (const button of buttons) {
+      const classes = button.className.split(/\s+/)
+      expect(classes).not.toContain('text-muted')
+      expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
+    }
+  })
 })
 
 describe('change card', () => {

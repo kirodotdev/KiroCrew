@@ -282,6 +282,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         runs_as_bot_of,
     )
     from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
+    from kiro_crew.mcp_shared import call_tool_with_logging
 
     name, arguments = body.get("name"), body.get("arguments")
     if (
@@ -377,6 +378,19 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         bot_thread = ""
     caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
     loop = asyncio.get_running_loop()
+    # An unreadable store loads as an EMPTY list, which the tools would answer as
+    # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
+    # reads the latch that this same refresh set or cleared. cron_add already
+    # refuses an unreadable store itself, after its channel-agent containment and
+    # capability gate, so it keeps that order.
+    store_refusal = ""
+    crons = getattr(state, "crons", None)
+    if crons is not None and name != "cron_add":
+        await crons.list_jobs_async(True)
+        try:
+            crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            store_refusal = f"Error: {exc}"
 
     def dispatch() -> str:
         # A tool that calls back into the gateway (cron_add creating a missing
@@ -407,6 +421,17 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         # tab moved on this route's loop, which this call reaches through here.
         route_call = mcp_cron.set_route_call(request, loop)
         try:
+            if store_refusal:
+                # The same validated, audited boundary the tool call takes, so the
+                # refusal is recorded as a failed invocation by this caller.
+                return call_tool_with_logging(
+                    name,
+                    arguments,
+                    mcp_cron._validate_args,
+                    lambda _name, _args: store_refusal,
+                    session_key=actual,
+                    downstream_service="kirocrew-cron",
+                )
             return mcp_cron._call_tool_locally(name, arguments)
         finally:
             mcp_cron.reset_route_call(route_call)

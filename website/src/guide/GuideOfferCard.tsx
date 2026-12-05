@@ -255,7 +255,7 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={() => { acted.current = true; ctx.cancel(offered!) }}
                 disabled={ctx.busy}
                 data-testid="guide-dismiss"

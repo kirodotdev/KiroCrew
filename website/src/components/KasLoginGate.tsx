@@ -34,6 +34,7 @@ import ErrorNotice from './ErrorNotice'
 import KasProfileChoice from './KasProfileChoice'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
+import ShownLink from './ShownLink'
 import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -220,7 +221,8 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
 /**
  * The device-code screen in card chrome (the sign-in dialog and Settings > Kiro
  * account): a heading and one-line hint unless the host draws them, a full-width
- * button that opens the issuer's page, a Copy link text button under it, the
+ * button that opens the issuer's page, the link itself in small text under it
+ * (the way on when the press opens nothing), a Copy link text button, the
  * code in a box the same width, one waiting line, and a back control to the
  * choices (the host's, else its own). The code has no copy control: it is only
  * compared by eye against the issuer's page, never typed. A copy that fails
@@ -283,9 +285,8 @@ function DeviceCodeCard({
         >
           {i18nT('components.kasLogin.open_sign_in_page')}
         </a>
-      ) : (
-        <code className="min-w-0 overflow-x-auto font-mono text-[13px] text-text-strong">{session.verification_uri_complete}</code>
-      )}
+      ) : null}
+      <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" />
       <Btn type="button" onClick={() => void copyLink()} className={`mx-auto mt-2 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-copy-link-text">
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         {copied ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_link')}
@@ -786,6 +787,9 @@ function LoopbackWaiting({
           {i18nT('components.kasLogin.loopback_use_code')}
         </Btn>
       </div>
+      {/* The page opens on its own after an await, which a popup blocker
+          refuses; the address itself stays on screen as the way on. */}
+      <ShownLink url={session.auth_url} className="mt-3 max-w-md" testId="kas-login-auth-url" />
       <button
         type="button"
         disabled={busy}

@@ -72,6 +72,11 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_SUCCEEDED,
+    classify_stop_reason,
+)
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_TIMEOUT,
     split_trailing_protocol_suffix,
@@ -160,6 +165,8 @@ logger = logging.getLogger("kiro_crew.discord.renderer")
 #: Sent in place of a length-rotation part that could not be delivered, so the
 #: parts on either side of the gap do not read as one continuous answer.
 LOST_PART_NOTICE = "Part of this reply may not have been delivered."
+#: The stop classes a steered turn with nothing left to seal ends quietly on.
+_ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 _UPLOAD_LIMITS = ExtractLimits(
     max_files=DISCORD_MAX_FILES_PER_MESSAGE,
@@ -1404,8 +1411,14 @@ class DiscordRenderer(Renderer):
             # `_seal_current` posts nothing for it. The driver's verdict is the
             # authority on "the whole turn had no text" -- when it holds one,
             # this is the only chance to say so, and the dispatcher is about to
-            # record the notice as posted.
-            if self._seal_count > 0 and components is None and not self.empty_turn_notice:
+            # record the notice as posted. A turn that failed (an ``error:`` stop
+            # such as a tool stall included) is not carried: the live bubble its
+            # `🔧 {tool}…` frame opened gets the failure text below.
+            carried = self._seal_count > 0 and components is None and not self.empty_turn_notice
+            failed = not ok or (
+                carried and classify_stop_reason(stop_reason).name not in _ENDED_WELL
+            )
+            if carried and not failed:
                 await self._maybe_send_redaction_notice()
                 return
             # The driver's verdict first: a turn that CLOSED with no text is
@@ -1414,7 +1427,9 @@ class DiscordRenderer(Renderer):
             # reads as a finished reply. The bare ellipsis remains only for a
             # close the driver did not judge (a cancel); a close after an
             # exception keeps the explicit error placeholder.
-            placeholder = self.empty_turn_notice or ("…" if ok else "⚠️ Error — please try again")
+            placeholder = self.empty_turn_notice or (
+                "⚠️ Error — please try again" if failed else "…"
+            )
             if steer_summary:
                 # The chip is the USER's typed words, and this path hands them to
                 # the client directly rather than through `_seal_current`, so the

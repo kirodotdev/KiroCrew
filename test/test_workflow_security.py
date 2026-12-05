@@ -493,6 +493,23 @@ class TestMaxTurns:
         assert result == "done"
 
 
+class TestToolCallHookSession:
+    """The auto-approved PreToolUse fire names the turn's own session."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("session_key", "expected"), [("cron:x", "cron:x"), ("", None)])
+    async def test_tool_call_fire_carries_the_session_key(self, mock_sel, session_key, expected):
+        events = [
+            FakeEvent(kind="tool_call", title="safe_tool", tool_input=""),
+            FakeEvent(kind="complete", title=""),
+        ]
+        fire = AsyncMock()
+        with patch("kiro_crew.llm_helpers_parts.turn_stream.fire_tool_hooks", fire):
+            await stream_and_collect(FakeProvider(events), "test", session_key=session_key)
+        assert fire.await_count == 1
+        assert fire.await_args.kwargs["session_key"] == expected
+
+
 # ── agent_exec redaction tests ──
 
 

@@ -139,6 +139,10 @@ const SYSTEM_NOTE_TITLE_KEY = {
   terminal_exited_code: 'components.notifications.systemNote.terminal_exited_title',
   terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_title',
   terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_title',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_title',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -174,6 +178,10 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   terminal_exited_code: 'components.notifications.systemNote.terminal_exited_code_body',
   terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_signal_body',
   terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_signal_number_body',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_body',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway

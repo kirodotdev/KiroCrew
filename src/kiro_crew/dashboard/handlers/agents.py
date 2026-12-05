@@ -1628,18 +1628,39 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
 
     hidden = await unchatted_legacy_bindings(cfg, state)
 
-    # Which rows are bound to their own mate file: one file stat per row, so it
-    # runs off the loop, against the config already in hand.
+    # Per row, which rows are bound to their own mate file and the model the
+    # agent sets itself (its crew pin, ``templates.<name>.model`` or its template
+    # file's ``model``: ``resolve_agent_tier_model``). Both read files, so one
+    # pass runs off the loop, against the config already in hand.
+    from kiro_crew.config.loader import resolve_agent_tier_model
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, pinned_entitlement_backend
     from kiro_crew.mate_capabilities import owns_mate_file
 
-    def _mate_file_owners() -> set[str]:
-        return {
-            name
-            for name, agent_cfg in cfg.agents.items()
-            if name not in hidden and owns_mate_file(name, agent_cfg.kiro_agent)
-        }
+    def _own_model(name: str) -> str:
+        # Judged where the Bot's chats start: its harness pin or worker-spec KAS, else
+        # its member route if it has a member id, else (or unstartable) Settings.
+        try:
+            backend: str | None = (
+                _pin_entitlement_backend(cfg, name)
+                if cfg.agents[name].member_id
+                else pinned_entitlement_backend(cfg, name, None)
+            )
+        except CrewmateHarnessUnavailable:
+            backend = None
+        return resolve_agent_tier_model(cfg, name, backend=backend)
 
-    mate_owners = await asyncio.to_thread(_mate_file_owners)
+    def _file_derived() -> tuple[set[str], dict[str, str]]:
+        owners: set[str] = set()
+        own_models: dict[str, str] = {}
+        for name, agent_cfg in cfg.agents.items():
+            if name in hidden:
+                continue
+            if owns_mate_file(name, agent_cfg.kiro_agent):
+                owners.add(name)
+            own_models[name] = _own_model(name)
+        return owners, own_models
+
+    mate_owners, own_models = await asyncio.to_thread(_file_derived)
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1647,6 +1668,9 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         row = _agent_roster_row(name, "global", agent_cfg, redact=redact)
         # Keyed on the config name: the row's own ``name`` may be masked.
         row["owns_mate_file"] = name in mate_owners
+        # Template files are agent- and package-writable, so this is record
+        # content like ``model`` and is masked the same way.
+        row["own_model"] = _roster_mask(own_models.get(name, ""))
         agents.append(row)
 
     # Project rows come from a directory scan, so it runs on the discovery

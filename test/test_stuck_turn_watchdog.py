@@ -277,6 +277,12 @@ async def test_backend_silence_without_a_park_still_trips_the_arm(monkeypatch):
     handle = _make_handle()
     handle._queue.put_nowait(_tool_call_frame())
 
+    async def _answer(method, *args, **kwargs):
+        if method == "session/cancel":  # the engine ends the cancelled prompt
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
+
+    handle._runtime.send_notification.side_effect = _answer
+
     # Drive the generator directly: no consumer park is recorded, so the idle
     # interval is pure backend silence.
     events = [ev async for ev in handle._dispatch_events(1, timeout=default_timeout())]

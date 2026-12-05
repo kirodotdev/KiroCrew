@@ -285,6 +285,7 @@ async def _deliver_cron_agent_result(
                 f"{channel_caption}\n\n{result_text}" if channel_caption else result_text,
                 actor_key=session_key,
                 pin=(job.channel_type, job.target_id),
+                markdown=True,
             )
         except Exception:
             # The job SUCCEEDED. Letting a delivery error reach the

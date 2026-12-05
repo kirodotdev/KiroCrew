@@ -180,6 +180,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
+  // The OS refused to open a link in the browser (external-scheme.js,
+  // openExternalSafely). Only an http(s) address reaches the page.
+  onExternalOpenFailed: (cb) => {
+    const handler = (_e, url) => {
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+    };
+    ipcRenderer.on("external-open-failed", handler);
+    return () => ipcRenderer.removeListener("external-open-failed", handler);
+  },
   // The OS session locked (macOS and Windows; see session-lock.js). The page
   // stops a dictation that is still recording.
   onSessionLocked: (cb) => {

@@ -100,6 +100,11 @@ export const SET_LINK_COLORS_NOW = `  setLinkColorsNow(colors) {
   }
 `
 
+/** cosmos.gl's pointerenter, rewritten: a finger is no hover pointer, and its entry clears the stored hover. */
+export const TOUCH_ENTER = 'this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, i.pointerType === "touch" && (this.currentEvent = i, this.processHoverResult(null, null)), this.requestRender()'
+/** cosmos.gl's pointermove, rewritten: a finger is no hover pointer. */
+export const TOUCH_MOVE = 'if (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i,'
+
 const REWRITES = [
   ['  setPointImageSizes(e) {\n', SET_POINT_ACTIVITY + '  setPointImageSizes(e) {\n'],
   ['  setLinkColors(e) {\n', SET_LINK_COLORS_NOW + '  setLinkColors(e) {\n'],
@@ -109,6 +114,16 @@ const REWRITES = [
   // A finger, or a press that is not the primary mouse button, starts a pan far more
   // often than it taps a mark: the blocking pick waits for the click it would serve.
   ['this.updateMousePosition(i), this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"', 'this.updateMousePosition(i), this._kcPickOnClick = i.pointerType !== "mouse" || i.button !== 0, this._kcPickOnClick || this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"'],
+  // A finger has no hover. Left as a pointer on the canvas, every few frames of a pan it
+  // asks for a hover pick, whose GPU read holds the next frames until it returns (on a
+  // 3x phone canvas, several frames: the marks and names stand still mid-pan). A tap
+  // still picks its mark, at its click, through the blocking pick above. A finger that
+  // enters drops what a mouse or pen left hovered (ring, the tab's hover state): an
+  // uninterrupted tap whose pick cannot run then clicks the background, not that older
+  // mark. A mouse that moves between the finger's entry and its click stores a hover
+  // again, and that click goes to the mark under the mouse.
+  ['this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.requestRender()', TOUCH_ENTER],
+  ['if (this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i,', TOUCH_MOVE],
   // A finger resting mid-pan fires the long press: with no context-menu handler its
   // blocking pick serves nothing.
   ['this._longPressTimerId = void 0, !this._isDestroyed && (this.findHoveredItem(!0),', 'this._longPressTimerId = void 0, !this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu || this.config.onLinkContextMenu || this.config.onBackgroundContextMenu) && this.findHoveredItem(!0),'],
