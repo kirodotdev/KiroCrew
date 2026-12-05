@@ -444,6 +444,27 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert [r["outcome"] for r in adopted_tree["rows"]] == ["denied"]
         assert adopted_tree["rows"][0]["operation"] == "app_seams_load"
 
+    def test_a_tree_adopted_at_an_earlier_pin_registers_with_no_argument(
+        self, adopted_tree, tmp_path
+    ):
+        """An earlier pin's ``register()`` takes no parameter and registers on its own."""
+        hook = tmp_path / "fixture-app" / "backend" / "seams.py"
+        hook.write_text(
+            _ADOPTED_SEAMS.replace("def register(registry):", "def register():")
+            .replace(
+                "registry.register(registry.SEAM_FIXTURE,", "_seams.register(_seams.SEAM_FIXTURE,"
+            )
+            .replace(
+                'APP_ID = "fixture-app"',
+                'from kiro_crew.apps import seams as _seams\n\nAPP_ID = "fixture-app"',
+            ),
+            encoding="utf-8",
+        )
+        provider = seams.provider("fixture_seam")
+        assert provider is not None, "the earlier pin's hook registered nothing"
+        assert provider.answer() == "from the adopted tree"
+        assert seams._builtin_providers["fixture_seam"][0] == "fixture-app"
+
     def test_a_tree_without_the_hook_registers_nothing(self, adopted_tree, tmp_path):
         (tmp_path / "fixture-app" / "backend" / "seams.py").unlink()
         assert seams.provider("fixture_seam") is None
