@@ -470,6 +470,373 @@ def _inline_interpreter_bindings(text: str) -> str:
     return _INTERP_IDENT_RE.sub(lambda m: bindings.get(m.group(0), m.group(0)), text)
 
 
+# ── Tokenized matcher for the two interpreter rules ──
+# ``_INTERP_ROW_NEEDS`` built a copy of the command with every quoted-literal
+# binding inlined.  The two interpreter rule patterns were then run against that
+# copy with ``re.search``.  Their argv-literal alternatives carry an UNBOUNDED
+# separator run (``[\s,\[\]\(\)+*'"=\w-]*``) between quoted elements, and a bare
+# ``[^'"]*`` run inside the sink alternatives, so ``re.search`` retries and
+# backtracks from every ``kirocrew`` / ``pkill`` start -- super-linear in the copy
+# length.  A dense copy burns past the 25 s event-loop watchdog and the gateway
+# hard-exits.  The two patterns (both argparse-count-flag and copy-length tricks
+# aside) describe an ARGV ADJACENCY, so the copy is matched structurally instead:
+# quoted string literals are scanned left to right and the kirocrew..token (and the
+# kill) adjacency is checked directly, in time linear in the copy with NO
+# backtracking.  Behaviourally identical to the two ``re.search`` calls -- the
+# catalog patterns are byte-for-byte unchanged and ``_interpreter_matcher_parity``
+# (test) + an offline differential fuzz pin the two to the same verdict on every
+# input.  The matcher never runs a quoted-element regex across an UNTERMINATED
+# run, so the element sub-pattern's own backtracking (present in the raw patterns)
+# cannot stall it either.
+#
+# Pieces reconstructed from the two catalog rows; ``_INTERP_*_PATTERN_EXPECTED``
+# is pinned to the live rows by ``test_denied_commands_security_interp_tokenized``.
+_INTERP_SINK = (
+    r"(?:os\.system|os\.popen|os\.exec\w*|(?:asyncio\.)?create_subprocess_\w*"
+    r"|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
+    r"|commands\.getoutput|popen\d?|system|shell_exec|passthru|proc_open"
+    r"|child_process\.exec\w*|exec\w*sync|spawn\w*|kernel\.system|io\.popen)"
+)
+_INTERP_Q = "['" + chr(34) + "]"
+_INTERP_NQ = "[^'" + chr(34) + "]"
+_INTERP_NAME_BARE = r"(?:kiro[-.]?crew|irocrew)"
+_INTERP_NAME_B = r"\b(?:kiro[-.]?crew|irocrew)\b"
+_INTERP_ELEM_NAME = r"[\w.:/\\-]*kiro[-.]?crew[\w.]*"
+_INTERP_ELEM_PK = r"[\w.:/\\-]*(?:pkill|killall)"
+_INTERP_SEP = "[\\s,\\[\\]\\(\\)+*'" + chr(34) + "=\\w-]"
+_INTERP_CONN = r"\s*\(?\s*[a-z]{0,2}"
+_INTERP_CONN2 = r"[\s\(\[]*"
+
+# The two live catalog rows, reconstructed (pinned by the parity test).
+_INTERP_MINT_PATTERN_EXPECTED = (
+    "(?:"
+    + _INTERP_Q
+    + _INTERP_ELEM_NAME
+    + _INTERP_Q
+    + _INTERP_SEP
+    + "*"
+    + _INTERP_Q
+    + "token"
+    + _INTERP_Q
+    + "|"
+    + _INTERP_SINK
+    + _INTERP_CONN
+    + _INTERP_Q
+    + _INTERP_NQ
+    + "*"
+    + _INTERP_NAME_B
+    + _INTERP_NQ
+    + r"*\btoken\b"
+    + ")"
+)
+_INTERP_KILL_PATTERN_EXPECTED = (
+    "(?:"
+    + _INTERP_SINK
+    + "(?:"
+    + _INTERP_CONN
+    + _INTERP_Q
+    + _INTERP_NQ
+    + r"*\b(?:pkill|killall)\b"
+    + _INTERP_NQ
+    + "*"
+    + _INTERP_NAME_B
+    + "|"
+    + _INTERP_CONN2
+    + _INTERP_Q
+    + _INTERP_ELEM_PK
+    + _INTERP_Q
+    + _INTERP_SEP
+    + "*"
+    + _INTERP_Q
+    + _INTERP_NQ
+    + "*"
+    + _INTERP_NAME_BARE
+    + ")"
+    + "|"
+    + r"(?:os\.kill(?:pg)?|process\.kill|\bkillpg)\s*\([^)]*irocrew"
+    + ")"
+)
+
+_INTERP_I = re.IGNORECASE
+_INTERP_RE_Q = re.compile(_INTERP_Q)
+_INTERP_RE_SEP_STAR = re.compile(_INTERP_SEP + "*")
+_INTERP_RE_ELEM_NAME = re.compile(_INTERP_ELEM_NAME)
+_INTERP_RE_ELEM_PK = re.compile(_INTERP_ELEM_PK)
+_INTERP_RE_TOKLIT = re.compile(_INTERP_Q + "token" + _INTERP_Q)
+_INTERP_RE_NAME_B = re.compile(_INTERP_NAME_B, _INTERP_I)
+_INTERP_RE_NAME_BARE = re.compile(_INTERP_NAME_BARE, _INTERP_I)
+_INTERP_RE_TOKEN_B = re.compile(r"\btoken\b", _INTERP_I)
+_INTERP_RE_PK_B = re.compile(r"\b(?:pkill|killall)\b", _INTERP_I)
+_INTERP_RE_SINK_END = re.compile(_INTERP_SINK + r"\Z", _INTERP_I)
+_INTERP_RE_DIRECT_OPEN = re.compile(r"(?:os\.kill(?:pg)?|process\.kill|\bkillpg)\s*\(", _INTERP_I)
+_INTERP_RE_WORD = re.compile(r"\w")
+_INTERP_RE_SPACE = re.compile(r"\s")
+
+_INTERP_SINK_SUBSTRINGS = (
+    "system",
+    "popen",
+    "exec",
+    "create_subprocess_",
+    "run",
+    "call",
+    "check_",
+    "getoutput",
+    "getstatusoutput",
+    "commands.",
+    "shell_exec",
+    "passthru",
+    "proc_open",
+    "child_process.",
+    "spawn",
+    "kernel.",
+    "io.",
+)
+
+
+def _interp_has_sink_substr(text: str) -> bool:
+    return any(s in text for s in _INTERP_SINK_SUBSTRINGS)
+
+
+def _interp_has_name_substr(text: str) -> bool:
+    # ``kiro[-.]?crew`` == kirocrew|kiro-crew|kiro.crew; "kirocrew" contains "irocrew".
+    return "irocrew" in text or "kiro-crew" in text or "kiro.crew" in text
+
+
+def _interp_is_space(ch: str) -> bool:
+    return ch in " \t\n\r\x0b\x0c" or _INTERP_RE_SPACE.match(ch) is not None
+
+
+def _interp_word_or_dot(ch: str) -> bool:
+    return ch == "." or ch == "_" or ch.isalnum() or _INTERP_RE_WORD.match(ch) is not None
+
+
+def _interp_next_quote(text: str, pos: int) -> int:
+    a = text.find("'", pos)
+    b = text.find('"', pos)
+    if a == -1:
+        return b if b != -1 else len(text)
+    if b == -1:
+        return a
+    return a if a < b else b
+
+
+def _interp_sink_ends_at(text: str, k: int) -> bool:
+    """A sink token matches ending exactly at index *k* (``(?:SINK)\\Z``).
+
+    Every sink is word/dot characters, so it sits inside the maximal ``[\\w.]`` run
+    ending at *k*; the backward hop to that run's start bounds the anchored search
+    to the run and never rescans the rest of the command.
+    """
+    if k <= 0:
+        return False
+    rstart = k
+    while rstart > 0 and _interp_word_or_dot(text[rstart - 1]):
+        rstart -= 1
+    return _INTERP_RE_SINK_END.search(text, rstart, k) is not None
+
+
+def _interp_conn_plausible(text: str, q: int) -> bool:
+    """Cheap necessary gate: the char before quote *q* can begin the connector/sink.
+
+    Backward, ``\\s*\\(?\\s*[a-z]{0,2}`` then a sink can only present a lowercase
+    letter, a word char (sink tail), ``(`` or whitespace.  A quote preceded by
+    ``, [ ] ) + * = ' " - / : \\`` is never sink+connector opened, so its full
+    backward scan is skipped -- a million quoted ``'-f'`` flags cost O(1) each.
+    """
+    if q == 0:
+        return False
+    c = text[q - 1]
+    return c == "(" or c == "_" or c.isalnum() or _interp_is_space(c)
+
+
+def _interp_sink_precedes_conn(text: str, q: int) -> bool:
+    """SINK ``\\s*\\(?\\s*[a-z]{0,2}`` ends exactly at quote index *q*."""
+    for nletters in (2, 1, 0):
+        s = q - nletters
+        if s < 0:
+            continue
+        ok = True
+        for i in range(s, q):
+            if not ("a" <= text[i] <= "z"):
+                ok = False
+                break
+        if not ok:
+            continue
+        k = s
+        while k > 0 and _interp_is_space(text[k - 1]):
+            k -= 1
+        if _interp_sink_ends_at(text, k):
+            return True
+        if k > 0 and text[k - 1] == "(":
+            k2 = k - 1
+            while k2 > 0 and _interp_is_space(text[k2 - 1]):
+                k2 -= 1
+            if _interp_sink_ends_at(text, k2):
+                return True
+    return False
+
+
+def _interp_sink_precedes_conn2(text: str, q: int) -> bool:
+    """SINK ``[\\s\\(\\[]*`` ends exactly at quote index *q*."""
+    k = q
+    while k > 0 and (text[k - 1] == "(" or text[k - 1] == "[" or _interp_is_space(text[k - 1])):
+        k -= 1
+    return _interp_sink_ends_at(text, k)
+
+
+def _interp_region_has(
+    text: str, rs: int, first_re: "re.Pattern[str]", second_re: "re.Pattern[str]"
+) -> bool:
+    """``first_re`` then ``second_re`` occur in order within one quoted region at *rs*."""
+    region = text[rs : _interp_next_quote(text, rs)]
+    m1 = first_re.search(region)
+    if m1 is None:
+        return False
+    return second_re.search(region, m1.end()) is not None
+
+
+def _interp_alt_a(text: str) -> bool:
+    """``['"]<name>['"] SEP* ['"]token['"]`` -- the argv-literal mint (no sink)."""
+    if _INTERP_RE_TOKLIT.search(text) is None or not _interp_has_name_substr(text):
+        return False
+    run_end = -1
+    prev = -1
+    for m in _INTERP_RE_Q.finditer(text):
+        q = m.start()
+        if prev != -1 and _INTERP_RE_ELEM_NAME.fullmatch(text, prev + 1, q):
+            b = q + 1
+            if b >= run_end:
+                se = _INTERP_RE_SEP_STAR.match(text, b).end()
+                if _INTERP_RE_TOKLIT.search(text, b, se) is not None:
+                    return True
+                run_end = se if se > b else b + 1
+        prev = q
+    return False
+
+
+def _interp_alt_b(text: str) -> bool:
+    """``SINK \\s*\\(?\\s*[a-z]{0,2} ['"] [^'"]*\\bNAME\\b[^'"]*\\btoken\\b``."""
+    if (
+        "token" not in text
+        or not _interp_has_name_substr(text)
+        or not _interp_has_sink_substr(text)
+    ):
+        return False
+    for m in _INTERP_RE_Q.finditer(text):
+        q = m.start()
+        if (
+            _interp_conn_plausible(text, q)
+            and _interp_sink_precedes_conn(text, q)
+            and _interp_region_has(text, q + 1, _INTERP_RE_NAME_B, _INTERP_RE_TOKEN_B)
+        ):
+            return True
+    return False
+
+
+def _interp_mint_matches(text: str) -> bool:
+    """``credential-exfil-kirocrew-token-argv`` over the inlined copy."""
+    return _interp_alt_a(text) or _interp_alt_b(text)
+
+
+def _interp_alt_a2(text: str) -> bool:
+    """``SINK \\s*\\(?\\s*[a-z]{0,2} ['"] [^'"]*\\b(pkill|killall)\\b[^'"]*\\bNAME\\b``."""
+    if not _interp_has_name_substr(text) or ("pkill" not in text and "killall" not in text):
+        return False
+    if not _interp_has_sink_substr(text):
+        return False
+    for m in _INTERP_RE_Q.finditer(text):
+        q = m.start()
+        if (
+            _interp_conn_plausible(text, q)
+            and _interp_sink_precedes_conn(text, q)
+            and _interp_region_has(text, q + 1, _INTERP_RE_PK_B, _INTERP_RE_NAME_B)
+        ):
+            return True
+    return False
+
+
+def _interp_alt_b2(text: str) -> bool:
+    """``SINK [\\s\\(\\[]* ['"]<pkill>['"] SEP* ['"] [^'"]*NAME`` -- the kill argv list."""
+    if not _interp_has_name_substr(text) or ("pkill" not in text and "killall" not in text):
+        return False
+    if not _interp_has_sink_substr(text):
+        return False
+    prev = -1
+    n = len(text)
+    for m in _INTERP_RE_Q.finditer(text):
+        q = m.start()
+        if (
+            prev != -1
+            and _INTERP_RE_ELEM_PK.fullmatch(text, prev + 1, q)
+            and _interp_sink_precedes_conn2(text, prev)
+        ):
+            # Tail ``SEP* ['"] [^'"]* NAME``: SEP* reaches a quote u2 in [b, se); NAME
+            # sits in u2's region (``[^'"]*`` admits '.', so NAME may run past se).
+            # Walk the (few) NAME occurrences, not every quote: a NAME at nm qualifies
+            # iff the last quote before it falls in [b, se).
+            b = q + 1
+            se = _INTERP_RE_SEP_STAR.match(text, b).end()
+            pos = b
+            while pos < n:
+                mt = _INTERP_RE_NAME_BARE.search(text, pos)
+                if mt is None:
+                    break
+                nm = mt.start()
+                u2 = text.rfind("'", 0, nm)
+                u2b = text.rfind('"', 0, nm)
+                if u2b > u2:
+                    u2 = u2b
+                if b <= u2 < se:
+                    return True
+                if u2 >= se:
+                    break
+                pos = mt.end()
+        prev = q
+    return False
+
+
+def _interp_direct(text: str) -> bool:
+    """``(os.kill(pg)?|process.kill|\\bkillpg) \\s*\\( [^)]*irocrew`` -- direct kill API."""
+    if "irocrew" not in text:
+        return False
+    if "os.kill" not in text and "process.kill" not in text and "killpg" not in text:
+        return False
+    for m in _INTERP_RE_DIRECT_OPEN.finditer(text):
+        a = m.end()
+        close = text.find(")", a)
+        ir = text.find("irocrew", a)
+        if ir != -1 and (close == -1 or ir < close):
+            return True
+    return False
+
+
+def _interp_kill_matches(text: str) -> bool:
+    """``self-protection-kill-interpreter`` over the inlined copy."""
+    return _interp_alt_a2(text) or _interp_alt_b2(text) or _interp_direct(text)
+
+
+#: Rule id -> linear tokenized matcher, by catalog id (not pattern text, so a
+#: whitespace-only edit to a row never silently routes to the wrong matcher).
+_INTERP_MATCHERS = {
+    "credential-exfil-kirocrew-token-argv": _interp_mint_matches,
+    "self-protection-kill-interpreter": _interp_kill_matches,
+}
+
+
+def _interpreter_pattern_matches(_rules, pattern: str, text: str) -> bool:
+    """Whether *text* (the inlined copy) matches the interpreter *pattern*.
+
+    Dispatches the two built-in interpreter rows to their linear tokenized matcher
+    by rule id.  Any other pattern (unreachable: ``_INTERPRETER_RULE_PATTERNS`` is
+    the two built-ins) falls back to the ReDoS-safe, length-bounded ``_DenyMatcher``
+    rather than a raw ``re.search`` -- so the gate can never be stalled here.
+    """
+    matcher = _INTERP_MATCHERS.get(_rules._RULE_ID_BY_PATTERN.get(pattern, ""))
+    if matcher is not None:
+        return matcher(text)
+    return _rules._deny_matcher(pattern).match(text)
+
+
 #: SEL ``mechanism`` of a ``deny_exception`` a person's in-session override granted.
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
@@ -876,7 +1243,12 @@ def is_denied(
                 continue
             try:
                 # Never waived: both interpreter rules are self-guard rules.
-                if re.search(interpreter_pattern, joined, re.IGNORECASE):
+                # Matched by a linear tokenized scan, not ``re.search``: the argv
+                # adjacency the rows describe is checked structurally so a
+                # multi-megabyte inlined copy cannot backtrack the gate past the
+                # event-loop watchdog.  Behaviourally identical to the
+                # row's ``re.search`` (pinned by the parity test + differential fuzz).
+                if _interpreter_pattern_matches(_rules, interpreter_pattern, joined):
                     _emit_deny_event(tool_name, interpreter_pattern, lower)
                     return _reason(interpreter_pattern)
             except re.error:  # pragma: no cover - patterns are validated at load

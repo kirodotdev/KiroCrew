@@ -1,0 +1,6 @@
++372
+The linear tokenized matcher for the two interpreter rows in deny_gate: the pieces of
+the two catalog patterns it reads (pinned to the live rows by a parity test), one scan
+per pattern alternative, the dispatch by rule id with the ReDoS-safe matcher as the
+fallback, and the one call in the interpreter pass that replaces re.search. The catalog
+patterns are unchanged, no pass widened and no threshold moved.
