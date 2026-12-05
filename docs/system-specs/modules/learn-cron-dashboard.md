@@ -8607,8 +8607,8 @@ sends nothing; a plain press calls `openLink` in `GuideContext`, which checks th
 link in the tab (`guideLinks.ts`: `settings.show` of a setting whose registry
 `guidable` flag is true, or `ui.show` of a curated, non-ceiling, non-removal
 location, never `auto:`) and then `POST /api/guide/open`
-(`handlers/guide_link.py`). That route refuses any agent identity (internal secret,
-app token, `X-Session-Key`), is owner-only behind the CSRF Origin check, accepts a
+(`handlers/guide_link.py`). That route refuses any agent identity (the internal secret or
+an app token), is owner-only behind the CSRF Origin check, accepts a
 `tab_id` only when it names a live dashboard socket of the same signed-in person
 (the socket's `?tab=`, `guide_tab.py`), checks the action again with
 `guide_link_policy.py`, and opens the guide already claimed by that tab

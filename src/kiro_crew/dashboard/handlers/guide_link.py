@@ -43,12 +43,12 @@ _BODY_FIELDS = frozenset({"tab_id", "actions", "placements"})
 def _is_agent_request(request: web.Request) -> bool:
     """Whether *request* carries an agent's identity rather than a person's tab.
 
-    The internal secret (``internal_auth``, what ``_resolve_agent_caller``
-    requires), an app token, or a session key header: none of them is a press.
+    The internal secret (``internal_auth``, which ``_resolve_agent_caller``
+    requires of every agent call) or an app token: neither is a press. The
+    ``X-Session-Key`` header alone is not an agent's mark; the dashboard's own
+    transport sends it on every request.
     """
-    if request.get("internal_auth") is True or request.get("app"):
-        return True
-    return bool(request.headers.get("X-Session-Key"))
+    return request.get("internal_auth") is True or bool(request.get("app"))
 
 
 def _principal_id(actor: Any) -> str:

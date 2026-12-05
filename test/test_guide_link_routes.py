@@ -266,7 +266,10 @@ def test_a_load_without_the_persons_mark_is_redirected_with_no_guide():
 
     plain, ceiling, unknown = _run(go, state)
     # aiohttp writes the Location decoded; the same address either way.
-    assert (plain[0], unquote(plain[1])) == (302, unquote(guide_catalog.guidable_settings()[sid]["route"]))
+    assert (plain[0], unquote(plain[1])) == (
+        302,
+        unquote(guide_catalog.guidable_settings()[sid]["route"]),
+    )
     assert ceiling == (302, "/")
     assert unknown == (302, "/")
     assert not guide_store_for(state)._guides
@@ -300,7 +303,6 @@ def test_the_persons_own_navigation_gets_the_shell(_floor_monkeypatch):
     [
         {"X-Test-Auth": "internal", "X-Session-Key": "dashboard:chat-1"},
         {"X-Test-Auth": "app", "X-Test-Person": "local-app"},
-        {**OWNER, "X-Session-Key": "dashboard:chat-1"},
     ],
 )
 def test_an_agent_or_app_caller_is_refused(headers):
@@ -313,6 +315,20 @@ def test_an_agent_or_app_caller_is_refused(headers):
     status, body = _run(go, state)
     assert (status, body["code"]) == (403, "agent_caller")
     assert not guide_store_for(state)._guides
+
+
+def test_the_dashboards_own_session_header_is_not_an_agent():
+    """The dashboard transport sends ``X-Session-Key`` on every request."""
+    state = LinkState()
+    state.open_tab("t1")
+
+    async def go(c):
+        headers = {**OWNER, "X-Session-Key": "dashboard:ui"}
+        return (
+            await _open(c, _setting(_a_guidable_setting()), headers=headers, placements=[None])
+        ).status
+
+    assert _run(go, state) == 200
 
 
 def test_only_a_live_socket_of_the_same_person_names_a_tab():
