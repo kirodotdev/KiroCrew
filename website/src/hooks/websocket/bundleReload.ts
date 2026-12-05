@@ -15,6 +15,7 @@ import { noteSignInCommand } from '../../api/signInCommand'
 import { noteServerNow } from '../../utils/serverClock'
 import type { StatusData } from '../../types'
 import type { FrameData } from './frames'
+import { reprobeStaleShellOnFirstFrame } from '../../lib/staleShellHeal'
 import { UPDATE_RESTART_LATCH_TTL_MS, clearGatewayRestart, noteGatewayRestart, takeRestartKeepsTab } from '../../lib/gatewayRestart'
 
 /** sessionStorage key latched when an in-app update, or a plain restart the
@@ -140,6 +141,11 @@ export function useBundleReload(
         window.location.reload()
         return
       }
+      // This frame is the baseline, so the comparison above cannot tell a
+      // shell older than the gateway apart. The stale-shell heal can, if its
+      // boot probe ran before this socket connected (a tab opened while the
+      // gateway restarted boots the service worker's cached shell).
+      if (prev === null) reprobeStaleShellOnFirstFrame()
       // The gateway pushes every 5 s and each frame differs from the last only
       // in its counters. Storing such a frame replaces `status` and runs every
       // store subscriber for no visible change, hidden tabs included. Skip it
