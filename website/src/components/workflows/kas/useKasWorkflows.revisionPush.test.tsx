@@ -41,6 +41,7 @@ describe('KAS state hooks and the revision frame', () => {
     kasState.mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], questions: [], revision: 1 })
     workflowEngine.mockReset()
     workflowEngine.mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+    kasStepTranscript.mockReset()
     qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   })
   afterEach(() => {
