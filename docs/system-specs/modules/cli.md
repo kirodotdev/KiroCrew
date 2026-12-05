@@ -1620,6 +1620,9 @@ because a call's own silence timer ran out is not the turn's end:
 same session is told the call timed out and the model's answer prints after the
 stalled prompt's text, at most `STOP_RECOVERY_MAX_RETRIES` times a turn, with the
 exit code unchanged (see [acp-client](acp-client.md), "Per-call silence timer").
+When the engine leaves the stall's cancel unanswered the turn ends `stale_recover`
+instead and exits 1 as above (see [acp-client](acp-client.md), "The stall end
+waits for the cancel's answer").
 
 Every decision is written to the SEL log **before** the matching
 `approve_tool`/`reject_tool`, so a transport failure cannot erase a decision

@@ -20,6 +20,7 @@ from kiro_crew.acp.session_handle import (
     WatchdogSettings,
     _watchdog_evidence_class,
 )
+from kiro_crew.acp.types import JsonRpcMessage
 
 
 class _CapturingRecorder:
@@ -206,22 +207,27 @@ class TestEmitWatchdogMetric:
 
 
 class _SilentQueue:
-    """Queue that always times out, so every poll is a watchdog tick."""
+    """Queue that always times out, so every poll is a watchdog tick. A frame
+    put on it (the answer to a cancel, ``_stalling_handle``) is read first."""
 
     def __init__(self, tick: float = 0.02) -> None:
         self._tick = tick
+        self._items: list = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         await asyncio.sleep(self._tick)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        # The silent queue never accumulates frames (get() always times out
-        # before any put_nowait could be served), so depth is always 0.  The
-        # TOCTOU guard reads qsize() before and after the oracle; equal values
-        # here mean "no progress arrived" — correct for all tests that use this
-        # queue, where the test scenario has no concurrent producer.
-        return 0
+        # Empty but for an answer put on it. The TOCTOU guard reads qsize()
+        # before and after the oracle; equal values mean "no progress arrived",
+        # correct here, where nothing produces frames concurrently.
+        return len(self._items)
 
 
 async def _drain(handle, req_id, timeout):
@@ -236,6 +242,12 @@ def _stalling_handle(wd, evidence, verdict="unknown"):
     handle._inflight_tool = ToolCallState(title="t", command="{}", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
     handle._oracle.check_tool = lambda pid, tool: (verdict, evidence)
+
+    async def _answer(method, *args, **kwargs):
+        if method == "session/cancel":  # the engine ends the cancelled prompt
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
+
+    handle._runtime.send_notification.side_effect = _answer
     return handle
 
 
