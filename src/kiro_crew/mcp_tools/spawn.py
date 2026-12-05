@@ -438,8 +438,9 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
             error_line = f"{t[:60]}: {d['error']}"
-            if d.get("install_command"):
-                error_line += f" (install: {d['install_command']})"
+            install = d.get("install_command") or d.get("install_instructions")
+            if install:
+                error_line += f" (install: {install})"
             error_line = error_line[:_SA_ERROR_MAX_CHARS]
             if d.get("transport_error"):
                 # The gateway may have accepted the spawn before the

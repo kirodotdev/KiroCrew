@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import platform
 import shutil
+import sys
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -47,6 +49,7 @@ __all__ = [
     "AntigravityLaunch",
     "AntigravityResolution",
     "antigravity_cached_resolution",
+    "antigravity_install_hint",
     "antigravity_not_found_message",
     "forget_antigravity_resolution",
     "probe_antigravity_runtime",
@@ -80,6 +83,35 @@ ANTIGRAVITY_INSTALL_HINT = (
     "PLATFORM is darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 "
     "or windows-arm64), or set ANTIGRAVITY_ACP_BIN to its agy_acp_server executable."
 )
+
+_ARCHIVE_OS = {
+    "darwin": ("macos", "darwin"),
+    "linux": ("linux", "linux"),
+    "win32": ("windows", "windows"),
+}
+_ARCHIVE_ARCH = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def antigravity_install_hint(system: str | None = None, machine: str | None = None) -> str:
+    """:data:`ANTIGRAVITY_INSTALL_HINT` with the archive for this host spelled out.
+
+    *system* is a ``sys.platform`` value and *machine* a ``platform.machine()`` one;
+    both default to this host's. A host no published archive matches gets the
+    generic hint, which lists every OS and PLATFORM value.
+    """
+    os_names = _ARCHIVE_OS.get(sys.platform if system is None else system)
+    arch = _ARCHIVE_ARCH.get((platform.machine() if machine is None else machine).lower())
+    if os_names is None or arch is None:
+        return ANTIGRAVITY_INSTALL_HINT
+    url_dir, platform_prefix = os_names
+    archive = f"agy-acp-server-{ANTIGRAVITY_VERIFIED_VERSION}-{platform_prefix}-{arch}.zip"
+    return (
+        f"Kiro Crew verifies Google Antigravity ACP {ANTIGRAVITY_VERIFIED_VERSION} only and "
+        "refuses other versions until they are verified, so install that one: download "
+        f"https://dl.google.com/agy-extensions/releases/{url_dir}/{archive} and unpack "
+        f"{ANTIGRAVITY_ACP_BIN} and {ANTIGRAVITY_HARNESS_BIN} into one directory on PATH, "
+        "or set ANTIGRAVITY_ACP_BIN to its agy_acp_server executable."
+    )
 
 
 @dataclass(frozen=True)
@@ -204,7 +236,7 @@ def antigravity_not_found_message(resolution: AntigravityResolution) -> str:
         f"Google Antigravity ACP is not fully installed: missing {', '.join(missing)} "
         f"({searched}). The main executable and its localharness_external helper are "
         f"distributed together and must stay in the same directory. "
-        f"{ANTIGRAVITY_INSTALL_HINT}"
+        f"{antigravity_install_hint()}"
     )
 
 

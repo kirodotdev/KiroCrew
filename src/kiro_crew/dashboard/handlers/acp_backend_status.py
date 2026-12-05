@@ -198,6 +198,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # Plain-text guidance for a harness with no one-line installer; MISSING-only.
+        "install_instructions": (state.install_instructions if state.installed == MISSING else ""),
         # The release a resolving binary runs when it is not the verified one
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.
