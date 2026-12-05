@@ -338,6 +338,16 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    if result.get("code") == "signed_in_during_login":
+        # A profile pick came after another sign-in finished: that one is kept,
+        # and the card ends this sign-in the same way.
+        return web.json_response(
+            {
+                "error": "Another sign-in finished while this one waited for a profile.",
+                "code": "signed_in_during_login",
+            },
+            status=409,
+        )
     # Only the authorized transition persists a credential — that is the state
     # change worth an audit line; a pending tick is just a read.
     if result.get("status") == "authorized":
