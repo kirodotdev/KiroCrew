@@ -212,6 +212,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Gate-side the same way: a change card's reason and parameters are refused
         # when the redactor WOULD change them, and nothing it returns is redacted.
         "dashboard/change_cards_records.py",
+        # Pure helper: `_scrubbed_reasons` runs each memory.send row's reason through
+        # the memory scrubber as the gateway fills the card's params; it emits nothing.
+        # The reason is shown only as a row label of the card preview, built by
+        # `change_card_catalog_plans.py`, the registered sink.
+        "dashboard/memory_send_caller.py",
         # Inbound / gate-side: redacts what comes IN or what a gate logs, not what
         # goes out to a human.
         "context.py",
