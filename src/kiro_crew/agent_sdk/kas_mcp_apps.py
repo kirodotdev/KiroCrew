@@ -14,21 +14,29 @@ package ``__init__`` does not import this module.
 from __future__ import annotations
 
 from kiro_crew.acp.kas_mcp_apps import (
+    AppAsk,
     AppChannel,
+    AskHold,
     FetchFailed,
     app_from_meta,
     call_tool,
+    cancel_unopened_ask,
     fetch_ui_resource,
+    open_app_ask,
     owns_render,
     rpc_error_of,
 )
 
 __all__ = [
+    "AppAsk",
     "AppChannel",
+    "AskHold",
     "FetchFailed",
     "app_from_meta",
     "call_tool",
+    "cancel_unopened_ask",
     "fetch_ui_resource",
+    "open_app_ask",
     "owns_render",
     "rpc_error_of",
 ]

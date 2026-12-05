@@ -48,6 +48,7 @@ from kiro_crew.adaptive.signals import (
     Thresholds,
     classify,
 )
+from kiro_crew.mcp_gateway.admission import OUTCOME_FAILURE, SpawnGate
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -1186,6 +1187,53 @@ class TestGateFailureWindow:
         pol.observe(_sample(5.0, spawn_gate=SpawnGateStats(failures=0)))
         d = pol.observe(_sample(10.0, spawn_gate=SpawnGateStats(failures=2)))
         assert SIGNAL_GATE_FAILURES in d.signals
+
+
+# ── one pool failing again and again is that server, not the host ────────────
+
+
+class TestOneFailingPool:
+    @pytest.mark.asyncio
+    async def test_a_pool_failing_two_starts_a_minute_does_not_cut_the_shared_gate(self):
+        """The real daemon gate's snapshot feeds the policy: one pool's failures
+        leave the gate at 4 however long they go on; a second pool failing in
+        the same window still cuts it."""
+        clock = [0.0]
+        gate = SpawnGate(4, clock=lambda: clock[0])
+        pol = AdaptivePolicy(PolicyParams(exec_ceiling=10, exec_initial=4))
+
+        async def fail(label: str) -> None:
+            permit = await gate.acquire(label=label)
+            permit.settle(OUTCOME_FAILURE)
+            permit.release()
+
+        def gate_cap() -> int:
+            stats = SpawnGateStats.from_snapshot(gate.snapshot())
+            return pol.observe(_sample(clock[0], spawn_gate=stats)).spawn_gate_capacity
+
+        assert gate_cap() == 4
+        for _ in range(10):
+            clock[0] += 30.0
+            await fail("broken-server")
+            assert gate_cap() == 4, f"one pool's failures cut the gate at t={clock[0]}"
+        await fail("other-server")
+        clock[0] += 5.0
+        assert gate_cap() == 2
+
+    @pytest.mark.parametrize(
+        "count,pools,signal",
+        [
+            ("failures", "failing_pools", SIGNAL_GATE_FAILURES),
+            ("slow_inits", "slow_init_pools", SIGNAL_GATE_SLOW_INITS),
+        ],
+    )
+    def test_one_pool_fires_neither_gate_signal_and_two_pools_do(self, count, pools, signal):
+        pol = AdaptivePolicy(PolicyParams(exec_ceiling=10, exec_initial=4))
+        pol.observe(_sample(0.0, spawn_gate=SpawnGateStats()))
+        one_pool = SpawnGateStats(**{count: 2, pools: 1})
+        assert signal not in pol.observe(_sample(5.0, spawn_gate=one_pool)).signals
+        two_pools = SpawnGateStats(**{count: 2, pools: 2})
+        assert signal in pol.observe(_sample(10.0, spawn_gate=two_pools)).signals
 
 
 # ── the SAME drop on the gate's success counter ───────────────────────────────

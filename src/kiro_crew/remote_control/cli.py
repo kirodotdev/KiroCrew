@@ -99,4 +99,4 @@ def run(args: argparse.Namespace) -> None:
     setting.turn_on()
     _audit("allowed", "enabled=true")
     print("Remote Control is on.")
-    print("   It connects after Kiro Crew restarts.")
+    print("   It connects after Kiro Crew restarts. To restart it now: kirocrew restart")

@@ -539,6 +539,8 @@ class TestEveryCeilingFieldHasAComposeClass:
             "agentcore_gateway_url",
             "agentcore_workload_name",
             "mcp_registry_local_control_plane",
+            # Registry mode also binds the loopback launch site and loosens readiness.
+            "mcp_registry_mode",
             # A collector metrics go to: a lower tier supplying one adds egress.
             "telemetry_otlp_endpoint",
             "tier",

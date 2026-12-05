@@ -1054,6 +1054,7 @@ class KasHarness(MembershipHarness):
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
+                read_from: list[Path] = []
                 try:
                     spec, prompt_dir = resolve_projected_spec(
                         agents_dir,
@@ -1064,6 +1065,7 @@ class KasHarness(MembershipHarness):
                         session_cwd or work_dir,
                         spec_notices,
                         project_hooks=session_projects_folder_hooks(session_key),
+                        read_from=read_from,
                     )
                 except kas_agents_mod.KasAgentSpecAbsent as exc:
                     # Nothing defines the agent, so name what removed it (an app
@@ -1078,10 +1080,9 @@ class KasHarness(MembershipHarness):
                     else:
                         reason = _missing_agent_reason(agent, session_key)
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
-                # Read from a file in ``prompt_dir``, so the line can name that file.
-                spec_notices.extend(
-                    n for n in (shell_refused_notice(agent, spec, prompt_dir),) if n
-                )
+                # The file the read took, so the line names that file and no other.
+                spec_file = read_from[0] if read_from else None
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir

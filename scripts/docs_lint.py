@@ -431,8 +431,6 @@ _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     "docs/api/accelerator.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
-    # Review-bot fixtures embed arbitrary diff paths as test DATA.
-    "code_review_sage/tests/",
     # This linter documents the paths it couples to and plants deliberately
     # missing ones in its self-test; scanning itself would report both as real.
     "scripts/docs_lint.py",

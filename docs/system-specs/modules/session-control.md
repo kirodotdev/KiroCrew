@@ -303,7 +303,9 @@ contributed no rows. `history_omitted` counts transcript rows the scan itself
 dropped at its bound. The UNION's own cut is a third, separate fact with a third
 field: when the three sources together exceed `MAX_SESSION_STATUS_ROWS`,
 `roster_omitted` carries the exact number of rows dropped, and it is zero when the
-union was retained whole. It must never be reported by degrading a source's
+union was retained whole. The cut keeps the sessions open now ahead of the gone
+ones, each group in key order, so a closed, lost or unknown row is never kept in
+place of an open session. It must never be reported by degrading a source's
 quality instead — that blames a read which completed and, since no source omitted
 anything, reports nothing cut while rows are missing. The ownership fence applies to all rows and not merely to
 the verb: a history candidate is admitted only when its persisted `created_by`
@@ -1057,6 +1059,21 @@ slot (`slot.trigger_skills`) and rides the birth metadata line as
 `trigger_skills`, a codec row that is set once and never cleared, like `backend`,
 so restore brings it back. With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
+[context-management](../../architecture/context-management.md).
+
+`session_create` also takes `include_memory` and `include_lessons`, the two
+switches `spawn_run` has under the same names (`kiro_crew.session_context_scope`).
+Only a literal `false` leaves a group out; an absent switch, `true` and `null` keep
+it, and any other value is refused `invalid_field_type` with nothing created. The
+MCP tool sends only a `false`, so a call that names neither switch posts the body
+it always posted. The groups left out are set on the slot (`slot.context_withheld`)
+and ride the birth metadata line as `context_withheld`, a codec row that is set
+once and never cleared, like `backend`, so restore brings them back. The reply
+names them (`context_withheld`). With `crew` the remote create refuses either
+switch as a local-only field, and `work_dispatch` does not take them. One
+difference from `spawn_run`: an unset `include_memory` keeps memory here, where
+`spawn_run` hands it to `agent.subagent_memory`, a setting about sub-agent runs.
+What the switches do at each turn is in
 [context-management](../../architecture/context-management.md).
 
 ### `session_fork`: a created child that carries a transcript
@@ -2706,6 +2723,11 @@ save that newly turns Code channels on also stages it on
 can be read. A stored value is kept, so an explicit off survives and an existing or upgraded install
 changes nothing; an off chosen in the enabling save is stored as an explicit off. The GET reports
 `code_channel_dispatch_on_enable` so the card turns the sub-toggle on with the switch before the save.
+The GET's settings view reads `config.local.json` once and answers every overlay field from that read
+(`code_channel_dispatch_on_enable`, `code_channel_dispatch_overlay`,
+`code_channel_dispatch_overlay_state`, `conductor_mode_overlay_state`), since the Channels list polls it;
+the config load reads the file only on a cache miss (the first load, or after either file changes).
+The save, the bind, the hand-off and a new conductor thread each read the file at the moment they decide.
 The owner can still turn it off under Code channels on the Slack Code card (hot-applied). With an
 unset value reading off, any lost value reads off; the degradation clause covers the remaining case, an unreadable file that
 held an opt-out shadowing an opt-in in the other file (either file as a directory or a dangling

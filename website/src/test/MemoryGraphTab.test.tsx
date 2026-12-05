@@ -1708,6 +1708,35 @@ describe('the memory graph over every memory', () => {
     finger('pointerup', window, 228, 232)
   })
 
+  it.each(['kind', 'relayout'] as const)('keeps a one-finger pan going through a %s that drops the selection', async change => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      const clock = cameraClock()
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      finger('pointerdown', canvas, 300, 200)
+      finger('pointermove', window, 290, 200)
+      await clock.frame(16)
+      // Something that clears the selection lands while the finger is still down.
+      if (change === 'kind') fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+      else {
+        vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
+        vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
+        await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      }
+      await clock.frame(16)
+      const before = g.view.x
+      for (let i = 1; i <= 5; i++) { finger('pointermove', window, 290 - 10 * i, 200); await clock.frame(16) }
+      // The pan is the user's own move: the view still follows the finger.
+      expect(g.view.x).toBeLessThan(before - 20)
+      finger('pointerup', window, 240, 200)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
   it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
     underTopic()
     renderTab()

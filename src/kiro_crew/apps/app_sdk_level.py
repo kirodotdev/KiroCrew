@@ -258,6 +258,45 @@ it): a pooled task run ``unattended=True`` has a call approved without a prompt 
 its tool is on the allowlist, every path it touches is inside the task's work dir and
 ``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
 refused and never asked.
+
+Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
+whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
+failed or gone; the backend gains nothing at that level.
+
+Level 46 adds two backend SDK reads by reference, neither gated: ``read_prefix_nofollow``,
+the gateway's no-follow read cut at a byte count, which refuses a hardlinked file and
+judges a link by its real target as the whole-file read does; and
+``vetted_executable``, the gateway's provenance check of an executable the app found,
+which only refuses and runs nothing.
+
+Level 47 adds the same ``onStatus`` to the dashboard SDK's ``ChatEmbed``; the backend gains
+nothing at that level.
+
+Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter of two
+sandbox tiers under governance's own strictness order, the clamp every spawn path
+applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
+It only answers.
+
+Level 49 completes the JSON the pod CLI's read verbs print for an app that drives the
+CLI: ``pod status --json`` names the checkout the pod's env file pins, opened at its
+own name with no link followed and answered ``unreadable``, with no checkout and a
+denial row, when the file is there but cannot be read positively, and whether the checkout
+``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
+its service unit and home as ``pod status --json`` does.
+
+Level 50 adds ``permissions.slack`` (shown at install, held on an update that adds it)
+and ``ctx.slack``: an app posts and edits only its own messages, only in a channel the
+owner configured under ``slack.channels``, and replies only under a thread it started,
+each call checked against the grant and governance and audited; and the backend
+SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
+classes it raises.
+
+Level 51 adds ``harden_bucket`` on ``ctx.aws_cli``: the gateway locks down a bucket the
+app's own ``create-bucket`` call just made, once, with steps and parameters it sets
+itself (versioning on, then the deploy engine's public access block, ownership
+controls, default encryption and the drive's tags), each step audited and the first
+that fails stopping the run and naming itself. The four bucket-hardening puts stay off
+the ``permissions.awsCli`` table.
 """
 
-APP_SDK_LEVEL = 44
+APP_SDK_LEVEL = 51

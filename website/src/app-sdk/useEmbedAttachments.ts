@@ -47,7 +47,7 @@ export function useEmbedAttachments(api: AppApi, slotKey: string, hidden = false
   // Name the dashboard page that accepts files by its own rail label
   // (`nav.sessions`, the `/chat` surface), so the notice and the sidebar agree
   // in every language. Text only: a link would navigate away from this
-  // embed's unsaved draft.
+  // embed's staged files.
   const deniedNotice = useCallback(
     () => i18nT('appSdk.chatEmbed.attachments_not_allowed', { page: i18nT('nav.sessions') }),
     [],

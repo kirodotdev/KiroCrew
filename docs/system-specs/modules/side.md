@@ -719,7 +719,7 @@ refused (`test_side_readonly_kas.py`). deepseek joins without the derived
 spec doing any work: every deepseek session runs Crew's verified gate plugin,
 which turns each harness `allow` into `ask` and keeps only the harness's own
 denies, so every call raises `session/request_permission` (captured on dsh
-0.2.0-rc.2, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
+0.2.2-rc.5, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
 frame names the dispatched tool in `title` with `kind: other`, and on a
 `READ_ONLY` turn alone `read`, `grep` and `glob` are read under `fs_read`,
 `grep` and `glob` (`acp/_dispatch.build_permission_event`,
@@ -806,7 +806,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.107.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -849,7 +849,7 @@ with what works: "Read-only" when lookups run, "No lookups" when they do not.
 agent spec either, and its pre-approval store is `permission.yaml` in its
 config directory: in the `approve` mode Crew seeds, goose runs a tool listed
 under `user.always_allow` without a permission request, so the gate never sees
-it (measured on goose 1.50.1: with `shell` listed, a `touch` ran unasked).
+it (measured on goose 1.61.1: with `shell` listed, a `touch` ran unasked).
 `_run_side_turn` (and `_run_thread_turn`) request the base agent's session with
 `side_read_only`, and the goose launch (`acp/harness/goose.GooseLaunch`) then:
 

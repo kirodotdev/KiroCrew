@@ -68,7 +68,8 @@ _MCP_PROGRESS_NAME_LEN_CAP = 64
 #: ``test/fixtures/acp_frames/<harness>/session-evict-live.jsonl``):
 #:   - kiro-cli: ``data: "Session not found"``
 #:   - KAS: ``message: "Session '<sid>' not found"``
-#:   - codex-acp: ``data: {"details": "Session <sid> not found"}``
+#:   - codex-acp: ``message: "Session <sid> not found"`` (up to 2.3.0:
+#:     ``data: {"details": "Session <sid> not found"}``)
 _RPC_SESSION_ABSENT_RE = re.compile(
     r"\bsession(?:\s+(?:'[^']*'|\"[^\"]*\"|[\w.:-]+))?\s+not found\b",
     re.IGNORECASE,
@@ -84,7 +85,8 @@ def _rpc_error_is_session_absent(rpc_error: object) -> bool:
     """
     if not isinstance(rpc_error, dict):
         return False
-    # Check both `message` and `data`; codex nests the text inside a `data` dict.
+    # Check both `message` and `data`; codex-acp up to 2.3.0 nests the text inside
+    # a `data` dict.
     parts: list[str] = []
     for field in ("message", "data"):
         value = rpc_error.get(field)
@@ -187,6 +189,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
     self._mcp_consent_hooks.pop(session_id, None)
+    _kas_mcp_apps.forget_app_asks(self, session_id)
     # Its registry loopback record too: a load the host refused is evicted with
     # no handle to tear down, and the fresh session that replaces it on this
     # runtime must not find that record beside its own.

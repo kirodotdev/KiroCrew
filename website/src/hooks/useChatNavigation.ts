@@ -4,6 +4,7 @@ import type { ChatMessage } from '../types'
 import { extractChatLinks, type ExtractedLink } from '../utils/extractChatLinks'
 import { api } from '../api/client'
 import { isSystemNoticeKind } from '../lib/systemNotice'
+import { perMessage } from '../utils/perMessage'
 import { TURN_OPENER_ROLES } from '../pages/chat/groupDisplayItems'
 
 export interface ChatSection {
@@ -40,6 +41,20 @@ function opensTurn(m: ChatMessage): boolean {
 function compactText(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
+
+/** Per message object (`perMessage`), because `sections` asks every row again on
+ *  each streamed frame: a user row's compact prompt and label (null when it has
+ *  no text), and an assistant row's text when it can be the turn's reply (null
+ *  for a notice or an empty row). */
+const promptOf = perMessage(m => {
+  const prompt = compactText(m.content || '')
+  return prompt ? { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') } : null
+})
+
+const replyTextOf = perMessage(m => {
+  const body = m.content || ''
+  return isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined)) || !body.trim() ? null : body
+})
 
 /** Extract ~3 lines of context around a URL from the message text */
 function extractContext(text: string, url: string): string {
@@ -132,12 +147,11 @@ export function useChatNavigation(
     const seen = new Map<string, number>()
     for (let i = 0; i < messages.length; i++) {
       if (messages[i].role !== 'user') continue
-      const content = messages[i].content || ''
-      if (!content.trim()) continue
+      const shown = promptOf(messages[i])
+      if (!shown) continue
       const displayIdx = messageToDisplayIdx.get(i) ?? -1
       if (displayIdx < 0) continue
-      const prompt = compactText(content)
-      const label = prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '')
+      const { prompt, label } = shown
       // The turn's reply is the last non-empty assistant message before the
       // next turn opener (user / nudge / subagent, or an injected prompt),
       // skipping compaction / reload notices that
@@ -146,9 +160,7 @@ export function useChatNavigation(
       for (let next = i + 1; next < messages.length && !opensTurn(messages[next]); next++) {
         const m = messages[next]
         if (m.role !== 'assistant') continue
-        if (isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined))) continue
-        const text = m.content || ''
-        if (text.trim()) response = text
+        response = replyTextOf(m) ?? response
       }
       const meta = messages[i].meta as Record<string, unknown> | undefined
       // `clientTs` is set at send time and never changes; `mid` arrives once the

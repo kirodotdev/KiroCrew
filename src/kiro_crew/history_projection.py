@@ -48,6 +48,9 @@ from kiro_crew.history_cache import (
     _TranscriptRowIndexEntry,
 )
 from kiro_crew.history_files import (
+    STAGED_PURGE_HINT,
+    archive_segments_listed,
+    path_present,
     purge_staged_archive,
     restore_staged_archive,
     stage_archive_removal,
@@ -387,23 +390,41 @@ class SessionMetadataProjection:
                 # must go before the text they were derived from. Every spelling
                 # of the key that names no other transcript: a legacy Slack file
                 # lives under the bare ``<ts>`` while a rewrite archives under the
-                # canonical key's spelling, and the lock covers all of them.
+                # canonical key's spelling, and the lock covers all of them. So is
+                # the stem a merged dashboard copy left its segments under.
                 archive_staged: list[tuple[Path, Path]] = []
                 try:
                     adir = _history_facade()._archive_dir(path.parent)
-                    if existed and not keep_archive and platform_compat.is_link_or_junction(adir):
+                    if existed and not keep_archive:
+                        # circular import: channel_transcript_migration imports history.
+                        from kiro_crew.channel_transcript_migration import retired_copy_stem
+                        from kiro_crew.history_archive_text import forget_rotated_record
+
                         # A link would carry the delete outside the session store,
-                        # onto files that are not ours: leave the segments.
-                        _HISTORY_LOGGER.warning(
-                            "delete_session: archive directory is a link, its segments "
-                            "for key=%s are left in place",
-                            key,
-                        )
-                    elif existed and not keep_archive:
+                        # onto files that are not ours, so it is never followed.
+                        linked = platform_compat.is_link_or_junction(adir)
                         safe_key = _history_facade()._safe_key
-                        for stem in dict.fromkeys(safe_key(i) for i in sorted(identities)):
-                            if stem == path.stem or not (path.parent / f"{stem}.jsonl").exists():
-                                archive_staged += stage_archive_removal(adir, stem)
+                        stems = [safe_key(i) for i in sorted(identities)]
+                        stems += [copy for copy in map(retired_copy_stem, stems) if copy]
+                        for stem in dict.fromkeys(stems):
+                            # ``path_present``, not ``exists``: a stat that fails would
+                            # otherwise read as "no other transcript" and stage its text.
+                            if stem != path.stem and path_present(path.parent / f"{stem}.jsonl"):
+                                continue
+                            if linked:
+                                # Readers do follow it: a segment of this chat behind
+                                # the link is text a later chat under the key reads back.
+                                if archive_segments_listed(adir, stem):
+                                    _HISTORY_LOGGER.warning(
+                                        "delete_session: archive directory is a link holding "
+                                        "segments of key=%s, not deleting",
+                                        key,
+                                    )
+                                    raise OSError(f"archive directory {adir} is a link")
+                                continue
+                            archive_staged += stage_archive_removal(adir, stem)
+                            # Derived from the segments; a refused delete rebuilds it.
+                            forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
                     restore_staged_archive(archive_staged)
@@ -438,7 +459,10 @@ class SessionMetadataProjection:
                         if threads_dir_fd >= 0:
                             os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
                         else:
-                            threads_staged.unlink(missing_ok=True)
+                            with contextlib.suppress(FileNotFoundError):
+                                platform_compat.remove_with_retry(
+                                    threads_staged, retry_hint=STAGED_PURGE_HINT
+                                )
                     except OSError:
                         # Nothing references the staged bytes any more: an
                         # orphan for an operator, never a served reply.

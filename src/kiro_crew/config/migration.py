@@ -25,6 +25,8 @@ from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.sections import DEFAULT_KIRO_TEMPLATE, KiroCrewAgentConfig, WorkspaceConfig
 from kiro_crew.config.superseded_defaults import (
     LEGACY_LAZY_LOAD_ADOPTION,
+    _section_of,
+    _split_dotted,
     adopted_superseded_if_readable,
     auto_adoptable,
     drift_summary,
@@ -431,9 +433,9 @@ def _overlay_supplies(local_data: dict, dotted_key: str) -> bool:
     live overlay choice with a default -- the one thing an automatic adoption must
     never do.
     """
-    section, _, field = dotted_key.partition(".")
-    section_data = local_data.get(section)
-    return isinstance(section_data, dict) and field in section_data
+    sections, field = _split_dotted(dotted_key)
+    section = _section_of(local_data, sections)
+    return section is not None and field in section
 
 
 def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) -> None:
@@ -449,8 +451,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
     differs from *old_default* was clamped or coerced on the way in, and replacing
     that would discard the loader's own correction rather than a stale default.
     """
-    section, _, field = dotted_key.partition(".")
-    target = getattr(cfg, section, None)
+    sections, field = _split_dotted(dotted_key)
+    target: object = cfg
+    for name in sections:
+        target = getattr(target, name, None)
     if target is None:
         return
     fields_map = getattr(type(target), "__dataclass_fields__", {})

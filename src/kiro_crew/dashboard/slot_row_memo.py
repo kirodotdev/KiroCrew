@@ -59,7 +59,7 @@ from kiro_crew.dashboard.system_notices import (
 )
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.option_marker_scan import option_labels
-from kiro_crew.preview_text import drop_format_chars
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 
 
 @dataclass(frozen=True)
@@ -197,7 +197,9 @@ def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
         if role not in ("user", "assistant") or is_system_notice(role, meta):
             continue
         text = message.get("content") or ""
-        if not text or _hidden_invisible_assistant_row(message):
+        # As deriveFollowUpOptions calls it (steerChip: false): the chip above
+        # such a row stays on screen, so a pick of it must be accepted.
+        if not text or hidden_invisible_assistant_row(message, steer_chip=False):
             continue
         if role != "assistant":
             return False
@@ -300,35 +302,6 @@ def _strip_inline_thinking(text: str) -> str:
     if not removed:
         return text
     return out + text[cursor:]
-
-
-def _hidden_invisible_assistant_row(row: dict) -> bool:
-    """Whether the dashboard's chip scan skips *row* as an undrawn reply.
-
-    Mirrors ``isHiddenInvisibleAssistantRow(m, { steerChip: false })``, which
-    ``deriveFollowUpOptions`` uses: an assistant row with no file changes whose
-    content and every variant are only format characters once steering acks
-    are stripped. The chip above such a row stays on screen, so a pick of it
-    must be accepted.
-    """
-    if row.get("role") != "assistant":
-        return False
-    meta = row.get("meta")
-    changes = meta.get("file_changes") if isinstance(meta, dict) else None
-    if isinstance(changes, list) and changes:
-        return False
-    # circular import: the driver imports dashboard modules at module level.
-    from kiro_crew.messaging.driver import strip_steering_markers
-
-    def empty(text: object) -> bool:
-        return isinstance(text, str) and not drop_format_chars(strip_steering_markers(text)).strip()
-
-    variants = row.get("variants")
-    if isinstance(variants, list) and any(
-        isinstance(v, dict) and not empty(v.get("content") or "") for v in variants
-    ):
-        return False
-    return empty(row.get("content") or "")
 
 
 def is_posted_note_row(row: Any) -> bool:

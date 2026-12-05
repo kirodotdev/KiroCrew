@@ -218,14 +218,19 @@ class Permit:
     def released(self) -> bool:
         return self._released
 
-    def settle(self, outcome: str) -> None:
-        """Record the outcome exactly once. A second call is ignored."""
+    def settle(self, outcome: str, *, host_pressure: bool = False) -> None:
+        """Record the outcome exactly once. A second call is ignored.
+
+        ``host_pressure`` marks a failure that is the host's whichever pool
+        asked (the OS refused the fork for want of memory, processes or files),
+        so it is counted as a pool of its own.
+        """
         if outcome not in _OUTCOMES:
             raise ValueError(f"unknown permit outcome {outcome!r}")
         if self._outcome is not None:
             return
         self._outcome = outcome
-        self._gate._note_outcome(outcome)
+        self._gate._note_outcome(outcome, object() if host_pressure else self.label)
 
     def release(self) -> None:
         """Free the slot. Idempotent; settles ``neutral`` if nothing was recorded."""
@@ -286,8 +291,10 @@ class SpawnGate:
         self._granted = 0
         self._timeouts = 0
         self._cancelled = 0
-        # Settle times of slow successful inits, one window deep.
-        self._slow_inits: deque[float] = deque()
+        # (settle time, permit label) of failed spawns and of slow successful
+        # inits, one window deep: the controller reads how many pools they span.
+        self._failures: deque[tuple[float, Hashable]] = deque()
+        self._slow_inits: deque[tuple[float, Hashable]] = deque()
 
     # -- capacity ------------------------------------------------------------
 
@@ -437,8 +444,10 @@ class SpawnGate:
             self._in_flight += 1
             waiter.future.set_result(None)
 
-    def _note_outcome(self, outcome: str) -> None:
+    def _note_outcome(self, outcome: str, pool: Hashable) -> None:
         self._outcomes[outcome] = self._outcomes.get(outcome, 0) + 1
+        if outcome == OUTCOME_FAILURE:
+            self._recent(self._failures).append((self._clock(), pool))
         if self._on_settle is not None:
             try:
                 self._on_settle(outcome)
@@ -447,10 +456,18 @@ class SpawnGate:
 
     def slow_init_count(self) -> int:
         """Slow successful inits settled in the last ``SLOW_INIT_WINDOW_SECS``."""
+        return len(self._recent(self._slow_inits))
+
+    def _recent(self, settled: deque[tuple[float, Hashable]]) -> deque[tuple[float, Hashable]]:
+        """``settled`` with entries older than ``SLOW_INIT_WINDOW_SECS`` dropped."""
         cutoff = self._clock() - SLOW_INIT_WINDOW_SECS
-        while self._slow_inits and self._slow_inits[0] < cutoff:
-            self._slow_inits.popleft()
-        return len(self._slow_inits)
+        while settled and settled[0][0] < cutoff:
+            settled.popleft()
+        return settled
+
+    def _pools_in(self, settled: deque[tuple[float, Hashable]]) -> int:
+        """How many distinct pools (permit labels) the recent ``settled`` came from."""
+        return len({pool for _t, pool in self._recent(settled)})
 
     # -- initialize watcher --------------------------------------------------
 
@@ -527,7 +544,7 @@ class SpawnGate:
                 permit.settle(OUTCOME_SUCCESS)
                 now = self._clock()
                 if now - permit.granted_at >= SLOW_INIT_FRACTION * float(timeout):
-                    self._slow_inits.append(now)
+                    self._recent(self._slow_inits).append((now, permit.label))
                 return
             if done and state == "failed":
                 permit.settle(OUTCOME_FAILURE)
@@ -589,6 +606,10 @@ class SpawnGate:
             "cancelled": self._cancelled,
             "outcomes": dict(self._outcomes),
             "slow_inits": self.slow_init_count(),
+            # One pool failing or slow is that server, not the host: the
+            # controller cuts the gate on these only when they span pools.
+            "failing_pools": self._pools_in(self._failures),
+            "slow_init_pools": self._pools_in(self._slow_inits),
             "closed": self._closed,
         }
 

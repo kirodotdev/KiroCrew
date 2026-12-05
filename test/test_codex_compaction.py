@@ -129,7 +129,7 @@ CAPTURED_HISTORY_REPLAY: dict[str, Any] = {
 }
 
 
-#: codex-acp's ``/compact`` turn on the lane pin (2.3.0; 2.2.2 sent the same),
+#: codex-acp's ``/compact`` turn on the lane pin (2.12.1; 2.2.2 and 2.3.0 sent the same),
 #: captured in the Real Adapter Contract Tests lane: the same pair with NO
 #: ``_meta``, and a terminal with no title.
 FIXTURE_222 = (

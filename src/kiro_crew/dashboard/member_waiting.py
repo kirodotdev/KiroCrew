@@ -231,12 +231,15 @@ def _seconds(stamp: Any) -> float:
     return float(seconds) if stamp and bucket == 0 else 0.0
 
 
-def _change_cards(state: Any, slot_key: str) -> tuple[list[dict[str, Any]], float]:
+def _change_cards(
+    state: Any, slot_key: str, read: "list[list[dict[str, Any]]] | None" = None
+) -> tuple[list[dict[str, Any]], float]:
     """The thread's change cards still waiting on the person, and when they last pressed one.
 
     ``(items, answered_at)``: one item per pending card, and the epoch second of
     the newest card the person pressed in this thread (0 when none). A store
-    that cannot be read counts as no card.
+    that cannot be read counts as no card. *read*, when given, receives the
+    store's answer for the thread once it has been read.
     """
     from kiro_crew.dashboard import change_cards
     from kiro_crew.dashboard.state import _redact
@@ -244,6 +247,8 @@ def _change_cards(state: Any, slot_key: str) -> tuple[list[dict[str, Any]], floa
     try:
         store = change_cards.card_store_for(state)
         cards = store.pending(slot_key)
+        if read is not None:
+            read.append(cards)
         # A press answers the questions before it even once its card is dismissed or
         # past the display TTL, which ``pending`` hides: read it from every card.
         answered_at = store.last_finished_at(slot_key, frozenset(_PRESSED_STATUSES))
@@ -286,7 +291,11 @@ def waiting_items(state: Any, slot_key: str, *, cards: bool = True) -> list[dict
 
 
 def waiting_list(
-    state: Any, slot_key: str, *, cards: bool = True
+    state: Any,
+    slot_key: str,
+    *,
+    cards: bool = True,
+    read: "list[list[dict[str, Any]]] | None" = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """The thread *slot_key*'s open questions to the user, newest first, at most
     :data:`MAX_ITEMS`, and how many there are in all.
@@ -296,14 +305,16 @@ def waiting_list(
     ``card`` (a change card waiting on its buttons). Empty when the thread is not
     open in this gateway or cannot be read. *cards* False skips the change-card
     store (the caller could not warm it off the loop), so no ``card`` item is listed
-    and no card press ends the walk.
+    and no card press ends the walk. *read*, when given, receives the store's
+    answer for the thread's cards if the store was read, and stays empty if not,
+    so a caller that needs the same cards does not ask the store again.
     """
     slot = state.get_slot(slot_key) if state is not None and slot_key else None
     if slot is None:
         return [], 0
     try:
         rows = list(slot.sidebar_messages())
-        pending, answered_at = _change_cards(state, slot_key) if cards else ([], 0.0)
+        pending, answered_at = _change_cards(state, slot_key, read) if cards else ([], 0.0)
         items = _card_items(state, slot) + pending + _option_items(rows, answered_at)
     except Exception:
         logger.debug("waiting items unreadable for %s", slot_key, exc_info=True)

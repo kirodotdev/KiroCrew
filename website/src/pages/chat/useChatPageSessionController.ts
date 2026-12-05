@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
@@ -36,6 +37,7 @@ import { sessionShortNameFrom, shortNameMatches, type ShortNameMatch } from '../
 import { toSlug } from '../../utils/shareUrl'
 import { focusComposer } from './composerFocus'
 import { closedOutsideHere, sharedCrewInUse, slotLineage } from './closedOutsideHere'
+import { firstChatFallback, useSharedCrewLanding } from './sharedCrewLanding'
 import { useLaunchedDraftDiscard } from './useLaunchedDraftDiscard'
 import { PENDING_OPEN_LEASE_MS, resumeStillOpening } from '../../store/chatSlice'
 import { isUntitledSession } from '../../utils/sessionDisplayTitle'
@@ -559,9 +561,13 @@ export function useChatPageSessionController({
       // Keep the failed window on its blank-session surface. Clearing only the
       // ref lets the auto-select effect silently fall back to an older session,
       // which makes a failed "New Window" look as if it copied that session.
+      // The failure commits before the ref clears: a render landing between the
+      // two (a query answering) would see neither guard and run that fallback.
+      flushSync(() => {
+        setNewSlotFailed(true)
+        setSidError(i18nT('pages.chatPage.could_not_start_a_new_session'))
+      })
       newSessionRef.current = false
-      setNewSlotFailed(true)
-      setSidError(i18nT('pages.chatPage.could_not_start_a_new_session'))
     },
   })
   useEffect(() => {
@@ -1380,7 +1386,7 @@ export function useChatPageSessionController({
   }, [activeSlot, activeSlotRemoved, slots.length, filteredSlots, dispatch])
 
   // Auto-select slot after refresh — restore from localStorage or pick first
-  // If no slots exist at all, auto-create one so the user lands in a ready chat
+  // With nothing the page may open, auto-create one so the user lands in a ready chat
   const autoCreatedRef = useRef(false)
   const hadActiveSlotRef = useRef(false)
   // The last chat THIS window showed. A popout is bound to it.
@@ -1430,6 +1436,7 @@ export function useChatPageSessionController({
   const waitingForOpen = !activeSlot && openPending
   const [openWaitLapsed, setOpenWaitLapsed] = useState(false)
   const lockSettled = useFeaturePreviewLockSettled()
+  const { viewerIds: landingViewerIds, waiting: landingWaiting } = useSharedCrewLanding()
   useEffect(() => {
     if (!waitingForOpen) return
     const lease = setTimeout(() => setOpenWaitLapsed(true), PENDING_OPEN_LEASE_MS)
@@ -1495,30 +1502,32 @@ export function useChatPageSessionController({
     const eligible = autoOpenRows(filteredSlots)
     const eligibleKeys = new Set(eligible.map(s => s.key))
     if (eligible.length > 0 && isSafeReload() && !hadActiveSlotRef.current) return
-    if (bound || eligible.length > 0) {
-      // The stored key is a refresh memory, read for the first pick only. Every
-      // tab and popout rewrites it on each slots frame, so once this window has
-      // shown a chat, its own recency stack decides where it lands.
-      const recent = hadActiveSlotRef.current ? (slotHistoryRef.current ?? []).filter(k => eligibleKeys.has(k)).pop() : undefined
-      const saved = hadActiveSlotRef.current ? null : safeGetItem(slotStorageKey)
-      const hint = slotHintRef.current
-      slotHintRef.current = null
-      // The hub's hint is the page's own pick too, so it never lands on a
-      // conversation the Slack list setting leaves out (`autoOpenRows`).
-      const hintable = !!hint && listed.has(hint) && !filteredSlots.some(s => s.key === hint && s.slack_list_hidden)
-      const target = bound ? bound
-        : hintable ? hint
-        : recent ?? (saved && eligibleKeys.has(saved) ? saved : eligible[0].key)
+    // The stored key is a refresh memory, read for the first pick only. Every
+    // tab and popout rewrites it on each slots frame, so once this window has
+    // shown a chat, its own recency stack decides where it lands.
+    const recent = hadActiveSlotRef.current ? (slotHistoryRef.current ?? []).filter(k => eligibleKeys.has(k)).pop() : undefined
+    const saved = hadActiveSlotRef.current ? null : safeGetItem(slotStorageKey)
+    const hint = slotHintRef.current
+    // The hub's hint is the page's own pick too, so it never lands on a
+    // conversation the Slack list setting leaves out (`autoOpenRows`).
+    const hintable = eligible.length > 0 && !!hint && listed.has(hint) && !filteredSlots.some(s => s.key === hint && s.slack_list_hidden)
+    const restored = bound ?? (hintable ? hint : null) ?? recent ?? (saved && eligibleKeys.has(saved) ? saved : null)
+    // Only the fallback to the first chat reads who started a row, so only it
+    // waits (bounded) for the Shared Crew reads (`useSharedCrewLanding`).
+    if (!restored && eligible.length > 0 && landingWaiting) return
+    if (bound || eligible.length > 0) slotHintRef.current = null
+    const target = restored ?? firstChatFallback(eligible, landingViewerIds)?.key
+    if (target) {
       dispatch(switchSlot({ key: target, automatic: true }))
     } else if (connected && slotsLoaded && !autoCreatedRef.current) {
-      // Connected, slots fetched, and truly empty — auto-create one
+      // Connected, slots fetched, and nothing the page may open — auto-create one
       autoCreatedRef.current = true
       // Agent-less: the server stamps the default custom agent (a template),
       // never the default crewmate alias. `automatic`: the page's own move,
       // which leaves a create or fork the user started free to open.
       dispatch(createSlot({ mode, automatic: true, crewModeDefault: true }))
     }
-  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient])
+  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient, landingViewerIds, landingWaiting])
 
   // Slot switch: the virtualizer (keyed on sessionId = activeSlot) owns entry
   // placement — it force-pins to the bottom (arming follow) or restores a

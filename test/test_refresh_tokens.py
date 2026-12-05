@@ -1493,8 +1493,9 @@ def test_refresh_expires_foreign_port_cookies_keeps_current(
     isolated_state: RefreshStateManager,
 ):
     """POST /api/auth/refresh must expire other-port mc_token_*/mc_refresh_*
-    cookies (max_age=0 with the matching path) so the shared 127.0.0.1 jar
-    self-trims, while re-setting the CURRENT port's pair with a live TTL.
+    cookies (max_age=0 with the matching path) until the shared 127.0.0.1 jar
+    is back under the threshold, while re-setting the CURRENT port's pair with
+    a live TTL.
     Without this the per-port cookies accumulate until the Cookie header
     exceeds aiohttp's max_field_size and every request 400s (LineTooLong).
     """
@@ -1538,8 +1539,8 @@ def test_refresh_expires_foreign_port_cookies_keeps_current(
     assert resp.cookies["mc_token_5599"]["path"] == "/"
     assert int(resp.cookies["mc_refresh_5599"]["max-age"]) == 0
     assert resp.cookies["mc_refresh_5599"]["path"] == "/api/auth"
-    assert int(resp.cookies["mc_token_6821"]["max-age"]) == 0
-    assert resp.cookies["mc_token_6821"]["path"] == "/"
+    # Dropping 5599 already brings the jar under the threshold, so 6821 stays.
+    assert "mc_token_6821" not in resp.cookies
 
 
 def test_refresh_leaves_small_jar_untouched(

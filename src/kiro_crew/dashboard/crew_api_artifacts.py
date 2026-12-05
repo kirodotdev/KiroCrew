@@ -42,6 +42,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactNotFoundError,
     ArtifactValidationError,
 )
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -235,7 +236,7 @@ def _create_artifact(fields: dict[str, Any], grant_id: str | None) -> Artifact:
     raise OSError("no free artifact id")
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request) -> web.StreamResponse:
     op = CREATE_OPERATION
     grant_id = await _caller(request, op)
     if isinstance(grant_id, web.Response):
@@ -254,6 +255,14 @@ async def _create(request: web.Request) -> web.Response:
         return await _refused(request, op, 400, "invalid_request", str(invalid))
     except _TooLarge:
         return await _refused(request, op, 413, "payload_too_large", "the content is too large")
+    # After the checks above, so they answer a retry as they answer any request.
+    return await idempotency.run_once(request, fields, lambda: _created(request, fields, grant_id))
+
+
+async def _created(
+    request: web.Request, fields: dict[str, Any], grant_id: str | None
+) -> web.Response:
+    op = CREATE_OPERATION
     try:
         art = await asyncio.to_thread(_create_artifact, fields, grant_id)
     except ArtifactValidationError as invalid:
