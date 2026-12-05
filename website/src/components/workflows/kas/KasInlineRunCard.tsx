@@ -359,14 +359,17 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   // holds no run, so a run no longer in flight shows nothing — exactly
   // origin/main, the generic tool line.
   if (readOnly) return <>{fallback}</>
-  if (state.isError) {
+  // Either read failing leaves the run unknown: the live state, or the chat's
+  // run history that a run from before a gateway restart is found in.
+  const readError = state.isError ? state.error : listed.isError ? listed.error : null
+  if (readError) {
     return (
       <div className="w-full" data-testid="kas-inline-run-error">
         {/* Hand-off on: this card holds no draft, and the composer beneath
             persists its own per chat. */}
         <ErrorNotice
           title={i18nT('apps.workflows.kas.runs_read_failed')}
-          message={state.error instanceof Error ? state.error.message : String(state.error)}
+          message={readError instanceof Error ? readError.message : String(readError)}
           variant="inline"
           askAgent
         />

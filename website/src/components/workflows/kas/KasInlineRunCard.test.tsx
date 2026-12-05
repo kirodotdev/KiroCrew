@@ -293,6 +293,24 @@ describe('KasInlineRunCard', () => {
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
   })
 
+  it('says the runs could not be read instead of "Starting workflow" when the chat\'s run history read fails', async () => {
+    // Given: Kiro Workflows on, a live state without the run, and the chat's run history read refused
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockRejectedValue(new ApiError(503, 'Kiro Agent is not running', JSON.stringify({ code: 'kas_unavailable' })))
+    // When: a run_workflow call from before a gateway restart draws its card
+    renderWithProviders(
+      <SlotProvider slotId="chat-6">
+        <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
+      </SlotProvider>,
+    )
+    // Then: the card is a notice naming the failure, not the placeholder
+    const notice = await screen.findByTestId('kas-inline-run-error')
+    expect(notice).toHaveTextContent("Couldn't load the workflow runs")
+    expect(notice).toHaveTextContent('Kiro Agent is not running')
+    expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
+  })
+
   it('falls back to the generic tool line off a KAS backend', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'crew', backend: '' })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)

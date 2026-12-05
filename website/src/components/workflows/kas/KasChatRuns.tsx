@@ -122,10 +122,13 @@ function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
     )
   }
 
-  const readFailure = state.isError ? (
+  // The live state, or the chat's run history that holds its earlier runs: a
+  // failed read of either leaves the list short, so it is named, not shown as none.
+  const readError = state.isError ? state.error : listed.isError ? listed.error : null
+  const readFailure = readError ? (
     <ErrorNotice
       title={i18nT('apps.workflows.kas.runs_read_failed')}
-      message={state.error instanceof Error ? state.error.message : String(state.error)}
+      message={readError instanceof Error ? readError.message : String(readError)}
       variant="inline"
       impact="partial"
       askAgent
