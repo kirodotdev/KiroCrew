@@ -16,10 +16,6 @@
       "prose": 12,
       "template": 8
     },
-    "apps/file-explorer/FileExplorerPage.tsx": {
-      "total": 1,
-      "template": 1
-    },
     "apps/issue-radar/components/PrList.tsx": {
       "total": 4,
       "object-prop": 4

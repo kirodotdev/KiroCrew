@@ -5,7 +5,7 @@ Two standard ACP session updates, read for a backend in
 
 * ``notice`` -- a live advisory. claude-agent-acp sends it only to a client that
   declares ``clientCapabilities.session.notices``, which ``CLAUDE_CLIENT_CAPABILITIES``
-  does, in this shape (claude-agent-acp 0.107.0 ``session-notices.js`` ``noticeUpdate``)::
+  does, in this shape (claude-agent-acp 0.113.0 ``session-notices.js`` ``noticeUpdate``)::
 
       {"sessionUpdate": "notice", "severity": "info" | "warning",
        "title": ..., "description"?: ...}

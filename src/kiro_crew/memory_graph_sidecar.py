@@ -37,6 +37,8 @@ from kiro_crew.sqlite_uri import read_write_uri
 
 #: Ids per ``IN (...)`` lookup, under SQLite's variable limit on every build.
 _IN_CHUNK = 500
+#: The signed 64-bit range SQLite binds an integer in.
+_SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
 
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
 
@@ -336,6 +338,10 @@ class LayoutSidecar:
         if cursor:
             gen_text, w_text, rowid_text = cursor.split(":", 2)
             w, rowid = float(w_text), int(rowid_text)
+            if not _SQLITE_INT_MIN <= rowid <= _SQLITE_INT_MAX:
+                # sqlite3 raises OverflowError binding it, which is not the ValueError
+                # a malformed cursor promises; no row id this file holds is outside.
+                raise ValueError("cursor row id is outside the SQLite integer range")
             if int(gen_text) == gen:
                 where += " AND (weight < ? OR (weight = ? AND rowid > ?))"
                 args += [w, w, rowid]

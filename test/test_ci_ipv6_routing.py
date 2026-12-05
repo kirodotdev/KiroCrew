@@ -389,9 +389,7 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
 
     sources = [
         "src/kiro_crew",
-        "src/kiro_crew/apps/builtins/code_review_sage/sage_lib",
-        "src/kiro_crew/apps/builtins/aws_control/crew/packaging",
-        "src/kiro_crew/apps/builtins/code_review_sage/tests",
+        "src/kiro_crew/crew_packaging",
     ]
     for source in sources:
         directory = Path(source)
@@ -407,19 +405,15 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
     write(
         "test_probe.py",
         "import pytest\nfrom kiro_crew import probe as core\n"
-        "from sage_lib import probe as sage\n"
-        "from kiro_crew.apps.builtins.aws_control.crew.packaging import probe as packaging\n"
-        "from kiro_crew.apps.builtins.code_review_sage.tests import probe as fixtures\n"
+        "from kiro_crew.crew_packaging import probe as packaging\n"
         "@pytest.mark.parametrize('value', [0, pytest.param(1, marks=pytest.mark.ipv6_required)])\n"
         "def test_branch(value):\n"
-        "    for module in (core, sage, packaging, fixtures):\n"
+        "    for module in (core, packaging):\n"
         "        assert module.choose(value) == value\n",
     )
     env = _env(tmp_path)
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join(
-        (str(tmp_path / "src"), str(tmp_path / sources[1]).rsplit(os.sep, 1)[0])
-    )
+    env["PYTHONPATH"] = str(tmp_path / "src")
     staged = tmp_path / "staged"
     staged.mkdir()
     for route, marker in (

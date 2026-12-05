@@ -712,6 +712,9 @@ class _SubAgentsStep(DeferredTool):
                     record["leaked_tool_call"] = f"This agent {LEAKED_TOOL_CALL_NOTE}"
                 if sa_st.get("served_model_unverified") is True:
                     record["served_model_unverified"] = f"This agent {UNVERIFIED_MODEL_NOTE}"
+                stale = sa_st.get("stale_turn_end")
+                if isinstance(stale, str) and stale:
+                    record["stale_turn_end"] = f"This agent {stale}"
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"

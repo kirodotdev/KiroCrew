@@ -31,7 +31,7 @@ import symtable
 from dataclasses import dataclass, field
 from typing import Any
 
-# Max workflow script size in bytes — matches ``_MAX_SCRIPT_BYTES`` in the spec.
+# Max workflow script size in bytes — the value the workflows spec states.
 MAX_SCRIPT_BYTES = 262144
 
 # The ONLY builtins a workflow script may use. Anything else callable must come

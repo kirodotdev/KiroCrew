@@ -32,8 +32,9 @@ from typing import Any, Iterable, Optional
 logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Argument names that hold a filesystem path (compared lower-cased). A schema
-#: key outside this set is never rewritten. ``repo`` and ``repository`` are not
-#: here: on hosting servers (GitHub, GitLab) they name a repository.
+#: key outside this set is never rewritten. ``repo``, ``repository`` and
+#: ``project_path`` are not here: on hosting servers (GitHub, GitLab) they name a
+#: remote repository or project, such as ``group/sub/project``.
 PATH_KEYS = frozenset(
     {
         "path",
@@ -55,7 +56,6 @@ PATH_KEYS = frozenset(
         "repo_path",
         "working_dir",
         "workdir",
-        "project_path",
         "db_path",
         "output_dir",
     }
@@ -63,9 +63,7 @@ PATH_KEYS = frozenset(
 
 #: A required argument with one of these names that the caller left out is
 #: filled with the caller's folder (git's ``repo_path``).
-FILL_KEYS = frozenset(
-    {"repo_path", "cwd", "working_dir", "workdir", "directory", "dir", "project_path"}
-)
+FILL_KEYS = frozenset({"repo_path", "cwd", "working_dir", "workdir", "directory", "dir"})
 
 #: Arguments that run something or name a remote: a tool with one cannot be
 #: scoped by rewriting paths, so its server stays per chat.
@@ -236,9 +234,14 @@ def file_uri(folder: str) -> str:
 
 
 def _absolute(value: str, folder: str) -> str:
+    """*value* made absolute against *folder*; a path, ``~`` or URL value is left as it is.
+
+    A value that carries ``://`` (``https://``, ``file://``, ``s3://``) names a
+    remote or URI resource, so joining it onto a folder would only break it.
+    """
     if not value or "\x00" in value or len(value) > _MAX_PATH_LEN:
         return value
-    if os.path.isabs(value) or value.startswith("~"):
+    if os.path.isabs(value) or value.startswith("~") or "://" in value:
         return value
     return os.path.normpath(os.path.join(folder, value))
 

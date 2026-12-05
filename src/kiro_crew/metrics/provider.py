@@ -1537,6 +1537,9 @@ def _build_otlp_reader(
             operator_owned=dest in otlp_endpoints.config_destinations(cfg),
             personal_ids=personal_ids,
         )
+        # Outermost, for every destination whatever it declared: a held name
+        # (product_metrics.HELD_FROM_EXPORT) leaves through no network reader.
+        exporter = destination_filter.hold_back(exporter, dest.name)
         return PeriodicExportingMetricReader(
             exporter,
             export_interval_millis=float(getattr(cfg, "export_interval_seconds", 60)) * 1000.0,

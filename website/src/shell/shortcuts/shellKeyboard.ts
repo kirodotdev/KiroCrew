@@ -111,9 +111,10 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const { agents: installedAgents, defaultAgent } = useAgents(catalogRefreshTrigger)
   const provider = useProvider()
   // The model a slot runs before it reports: its own pick, else what the composer resolved its crew
-  // to -- the composer's own key (composerChips), app included, so the cache entry it wrote is read.
-  const slotModel = (slot: { model?: string; agent?: string; app?: string | null } | undefined) => slot?.model
-    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '']) || ''
+  // to -- the composer's own key (composerChips), app and stamped kind included, so the cache
+  // entry it wrote is read.
+  const slotModel = (slot: { model?: string; agent?: string; app?: string | null; agent_kind?: string } | undefined) => slot?.model
+    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '', slot?.agent_kind || '']) || ''
   const agentSwitchNotice = useAppSelector(s => s.chat.agentSwitchNotice)
   useEffect(() => {
     // A notice that offers a new chat stays until the user dismisses it or uses

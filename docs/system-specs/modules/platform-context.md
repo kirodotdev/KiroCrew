@@ -218,7 +218,8 @@ no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
 calling the backend SDK's spawn, git hook, scrub or audit names
 ([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
 through `resolve_context_unbooted()`: an installed context, or the standalone default
-`current_context()` builds, is returned as it is; where `current_context()` refuses
+`current_context()` builds, is returned as it is (except the standalone default of a
+cache-only process, below); where `current_context()` refuses
 (a profile other than standalone with nothing installed), the steps-1-to-3 context is
 composed under `_BOOT_LOCK`, so the companion is exactly one boot accepts, and only its
 `UNBOOTED_POLICY_SLOTS` (`sandbox`, `credentials`, `security`, `denied_rules`,
@@ -239,7 +240,16 @@ warning with the exception class only, and is retried when a source file moves a
 (while it fails, the cache metadata counts too, so a central source's unchanged poll
 retries it, at most once per refresh interval). Since it runs boot's gates, an
 unrecoverable profile file makes it refuse, while a gateway adopting a central push binds
-the new ceiling (`apply_ceiling` skips that refusal). A context anything else installed is
+the new ceiling (`apply_ceiling` skips that refusal). The standalone default
+`current_context()` built is recorded the same way when the process is cache-only
+(`policy_distribution.cache_only`: an app backend of a gateway whose ceiling is central),
+on its first SDK call, which composes at once because the default may predate it; its
+recompose reloads `governance` alone with `load_security_policy()`, as
+`build_default_context` does, and runs none of boot's gates (`bootstrap._recomposed`).
+`context.is_lazy_default` names that default, and any declared install clears it. A
+standalone default that is not cache-only is kept as it is, and so is a backend spawned
+while its gateway ran on a local tier: it is not cache-only, so it keeps the ceiling its
+first SDK call composed until the app restarts. A context anything else installed is
 never recomposed.
 
 The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
@@ -1087,8 +1097,8 @@ Wired sites:
   sites and their `surface`: `_turn_context_usage` (`dashboard/chat_turn/turn_stats.py`,
   `"dashboard"`), `slack/handler_runtime/turn.py` and `slack/transport_dispatch.py`
   (`"slack"`), `subagent_manager/run_turn.py` (`"subagent"`),
-  `slack/gateway_runtime/cron_turn.py` (`"cron"`, once per landed step),
-  `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
+  `slack/gateway_runtime/cron_turn.py` and `cron_turn_sequence.py` (`"cron"`, once
+  per landed step), `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
@@ -1924,14 +1934,20 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin).
+  `navigate`, `renew` or `page_request` (a URL a page or an unlisted host built,
+  run only as the origin's own sign-in, or an empty one for a page's own request:
+  start at the origin).
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
   which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
-  sign-in URL is handed on (a host off them gets an empty one with `page_request`,
+  sign-in URL comes plain (a host off them is marked `page_request`,
   and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
   to or named, so the provider MUST refuse an origin its own sign-in service does
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
-  own cookies for that one origin) or `{"ok": False, "reason": <code>, "message":
+  own cookies for that one origin, plus an optional `landing` URL the tab opens
+  when the sign-in's result is a one-time value in the URL; opened only on the
+  origin's host, a host the op asked for or the page the tab showed, through the
+  caller's URL gate, never
+  written to the audit log) or `{"ok": False, "reason": <code>, "message":
   ...}` with a reason from a fixed generic set (`not_signed_in`,
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
   The agent, the live card and the SEL see the host, the outcome and the code,

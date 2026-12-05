@@ -115,6 +115,15 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy.kas_telemetry_unconfirmed_body.replaceAll('{{productName}}', 'Kiro Crew').slice(0, 140))).toBeInTheDocument()
   })
 
+  // Bots that left Kiro Agent to follow the Settings harness: the copy names that harness.
+  it('renders the bots_follow_settings_harness copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'bots_follow_settings_harness', params: { harness: 'Claude Code' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.bots_follow_settings_harness_title.replace('{{harness}}', 'Claude Code'))).toBeInTheDocument()
+    expect(screen.getByText(copy.bots_follow_settings_harness_body.replace('{{harness}}', 'Claude Code').slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

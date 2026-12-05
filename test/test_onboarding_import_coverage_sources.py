@@ -627,6 +627,38 @@ class TestLineageMemoryDatabase:
         )
         assert scan.items["memories"] == []
 
+    @pytest.mark.parametrize(
+        "value",
+        ["Always pin. " * 50, {"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}],
+        ids=["rule", "negative"],
+    )
+    def test_a_lesson_semantic_row_over_the_new_lesson_cap_is_imported(
+        self, tmp_path: Path, value: Any
+    ) -> None:
+        from kiro_crew import onboarding_import
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        # The import keeps its own limits, not the cap on a lesson the model writes.
+        assert len(json.dumps(value)) > MAX_SHORT_STRING
+        scan = _scan(tmp_path, "predecessor")
+        _lineage_db(
+            scan.root / "memory.db",
+            semantic=[("lesson.long", json.dumps(value), 1.0, 0, "default", None)],
+        )
+
+        lineage_source._scan_lineage_memory_db(scan)
+
+        (planned,) = scan.items["memories"]
+        assert planned.payload["key"] == "lesson.long"
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        store = VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4)
+        store.init()
+        try:
+            assert onboarding_import._write_memory(planned, tmp_path, store).status == "imported"
+        finally:
+            store.close()
+
     def test_a_mistyped_episodic_text_is_an_invalid_record(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(scan.root / "memory.db", episodic=[("e1", b"raw bytes", 0.5, 0, "", None)])

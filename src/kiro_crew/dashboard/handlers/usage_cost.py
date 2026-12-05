@@ -26,6 +26,7 @@ from kiro_crew.dashboard.handlers.usage_store import (
     _shards_in_window,
     is_session_slot,
     session_category,
+    usage_channel_of,
 )
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.messaging.link import telemetry_channel_of
@@ -277,12 +278,13 @@ def cost_breakdown(
         # `_COST_TOP_CONVOS` cut below.
         app_raw = obj.get("app")
         app = app_raw if isinstance(app_raw, str) else ""
+        agent_raw = obj.get("agent")
+        ch = usage_channel_of(slot, agent_raw if isinstance(agent_raw, str) else "")
 
         if ts_epoch < cutoff:
             prev_tot["credits"] += credits
             prev_tot["turns"] = int(prev_tot["turns"]) + 1
             prev_model[model] = prev_model.get(model, 0.0) + credits
-            ch = telemetry_channel_of(slot or None)
             prev_channel[ch] = prev_channel.get(ch, 0.0) + credits
             cat = session_category(slot, app)
             prev_category[cat] = prev_category.get(cat, 0.0) + credits
@@ -297,7 +299,7 @@ def cost_breakdown(
 
         for bucket, name in (
             (by_model, model),
-            (by_channel, telemetry_channel_of(slot or None)),
+            (by_channel, ch),
             (by_category, session_category(slot, app)),
             (by_purpose, _purpose_of(obj, slot)),
         ):
@@ -450,6 +452,9 @@ def cost_breakdown(
                 # The unollapsed label underneath the category, so a `bg` row
                 # still says whether it was a subagent, a cron or the heartbeat
                 # instead of becoming an anonymous lump.
+                # The session's transport (``telemetry_channel_of``), not the
+                # ``bot`` label ``by_channel`` sums under: the frontend links a
+                # row by it, and a Bot's worker is a dashboard chat it can open.
                 "channel": telemetry_channel_of(c["slot"]),
                 "credits": round(float(c["credits"]), places),
                 # What the session's sub-agents spent, beside and never inside

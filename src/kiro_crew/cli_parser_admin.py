@@ -2,7 +2,7 @@
 ``Develop Kiro Crew itself`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: secrets,
-security, policy, telemetry, cloud, tailnet, snapshot, restore, pod and
+security, policy, telemetry, cloud, crew-bundle, tailnet, snapshot, restore, pod and
 eval (``bench``, ``perf`` and ``desktop`` register from their own modules).
 ``kiro_crew.cli.main`` builds the top-level parser and calls every registrar in the command
 line's registration order, so a new command of these sections gets a registrar here and a
@@ -284,7 +284,10 @@ Examples:
         "--suite", metavar="tasks|DIR", help="tasks (evals/tasks here) or a suite directory"
     )
     run.add_argument(
-        "--tier", choices=["simple", "medium", "complex", "all"], default=None, help="Default: all"
+        "--tier",
+        choices=["simple", "medium", "complex", "long", "all"],
+        default=None,
+        help="Default: all",
     )
     run.add_argument(
         "--harness",
@@ -793,6 +796,17 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_run.add_argument("name")
     pod_cleanup = pod_sub.add_parser("_cleanup")
     pod_cleanup.add_argument("name")
+
+
+def register_crew_bundle_parser(sub: _Commands) -> None:
+    # crew-bundle -- the crew bundle builder (kiro_crew.crew_packaging). Its own parser
+    # reads every argument after the command name, so the verbs (`build`, the default,
+    # and `plan`), their flags and `--help` behave exactly as they do under
+    # `python -m kiro_crew.crew_packaging.build`. This parser only collects them: with
+    # `-` not a prefix character here, an option-first line such as
+    # `crew-bundle --crew X --out D` is not read as options this parser lacks.
+    crew_bundle = cli_help.add_command(sub, "crew-bundle", add_help=False, prefix_chars="+")
+    crew_bundle.add_argument("crew_bundle_args", nargs=argparse.REMAINDER)
 
 
 def register_cloud_parser(sub: _Commands) -> None:

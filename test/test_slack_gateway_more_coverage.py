@@ -19,7 +19,7 @@ surfaces exercised here had no test anywhere in the suite before this file:
 * ``_start_embeddings``' custom-model arm, ``_auto_migrate_memory``'s
   reconcile-first / audit-failure / download-error arms and
   ``_set_memory_migrated``.
-* ``_init_crew``'s failure arm, ``_init_mcp_discovery``'s populated arm,
+* ``_init_mcp_discovery``'s populated arm,
   ``_subagent_coalescer``'s broadcast closures, ``_notify_nudge_expired``'s
   runtime-budget wording, ``_persist_slot_title``'s no-log guard,
   ``_remember_options``' best-effort ``except``, ``_deliver_cron_response``'s

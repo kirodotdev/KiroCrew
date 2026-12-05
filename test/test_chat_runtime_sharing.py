@@ -1397,7 +1397,7 @@ class TestAJoinerPassesForkGovernance:
     """A session that JOINS a live shared runtime must pass the same fork-governance
     admission gate the spawn path runs.
 
-    ``_spawn_chat_runtime`` runs ``require_fork_governance`` inside ``spawn()`` (the
+    The spawn path runs ``require_fork_governance`` inside ``spawn()`` (the
     harness spawn path), so a FOUNDER is already admitted. A JOINER lands on an
     existing runtime WITHOUT spawning, so without an explicit check it never passes
     the gate. The hole is reachable in ordinary operation: a fork whose governance

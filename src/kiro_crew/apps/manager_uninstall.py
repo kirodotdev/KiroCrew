@@ -696,6 +696,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         app_turn_transcripts.forget_app(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's turn transcripts", exc_info=True)
+    # Deferred like the transcripts: the Slack messages posted for it go too, so none is
+    # a later app's to edit or thread (each also names this install's ``installedAt``).
+    from kiro_crew.apps import app_slack_posts
+
+    try:
+        app_slack_posts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).

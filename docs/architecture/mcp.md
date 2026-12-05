@@ -462,7 +462,8 @@ server's entry under the old decision and another's under the new one.
 
 Under an enterprise MCP registry, `_refresh_dynamic_fields()` also maintains a
 `"type": "registry"` marker on these managed entries — added when
-`agent.mcp_registry_mode` is declared, and REMOVED when it is not. The marker is
+`agent.mcp_registry_mode` or the security policy's `mcp_registry_mode` declares
+registry mode, and REMOVED when neither does. The marker is
 maintained rather than preserved because it tracks the account the gateway is
 signed in to, not a user preference, and because the client's filter is
 symmetric: outside registry mode a marked entry is the one that gets dropped.
@@ -1794,6 +1795,9 @@ composes the edition's policy slots through `compose_policy_context_unbooted`
 and applies them to that wrap only; it installs no context
 (`docs/system-specs/modules/platform-context.md`). The wrap applies the
 edition's governed tier; an edition that will not compose refuses the share.
+gatewayd's log names a refusal built from another error by that error's class
+only (`admission_protocol._target_unknown_log_reason`): a companion package can
+have written its message, which stays in the `rejected` reply and its audit row.
 On Windows it runs unsandboxed
 (`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
 rules below are what the store records, and what a pass without `auto` (the
@@ -3315,7 +3319,10 @@ report or monthly review under `Crewmates/<name>/Reports`, as `markdown` or as
 notification linking it. `save_notes` replaces the Bot's own briefing
 (`members/<slug>/briefing.md`, its `[CURRENT ASSIGNMENT]` section) through
 `/api/member/self/notes` (`member_notes.write_member_notes`, the read side's
-pinned, no-follow open), under the same admission as the goal writes. These goal operations are deliberately
+pinned, no-follow open), under the same admission as the goal writes. The
+route pushes one `agents` refresh for the write and records the notes file as
+seen (`agent_folders.announce_briefing`), so the end-of-turn folder check
+does not announce the same write again. These goal operations are deliberately
 NOT in `_USER_TURN_OPERATIONS`: the check-in turns of
 `dashboard/goal_reminder.py` are gateway-authored hidden turns in the
 Bot's own thread, and recording readings and filing reports is what they
@@ -3557,7 +3564,9 @@ a `crewmate.update` card). `find_setting` matches a query word at the start of a
 word in a setting's id, label, help or config key, after dropping question words
 such as `how`, `do` and `I` (kept when nothing else is left); a setting ranks by the
 words it holds, a word in its id or label counting three times, and a word found
-on many settings counting for little. The write target is resolved from data: the dashboard-config
+on many settings counting for little. A setting's words are split and stemmed once per
+process (`change_cards_settings._stems` is cached per text, up to 4,096 texts), not on
+every search, since the registry is packaged data. The write target is resolved from data: the dashboard-config
 controls in `change_card_catalog.DASHBOARD_SETTINGS` (Response Verbosity and the
 other Chat toggles) write `PUT /api/dashboard/config` with a one-key partial
 body, a registry `configKey` the config route accepts writes
@@ -3636,7 +3645,8 @@ cannot outrank a page holding every word of "run a task in the background",
 while a missed common word costs almost nothing. The word itself, with a common ending
 (`updat` + `e`, `automatic` + `ally`), counts full; only the start of a longer
 word (`mode` in `model`, `run` in `runner`) counts half. A tie goes to the
-shorter page name. It calls no
+shorter page name. Only the pages it returns are split into lines for their title
+and matching lines; every other page is only scored. It calls no
 gateway route, needs no caller identity, and is granted as
 part of `agent._GUIDE_AUTO_GRANTS`; so is `find_ui`, the read of the packaged
 dashboard location index described in
@@ -3962,7 +3972,18 @@ answers `tools/list` from):
   It accepts a task query and the optional `kind` (`fact`, `episode`, `lesson`),
   `since`, `until` and `as_of` filters (`memory_recall_filters.py`; a malformed
   filter is dropped with a one-line warning rather than refusing the recall),
-  never a store selector. The gateway resolves the caller's bound V1 or private V2 memory
+  and an optional `mode`: `auto` (the default, everything below) or one of `words`,
+  `meaning`, `exact`, `latest` and `browse`, which the same route answers through
+  `memory_recall_tools.py` behind the same gates and return as one bounded text
+  (filters are refused beside them),
+  never a store selector. Every reply that reached the gateway says how many seconds
+  the tool waited for it: the last line of a mode's text, and the `took_seconds`
+  field of the default document, where the reply budget counts it. `words` lists the
+  rows holding the most of the query's words when no row holds them all, and names
+  the words no row holds; a word that redacting the query changed is not quoted, and
+  the reply says one was left out. Rows that mention an identifier the query names (other than
+  a bare four-digit number) come first in either list, newest first. A cut list says
+  whether the rows left out are older or newer where its order makes that true. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,
@@ -3975,6 +3996,13 @@ answers `tools/list` from):
   the tool is called when earlier facts or experiences are needed. Owner-selected copying is a dashboard action, not an MCP
   capability. The full contract is in
   [memory](../system-specs/modules/memory-skills-hooks.md#member-memory-experience-and-lifecycle).
+  `mode: "open"` with an `id` (a `[memory:<id>]` from an earlier answer) takes no
+  query: it asks the same route (`/api/memory/recall?mode=open&id=`) for that one
+  memory and, for a Bot's own (V2) memory only, its stored quote together with the
+  transcript turns it was recorded from; the MCP side renders them inside a reference-data
+  frame, cuts that text to 16,000 characters
+  (`memory_recall_open_render.py`) and ends the reply with the time line. The source checks are in
+  [memory: Opening a memory's source turns](../system-specs/modules/memory-skills-hooks.md#opening-a-memorys-source-turns).
 - **Monitor read:** `monitor_inspect` (strict authenticated session
   identity only; no ancestor fallback; reports a structured monitor or a legacy
   timer loop's presence reading, whichever the session holds)
@@ -4201,11 +4229,16 @@ change card, and the server is written to the template's additions record
   agent then asks for it with `source: "gateway"`. A card's params reach the
   agent that asked, so a gateway entry's env and header values are masked on
   the card (`member_capability_catalog.mask_settings`: each set value reads
-  `[REDACTED]`, the keys stay). An entry that would show any other credential
-  is refused `carries_settings`, judged by `agent_capabilities.safe_view` on
-  the real entry: a credential argument, a URL with user info or a query
-  string, a redacted setting name, or an env or header value repeated anywhere
-  else in the entry, which also refuses a short value such as `1` or `true`
+  `[REDACTED]`, the keys stay), and so is a `url` that
+  `agent_capabilities.safe_view` hides whole (one with user info or a query
+  string, such as a hosted server's `?project_ref=`, one that does not parse,
+  or one holding a credential-shaped string or a setting value): the card shows
+  `url: [REDACTED]` and Apply records the gateway's own address, read then,
+  exactly as it does the setting values. An entry that would show any other
+  credential is refused `carries_settings`, judged by
+  `agent_capabilities.safe_view` on the real entry: a credential argument, a
+  redacted setting name, or an env or header value repeated anywhere else in
+  the entry but its `url`, which also refuses a short value such as `1` or `true`
   that an argument happens to contain; such a server is added on the MCP page.
   The entry then passes
   `template_mcp_additions.validate_entry`, masked and as the gateway holds it
@@ -5194,12 +5227,18 @@ Every `POST /api/chat` from the owner's tab carries `X-UI-Lang` (the SPA's
 `activeLocale()`, beside `X-Guide-Tab`), and the gateway keeps it per slot, in
 memory, for the sender TTL, only when `context.normalize_ui_language_tag`
 admits it as a shipped catalog (`ObservationHub.note_ui_lang`; a send without
-the header keeps the last value). Before searching, `find_ui` asks
+the header keeps the last value). The tag comes from
 `GET /api/guide/agent/language` (strict-internal, the same caller checks;
 `{ui_lang, source}`, `source` `tab`, else `setting` from the configured
 `dashboard.language`, else `unknown` with `ui_lang: ""`;
-`handlers/guide.caller_ui_locale`) with a 1 s budget, and passes the tag as
-`label_lang` to `ui_index.find_ui` / `browse_ui`: the question is then read in
+`handlers/guide.caller_ui_locale`, with a 1 s budget), which a browse asks
+before it lists; a search reads it from the answer of its one live observation
+instead, and asks the route only when no observation was made. The tag is
+passed as `label_lang` to `ui_index.browse_ui`, and a search is made again with
+it, except when the tag reads the question and writes the labels in the locales
+the first search used (`ui_index.relabel`): that answer is kept with only its
+locale fields changed, since a second search would score and record the same
+locations. Either way the question is then read in
 its own locale, the dashboard's and English, and every label and path is in the
 dashboard's locale with `locale_source: "dashboard"` and a `prose_note` saying
 to quote labels unchanged and translate only the condition prose. A refusal,

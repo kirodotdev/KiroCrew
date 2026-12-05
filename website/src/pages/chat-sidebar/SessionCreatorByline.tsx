@@ -18,15 +18,16 @@ import { i18nT } from '../../i18n/t'
 export interface SharedCrewBylineView {
   /** True on a personal Crew, or until the Crew's mode is known. */
   hidden: boolean
-  /** The verified viewer's principal id, for the "You" label; `''` when unknown. */
-  viewerId: string
+  /** Every principal id that names the verified viewer (the mode's
+   *  `viewer_ids`), for the "You" label; empty when unknown. */
+  viewerIds: readonly string[]
 }
 
 /** Provided by the session sidebar from the Crew's mode (`useSharedCrewListView`). */
-export const SharedCrewBylineContext = createContext<SharedCrewBylineView>({ hidden: false, viewerId: '' })
+export const SharedCrewBylineContext = createContext<SharedCrewBylineView>({ hidden: false, viewerIds: [] })
 
-export function creatorLabel(attribution: SessionAttribution, viewerId?: string): string {
-  return creatorDisplay(attribution, viewerId)
+export function creatorLabel(attribution: SessionAttribution, viewerIds?: readonly string[]): string {
+  return creatorDisplay(attribution, viewerIds)
 }
 
 export function SessionCreatorByline({ attribution, participants, participantsDropped }: { attribution?: SessionAttribution | null; participants?: readonly PublicPrincipal[] | null; participantsDropped?: number }) {
@@ -47,8 +48,8 @@ export function SessionCreatorByline({ attribution, participants, participantsDr
 }
 
 function CreatorName({ attribution }: { attribution: SessionAttribution }) {
-  const { viewerId } = useContext(SharedCrewBylineContext)
-  const label = creatorDisplay(attribution, viewerId)
+  const { viewerIds } = useContext(SharedCrewBylineContext)
+  const label = creatorDisplay(attribution, viewerIds)
   const spoken = attribution.trigger && attribution.creator.kind !== 'human'
     ? i18nT('sharedCrew.started_by', { name: label })
     : i18nT('sharedCrew.created_by', { name: label })
@@ -56,7 +57,7 @@ function CreatorName({ attribution }: { attribution: SessionAttribution }) {
     <span
       data-testid="session-creator-byline"
       className="min-w-0 max-w-[40%] truncate font-normal text-muted"
-      title={creatorTitle(attribution, viewerId)}
+      title={creatorTitle(attribution, viewerIds)}
     >
       <span aria-hidden data-meta-sep>{'\u00A0·\u00A0'}</span>
       <span className="sr-only">{spoken}</span>

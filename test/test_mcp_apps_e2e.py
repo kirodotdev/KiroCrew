@@ -32,6 +32,8 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import apps
 from kiro_crew.mcp_gateway.backend import (
     MCP_APPS_ENV_FLAG,
+    MCP_APPS_EXTENSION_KEY,
+    MCP_APPS_MIME_TYPE,
     Backend,
 )
 from kiro_crew.mcp_gateway.pool import PoolKey
@@ -140,6 +142,7 @@ async def _handshake_and_draw(
     stub_uuid: str = "s1",
     agent: str = "",
     session_key: str = "dashboard:sess-e2e",
+    init_frame: dict = _INIT_FRAME,
 ) -> dict:
     """Drive initialize + tools/call draw through the stub seam; return the
     delivered tools/call response.
@@ -149,7 +152,7 @@ async def _handshake_and_draw(
     """
     inbox = await live.backend.attach_stub(stub_uuid, agent=agent)
 
-    await live.backend.forward_from_stub(stub_uuid, dict(_INIT_FRAME))
+    await live.backend.forward_from_stub(stub_uuid, dict(init_frame))
     init = await _recv(inbox)
     assert init["id"] == 1
     assert init["result"]["serverInfo"]["name"] == "fake-mcp-app"
@@ -268,13 +271,24 @@ async def test_full_pipeline_marker_and_spool(apps_flag_on, spool_tmp):
 
 
 async def test_flag_off_is_a_noop(spool_tmp, monkeypatch):
-    """Kill-switch set: no capability injection (server sees no ui extension),
-    no marker, no spool file — byte-identical passthrough. The gate defaults to
-    ON, so disabling requires an explicit falsy value."""
+    """Kill-switch set: the server sees no ui extension, even one the client
+    declared itself (a KAS engine declaring its own MCP Apps host), and there is
+    no marker and no spool file. The gate defaults to ON, so disabling requires
+    an explicit falsy value. A frame without the extension passes through
+    unchanged (`test_mcp_gateway_apps_capability.TestFlagOff`)."""
     monkeypatch.setenv(MCP_APPS_ENV_FLAG, "0")
+    declared = {
+        **_INIT_FRAME,
+        "params": {
+            **_INIT_FRAME["params"],
+            "capabilities": {
+                "extensions": {MCP_APPS_EXTENSION_KEY: {"mimeTypes": [MCP_APPS_MIME_TYPE]}}
+            },
+        },
+    }
     live = await _spawn_live_server()
     try:
-        reply = await _handshake_and_draw(live)
+        reply = await _handshake_and_draw(live, init_frame=declared)
 
         text = reply["result"]["content"][0]["text"]
         assert "ui-ext-seen=false" in text, text

@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_materialization import kiro_hooks
@@ -65,8 +66,6 @@ def _script(path: Path, sentinel: Path) -> None:
 
 def test_a_path_the_class_admits_is_written_unchanged(tmp_path: Path) -> None:
     root = tmp_path.resolve()
-    if not kiro_hooks._SAFE_PATH_RE.match(str(root)):
-        pytest.skip(f"this run's temp root holds a character the hook-path class refuses: {root}")
     hook = root / "hooks" / "guard.sh"
     _script(hook, root / "ran")
     assert _written(hook) == str(hook)

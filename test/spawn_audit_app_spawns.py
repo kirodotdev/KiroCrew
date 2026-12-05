@@ -52,12 +52,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # every mocked-git test passed.
         "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::_git",
         "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::setUp",
-        # TEST-ONLY: spawns `sys.executable -c <literal>` to prove the candidate
-        # read-modify-write lock holds across PROCESSES, which is what review
-        # workers actually are. A single-process test cannot observe the loss it
-        # covers. Fixed argv, no shell=True, no model-derived input -- the only
-        # variables are a tmpdir path and a loop index.
-        "apps/builtins/code_review_sage/tests/test_learning.py::test_concurrent_processes_both_land",
         # auto-improvement: fixed `git`/`gh`/`ruff` argv against the OPERATOR-chosen
         # repository. Same class as code_reviewer/git.py and issue_radar's gh/glab
         # spawns: the repo is selected by the operator through the Connect endpoint,
@@ -364,36 +358,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # drives one in-process aiohttp handler coroutine. No child process; every
         # payload is a literal in the test file.
         "apps/builtins/issue_radar/tests/test_comment_batch.py::_await",
-        # NOT subprocess spawns: the AST heuristic matches ``asyncio.run`` (attr
-        # ``run`` on base ``asyncio``). These four TEST functions drive Code Review
-        # Sage's ``_save_runs`` coroutine to completion without a running loop --
-        # the registry write is a coroutine because it is blocking file IO that
-        # must be offloaded off the event loop (see the offload rationale on
-        # ``_write_runs``). No child process is created here and nothing is
-        # agent-influenced: every run record in these tests is a literal dict.
-        # Same classification as the other ``asyncio.run`` sites in this list.
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py"
-        "::test_save_then_load_roundtrip",
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py"
-        "::test_orphaned_running_becomes_interrupted_on_load",
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py" "::test_runs_file_is_0600",
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py"
-        "::test_the_lockdown_never_runs_on_the_event_loop",
-        # Same construct and classification: these two drive ``_save_runs`` to prove
-        # the registry write does not target a predictable ``runs.json.tmp`` that a
-        # prompt-injected worker could pre-plant a symlink at. The pre-planted path is
-        # built by the test itself, so nothing here is agent-influenced either.
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py"
-        "::test_a_planted_tmp_symlink_is_not_followed",
-        "apps/builtins/code_review_sage/tests/test_backend_routes.py"
-        "::test_the_predictable_tmp_name_is_never_used",
-        # Same construct and classification: ``asyncio.run`` drives one of the app's
-        # own route coroutines (``_run_review_bg`` against a stub driver, ``_record``
-        # on a private copy of the routes module) to completion. No child process;
-        # every run record is a literal dict built by the test.
-        "apps/builtins/code_review_sage/tests/test_backend_routes_coverage.py::_drive",
-        "apps/builtins/code_review_sage/tests/test_routes_parts_composition_contract.py"
-        "::test_a_patched_function_on_a_copy_is_what_a_moved_caller_awaits",
         # Issue Radar GitLab access — the glab counterpart of _gh_run, and benign
         # for the same reasons, with ONE extra agent-reachable input that gh does
         # not have: the HOST.
@@ -554,33 +518,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # lifecycle scripts). Same class as npm_preflight.py::probe, whose npm
         # spawn is listed above.
         "apps/builtins/dev_fleet/npm_preflight.py::_frontend_tree_complete",
-        # TEST-ONLY, and the spawn IS the thing under test: the crew bundle
-        # curator's contract (PACKAGING-CONTRACT T1) is a COMMAND -- `python -m
-        # packaging.build ... ` printing `SMC_BUNDLE_JSON=<path>` as its last
-        # stdout line -- and the deploy driver invokes it exactly that way. An
-        # in-process call would prove the function works and leave the contract
-        # the driver actually depends on untested. Fixed argv (`sys.executable
-        # -m packaging.build`), no shell=True, cwd is the crew root (which is the
-        # driver's own cwd, and what makes this tree's `packaging` win over the
-        # PyPA distribution for that child), and every path argument is a
-        # tmp_path. Nothing here is agent-derived.
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_build_prints_bundle_json_last_line",
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_plan_writes_template_without_bundle",
-        # TEST-ONLY, and the spawn is the same fixed `sys.executable -m
-        # packaging.build` CLI invocation as its two siblings above — this one
-        # proves the COLD-CACHE property that the child writes no __pycache__
-        # beside the module it imports (nor into the real checkout). No
-        # shell=True; cwd is the test's own tmp_path; the module is made
-        # importable through PYTHONPATH pointing at a `tmp_path` copy of the
-        # package plus CREW_ROOT (via `_child_env`), and every path argument
-        # (--out, --source, the copy root) is a tmp_path. Nothing here is
-        # agent-derived. Sandbox-routing would defeat the test: it exists to
-        # observe where a real interpreter drops bytecode on a real cold cache,
-        # which a scrubbed-env/filesystem-scoped wrapper would move or forbid.
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_subprocess_leaves_no_pycache_in_the_source_tree",
         # TEST-ONLY: auto-improvement's git-safety tests. Each builds a repository
         # under ``tmp_path`` with a fixed ``git`` argv (``init``, ``config``, ``add``,
         # ``commit``, ``--version``), plants a hook, filter or merge driver in it, then

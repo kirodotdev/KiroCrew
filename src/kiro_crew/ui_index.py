@@ -380,6 +380,57 @@ def _size(obj: dict[str, Any]) -> int:
     return len(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 
 
+def _locale_meta(
+    idx: _Index, lang: str | None, label_lang: str | None
+) -> tuple[str, str, dict[str, Any]]:
+    """``(question locale, label locale, locale fields)`` of a :func:`find_ui` answer."""
+    qlocale, locale, locale_source = _resolve_locales(
+        lang or None, label_lang or None, tuple(idx.labels)
+    )
+    meta: dict[str, Any] = {
+        "requested_locale": lang or None,
+        "resolved_locale": locale,
+        "locale_source": locale_source,
+    }
+    if locale_source == _DASHBOARD_SOURCE:
+        if locale != DEFAULT_LOCALE or qlocale != DEFAULT_LOCALE:
+            meta["prose_locale"] = DEFAULT_LOCALE
+            meta["prose_note"] = _DASHBOARD_PROSE_NOTE
+    elif locale != DEFAULT_LOCALE:
+        # Labels are localized; the prerequisite prose is not (see module doc).
+        meta["prose_locale"] = DEFAULT_LOCALE
+        meta["prose_note"] = _PROSE_NOTE
+    return qlocale, locale, meta
+
+
+def relabel(found: dict[str, Any], lang: str | None, label_lang: str) -> dict[str, Any] | None:
+    """*found*, a :func:`find_ui` answer made without ``label_lang``, as find_ui
+    answers with *label_lang*; ``None`` when only a new search can say.
+
+    When *label_lang* reads the question and writes the labels in the locales
+    *found* already used, the search scores and records the same locations,
+    so only its locale fields differ. They never get shorter, so the answer
+    is reused only while it still fits :data:`MAX_RESPONSE_BYTES` as find_ui
+    measures it (with ``truncated`` still false).
+    """
+    try:
+        idx = load_index()
+    except IndexUnavailable:
+        return None
+    qlocale, locale, before = _locale_meta(idx, lang, None)
+    shown_q, shown_l, after = _locale_meta(idx, lang, label_lang)
+    if (qlocale, locale) != (shown_q, shown_l):
+        return None
+    if "locale_source" not in found:
+        # An error or a fixed answer: no locale fields, the same either way.
+        return found
+    out = {k: v for k, v in found.items() if k not in before}
+    out.update(after)
+    if _size({**out, "truncated": False}) > MAX_RESPONSE_BYTES:
+        return None
+    return out
+
+
 #: The packaged built-in apps, whose display names a question may carry
 #: ("uninstall Dev Fleet"): the name is the item to act on, not words to
 #: search the dashboard for.
@@ -475,23 +526,8 @@ def find_ui(
         return {"error": f"unknown surface '{surface}'; known: {', '.join(sorted(idx.surfaces))}"}
 
     # ``qlocale`` reads the question; ``locale`` is every label's language.
-    qlocale, locale, locale_source = _resolve_locales(
-        lang or None, label_lang or None, tuple(idx.labels)
-    )
-    meta = {
-        "requested_locale": lang or None,
-        "resolved_locale": locale,
-        "locale_source": locale_source,
-    }
+    qlocale, locale, meta = _locale_meta(idx, lang, label_lang)
     queries = {code: _Text.of(q_raw, code) for code in idx.labels}
-    if locale_source == _DASHBOARD_SOURCE:
-        if locale != DEFAULT_LOCALE or qlocale != DEFAULT_LOCALE:
-            meta["prose_locale"] = DEFAULT_LOCALE
-            meta["prose_note"] = _DASHBOARD_PROSE_NOTE
-    elif locale != DEFAULT_LOCALE:
-        # Labels are localized; the prerequisite prose is not (see module doc).
-        meta["prose_locale"] = DEFAULT_LOCALE
-        meta["prose_note"] = _PROSE_NOTE
     verb = _bare_verb(queries[qlocale], qlocale) or _bare_verb(queries[DEFAULT_LOCALE], qlocale)
     for code in dict.fromkeys((qlocale, DEFAULT_LOCALE)):
         noun_verb = _noun_verb(queries[code])

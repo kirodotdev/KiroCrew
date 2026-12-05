@@ -18,7 +18,7 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 |---|---|---|---|
 | `preflight.py` | 0 | repo/branch/base/auth/permission/dirty/divergence/existing-PR blockers; fails closed on fetch failure | 0 ready · 30 blocker · 2 env |
 | `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse |
-| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` (all `--check-body` only) · 2 env / body file missing** |
+| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in (all `--check-body` only) · 2 env / body file missing** |
 | `push_guard.py` | 1 / 2 / 3 | builds every commit and guards every push; each mode is shown at the step that runs it, and each refusal names its fix | **0 safe · 40 refused · 41 stray staged paths / op mid-way · 2 env · 64 usage** |
 | `pre_push_gate.py` | 2 / 3 | **optional, advisory**: runs the cheap CI gates on the diff, prints every failure, records a proof for the tree; nothing refuses a push (`references/pre-push-gate.md`) | **0 proof written · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
 | `pr_status.py [pr#]` | 3 | readiness, rollup, threads, current-head runs and reviewer stamps; `--reviewers` pins the fleet; `--json` appends a machine line | **0 clean · 10 running · 20 failing/findings · 2 env** |
@@ -39,7 +39,12 @@ entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
-the batch read needs nothing newer. `prove.py` locks its throwaway worktree for the
+the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py`,
+`local_review.py` and `pre_push_gate.py` run their timed children through the sibling
+`_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
+or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
+past its timeout.
+`prove.py` locks its throwaway worktree for the
 run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
 run's PID, and the next run clears the worktree of a run that was killed. Naming it
 needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock

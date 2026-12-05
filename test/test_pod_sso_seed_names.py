@@ -1,7 +1,7 @@
 """Nothing host-derived is staged into a pod's ``.aws/sso/cache``.
 
 The carve-out that keeps the pod's grant store writable would make copied host SSO
-tokens readable to agent shells, and sign-in comes from ``_RUNTIME_AUTH_STORES``, so
+tokens readable to agent shells, and sign-in comes from ``_runtime_auth_store_mappings()``, so
 the seeder creates the corridor and copies NOTHING into it.
 """
 

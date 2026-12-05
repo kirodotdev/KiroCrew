@@ -77,10 +77,8 @@ async def test_a_pages_fetch_signs_the_api_origin_it_names(rows: Any) -> None:
     relay, provider = Relay(), PageProvider()
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
-    # The page's request itself is still failed; nothing is re-opened.
-    assert relay.methods("Fetch.failRequest") == [
-        {"requestId": "R2", "errorReason": "BlockedByClient"}
-    ]
+    # The page's request itself goes on; nothing is re-opened.
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
     assert relay.methods("Page.navigate") == []
     # The provider never sees the URL the page built.
     ((target, origin, url, _site),) = provider.asked
@@ -143,8 +141,8 @@ async def test_a_sign_in_host_or_an_origin_not_bare_is_never_signed(named: str) 
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    # Refused: told as the plain block is, with the sign-in host, never the named one.
-    assert [(o["reason"], o["host"]) for o in guard.take(TAB)] == [("page_request_blocked", IDP)]
+    # Refused: nothing is signed or told, and the request goes on.
+    assert guard.take(TAB) == [] and relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
 
 
 @pytest.mark.asyncio

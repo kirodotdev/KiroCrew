@@ -279,6 +279,9 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether an authenticated caller's traceparent header parents the turn it
         # starts. It adds no listener, route or credential and needs Traces Enabled.
         "telemetry.accept_traceparent",
+        # A threshold for one local bell notice about the user's own credit use. It
+        # sends nothing out and reads no credential.
+        "telemetry.day_spike_factor",
     }
 )
 
@@ -761,24 +764,6 @@ def test_the_embedding_provider_is_read_only_because_the_memory_setup_owns_it() 
     assert all_settings.generic_spec("memory.embedding_provider") is None
 
 
-@pytest.mark.parametrize(
-    "path,value",
-    [
-        # 0 days would prune every past day's history on the next heartbeat.
-        ("memory.history_max_days", 0),
-        ("memory.history_max_days", 6),
-        ("memory.history_idle_hours", 0.0),
-        ("agent.log_level", "DEBUG"),
-        ("memory.embedding_provider", "ollama_http"),
-    ],
-)
-async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
-    section, key = path.split(".")
-    status, body = await _send({"path": path, "value": value})
-    assert status == 400, body
-    assert key not in _stored(tmp_config).get(section, {})
-
-
 #: The MCP safety switches: written only by the owner-gated
 #: ``/api/security/safety-switches`` route, from Settings -> Security -> Safety switches.
 _SAFETY_SWITCH_LINKS = {
@@ -799,9 +784,20 @@ def test_a_safety_switch_links_to_its_security_control(path: str) -> None:
     assert _editable_config_spec(path) is None
 
 
-@pytest.mark.parametrize("path", sorted(_SAFETY_SWITCH_LINKS))
-@pytest.mark.parametrize("value", [True, False])
-async def test_patch_refuses_a_safety_switch(tmp_config, path: str, value: bool) -> None:
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        # 0 days would prune every past day's history on the next heartbeat.
+        ("memory.history_max_days", 0),
+        ("memory.history_max_days", 6),
+        ("memory.history_idle_hours", 0.0),
+        ("agent.log_level", "DEBUG"),
+        ("memory.embedding_provider", "ollama_http"),
+        # A safety switch is written only by its owner-gated security route.
+        *[(path, value) for path in sorted(_SAFETY_SWITCH_LINKS) for value in (True, False)],
+    ],
+)
+async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
     section, key = path.split(".")
     status, body = await _send({"path": path, "value": value})
     assert status == 400, body

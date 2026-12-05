@@ -143,9 +143,18 @@ async def _write_finished_result_off_loop_impl(
     ``done`` run, so a release landing mid-write would write ``keep`` on
     the loop for this worker's whole-file rewrite to roll back.
     """
-    writer = asyncio.ensure_future(
-        asyncio.to_thread(write_finished_result, info.id, text, update_state)
-    )
+    if info.stale_idle_secs is None:
+        job = asyncio.to_thread(write_finished_result, info.id, text, update_state)
+    else:
+        # A watchdog-ended run's idle time rides the same write as the flag.
+        job = asyncio.to_thread(
+            write_finished_result,
+            info.id,
+            text,
+            update_state,
+            fields={"stale_idle_secs": info.stale_idle_secs},
+        )
+    writer = asyncio.ensure_future(job)
     if hold_conversation:
         self._hold_for_detached_writer_impl(info, "result complete", writer)
     return await self._drain_state_writer_impl(

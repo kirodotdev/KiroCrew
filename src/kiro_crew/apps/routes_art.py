@@ -20,7 +20,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -56,7 +56,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _proxy_env_has_credentials,
 )
 from kiro_crew.apps.routes_static import _CONTENT_TYPES
-from kiro_crew.dashboard.conditional_get import conditional_response
+from kiro_crew.dashboard.conditional_get import conditional_response, is_not_modified
 from kiro_crew.pinned_fs import (
     PinnedPathRefusal,
     is_reparse_point,
@@ -70,6 +70,10 @@ from kiro_crew.sandbox import (
     wrap_argv_async,
 )
 from kiro_crew.sel import sel
+
+if TYPE_CHECKING:
+    # Annotation-only, so the routes facade does not serve it.
+    from collections.abc import Callable
 
 logger = logging.getLogger("kiro_crew.apps.routes")
 
@@ -111,7 +115,9 @@ def _declared_art_paths(name: str) -> set[str]:
     return declared
 
 
-def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
+def _read_declared_art(
+    name: str, file_path: str, unchanged: Callable[[str], bool] | None = None
+) -> tuple[bytes, str] | None:
     """The BYTES of *file_path* and a validator for them, or None to refuse.
 
     Returning bytes rather than a path is the security-relevant part. Validating a
@@ -131,6 +137,10 @@ def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
     One thread hop for the whole decision — manifest read, declaration check, open,
     stat and read — because every part is a blocking syscall and the gateway runs on
     one event loop (``no-blocking-call-on-event-loop``).
+
+    *unchanged* receives the validator taken from the descriptor. When it answers
+    True the client already holds these bytes, so they are not read and ``b""``
+    comes back with the validator for the caller's body-less 304.
     """
     # Local import: a module-level name would be served by this module's facade.
     from kiro_crew.bounded_read import bounded_read
@@ -236,6 +246,12 @@ def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
         # their refusal is a return value, not a raise.
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _ART_MAX_BYTES:
             return None
+        # Validator derived from the DESCRIPTOR being read, not from a second stat
+        # of the path. `no-cache` means the browser revalidates every load, and the rail
+        # renders on every load, so without a validator each one would be a full 200.
+        validator = f'"{st.st_ino:x}-{st.st_size:x}-{st.st_mtime_ns:x}"'
+        if unchanged is not None and unchanged(validator):
+            return b"", validator
         with os.fdopen(fd, "rb", closefd=False) as fh:
             data = bounded_read(fh, _ART_MAX_BYTES + 1)
     except OSError:
@@ -244,10 +260,6 @@ def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
         os.close(fd)
     if len(data) > _ART_MAX_BYTES:
         return None
-    # Validator derived from the DESCRIPTOR we actually read, not from a second stat
-    # of the path. `no-cache` means the browser revalidates every load, and the rail
-    # renders on every load, so without a validator each one would be a full 200.
-    validator = f'"{st.st_ino:x}-{st.st_size:x}-{st.st_mtime_ns:x}"'
     return data, validator
 
 
@@ -357,7 +369,9 @@ async def handle_app_art_file(request: web.Request) -> web.Response:
             {"error": f"file type {ext!r} not allowed", "code": "art_type_not_allowed"},
             status=403,
         )
-    full_path = await asyncio.to_thread(_read_declared_art, name, file_path)
+    full_path = await asyncio.to_thread(
+        _read_declared_art, name, file_path, functools.partial(is_not_modified, request)
+    )
     if full_path is None:
         # One answer for "not declared", "outside the install dir", "not a plain
         # file", "over the size ceiling" and "missing", so a probe cannot use the
@@ -483,6 +497,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
+    from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(
@@ -584,16 +599,15 @@ async def _fetch_git_blob(
                 env=await _git_network_step_env(
                     clone_env, git_url, forward_applied=forward_applied
                 ),
+                # Its own group, so a timeout or a cancel ends `git` together with
+                # the transport helper (`git remote-http`, `ssh`) holding its pipes.
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
             try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_BLOB_FETCH_TIMEOUT)
-            except asyncio.CancelledError:
-                # A gateway shutdown must not leave the clone running with no owner.
-                await platform_compat.kill_and_reap(proc)
-                raise
+                # Kills the whole group and reaps under a bound on a timeout or a cancel.
+                _, stderr = await _communicate_with_timeout(proc, timeout=_BLOB_FETCH_TIMEOUT)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
                 logger.warning(
                     "git clone timed out for %s/%s",
                     _strip_git_target_userinfo(repo),

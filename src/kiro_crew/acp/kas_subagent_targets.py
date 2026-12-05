@@ -407,7 +407,7 @@ def project_subagent_targets(
     """The entries to append to *parent*'s batch, and the notice for what is left out.
 
     *refused_out* gains each named target Crew found and refused to register
-    (:data:`_DENIED_WHEN_REFUSED`). Leaving it out of the batch does not stop the
+    (:func:`_denied_when_refused`). Leaving it out of the batch does not stop the
     engine: its on-disk loader keeps a profile that carries a ``permissions``
     block (AIM-installed specs carry one beside their kiro-cli keys), and runs
     it inside this turn without the target's own hooks or gate-only limits. The

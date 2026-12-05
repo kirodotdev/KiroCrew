@@ -559,6 +559,7 @@ _DISCLOSED_PERMISSIONS = (
     "sandboxedChildren",
     "members",
     "unattended",
+    "slack",
 )
 
 

@@ -113,12 +113,13 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     if (done.moved) handlers.onSelect(rectOf(done.start, local(event)))
     else handlers.onClear()
   }
+  // Drops a box being drawn. A pan or pinch is the user's own move, not a
+  // selection, so it keeps going whatever clears the selection.
   const cancel = () => {
     const done = drag
+    if (done?.mode !== 'box') return
     drag = null
-    if (done) container.releasePointerCapture?.(done.pointerId)
-    if ((done && done.mode === 'pan') || touches.size) target.hold?.(false)
-    touches.clear()
+    container.releasePointerCapture?.(done.pointerId)
     cursor()
     handlers.onBox(null)
   }

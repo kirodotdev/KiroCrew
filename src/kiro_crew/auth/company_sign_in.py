@@ -11,8 +11,9 @@ should not make each of them look its URL up. The answer comes from, in order:
 
 The pair travels together: a saved URL never borrows the edition's region. Each
 value is checked the way a submitted one is, so a value that sign-in would refuse
-fills nothing. The form stays editable, and what this browser last submitted
-still wins over all three (``website/src/utils/companySignIn.ts``).
+fills nothing. The form stays editable, and the pair of this browser's last
+successful company sign-in still wins over all three
+(``website/src/utils/companySignIn.ts``).
 """
 
 from __future__ import annotations

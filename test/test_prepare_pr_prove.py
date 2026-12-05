@@ -10,36 +10,52 @@ two ways the check could lie:
 - An uncommitted edit to a file under proof is refused, because the verdict would
   describe committed code the caller is not looking at.
 
-Also pins that per-hunk mode names the hunk no test catches, which whole-diff
-mode cannot see.
+They also pin base resolution, bytecode and read-watch isolation, and how prose,
+media, frontend files and other hunk kinds affect the verdict.
 """
 
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from git_maintenance_helpers import git_maintenance_off_entries
+from prepare_pr_prove_helpers import _repo_template  # noqa: F401 - autouse fixture
+from prepare_pr_prove_helpers import (
+    _ADDED_TEST,
+    _BLOB,
+    _FIXED_LINE,
+    _FIXED_MOD,
+    _FIXED_TEST,
+    _FRONTEND_TEST,
+    _ICON,
+    _ICON_PATH,
+    _INSTALLER_BITMAP,
+    _READER_PROVEN_LINE,
+    _RECORDING,
+    _SCREENSHOT,
+    _TEST_ONLY_LINE,
+    _WINDOWS_ICON,
+    EXIT_BASELINE_RED,
+    EXIT_ENV,
+    EXIT_INCONCLUSIVE,
+    EXIT_NOT_PROVEN,
+    EXIT_NOTHING_TO_PROVE,
+    EXIT_PROVEN,
+    PROVE,
+    _a_test_that_only_opens,
+    _a_test_that_reads,
+    _a_test_that_reads_bytes,
+    _commit_files,
+    _git,
+    _load_prove,
+    _repo,
+)
 from python_script_child import PythonScriptChild
 from skill_script_helpers import no_bytecode
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-PROVE = str(
-    REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "builtin_skills"
-    / "kirocrew-dev"
-    / "kirocrew-prepare-pr"
-    / "scripts"
-    / "prove.py"
-)
 
 # A cold interpreter start per case, fanned out to several workers at once, stalls a
 # whole shard (D8). So every prove.py run here goes through one child, and the group
@@ -47,22 +63,6 @@ PROVE = str(
 pytestmark = pytest.mark.xdist_group(name="prepare_pr_prove_child")
 
 _PROVE_CHILD = PythonScriptChild(PROVE)
-
-
-def _load_prove():
-    """Import prove.py as a module for unit-level assertions on its helpers.
-
-    Bytecode writing is disabled for the duration: prove.py lives inside the
-    checked-out skill tree, so a plain import would leave a ``__pycache__``
-    directory in the working copy -- a persistent side effect outside any tmp
-    dir, which the blocking no-test-side-effects rule forbids.
-    """
-    sys.path.insert(0, str(Path(PROVE).parent))
-    try:
-        with no_bytecode():
-            return importlib.import_module("prove")
-    finally:
-        sys.path.pop(0)
 
 
 def _load_reporter_plugin(tmp_path: Path):
@@ -85,75 +85,6 @@ def _load_reporter_plugin(tmp_path: Path):
     with no_bytecode():
         spec.loader.exec_module(module)
     return module
-
-
-EXIT_PROVEN = 0
-EXIT_NOTHING_TO_PROVE = 10
-EXIT_NOT_PROVEN = 20
-EXIT_INCONCLUSIVE = 21
-EXIT_BASELINE_RED = 30
-EXIT_ENV = 2
-
-
-def _git_env() -> dict[str, str]:
-    """The suite's env with no host git config and auto maintenance off.
-
-    The module-scoped template below runs before the per-test git isolation does,
-    so without this its commit would read the host's global and system config.
-    """
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-    env.update(git_maintenance_off_entries(env))
-    return env
-
-
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=_git_env(),
-    )
-
-
-_TEMPLATE: list[Path] = []
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _repo_template(tmp_path_factory):
-    """Build the base repo once per module; ``_repo`` copies it for each test.
-
-    Safe to share because no test is handed the template, only a copy of it.
-    """
-    root = _build_repo(tmp_path_factory.mktemp("prove-seed"))
-    _TEMPLATE.append(root)
-    yield
-    _TEMPLATE.remove(root)
-
-
-def _repo(tmp_path: Path) -> Path:
-    """A git repo on branch main with one production module and one test file."""
-    repo = tmp_path / "repo"
-    shutil.copytree(_TEMPLATE[-1], repo)
-    return repo
-
-
-def _build_repo(parent: Path) -> Path:
-    repo = parent / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "prove@test")
-    _git(repo, "config", "user.name", "prove")
-    (repo / "mod.py").write_text("def last_char(s):\n    return s[len(s) - 2]\n")
-    (repo / "test_mod.py").write_text(
-        "from mod import last_char\n\n\ndef test_smoke():\n    assert last_char('abc') == 'b'\n"
-    )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
-    return repo
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -293,70 +224,6 @@ def test_uncommitted_edits_in_files_under_proof_are_refused(tmp_path: Path) -> N
     r = _run(repo)
     assert r.returncode == EXIT_ENV, r.stdout + r.stderr
     assert "uncommitted" in r.stderr
-
-
-def test_per_hunk_names_the_hunk_no_test_catches(tmp_path: Path) -> None:
-    """Whole-diff mode cannot see a partially-tested change; per-hunk can.
-
-    Both buggy functions must exist on the BASE commit so the feature diff is two
-    separate hunks in one file.  Introducing the second function on the branch
-    would make the diff one large hunk and there would be nothing to attribute.
-    """
-    repo = tmp_path / "two"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "prove@test")
-    _git(repo, "config", "user.name", "prove")
-    # Two independent off-by-ones, far enough apart to stay separate hunks.
-    (repo / "mod.py").write_text(
-        "def last_char(s):\n    return s[len(s) - 2]\n"
-        + "\n" * 12
-        + "def second_char(s):\n    return s[2]\n"
-    )
-    (repo / "test_mod.py").write_text(
-        "from mod import last_char\n\n\ndef test_smoke():\n    assert last_char('abc') == 'b'\n"
-    )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "two bugs")
-    _git(repo, "checkout", "-q", "-b", "feature")
-
-    (repo / "mod.py").write_text(
-        "def last_char(s):\n    return s[len(s) - 1]\n"
-        + "\n" * 12
-        + "def second_char(s):\n    return s[1]\n"
-    )
-    # Only the first fix is covered.
-    (repo / "test_mod.py").write_text(
-        "from mod import last_char\n\n\ndef test_last():\n    assert last_char('abc') == 'c'\n"
-    )
-    _git(repo, "commit", "-aqm", "fix both, test one")
-
-    r = _run(repo, "--per-hunk")
-    assert r.returncode == EXIT_NOT_PROVEN, r.stdout + r.stderr
-    assert "uncaught: mod.py:" in r.stdout
-
-
-def test_split_hunks_repeats_the_file_header_for_each_hunk() -> None:
-    """Each emitted patch must carry its file header or git apply cannot place it."""
-    prove = _load_prove()
-
-    patch = (
-        "diff --git a/mod.py b/mod.py\n"
-        "index 1111111..2222222 100644\n"
-        "--- a/mod.py\n"
-        "+++ b/mod.py\n"
-        "@@ -1,2 +1,2 @@\n"
-        "-a\n"
-        "+b\n"
-        "@@ -20,2 +20,2 @@\n"
-        "-c\n"
-        "+d\n"
-    )
-    hunks = prove.split_hunks(patch)
-    assert [label for label, _ in hunks] == ["mod.py:1", "mod.py:20"]
-    for _, text in hunks:
-        assert text.startswith("diff --git a/mod.py b/mod.py")
-        assert text.count("@@ -") == 1
 
 
 def test_pytest_runs_with_bytecode_writing_disabled(monkeypatch, tmp_path: Path) -> None:
@@ -668,64 +535,6 @@ def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path, doc: str) -> None:
     assert "uncaught" not in r.stdout, r.stdout
 
 
-def test_git_apply_feeds_the_patch_as_the_exact_bytes(monkeypatch, tmp_path: Path) -> None:
-    """The revert and the restore must hand git apply the patch's own bytes.
-
-    A text-mode pipe on Windows writes every ``\\n`` as ``\\r\\n``, so an LF patch
-    reaches git as CRLF and no hunk applies to the LF files.  The fake below does
-    what such a pipe does to a str input, so a text-mode caller fails here on any
-    platform; a bytes caller passes through untouched.
-    """
-    prove = _load_prove()
-    patch = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-a\n+b\n"
-    seen: list[bytes] = []
-
-    def fake_run(cmd, **kwargs):
-        data = kwargs.get("input")
-        if isinstance(data, str) or kwargs.get("text") or kwargs.get("encoding"):
-            data = str(data).replace("\n", "\r\n").encode("utf-8")
-        seen.append(data)
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-    monkeypatch.setattr(prove.subprocess, "run", fake_run)
-    for args in (["-R"], []):
-        r = prove._git_apply(args, patch, tmp_path)
-        assert r.returncode == 0
-    assert seen == [patch.encode("utf-8")] * 2
-    assert all(b"\r" not in data for data in seen)
-
-
-def test_a_crlf_production_file_round_trips_through_the_revert(tmp_path: Path) -> None:
-    """A diff of a CRLF file must keep its CRs on the way to git apply.
-
-    Capturing the diff in text mode reads it with universal newlines, which
-    turns ``\\r\\n`` into ``\\n`` on every platform; the stripped patch does not
-    match the file and the revert fails with "patch does not apply".
-    """
-    repo = tmp_path / "crlf"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "prove@test")
-    _git(repo, "config", "user.name", "prove")
-    _git(repo, "config", "core.autocrlf", "false")
-    (repo / ".gitattributes").write_bytes(b"mod.py -text\n")
-    (repo / "mod.py").write_bytes(b"def last_char(s):\r\n    return s[len(s) - 2]\r\n")
-    (repo / "test_mod.py").write_text(
-        "from mod import last_char\n\n\ndef test_smoke():\n    assert last_char('abc') == 'b'\n"
-    )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
-    (repo / "mod.py").write_bytes(b"def last_char(s):\r\n    return s[len(s) - 1]\r\n")
-    (repo / "test_mod.py").write_text(
-        "from mod import last_char\n\n\ndef test_last():\n    assert last_char('abc') == 'c'\n"
-    )
-    _git(repo, "commit", "-aqm", "fix off-by-one")
-
-    r = _run(repo)
-    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
-
-
 def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
     tmp_path: Path,
 ) -> None:
@@ -761,54 +570,12 @@ def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
 
 
 # Each kind of changed path prove() classifies, beside a Python test the change adds or
-# edits. Every kind but a file on a test path is reverted. A revert of prose or a frontend
-# test that no test opens is unprovable, so a change whose other hunks are only those is a
+# edits. Every kind but a file on a test path is reverted, a file with no text hunk (binary
+# or empty) as a whole in both modes. A revert of prose, a frontend test or a media file
+# that no test opens is unprovable, so a change whose other hunks are only those is a
 # test-only change; an uncaught config or code revert still reads NOT_PROVEN. A test that
-# opens the prose or the frontend test either catches its revert, which proves the change,
-# or misses it, which reads NOT_PROVEN like any weak test.
-_ADDED_TEST = (
-    "from mod import last_char\n\n\ndef test_smoke():\n    assert last_char('abc') == 'b'\n\n\n"
-    "def test_more():\n    assert last_char('xy') == 'x'\n"
-)
-_FIXED_TEST = (
-    "from mod import last_char\n\n\ndef test_last():\n    assert last_char('abc') == 'c'\n"
-)
-_FIXED_MOD = "def last_char(s):\n    return s[len(s) - 1]\n"
-_TEST_ONLY_LINE = "Proof: not provable -- test-only change"
-_READER_PROVEN_LINE = "Proof: PROVEN test_mod.py::test_reads_the_file (head "
-_FRONTEND_TEST = {"website/src/thing.test.ts": "export {};\n"}
-
-
-def _a_test_that_reads(relative: str, word: str) -> str:
-    """A test module whose one test passes only while *relative* holds *word*."""
-    return (
-        "from pathlib import Path\n\n\n"
-        "def test_reads_the_file():\n"
-        f"    path = Path(__file__).parent / {relative!r}\n"
-        f"    assert path.exists() and {word!r} in path.read_text(encoding='utf-8')\n"
-    )
-
-
-def _a_test_that_only_opens(relative: str) -> str:
-    """A test module whose one test opens *relative* when it exists and checks nothing in it."""
-    return (
-        "from pathlib import Path\n\n\n"
-        "def test_opens_the_file():\n"
-        f"    path = Path(__file__).parent / {relative!r}\n"
-        "    text = path.read_text(encoding='utf-8') if path.exists() else ''\n"
-        "    assert isinstance(text, str)\n"
-    )
-
-
-def _commit_files(repo: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = repo / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "a test change and one other kind of hunk")
-
-
+# opens the prose, the frontend test or the media file either catches its revert, which
+# proves the change, or misses it, which reads NOT_PROVEN like any weak test.
 @pytest.mark.parametrize("mode", [(), ("--per-hunk",)], ids=["whole-diff", "per-hunk"])
 @pytest.mark.parametrize(
     ("files", "expected_exit", "expected_line"),
@@ -882,13 +649,73 @@ def _commit_files(repo: Path, files: dict[str, str]) -> None:
         pytest.param(
             {"test_mod.py": _FIXED_TEST, "mod.py": _FIXED_MOD},
             EXIT_PROVEN,
-            "Proof: PROVEN test_mod.py::test_last (head ",
+            _FIXED_LINE,
             id="code",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, **_SCREENSHOT},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="screenshot",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "README.md": "notes\n", **_SCREENSHOT},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="screenshot-and-prose",
+        ),
+        pytest.param(
+            {"test_mod.py": _FIXED_TEST, "mod.py": _FIXED_MOD, **_SCREENSHOT},
+            EXIT_PROVEN,
+            _FIXED_LINE,
+            id="screenshot-beside-code",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, **_RECORDING},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="recording",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, **_WINDOWS_ICON},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="windows-icon",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, **_INSTALLER_BITMAP},
+            EXIT_NOTHING_TO_PROVE,
+            _TEST_ONLY_LINE,
+            id="bitmap",
+        ),
+        pytest.param(
+            {"test_mod.py": _a_test_that_reads(_ICON_PATH, "<svg"), _ICON_PATH: _ICON},
+            EXIT_PROVEN,
+            _READER_PROVEN_LINE,
+            id="shipped-svg-a-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _a_test_that_reads_bytes("blob.bin", _BLOB), "blob.bin": _BLOB},
+            EXIT_PROVEN,
+            _READER_PROVEN_LINE,
+            id="binary-a-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _ADDED_TEST, "blob.bin": _BLOB},
+            EXIT_NOT_PROVEN,
+            None,
+            id="binary-no-test-reads",
+        ),
+        pytest.param(
+            {"test_mod.py": _a_test_that_reads("pkg/__init__.py", ""), "pkg/__init__.py": ""},
+            EXIT_PROVEN,
+            _READER_PROVEN_LINE,
+            id="empty-file-a-test-needs",
         ),
     ],
 )
 def test_each_kind_of_hunk_beside_a_test_change(
-    tmp_path: Path, files: dict[str, str], expected_exit: int, expected_line, mode
+    tmp_path: Path, files: dict[str, str | bytes], expected_exit: int, expected_line, mode
 ) -> None:
     repo = _repo(tmp_path)
     _commit_files(repo, files)
@@ -968,3 +795,92 @@ def test_a_report_that_cannot_name_what_was_opened_is_an_environment_error(
         with pytest.raises(EnvironmentError):
             prove.read_opened(report)
     assert prove.read_opened(readable) == ["NOTES.md"]
+
+
+def test_media_is_production_that_needs_no_python_test() -> None:
+    prove = _load_prove()
+    media = [
+        "temp-screenshots/after.PNG",
+        "website/public/icon.svg",
+        "a.jpg",
+        "b.jpeg",
+        "c.gif",
+        "d.webp",
+        "e.webm",
+        "f.mp4",
+        "g.MOV",
+        "website/electron/icon.ico",
+        "installer-header.BMP",
+    ]
+
+    prod, tests = prove.classify([*media, "blob.bin", "mod.py", "test_mod.py"])
+
+    assert prod == [*media, "blob.bin", "mod.py"]
+    assert tests == ["test_mod.py"]
+    assert all(prove.needs_no_python_test(p) and prove.is_docs_or_config(p) for p in media)
+    assert not prove.needs_no_python_test("blob.bin")
+    assert not prove.is_docs_or_config("blob.bin")
+
+
+def test_docs_with_a_screenshot_and_no_test_print_the_docs_reason(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _commit_files(repo, {"README.md": "the new flow\n", **_SCREENSHOT})
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_NOTHING_TO_PROVE, r.stdout + r.stderr
+    assert r.stdout.rstrip().splitlines()[-1] == "Proof: not provable -- docs or config only"
+
+
+def _a_glob_named_module_and_its_test(repo: Path, also: dict[str, str]) -> None:
+    """``te[s]t_mod.py`` is added and a new test reads it, with the files in *also*.
+    Read as a glob, that name also matches ``test_mod.py``."""
+    _commit_files(
+        repo,
+        {
+            "te[s]t_mod.py": "fixed\n",
+            "test_reader.py": _a_test_that_reads("te[s]t_mod.py", "fixed"),
+            **also,
+        },
+    )
+
+
+@pytest.mark.parametrize("mode", [(), ("--per-hunk",)], ids=["whole-diff", "per-hunk"])
+def test_a_production_path_holding_glob_characters_reverts_that_file_alone(
+    tmp_path: Path, mode
+) -> None:
+    """The change edits the test ``test_mod.py`` too; its hunk is no production revert."""
+    repo = _repo(tmp_path)
+    touched = (repo / "test_mod.py").read_text(encoding="utf-8") + "\n# touched\n"
+    _a_glob_named_module_and_its_test(repo, {"test_mod.py": touched})
+
+    r = _run(repo, *mode)
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+    assert "test_mod.py:" not in r.stdout
+
+
+@pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+def test_a_callers_pathspec_mode_does_not_break_the_literal_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """git refuses `--literal-pathspecs` beside another global mode; the proof drops it."""
+    repo = _repo(tmp_path)
+    _a_glob_named_module_and_its_test(repo, {})
+    monkeypatch.setenv(mode, "1")
+
+    r = _run(repo, "--per-hunk")
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+
+
+def test_an_edit_a_glob_would_match_does_not_block_the_proof(tmp_path: Path) -> None:
+    """An uncommitted edit to ``test_mod.py``, which this change leaves alone, is not an
+    edit to a file under proof."""
+    repo = _repo(tmp_path)
+    _a_glob_named_module_and_its_test(repo, {})
+    (repo / "test_mod.py").write_text("# an edit not under proof\n", encoding="utf-8")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr

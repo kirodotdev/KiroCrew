@@ -6,7 +6,7 @@ import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { defaultProps } from './ChatInputTestUtils'
 import { deriveFollowUpOptions } from '../app-sdk/protocol/options'
-import { MAX_NOTE_OFFERS, optionActionOf, optionActionsOf, stripOptionActionTag } from '../app-sdk/protocol/optionActionTag'
+import { MAX_NOTE_OFFERS, optionActionsOf, stripOptionActionTag } from '../app-sdk/protocol/optionActionTag'
 import type { ChatMessage } from '../types'
 
 const tag = (body: string) => `<!-- option-action:${body} -->`
@@ -23,13 +23,12 @@ describe('optionActionsOf reads note tags at the reply tail', () => {
     expect(optionActionsOf(`Waiting.\n[OPTIONS: Show the log]\n<!-- OPTION-ACTION:NOTE=Wait for CI -->`).notes).toEqual(['Wait for CI'])
   })
 
-  it('offers the note beside a close, from one stacked block', () => {
+  it('offers the note from a stacked block an old close tag ends, and nothing for the close', () => {
     const offer = optionActionsOf(`Waiting.\n${tag('note=Wait for CI')}\n<!-- keep-visible -->\n${tag('close=Done')}`)
-    expect(offer.notes).toEqual(['Wait for CI'])
-    expect(offer.close).toEqual({ label: 'Done' })
+    expect(offer).toEqual({ notes: ['Wait for CI'] })
   })
 
-  it(`offers at most ${MAX_NOTE_OFFERS} note, the first one, so the action group keeps two buttons`, () => {
+  it(`offers at most ${MAX_NOTE_OFFERS} note, the first one`, () => {
     expect(MAX_NOTE_OFFERS).toBe(1)
     const body = ['a', 'b', 'c'].map(l => tag(`note=Wait ${l}`)).join('\n')
     expect(optionActionsOf(`Waiting.\n${body}\n${tag('close=Done')}`).notes).toEqual(['Wait a'])
@@ -42,12 +41,12 @@ describe('optionActionsOf reads note tags at the reply tail', () => {
   it('offers nothing when prose follows, or the block sits in an open fence', () => {
     expect(optionActionsOf(`${tag('note=Wait')}\nMore words.`).notes).toEqual([])
     const fenced = `\`\`\`\n${tag('note=Wait')}\n${tag('close=Done')}`
-    expect(optionActionsOf(fenced)).toEqual({ close: null, notes: [] })
+    expect(optionActionsOf(fenced)).toEqual({ notes: [] })
     expect(stripOptionActionTag(fenced)).toBe(fenced)
   })
 
-  it('reads the close past a later note line', () => {
-    expect(optionActionOf(`Done.\n${tag('close=Done')}\n${tag('note=Wait')}`)).toEqual({ label: 'Done' })
+  it('reads the note past an earlier close line', () => {
+    expect(optionActionsOf(`Done.\n${tag('close=Done')}\n${tag('note=Wait')}`).notes).toEqual(['Wait'])
   })
 
   it('strips every live option-action line, and nothing above them', () => {
