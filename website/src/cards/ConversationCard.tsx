@@ -129,7 +129,9 @@ export function readPinnedMemoryRef(m: Pick<ChatMessage, 'role' | 'meta'>): Pinn
   const status = PINNED_STATUSES.find(s => s === c.status) as PinnedStatus | undefined
   // A pin and an unpin name a memory; the notices a send gives name none.
   if (!id || !status || ((status === 'pinned' || status === 'unpinned') && !text)) return null
-  const m0 = c.memory && typeof c.memory === 'object' ? c.memory as Record<string, unknown> : null
+  // The pin's ref sits beside the card (`pinned_memory.row_meta`), not in it.
+  const ref = (m.meta as { memory?: unknown } | undefined)?.memory
+  const m0 = ref && typeof ref === 'object' ? ref as Record<string, unknown> : null
   const memory = m0 && str(m0.kind, 16) && str(m0.id, 512) ? { kind: str(m0.kind, 16), id: str(m0.id, 512) } : undefined
   return { surface: 'pinned', id, slot: str(c.slot, 256), text, status, ...(memory ? { memory } : {}) }
 }

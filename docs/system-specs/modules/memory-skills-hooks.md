@@ -6441,8 +6441,8 @@ pin anything.
   answer says it already exists and to pin it by its id. Every pin and unpin appends one
   display-only `card` row of surface `pinned` for the person, `status` `pinned` or
   `unpinned` (and `expired`, which names the memory it still sends) and `text` the
-  memory's first 80 characters, and a pin or unpin row also `memory` (the pin's
-  `kind` and `id`) (through the live window on
+  memory's first 80 characters, with the pin's `kind` and `id` beside the card at
+  `meta.memory` on a pin or unpin row (through the live window on
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
   (`cards/LessonSavedRow.PinnedMemoryRow`) with no hint and text that wraps. A

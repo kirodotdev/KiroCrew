@@ -527,16 +527,12 @@ def record_lesson_saved(
 PINNED_STATUSES = frozenset({"pinned", "unpinned", "deleted", "replaced", "expired"})
 
 
-def pinned_memory_card(
-    slot_key: str, status: str, text: str = "", memory: dict[str, str] | None = None
-) -> dict[str, Any]:
+def pinned_memory_card(slot_key: str, status: str, text: str = "") -> dict[str, Any]:
     """The ``card`` part of a pinned-memory row: which change, and the memory it names.
 
     Display only, like a ``lesson`` row: one row per change, *text* (the memory's
     first characters, for ``pinned`` and ``unpinned``) redacted, single-line and
-    bounded. *memory* is the pin's ``kind`` and ``id``, so the row can open the
-    chat's side panel at that pin. The pins themselves live in the transcript's
-    metadata line.
+    bounded. The pins themselves live in the transcript's metadata line.
     """
     return _row_meta(
         SURFACE_PINNED,
@@ -544,5 +540,4 @@ def pinned_memory_card(
         slot_key,
         status=status if status in PINNED_STATUSES else None,
         text=_clean(text, _LESSON_RULE_MAX),
-        memory=memory,
     )["card"]

@@ -86,8 +86,8 @@ def test_says_off_while_the_preview_is_off(world, monkeypatch):  # noqa: F811
 
 def test_a_pin_row_names_the_pin_it_changed(world, monkeypatch):  # noqa: F811
     meta = pm.row_meta(_KEY, "pinned", text="staging-2", pin=pm.Pin("fact", "user.target", "", 1.0))
-    assert meta["card"]["memory"] == {"kind": "fact", "id": "user.target"}
-    assert "memory" not in pm.row_meta(_KEY, "deleted")["card"]
+    assert meta["memory"] == {"kind": "fact", "id": "user.target"}
+    assert "memory" not in pm.row_meta(_KEY, "deleted")
 
 
 def test_a_store_that_cannot_open_is_a_failed_read(world, monkeypatch):  # noqa: F811
