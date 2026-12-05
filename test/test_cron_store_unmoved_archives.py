@@ -150,3 +150,32 @@ def test_an_import_whose_archive_cannot_place_its_jobs_is_refused(
         portability.apply_import_zip(archive)
 
     assert (moved_home / STORE_DIR / "crons.json").read_bytes() == before
+
+
+def test_a_memory_only_import_is_not_refused_while_the_old_store_is_unmoved(
+    unmoved_home: Path, tmp_path: Path
+) -> None:
+    archive = tmp_path / "memory.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/crons.json", json.dumps({"jobs": [{"id": "other"}]}))
+
+    summary = portability.apply_import_zip(archive, memory_only=True)
+
+    assert summary.get("components") == ["memory"]
+    assert (unmoved_home / "crons.json").is_file()
+    assert not (unmoved_home / STORE_DIR / "crons.json").exists()
+
+
+def test_a_restore_of_other_components_is_not_refused_while_the_old_store_is_unmoved(
+    unmoved_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tarball = _make_snapshot(unmoved_home, tmp_path / "out")
+
+    code = snap.restore_main(
+        [str(tarball), "--mode", "merge", "--components", "memory", *unpinnable_argv()]
+    )
+
+    assert code == 0, capsys.readouterr()
+    assert (unmoved_home / "crons.json").is_file()
+    assert not (unmoved_home / STORE_DIR / "crons.json").exists()

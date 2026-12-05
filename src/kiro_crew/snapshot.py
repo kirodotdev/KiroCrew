@@ -1342,12 +1342,6 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             return 1
 
     mc = _mc_dir()
-    from kiro_crew.cron_service.store_location import unmoved_store_refusal
-
-    unmoved = unmoved_store_refusal(mc)
-    if unmoved:
-        print(f"❌ Restore refused: {unmoved}", file=sys.stderr)
-        return 1
     mode = _resolve_mode(getattr(args, "mode", None))
     if mode is None:
         return 1
@@ -1596,6 +1590,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             )
             _audit("state_restore_rejected", f"reason=unsafe_archive_entries from={snap_path.name}")
             return 1
+        # Only a restore that will install cron state is refused while an old-location
+        # store waits to be moved, once the components are known and before anything live
+        # changes: a second store beside the old one would set the original jobs aside.
+        if _want(components, "crons") and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                print(f"❌ Restore refused: {unmoved}", file=sys.stderr)
+                _audit("state_restore_rejected", f"reason=cron_store_unmoved from={snap_path.name}")
+                return 1
         if components:
             print(f"🔧 Components: {','.join(components)}")
         _warn_if_transcripts_left_behind(mc, components)

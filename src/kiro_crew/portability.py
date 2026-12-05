@@ -838,11 +838,6 @@ def apply_import_zip(
         raise zipfile.BadZipFile("Invalid zip file") from exc
 
     mc = _mc_dir()
-    from kiro_crew.cron_service.store_location import unmoved_store_refusal
-
-    unmoved = unmoved_store_refusal(mc)
-    if unmoved:
-        raise ValueError(f"Import refused: {unmoved}")
     # Asked once, at the top, before anything is extracted or written. Both branches
     # below mutate the data home, and the merge branch writes core files with
     # shutil.copy2 BEFORE it reaches the first tree call -- so gating inside the tree
@@ -958,6 +953,15 @@ def apply_import_zip(
             raise ValueError(f"Expected 1 top-level directory in zip, found {len(snap_dirs)}")
         snap = snap_dirs[0]
         adopt_archive_crons_name(snap)
+        # Only an import that will install cron state is refused while an old-location
+        # store waits to be moved, and still before anything live changes: a second store
+        # beside the old one would be kept by the move and the original jobs set aside.
+        if not memory_only and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
         if memory_only:
             summary["components"] = ["memory"]
