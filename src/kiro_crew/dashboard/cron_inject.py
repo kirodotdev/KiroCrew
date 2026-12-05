@@ -20,7 +20,11 @@ from kiro_crew.dashboard.chat_persistence import (
     _validate_turn_timeout_secs,
 )
 from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND, redact_display_content
-from kiro_crew.dashboard.chat_utils_slots import cron_tab_name
+from kiro_crew.dashboard.chat_utils_slots import (
+    cron_tab_name,
+    effective_session_key,
+    slot_history_key,
+)
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
@@ -1051,6 +1055,115 @@ def inject_cron_result_to_dashboard(
             payload["reset"] = True
         state.broadcast_context_usage(slot.key, payload)
     state.push_slots_update()
+
+
+#: The pending-context source a target-chat result's note is queued under.
+CRON_TARGET_NOTE_SOURCE = "cron"
+
+#: Ends a result clipped to fit a held note.
+_TARGET_NOTE_CLIPPED = "\n\n[Result shortened; the job's own tab has all of it.]"
+
+
+async def post_result_to_target_session(
+    state: DashboardState, job: "CronJob", result_text: str
+) -> bool:
+    """Post a run's result into the chat the job was created to target.
+
+    ``job.target_session_key`` is a ``dashboard:<slot>`` key that
+    ``POST /api/crons`` accepted. This is a copy, not a move: the job keeps its
+    own tab, its ``cron:{id}`` session and its identity, and the chat gets only
+    the result, never the prompt row. The result goes through the slot-note
+    door (:func:`~kiro_crew.dashboard.chat_handlers.deliver_note`) with
+    ``durable=True``: it renders as a note bubble, its context half reaches the
+    chat's next turn, and a chat mid-turn gets it when that turn ends, from a
+    hold that survives a restart. Delivery rechecks that the chat still belongs
+    to the job's captured member.
+
+    A chat that is not loaded is loaded from its transcript first. One the
+    person closed stays closed (``adopt_closed`` is left off): a delivery does
+    not reopen a chat. Returns whether the note was accepted (written, or held
+    durably); a chat that is gone, closed, or now shows another conversation,
+    or a note the hold refuses, costs the copy, never the run.
+    """
+    key = job.target_session_key
+    if not isinstance(key, str) or not key.startswith("dashboard:"):
+        return False
+    slot_name = key.removeprefix("dashboard:")
+    if not slot_name or slot_name == cron_tab_name(f"cron:{job.id}"):
+        return False
+    slot = state.get_slot(slot_name)
+    if slot is None:
+        # Body-scope: chat_persistence imports this module's neighbours at load.
+        from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
+
+        slot = await rehydrate_slot_from_history_async(state, slot_name)
+        if slot is None:
+            return False
+    if getattr(slot, "window_pending", False) is True:
+        from kiro_crew.dashboard.state import load_window_off_loop
+
+        await load_window_off_loop(slot)
+    # Body-scope: keeps session-record I/O and the note door off this module's import path.
+    from kiro_crew.dashboard.chat_handlers import NoteDelivery, deliver_note
+    from kiro_crew.dashboard.slot_buffers import MAX_DEFERRED_NOTE_CHARS
+    from kiro_crew.execution_context import read_session_execution
+
+    execution = await asyncio.to_thread(read_session_execution, key)
+    if state.get_slot(slot_name) is not slot:
+        return False
+    session_member = (execution.member_id if execution is not None else None) or ""
+    if session_member != (job.member_id or ""):
+        return False
+    if not shows_own_dashboard_session(slot, key) or _held_by_another(slot):
+        return False
+    safe_result, _ = redact_exfiltration_urls(result_text)
+    safe_result, _ = redact_credentials(safe_result)
+    content = (
+        f"# Cron Job Result: {_safe_job_name(job)}{run_stamp(job)}{run_marker(job)}\n\n"
+        f"{safe_result}"
+    )
+    if len(content) > MAX_DEFERRED_NOTE_CHARS:
+        # shortcut: a held note is capped, so a long result is cut; the job's tab
+        # keeps it whole. Raise the cap for cron notes if people miss the tail.
+        keep = MAX_DEFERRED_NOTE_CHARS - len(_TARGET_NOTE_CLIPPED)
+        content = content[:keep] + _TARGET_NOTE_CLIPPED
+    held = getattr(slot, "_deferred_notes", None) or ()
+    if any(msg.get("content") == content for msg in slot.messages) or any(
+        isinstance(note, dict) and note.get("content") == content for note in held
+    ):
+        return False
+    # Body-scope, as slot_note's route imports it: the session-control facade.
+    from kiro_crew.dashboard.session_control import _has_channel_mirror
+
+    # Nothing suspends between the checks above and deliver_note's first write.
+    # A chat mirrored to a channel gets the visible note only: its next turn's
+    # reply is republished there, so the result must not shape that turn.
+    delivery = await deliver_note(
+        state,
+        slot,
+        content=content,
+        source=CRON_TARGET_NOTE_SOURCE,
+        durable=True,
+        context_withheld=_has_channel_mirror(state, slot),
+    )
+    if not isinstance(delivery, NoteDelivery):
+        logger.info(
+            "Cron '%s': target chat refused the note (%s)",
+            _safe_job_name(job),
+            getattr(delivery, "status", "?"),
+        )
+        return False
+    return True
+
+
+def shows_own_dashboard_session(slot: Any, key: str) -> bool:
+    """Whether *slot* runs on and stores to the dashboard session *key* itself.
+
+    Both keys must match: a channel-born slot surfaced unbound has an empty
+    ``linked_session_key`` and a ``dashboard:`` session key, yet its transcript
+    is the channel's (:func:`slot_history_key`), so a write would land there.
+    """
+    return effective_session_key(slot) == key and slot_history_key(slot) == key
 
 
 def _held_by_another(slot: Any) -> bool:
