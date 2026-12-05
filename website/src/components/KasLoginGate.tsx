@@ -987,11 +987,14 @@ function SignInProblem({
   // The coded sentence goes through ErrorNotice (alert role, hand-off), under a
   // plain "Sign-in failed" headline; expired and uncoded failures keep the
   // eyebrow-plus-headline shape. A profile lookup Kiro answered has its own
-  // headline, one sentence shared by every such answer, and inside the notice a
-  // line with the status and error type Kiro sent: the browser approval worked,
-  // so "failed" would not be true.
+  // headline, one sentence shared by every such answer but "too many requests",
+  // and inside the notice a line with the status and error type Kiro sent: the
+  // browser approval worked, so "failed" would not be true.
   const answered = !expired && !connectionLost
   const lookupTitle = answered ? lookupProblemTitle(code, refusal) : ''
+  // Kiro answered "too many requests": the account is fine and a later try
+  // works, so the body says that and the button is a plain retry.
+  const throttled = answered && code === 'profile_lookup_throttled'
   const lookupAnswer = answered && refusal && code?.startsWith('profile_lookup_') ? refusal : undefined
   const coded = expired
     ? ''
@@ -999,11 +1002,13 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : lookupTitle
-          ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
-          : code === 'profile_lookup_failed'
-            ? i18nT('components.kasLogin.profile_lookup_failed_body')
-            : ''
+        : code === 'profile_lookup_throttled'
+          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+          : lookupTitle
+            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+            : code === 'profile_lookup_failed'
+              ? i18nT('components.kasLogin.profile_lookup_failed_body')
+              : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
   // the headline, and the status and type Kiro sent.
@@ -1077,7 +1082,9 @@ function SignInProblem({
       <div className="mt-6">
         <Btn type="button" primary disabled={busy} onClick={onStartOver}>
           <RefreshCw className="lucide-inline" />
-          {i18nT('components.kasLogin.start_over')}
+          {throttled
+            ? i18nT('components.kasLogin.profile_lookup_throttled_retry')
+            : i18nT('components.kasLogin.start_over')}
         </Btn>
       </div>
       <button

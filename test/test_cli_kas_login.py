@@ -607,6 +607,9 @@ class TestLogin:
         err = capsys.readouterr().err.strip()
         assert len(err.splitlines()) == 1
         assert "(HTTP 400, ThrottlingException)" in err
+        assert "too many requests" in err
+        assert "Nothing is wrong with your account." in err
+        assert "again later" in err
         assert "code:" not in err.lower()
         assert "sign-in failed" not in err
 

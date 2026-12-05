@@ -1239,8 +1239,28 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
-    ['profile_lookup_throttled', { status: 400, type: 'ThrottlingException' }, 'profile_lookup_throttled_title'],
-    ['profile_lookup_throttled', { status: 429 }, 'profile_lookup_throttled_title'],
+    ['profile_lookup_throttled', { status: 400, type: 'ThrottlingException' }],
+    ['profile_lookup_throttled', { status: 429 }],
+  ])(
+    'a rate-limited lookup (%s, %o) says what Kiro answered, that the account is fine, and offers Try again',
+    async (code, refusal) => {
+      await companySsoPollAnswers(code, refusal)
+      expect(
+        await screen.findByRole('heading', { level: 1, name: 'Kiro answered: too many requests' }),
+      ).toBeInTheDocument()
+      const notice = screen.getByTestId('kas-login-problem-detail')
+      expect(notice).toHaveAttribute('role', 'alert')
+      expect(within(notice).getByText('Nothing is wrong with your account. Try again later.')).toBeInTheDocument()
+      expect(within(notice).queryByText(i18next.t('components.kasLogin.profile_lookup_unfinished_body'))).toBeNull()
+      const line = within(notice).getByTestId('kas-login-problem-refusal').textContent ?? ''
+      expect(line).toContain(String(refusal.status))
+      expect(screen.queryByRole('button', { name: 'Start over' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(kasLoginBeginDevice).toHaveBeenCalledTimes(2))
+    },
+  )
+
+  it.each([
     ['profile_lookup_failed', { status: 400, type: 'AccessDeniedException' }, 'profile_lookup_refused_title'],
     ['profile_lookup_failed', { status: 503, type: 'InternalServerException' }, 'profile_lookup_error_title'],
     ['profile_lookup_failed', { status: 200 }, 'profile_lookup_unreadable_title'],

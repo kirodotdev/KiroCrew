@@ -510,8 +510,10 @@ neither. The poll passes them on as `refusal`, on both lookup codes:
 answer. Nothing else of Kiro's answer leaves the gateway: not the body, not a
 header, not the token. The card picks its headline from the status: a 4xx is a
 refusal, a 5xx an error of Kiro's own, a 2xx an answer that could not be read, and
-the request limit keeps its own. All four share one sentence, and under it, inside
-the same notice, the card shows the status and the type as they came
+the request limit keeps its own ("Kiro answered: too many requests"). The first
+three share one sentence; the request limit says instead that nothing is wrong with
+the account and to try again later, and its button reads Try again (it starts a new
+sign-in, as Start over does). Under the sentence, inside the same notice, the card shows the status and the type as they came
 (`HTTP 400 · AccessDeniedException`), which is the same in every language. The
 poll answered, so no request failed: the notice's hand-off to the agent is given a
 `system` report with the poll's code, the headline and that line.

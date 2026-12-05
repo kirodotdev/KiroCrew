@@ -96,9 +96,9 @@ _FAILURE_TEXT = {
 #: around it: the browser approval worked and only a later step was refused.
 #: ``{detail}`` is what Kiro answered, as on the other lookup lines.
 _THROTTLED_LINE = (
-    "Sign-in not finished. Kiro accepted the approval, then refused to list your "
-    "profiles because of its request limit{detail}. Running this command again "
-    "needs a new approval."
+    "Sign-in not finished: Kiro answered too many requests{detail}. Nothing is "
+    "wrong with your account. Run this command again later; it asks for a new "
+    "approval."
 )
 
 #: The whole line for a profile lookup Kiro answered and that could not be used,
