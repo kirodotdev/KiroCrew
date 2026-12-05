@@ -207,5 +207,8 @@
  *
  * Level 57 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
  * against removal leases; the dashboard gains nothing at that level.
+ * Level 58 adds the backend's `ctx.slack.link_thread`, which links a thread the app posted
+ * to a chat slot it owns so a reply there reaches that chat; a page gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 57
+export const APP_SDK_LEVEL = 58

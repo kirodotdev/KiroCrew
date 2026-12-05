@@ -8877,7 +8877,9 @@ level 55 adds the backend SDK's pull-and-build reads: `locked_console_scripts`, 
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured` (§40);
 level 56 adds `--expect-checkout` on `pod down` (§40);
 level 57 adds `ctx.checkout_start_reservation`, an in-process start held against removal
-leases (§52).
+leases (§52);
+level 58 adds `link_thread` on `ctx.slack`, an app's own thread linked to its own chat slot
+(§57).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55, and level 48 has one name, so an app that needs one
@@ -12859,8 +12861,8 @@ and the domain modules
 registry (§55, `ctx.aws_profiles`), `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
 `notifications.bus`), the dashboard state's `slack_client` (an app's own messages in a
-configured channel are `ctx.slack`, §57, level 50) and `link_slack` (a thread link is
-kirodotdev/KiroCrew#47506),
+configured channel are `ctx.slack`, §57, level 50) and `link_slack` (a link of the app's
+own thread to its own chat slot is `ctx.slack.link_thread`, §57, level 58),
 and `github_runner`'s `resolve_gh`, `gh_env` and `run_gh`: an app's
 `gh` runs through `ctx.github_cli` (§50, level 32), so the app never holds the credential.
 An app's own entries in its chat slots' crew log are §41's
@@ -15507,16 +15509,15 @@ Writers: `apps/own_artifacts_routes.py`, `apps/routes.py`, `apps/manifest.py`,
 ## 57. An app posts and edits its own messages in a configured Slack channel (seam level 50)
 
 An app that mirrors its work into the team's Slack (one message per item, edited in place
-as the item changes, detail in its thread) needs the gateway's Slack connection. Before
-this seam it read `DashboardState.slack_client` off the dashboard state by private name,
-which hands it every channel the bot can reach and every message the bot ever posted for
-any session. The owner's ruling on that reach (D7, option A, "declare, then grant by
-scope") is: post and edit only in a configured channel, and show it at install.
-`ctx.slack` (`apps/slack_sdk.py`) is that shape and nothing more. The ruling's other half,
-linking a thread the app started to a chat slot of its own, is not in this seam
-(kirodotdev/KiroCrew#47506): a link's provenance must live in a sandbox-hidden store
-rather than the session map, and the link must stay invisible to both routing directions
-until it is persisted, so it is designed once, as its own change.
+as the item changes, a reply in its thread reaching the chat working on it) needs the
+gateway's Slack connection. Before this seam it read `DashboardState.slack_client` and
+`link_slack` off the dashboard state by private name, which hands it every channel the bot
+can reach, every message the bot ever posted for any session and every thread on the
+session map. The owner's ruling on that reach (D7, option A, "declare, then grant by
+scope") is: post and edit only in a configured channel, link a thread only to the app's
+own slot, and show it at install. `ctx.slack` (`apps/slack_sdk.py`) is that shape and
+nothing more: post, edit and reply at level 50, and `link_thread` at level 58
+(kirodotdev/KiroCrew#47506).
 
 **Declared, approved, and checked on every call.** The capability is `permissions.slack`
 as the literal `true` (`Permissions.slack`); `ctx.slack` is `None` without it. It is a
@@ -15540,7 +15541,7 @@ declare it only where the wheel copy it replaces does (E9,
 (Ops Mission Control's), and the frozen `deletedCopy` carries it with the copy's
 `permissions`.
 
-**A configured channel only.** Every post and edit names a channel that is a
+**A configured channel only.** Every post, edit and thread link names a channel that is a
 key of the gateway's `slack.channels` (`KiroCrewConfig.slack_channels`), the per-channel
 settings the owner makes for Kiro Crew in Settings → Messaging Channels → Slack; a channel id that is not one
 is `channel_not_configured`. `config.json` is read-only to every sandbox, so neither the
@@ -15549,8 +15550,8 @@ answers as an unconfigured channel does (activation `mention`). A config that ca
 loaded configures none. `tracking_channels` and `open_channels` do not count.
 
 **Governed as every egress leg is.** A post (a reply under a thread and a post with
-blocks included) and an edit ask governance before anything is sent, in the order every
-other egress leg asks it: the app's own
+blocks included), an edit and a thread link ask governance before anything is sent or
+linked, in the order every other egress leg asks it: the app's own
 `capabilities.messaging` grant
 (`channel_delivery._vet_app_messaging(app, HOST_SESSION_KEY, tool_name=<operation>)`),
 then the `channels` scope for Slack (`slack_sdk._vet_slack_channel`: the scope, member,
@@ -15558,22 +15559,104 @@ session key and tool name of `_vet_channel_send`, with `app=` added), both throu
 `slack_sdk._governance_refusal`. Both carry the app's identity, so `resolve_active_scope`
 applies the app's own profile on top of the ceiling, and both are fail-closed and audited
 by `vet_and_audit`; a denial from either, from the ceiling or from the app's profile, is
-`channel_not_permitted` with one denial row of the seam's own, and nothing is sent.
+`channel_not_permitted` with one denial row of the seam's own, and nothing is sent or
+linked. A link counts as egress because the slot's turns go into the thread from then on,
+so a thread the app linked is held to it again for every turn (below).
 
 **The app's own messages only, recorded before they are used.** The one bot posts for
 every session, and Slack lets it edit each of those messages, so a timestamp an app names
 proves only its shape. The gateway keeps the messages it posted for the app
 (`apps/app_slack_posts.py`, under `member-records/app-slack-posts/<app>.json`, the
 directory every sandbox masks and the agent file tools refuse; no new mask): a post
-records its channel and timestamp before `post` returns, and an edit (`update`) and a
-reply under a thread (`post(..., thread_ts=)`) accept only a recorded one
-(`not_own_message`). A post that went out but could not be recorded raises
+records its channel and timestamp before `post` returns, and an edit (`update`), a
+reply under a thread (`post(..., thread_ts=)`) and a thread link (`link_thread`) accept
+only a recorded one (`not_own_message`). A post that went out but could not be recorded raises
 `AppSlackUnrecorded`, which carries the posted `ts`, after a `failed` row, so a timestamp
 is returned only for a message the app owns on record. A record holds the newest
 `MAX_POSTS` (4,096) messages, each for `MAX_AGE_SECS` (90 days) and only under the install
 it was written for (the install record's `installedAt`); an uninstall drops the file. A
 record that cannot be read or parsed refuses. A message posted before the app moved onto
 the seam is not recorded, so the app posts a new one for it.
+
+**A thread link reaches only the app's own slot (level 58).** `link_thread(slot_key,
+channel, thread_ts)` is `DashboardState.alink_slack(..., app=)` for a live slot whose
+`_app` is `ctx.name`, the ownership rule of §41 (a key's prefix proves nothing); any other
+key, a slot of another app and a person's chat included, is `not_own_slot`. `alink_slack`
+starts on that same slot with no await between, and checks it is still the slot under the
+key before it commits. It is the narrow, awaitable form of `link_slack`: it never hands a
+thread over, so a thread another slot or session holds or has staged, or a slot or session
+already linked to another thread, is `SlackThreadTaken` (the seam's `thread_linked`), with
+nothing changed, and an identical link that stands writes no binding and only routes the
+slot. The whole attempt holds the session's Slack link lock (`chat_slack._slack_link_lock`,
+the one the dashboard's Connect holds) and a second one on the thread, so neither a Connect
+of the session nor a second link of the thread interleaves with it, and a channel pinned
+to an agent the slot does not run by its execution record is `SlackChannelAgentMismatch`
+(the seam's `channel_agent_mismatch`), the same `slack.handler.link_agent_mismatch` check
+Connect makes, so a link never routes replies the inbound path would then refuse.
+
+**Which app linked a thread lives only out of the sandbox's reach.** The session map that
+holds a binding (`session_map.json`) is a file sandboxed code can rewrite, so nothing in it
+says who made a link: an app's binding carries the same fields a person's does (the thread,
+the channel and a nonce), and no reader takes whose rules apply from it. The record is the
+gateway's own, beside the app's posts: `app_slack_posts.record_link` writes the channel and
+thread into `member-records/app-slack-posts/<app>.links.json`, under the app's lock and
+before the binding is written, so no binding of the app's stands without it, and
+`app_slack_posts.link_owner(thread_ts)` answers which app linked a thread by reading every
+app's links file, matched on the thread's timestamp alone, in any channel. So a field
+stripped from `session_map.json` or forged into it, and a binding moved there to another
+session or channel, changes nothing after a restart: a binding into a thread an app linked
+is the app's, whichever session holds it, and a binding into any other thread is a
+person's. A link record is kept for as long as a binding into its thread could stand: it
+has no age, and an uninstall keeps it (`forget_app` drops the posts file only), since
+dropping it would turn the removed app's links into a person's; a removed app's refused
+grant then withholds them, and a record of an earlier install withholds. An app's links
+file names at most `MAX_LINKS` (4,096) threads, past which a new link is `link_limit`. A
+links file that cannot be read or parsed is never replaced, and the reader withholds.
+
+**A link is one transaction, recorded, persisted, then published.** Both readers of a Slack
+binding act on it: the inbound router resolves a reply through the session map's reverse
+index (`get_session_for_thread`), and the outbound mirror posts the slot's turns into the
+thread through `get_slack_link`. So after the record, the binding is first staged outside
+both, in `SessionMap._staged_slack_links` (`stage_slack_link`, which refuses as above under
+the map's lock), where only the file write reads it (`_persisted_entries`, the payload
+`_serialize` writes, so every write while it is staged carries it). `aflush` then lands it
+in a worker thread. Only after that, with no await between, does `alink_slack` check the
+slot, the thread and the agent again and commit (`commit_slack_link`: the claim moves into
+the entry and the index in one guarded step, refused if the thread or the session was
+linked meanwhile) and route the slot. A failed write, a check that fails the second time or
+a refused commit drops the claim (`drop_slack_link_claim`) and raises: nothing ever routed
+or mirrored by it, so there is nothing to roll back, and the file is owed a write without
+it. The link record goes with it (`forget_link`) only when the map refused to stage the
+claim, so no write carried it. Once a write may have, the file can hold the binding until
+a later write lands without it, so the record stays, governing a thread that is the app's
+own post and that no binding then holds: a binding never stands without its record. The
+record itself is synced to disk with its directory before the binding is staged. Because the thread is the app's own message, a link never takes
+over another conversation's thread.
+
+**A thread the app linked stays under its governance.** Every leg of the gateway's that
+posts a turn into a linked thread asks `slack_sdk.linked_thread_refusal(channel, thread)`:
+`""` for a thread no app linked, which keeps the person's rules; for an app's thread, a link
+of the app's current install, the grant, a configured channel and governance as a post asks
+them, with a `slack_mirror` denial row on a refusal (any error refuses). The dispatch gate
+asks it off the loop for the session's link and the slot's own, keyed by thread and
+channel (`chat_turn/turn_dispatch_gates.py`, through `recipient.app_link_verdicts`). Each
+ask awaits, so the destinations are read again after it and one that moved is asked too,
+until a read finds each answered; there is no await from that read to the mirror read, so
+the answer covers the destination posted to, and one still moving after three reads is
+withheld. A refusal empties the mirror for the echo, the
+placeholder, the tool stream, the reply and the teardown at once, as a disconnect does; the
+turn's notices to the thread ask it too (`recipient._deliver_linked_slack_message`), and an
+approval prompt asks before its card's future exists (`recipient.slack_approval_withheld`):
+the dispatch's answer when it covers the slot's destination, else the same check asked
+then and re-asked if the destination moved during it, so the answer is for the destination
+posted to; a thread a person linked during the turn takes its prompt as on any linked thread
+and one an app linked is held to the app's rules. The turn itself still runs and shows on the
+dashboard. A revocation after the link therefore holds from
+the next turn. The scope is the turn mirror's, the one `chat_utils.slack_mirror_is_paused`
+documents: a delivery that only uses the thread as an address (a cron result, a subagent
+completion, a requested file) keeps its own egress gate, and a reply typed in the thread
+while the app's chat is not open on the dashboard runs on Slack's own path, as for every
+linked thread.
 
 **Redacted and defanged on the way out.** The text and every string in the blocks, keys
 included, go through the gateway's outbound pass (`ScrubSDK.outbound`, the `ctx.scrub`
@@ -15609,13 +15692,15 @@ redacted and sent. The gateway's Slack interaction handlers route a click by its
 `action_id` alone (`slack/interactions.dispatch`) and check only that the clicker is the
 owner, which is why nothing a click could be routed by may ride on an app's message.
 
-**Every write is recorded.** One Security Event Log row per post and edit, caller
-`app:<name>`, source `app_context`, operation `slack_post` or `slack_update`: `allowed` with the channel and timestamp, `denied` with the refusal
-code, and `failed` for no Slack connection (`slack_unavailable`, raised as
-`AppSlackUnavailable`), a redaction that could not compose, an API call that raised
-(re-raised as the client raised it), a post that could not be recorded (raised as
-`AppSlackUnrecorded`) or an answer with no timestamp (`post` returns `""`). Each row is
-best effort: the decision
+**Every write is recorded.** One Security Event Log row per post, edit and link, caller
+`app:<name>`, source `app_context`, operation `slack_post`, `slack_update` or
+`slack_link_thread`: `allowed` with the channel and timestamp, `denied` with the refusal
+code, and `failed` for no Slack connection or dashboard state (`slack_unavailable`, raised
+as `AppSlackUnavailable`), a redaction that could not compose, an API call or a link write
+that raised (re-raised as it was raised), a post that could not be recorded (raised as
+`AppSlackUnrecorded`) or an answer with no timestamp (`post` returns `""`). A turn leg
+withheld from a thread an app linked writes a `slack_mirror` denial row, under the app, or
+under `app_slack` when the link records could not be read. Each row is best effort: the decision
 stands whether or not it was written. `available()` (the grant holds and Slack is
 connected) and `allows_channel(channel)` only answer and write no row.
 
@@ -15624,7 +15709,8 @@ The backend SDK names the three classes the seam raises, `AppSlackRefused` (a
 `RuntimeError`), at level 50 (§40); the seam
 itself has no backend SDK spelling, since a spawned backend has no dashboard state. The pin
 tool counts `permissions.slack` and `ctx.slack` at level 50 (`_seam_level_uses`,
-`_CONTEXT_SEAMS`).
+`_CONTEXT_SEAMS`), and `ctx.slack.link_thread` at level 58 (`_CONTEXT_SEAM_METHODS`).
+`link_thread` adds no backend SDK name: its refusals are `AppSlackRefused` codes.
 
 Writers: `apps/slack_sdk.py`, `apps/slack_grant.py`, `apps/app_slack_posts.py`,
 `apps/context.py`, `apps/manifest_sections.py` (`Permissions.slack`), `apps/point_grants.py`,
@@ -15632,12 +15718,17 @@ Writers: `apps/slack_sdk.py`, `apps/slack_grant.py`, `apps/app_slack_posts.py`,
 (`slackGrant`), `apps/manager_uninstall.py`, `apps/permissions.py`
 (`format_permissions_summary`), `apps/official_catalog.py` (`_DISCLOSED_PERMISSIONS`),
 `apps/builtin_adoption_checks.py` (`widening_refusal`), `apps/backend_sdk/errors.py`,
-`member_records.py` (`RECORD_KINDS`), `scripts/adoption_pin.py`,
+`member_records.py` (`RECORD_KINDS`), `scripts/adoption_pin.py`, and for the link
+`session_map_links.py` (`stage_slack_link`, `commit_slack_link`, `drop_slack_link_claim`,
+`_persisted_entries`), `session_map_store.py` (`_serialize`), `session_parts/links.py`,
+`dashboard/state_parts/slot_directory.py` (`alink_slack`), `dashboard/chat_turn/recipient.py`
+(`app_link_withheld`, `app_link_verdicts`, `slack_approval_withheld`),
+`dashboard/chat_turn/turn_dispatch_gates.py` and `dashboard/chat_turn/permission_prompt.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_slack_sdk.py`,
-`website/src/test/TrustAppModalSlack.test.tsx`. App authors: `docs/app-kit/api-reference.md`
+`test/test_app_slack_link_thread.py`, `website/src/test/TrustAppModalSlack.test.tsx`. App authors: `docs/app-kit/api-reference.md`
 § Slack, `docs/app-kit/manifest-reference.md` (`permissions.slack`).
 
 ## 58. Installed apps update themselves only when the owner chose it

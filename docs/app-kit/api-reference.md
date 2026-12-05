@@ -2611,10 +2611,10 @@ read the Gateway's MCP files yourself.
 
 ### Slack (`ctx.slack`)
 
-Level 50. Your app's own messages in the team's Slack, through the Gateway's Slack
-connection, so your app holds no Slack token: post one, edit it as things change, and
-reply under it. Linking a thread to a chat slot of your own is not part of this seam yet
-(kirodotdev/KiroCrew#47506), so keep your own record of which thread belongs to what.
+Level 50 (`link_thread` level 58). Your app's own messages in the team's Slack, through
+the Gateway's Slack connection, so your app holds no Slack token: post one, edit it as
+things change, reply under it, and link its thread to a chat of your own so a reply there
+reaches that chat.
 Declare [`permissions.slack`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
 your app's page, and `ctx.slack` is `None` without it. Every call checks the declaration,
@@ -2639,19 +2639,29 @@ async def publish(ctx, channel, incident):
 | `allows_channel(channel)` | `bool` | Whether *channel* (a channel id such as `C0123456789`) is one the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (a key of `slack.channels`). Blocking (it reads the config) |
 | `await post(channel, text, *, blocks=None, thread_ts=None)` | `str` | Posts *text*, with Block Kit *blocks* when given, in *channel*, and returns the new message's timestamp (`""` when Slack answered with none). *thread_ts* replies under a thread, and must be one of your app's own messages. The Gateway redacts the text and every string in the blocks first |
 | `await update(channel, ts, *, text, blocks=None)` | `None` | Edits *ts*, which must be a message your app posted through `post` |
+| `await link_thread(slot_key, channel, thread_ts)` | `None` | Level 58. Routes replies in the thread under *thread_ts*, a message your app posted through `post` in *channel*, to your app's own live chat slot *slot_key* (one [`ctx.chat_slots`](#chat-slots-ctxchat_slots) opened), and mirrors that chat's turns into the thread. Feature-detect it with `getattr(ctx.slack, "link_thread", None)`. Linking a thread that already stands linked to that slot is a no-op |
 
 A refused call raises `AppSlackRefused` (a `PermissionError`; import it from
 `kiro_crew.apps.backend_sdk`) before anything reaches Slack, with `code`
 `"channel_not_configured"`, `"not_own_message"`, `"channel_not_permitted"` (the owner's
 policy denies your app's messaging or Slack as a channel), `"invalid_argument"`,
-`"not_declared"`, `"not_approved"` or `"not_enabled"`. With no Slack connection a call
+`"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `link_thread` also
+`"not_own_slot"` (no live chat slot of your app's has the key), `"thread_linked"` (another
+conversation holds the thread, or the slot another thread: a link never takes one over),
+`"channel_agent_mismatch"` (the channel is pinned to an agent the chat does not run) or
+`"link_limit"` (your app has linked 4,096 threads). With no Slack connection a call
 raises `AppSlackUnavailable` (a `RuntimeError`), and a Slack API failure raises what the
 Slack client raised. A message that went out but that the Gateway could not record as your
 app's own raises `AppSlackUnrecorded` (a `RuntimeError`), whose `ts` is the posted
 message: it is in Slack, but you cannot edit it or reply under it. Only messages your app
 posted through `post` count as its own, for 90 days and up to the newest 4,096; a message
 your app posted some other way is not one, so post a new one. Every post and edit writes
-one Security Event Log row under your app, a refusal as a denial. Text is at most 40,000
+one Security Event Log row under your app, a refusal as a denial, and so does every
+link. A linked thread stays under your app's rules: every turn of the chat that would be
+mirrored into it, and its approval prompts and notices, ask your app's grant and the
+owner's policy again first, so a revocation after the link stops them, and the chat still
+answers on the dashboard. The Gateway records which app linked a thread where no sandbox
+can reach, so nothing an agent edits changes whose rules the thread is under. Text is at most 40,000
 characters. *blocks* are plain JSON (a list; a tuple is sent as a list) from a fixed
 subset the Gateway rebuilds: a `header` with a `plain_text` text, a `section` with a text
 and up to 10 fields, a `context` with up to 10 text elements and a `divider`, each text a
@@ -4025,7 +4035,8 @@ model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_s
 pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
 `--expect-checkout` on `pod down`, and level 57 adds
-[`ctx.checkout_start_reservation`](#live-target-routes);
+[`ctx.checkout_start_reservation`](#live-target-routes), and level 58 adds Slack's
+`link_thread`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
