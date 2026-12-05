@@ -219,9 +219,17 @@ class TestSend:
         assert "user.s1, from your starter" in block
         assert "[fact user.own]" in block.split("Pinned but not sent")[1]
         assert _call(world, monkeypatch, _STARTER, _pin("user.s2"), state)["fits"] is False
+        # The worker's reminder names only what the worker itself can unpin.
+        from kiro_crew import pinned_memory_upkeep
+
+        reminder = pinned_memory_upkeep.take(_KEY)
+        assert "fact user.own" in reminder
+        assert "user.s1" not in reminder and "user.s2" not in reminder
         block = pm.compaction_block(_KEY)
         tail = block.split("Pinned but not sent")[1]
         assert "user.s1" not in tail and "user.s2" not in tail
+        # The send measures the same left-out list, so it arms nothing new.
+        assert pinned_memory_upkeep.take(_KEY) == ""
 
     def test_a_fork_of_the_worker_keeps_the_starters_mark(self, world):  # noqa: F811
         from kiro_crew.dashboard.chat_fork_pins import carry_pins

@@ -735,11 +735,12 @@ def measure(pins: Pins, vectors: Any) -> tuple[int, list[Pin]]:
 
     Reads the records as the send does (:func:`_settle`, which writes nothing): a
     replaced lesson is followed to the live one and a record of another life is not
-    counted. The left-out pins are in pin order, as the block's last line names them.
+    counted. The left-out pins are the chat's own, in pin order, as the block's last
+    line names them: a starter's pin is not the chat's to unpin.
     """
     settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
     chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
-    return chars, [pin for pin, _ in settled.left_out]
+    return chars, [pin for pin, _ in settled.left_out if not pin.by]
 
 
 def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | None:
@@ -999,7 +1000,8 @@ def _measured(session_key: str, settled: _Settled) -> None:
         from kiro_crew import pinned_memory_upkeep
 
         chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
-        left_out = [f"{pin.kind} {pin.id}" for pin, _ in settled.left_out]
+        # Only the chat's own pins: it cannot unpin what its starter pinned (render).
+        left_out = [f"{pin.kind} {pin.id}" for pin, _ in settled.left_out if not pin.by]
         pinned_memory_upkeep.measured(session_key, chars, left_out, HARD_CHARS)
     except Exception:
         logger.debug("pinned memory: block not measured for %s", session_key, exc_info=True)
