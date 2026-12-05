@@ -336,6 +336,11 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/tests/test_pr_recipe.py"
         "::test_a_merely_staged_fix_would_not_reach_it",
         "apps/builtins/auto_improvement/tests/test_profile_capture.py::_git",
+        # Fixed `git` argv (init, config, add, commit, rev-parse, worktree add/list, branch)
+        # against a repository the test makes under `tmp_path`: the repository is the
+        # fixture for the killed-run worktree sweep, so nothing here is agent-influenced.
+        "apps/builtins/auto_improvement/tests/test_proposer_sweeps_killed_run_worktrees.py::_git",
+        "apps/builtins/auto_improvement/tests/test_proposer_sweeps_killed_run_worktrees.py::_repo",
         "apps/builtins/auto_improvement/tests/test_runner.py::_git",
         "apps/builtins/auto_improvement/tests/test_runner.py::_tiny_repo",
         # Stand-in for a run's writer: fixed command and argv, cwd=tmp_path, not agent-influenced.

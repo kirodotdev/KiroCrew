@@ -140,6 +140,7 @@ class Driver:
         direct_commit: bool = False,
         prepush_review: bool = False,
         candidate_admission: tuple[str, ...] | None = None,
+        own_clone: Path | None = None,
     ):
         self.profile = profile
         self.candidate_admission = candidate_admission
@@ -237,6 +238,7 @@ class Driver:
             agent_runner=self._agent_runner,
             wide=_wide,
             deep=_deep,
+            own_clone=own_clone,
         )
         self.gate = Gate()
         #: Sha actually published by the last `_direct_push` — set from the clone AFTER
@@ -1275,6 +1277,8 @@ class Driver:
     def run(self, *, dry_run: bool = False, preflight: bool | None = None) -> Stats:
         self.stats = Stats()
         self.assert_push_disabled()
+        # A run cut off mid-cycle never reached `run_cycle`'s teardown; clear what it left.
+        self.proposer.sweep_killed_run()
 
         # Phase-1 PRE-FLIGHT trust gate (03_metric §0/§11): a real (non-dry-run) run must
         # PROVE the ruler before entering the Phase-2 loop — calibrate the band, the canary

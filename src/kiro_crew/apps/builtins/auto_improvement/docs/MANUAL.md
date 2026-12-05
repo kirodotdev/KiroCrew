@@ -177,6 +177,8 @@ Click **Run**. Each cycle:
 1. **Discover** — the agent reads your code and names candidate defects, pinned to
    file, line, and symbol.
 2. **Propose** — candidates are authored in isolated git worktrees, one per candidate.
+   A run cut off mid-cycle leaves its candidate worktrees behind; the next run removes
+   them before its first cycle.
 3. **Gate** — build/import, no new lint findings, the reproducing test collects, then it
    must **fail on your unmodified code (twice, to catch flakes)**, **pass with the fix**,
    and **leave the rest of the suite green**.

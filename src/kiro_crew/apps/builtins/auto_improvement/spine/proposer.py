@@ -61,10 +61,20 @@ class Proposer:
     capture diffs, and hand survivors to the gate."""
 
     def __init__(
-        self, *, clone: Path, worktree_root: Path, wide: int = 6, deep: int = 1, agent_runner=None
+        self,
+        *,
+        clone: Path,
+        worktree_root: Path,
+        wide: int = 6,
+        deep: int = 1,
+        agent_runner=None,
+        own_clone: Path | None = None,
     ):
         self.clone = Path(clone)
         self.worktree_root = Path(worktree_root)
+        #: The app's own clone, as its caller vouches for it, when a killed run's leftovers
+        #: may be cleared from it; ``None`` sweeps nothing. See :meth:`sweep_killed_run`.
+        self.own_clone = Path(own_clone) if own_clone is not None else None
         self.wide = wide  # N cheap parallel proposers (breadth)
         self.deep = deep  # strong refiners exploiting top-K near-misses
         # OPTIONAL headless agent runner (claude -p). When wired, bug candidates whose
@@ -72,6 +82,49 @@ class Proposer:
         # fix) are authored by the agent in their worktree. None keeps the spine offline:
         # bug candidates simply produce no diff and are skipped (honest, no fake fixes).
         self.agent_runner = agent_runner
+
+    def sweep_killed_run(self) -> None:
+        """Remove the candidate worktrees and ``cand/`` branches a killed run left behind.
+
+        A run cut off mid-cycle never reaches :meth:`teardown`, and the next run's candidates
+        get new ids, so the id-for-id cleanup in :meth:`_new_worktree` never finds them.
+
+        Only ``own_clone`` is swept, and only when it is this proposer's clone: the caller
+        names it (the runner, only for the clone setup-clone recorded, and only while no other
+        run may be live), so any other repository is left as it is. In that clone only a
+        worktree directly under ``worktree_root`` on a ``cand/`` branch is removed, and only a
+        ``cand/`` branch no remaining worktree has checked out is deleted (git refuses the
+        rest). Best-effort: a sweep that cannot run must not stop the run.
+        """
+        if self.own_clone is None:
+            return
+        try:
+            root = self.worktree_root.resolve()
+            clone = self.clone.resolve()
+            if clone != self.own_clone.resolve():
+                return
+            # `git -C` walks up from a folder that is not a repository, so prove which
+            # repository git opens before any git call below can act on it.
+            top = _git(["rev-parse", "--show-toplevel"], self.clone)
+            if top.returncode != 0 or Path(top.stdout.strip()).resolve() != clone:
+                return
+            # Lines, not `-z` (git 2.36+ only): a path with a newline in it splits, and git
+            # refuses to remove a fragment that is no registered worktree.
+            listed = _git(["worktree", "list", "--porcelain"], self.clone)
+            if listed.returncode != 0:
+                return
+            for entry in listed.stdout.split("\n\n"):
+                fields = {k: v for k, _, v in (f.partition(" ") for f in entry.splitlines())}
+                path, branch = fields.get("worktree", ""), fields.get("branch", "")
+                ours = branch.startswith("refs/heads/cand/") and bool(path)
+                if ours and Path(path).resolve().parent == root:
+                    _git(["worktree", "remove", "--force", path], self.clone)
+            heads = _git(["for-each-ref", "--format=%(refname)", "refs/heads/cand/"], self.clone)
+            names = [ref.removeprefix("refs/heads/") for ref in heads.stdout.splitlines()]
+            if names:
+                _git(["branch", "-D", *names], self.clone)
+        except Exception:  # noqa: BLE001 - clearing leftovers is housekeeping
+            _log.debug("proposer: could not clear a killed run's worktrees", exc_info=True)
 
     def _new_worktree(self, cand_id: str, base_sha: str) -> tuple[Path, str]:
         wt = self.worktree_root / cand_id

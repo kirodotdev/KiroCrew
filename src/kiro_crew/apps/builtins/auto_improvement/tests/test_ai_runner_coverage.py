@@ -838,6 +838,25 @@ class TestBuildDriver:
         assert driver.kwargs["on_progress"] == sup._on_progress
         assert driver.kwargs["agent_runner"] is None  # offline: unconfined credentials
 
+    @pytest.mark.usefixtures("_public_dns")
+    def test_only_the_recorded_clone_in_the_scratch_folder_is_handed_over_to_sweep(
+        self, sup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        elsewhere = self._locked(sup, self._config(tmp_path), _profile(tmp_path / "clone"))
+        clone = R.store.scratch_path() / "owner--repo"
+        clone.mkdir(parents=True)
+        target = "https://github.com/owner/repo"
+        spec, _err = R.clone_setup.validate_target_url(target)
+        assert spec is not None
+        # The identity read is git; `test_runner.py` runs it for real. This file spawns nothing.
+        identity = R.clone_setup._clone_identity(spec)
+        monkeypatch.setattr(R.clone_setup, "_local_config_values", lambda _repo, _key: [identity])
+        config = {"clone": str(clone), "branch": "feat/x", "target_url": target}
+        recorded = self._locked(sup, config, _profile(clone))
+        assert elsewhere.kwargs["own_clone"] is None
+        assert recorded.kwargs["own_clone"] == clone.resolve()
+
     def test_build_driver_holds_the_clone_lock(
         self, sup: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -1125,6 +1125,151 @@ class TestRunCutOffByARestart:
         assert after["run_id"] not in R._LIVE_RUNS
 
 
+class TestWhichCloneANewRunMaySweep:
+    """``_sweepable_clone``: only the recorded clone in the scratch folder, and only while no
+    run that may still be live owns worktrees in it."""
+
+    @staticmethod
+    def _a_run_that_is_still_stopping(
+        supervisor: R.RunSupervisor, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> threading.Event:
+        """Start a run, ask it to stop, and leave it running until the event is set."""
+        release = threading.Event()
+
+        class _StillInItsAgentPass:
+            def run(self, **_kw: Any) -> Any:
+                if not release.wait(timeout=30.0):
+                    raise AssertionError("the test never released the run")
+                return _FakeStats()
+
+            def request_stop(self) -> None:
+                """The stop lands between candidates, so this run keeps going for now."""
+
+        monkeypatch.setattr(supervisor, "_build_driver", lambda _cfg: _StillInItsAgentPass())
+        monkeypatch.setattr(R, "STOP_JOIN_TIMEOUT_S", 0)  # stop() returns with the run alive
+        supervisor.start(config)
+        assert supervisor.stop()["status"] == R.STATUS_STOPPING
+        return release
+
+    _TARGET = "https://github.com/owner/repo"
+
+    @classmethod
+    def _recorded_clone(cls, identity: str | None = None) -> dict[str, Any]:
+        """The config setup-clone leaves: its clone of ``_TARGET``, holding that identity."""
+        spec, _err = R.clone_setup.validate_target_url(cls._TARGET)
+        assert spec is not None
+        clone = store.scratch_path() / spec.dir_name
+        clone.mkdir(parents=True)
+        _git("init", "-q", cwd=clone)
+        value = R.clone_setup._clone_identity(spec) if identity is None else identity
+        _git("config", "--local", R.clone_setup._CLONE_IDENTITY_KEY, value, cwd=clone)
+        return {"clone": str(clone), "target_url": cls._TARGET}
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_the_recorded_clone_in_the_scratch_folder_is_sweepable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        config = self._recorded_clone()
+        assert R._sweepable_clone(config) == Path(config["clone"]).resolve()
+
+    def test_a_clone_the_person_pointed_at_directly_is_not(self, tmp_path: Path) -> None:
+        mine = tmp_path / "home" / "my-project"
+        mine.mkdir(parents=True)
+        assert R._sweepable_clone({"clone": str(mine)}) is None
+        assert R._sweepable_clone({}) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_a_repository_in_the_scratch_folder_setup_clone_never_made_is_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        theirs = _tiny_repo(store.scratch_path() / "owner--repo")
+        assert R._sweepable_clone({"clone": str(theirs), "target_url": self._TARGET}) is None
+        mine = _tiny_repo(store.scratch_path() / "my-project")
+        assert R._sweepable_clone({"clone": str(mine), "target_url": self._TARGET}) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_a_clone_holding_another_repositorys_identity_is_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        config = self._recorded_clone(identity="0" * 64)
+        assert R._sweepable_clone(config) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_the_right_identity_outside_the_setup_folder_is_not_enough(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        config = self._recorded_clone()
+        moved = tmp_path / "home" / Path(config["clone"]).name
+        moved.parent.mkdir(parents=True)
+        Path(config["clone"]).rename(moved)
+        assert R._sweepable_clone({**config, "clone": str(moved)}) is None
+        renamed = store.scratch_path() / "elsewhere"
+        moved.rename(renamed)
+        assert R._sweepable_clone({**config, "clone": str(renamed)}) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_a_link_in_the_scratch_folder_to_a_repository_elsewhere_is_not(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        config = self._recorded_clone()
+        clone = Path(config["clone"])
+        target = tmp_path / "home" / "my-project"
+        target.parent.mkdir(parents=True)
+        clone.rename(target)
+        clone.symlink_to(target, target_is_directory=True)
+        assert R._sweepable_clone(config) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_a_failed_identity_read_skips_the_sweep_without_stopping_the_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(R, "_a_run_thread_is_alive", lambda: False)  # another test's run
+        config = self._recorded_clone()
+
+        def _launcher_failed(_repo: Path, _key: str) -> list[str]:
+            raise R.clone_setup.IsolationProbeError("the sandbox launcher failed")
+
+        monkeypatch.setattr(R.clone_setup, "_local_config_values", _launcher_failed)
+        assert R._sweepable_clone(config) is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_no_clone_is_sweepable_while_a_prior_run_is_still_stopping(
+        self, supervisor: R.RunSupervisor, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = self._recorded_clone()
+        release = self._a_run_that_is_still_stopping(supervisor, config, monkeypatch)
+        try:
+            stopping = R._sweepable_clone(config)
+        finally:
+            release.set()
+            _join(supervisor)
+
+        assert stopping is None
+
+    @pytest.mark.usefixtures("_public_dns")
+    def test_a_stopping_run_still_counts_after_the_app_is_reloaded(
+        self, supervisor: R.RunSupervisor, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A disable or update re-imports this module: `_LIVE_RUNS` is empty again and the
+        new supervisor rewrites the old run's record as interrupted, while its thread runs on."""
+        config = self._recorded_clone()
+        release = self._a_run_that_is_still_stopping(supervisor, config, monkeypatch)
+        try:
+            monkeypatch.setattr(R, "_LIVE_RUNS", R._LiveRuns())
+            R._terminal_record_path().unlink()
+            after_reload = R._sweepable_clone(config)
+        finally:
+            release.set()
+            _join(supervisor)
+
+        assert after_reload is None
+
+
 class TestASpawnFailureKeepsTheSupervisorUntilItIsRecorded:
     """``start()`` records a spawn failure before it releases the supervisor.
 

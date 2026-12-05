@@ -281,6 +281,9 @@ class _Proposer:
     def teardown(self, proposal) -> None:
         self.torn_down.append(proposal.cand_id)
 
+    def sweep_killed_run(self) -> None:
+        pass
+
 
 class _Gate:
     def __init__(self, *, result=None, bug_result=None):
