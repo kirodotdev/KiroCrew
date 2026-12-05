@@ -150,8 +150,9 @@ Why a gateway record and not a walk that lives only in the tab: the walk is
 driven by the gateway. `GuideContext.tsx` sends `claim`, `progress`,
 `heartbeat`, `replan`, `refuse` and `cancel` and takes the next state from
 each reply. A tab-only walk would need a second copy of that state machine.
-The record also keeps what guides already have: a reload resumes it, and one
-tab holds one guide.
+The record also keeps what guides already have: one tab holds one guide. A
+reload does not resume a link's guide: the reloaded page is a new tab, so the
+guide ends when the old tab's lease lapses.
 
 ### 5.4 Surfaces
 
@@ -293,7 +294,7 @@ step (decision 8).
   serves `apps/detail/<name>`). Does nothing in a browser or on a phone, and
   chat markdown drops unknown schemes.
 - **A walk that lives only in the tab.** Section 5.3: it duplicates the
-  gateway's state machine and loses reload and one-guide-per-tab.
+  gateway's state machine and loses one-guide-per-tab.
 
 ## 11. Decisions
 

@@ -9729,6 +9729,12 @@
       "sign_in_save_failed": "无法完成设置。点“{{button}}”重试。",
       "continue_with_kiro": "使用 Kiro 继续",
       "continue_with_kiro_cli": "使用 Kiro CLI 继续"
+    },
+    "guideLinkNotice": {
+      "unknown": "这个版本里没有这个地方。",
+      "check_updates": "检查更新",
+      "refused": "这个链接打不开那个地方。",
+      "open_settings": "打开设置"
     }
   },
   "hooks": {

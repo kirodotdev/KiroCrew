@@ -8599,6 +8599,32 @@ expired guide leaves the New Bot card it opened untouched, the Bots page
 closes that card so the chat and its result line show; a card the user edited
 stays open.
 
+**Guide links** ([rfc-guide-links](../../request-for-change/rfc-guide-links.md),
+Phase 1). A link `/go/setting/<id>` or `/go/place/<id>` names a registered place by
+its id. `GoLink` (`website/src/guide/GoLink.tsx`) renders it, and chat markdown's
+anchor hands every `/go/` href to it before any file probe or unfurl. Rendering
+sends nothing; a plain press calls `openLink` in `GuideContext`, which checks the
+link in the tab (`guideLinks.ts`: `settings.show` of a setting whose registry
+`guidable` flag is true, or `ui.show` of a curated, non-ceiling, non-removal
+location, never `auto:`) and then `POST /api/guide/open`
+(`handlers/guide_link.py`). That route refuses any agent identity (internal secret,
+app token, `X-Session-Key`), is owner-only behind the CSRF Origin check, accepts a
+`tab_id` only when it names a live dashboard socket of the same signed-in person
+(the socket's `?tab=`, `guide_tab.py`), checks the action again with
+`guide_link_policy.py`, and opens the guide already claimed by that tab
+(`GuideStore.open_for_tab`, slot `guide-link:<tab>`): no offer card, no Start. The
+guide the tab was walking in any chat is superseded. A link guide is never retired
+as a closed chat, and when its tab's lease lapses it ends (`lease_lapsed`) instead of
+waiting to be claimed again, since a reloaded tab is a new tab. A typed refusal
+(`link_refused`, `link_unknown`) shows the closable notice `guideLinkNotice.tsx` and
+opens nothing; any other failure (an older gateway, a dropped connection) opens the
+place's plain route, which the tab's own check already allowed. `GET /go/{kind}/{target}`
+serves the SPA shell, whose `/go` page runs the same press once the socket is up,
+only when the browser marked the load `Sec-Fetch-User: ?1`; any other load is
+redirected to the plain route, or to `/` for a link the rules refuse. The settings
+generator writes `guidable` from `guide/guideLinkRule.ts`, and
+`test_guide_link_routes.py` pins it equal to `guidable_settings()` for every entry.
+
 **The offering agent's own words.** The dashboard stays the source of truth for where and
 which control; the offering agent may add plain text of its own. `guide_start`
 takes an optional guide-level `intro` and an optional `note` per action (one

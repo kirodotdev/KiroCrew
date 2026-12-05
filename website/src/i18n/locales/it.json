@@ -10143,6 +10143,12 @@
       "sign_in_save_failed": "Impossibile completare la configurazione. Premi «{{button}}» per riprovare.",
       "continue_with_kiro": "Continua con Kiro",
       "continue_with_kiro_cli": "Continua con Kiro CLI"
+    },
+    "guideLinkNotice": {
+      "unknown": "Questo posto non c’è in questa versione.",
+      "check_updates": "Controlla gli aggiornamenti",
+      "refused": "Questo link non può aprire quel posto.",
+      "open_settings": "Apri Impostazioni"
     }
   },
   "hooks": {

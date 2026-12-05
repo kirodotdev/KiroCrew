@@ -37,6 +37,7 @@ import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
+import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -653,7 +654,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
   // Sort deterministically
   allEntries.sort((a, b) => a.tab.localeCompare(b.tab) || a.label.localeCompare(b.label))
 
-  return { entries: allEntries, skipped: totalSkipped }
+  // `guidable`: whether a guide link may open the entry (`guideLinkRule.ts`).
+  return { entries: allEntries.map(entry => ({ ...entry, guidable: isLinkGuidableSetting(entry) })), skipped: totalSkipped }
 }
 
 /**
@@ -744,6 +746,8 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
+  guidable: boolean
 }
 
 /**
@@ -776,6 +780,7 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    guidable: entry.guidable === true,
   }))
 }
 

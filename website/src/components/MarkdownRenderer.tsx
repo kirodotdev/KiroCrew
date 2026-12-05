@@ -28,6 +28,8 @@ import type { Element as HastElement } from 'hast'
 import '../utils/hljs'
 import { useBlockAssembler, maskInlineCode } from '../hooks/useBlockAssembler'
 import SegmentedControl from './SegmentedControl'
+import GoLink from '../guide/GoLink'
+import { isGuideLinkHref } from '../guide/guideLinks'
 import { urlTransform, ALLOWED_PROTOCOLS } from '../utils/urlTransform'
 import { isDesktopAppPane } from '../lib/hostRelay'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -157,7 +159,18 @@ function labelIsSourceUrl(label: string, source: PullRequestLink, jiraHosts: rea
   return parseSourceLinkUrl(candidate, [], jiraHosts)?.url === source.url
 }
 
-function MdAnchor({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
+/** A guide link (`/go/setting/<id>`, `/go/place/<id>`) is claimed before any
+ *  other reading of the href: never probed as a file, never unfurled, and its
+ *  press starts the guide (`GoLink`). A `LinkOverrideCtx` claim still wins. */
+function MdAnchor(props: MdAnchorProps) {
+  const override = useContext(LinkOverrideCtx)
+  const { href, children } = props
+  const claimed = href && override ? override({ href, children }) : null
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}>{children}</GoLink>
+  return <MdAnchorBody {...props} />
+}
+
+function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
   const override = useContext(LinkOverrideCtx)
   const probeEnabled = useContext(PathProbeCtx)
   const actions = useContext(PathActionCtx)

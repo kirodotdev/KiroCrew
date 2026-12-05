@@ -10350,6 +10350,12 @@
       "sign_in_save_failed": "Не удалось завершить настройку. Нажми «{{button}}», чтобы попробовать снова.",
       "continue_with_kiro": "Продолжить с Kiro",
       "continue_with_kiro_cli": "Продолжить с Kiro CLI"
+    },
+    "guideLinkNotice": {
+      "unknown": "В этой версии нет такого места.",
+      "check_updates": "Проверить обновления",
+      "refused": "Эта ссылка не может открыть это место.",
+      "open_settings": "Открыть настройки"
     }
   },
   "hooks": {

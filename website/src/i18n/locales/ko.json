@@ -9729,6 +9729,12 @@
       "sign_in_save_failed": "설정을 마치지 못했습니다. ‘{{button}}’을(를) 눌러 다시 시도하세요.",
       "continue_with_kiro": "Kiro로 계속",
       "continue_with_kiro_cli": "Kiro CLI로 계속"
+    },
+    "guideLinkNotice": {
+      "unknown": "이 버전에는 이 위치가 없습니다.",
+      "check_updates": "업데이트 확인",
+      "refused": "이 링크로는 그 위치를 열 수 없습니다.",
+      "open_settings": "설정 열기"
     }
   },
   "hooks": {

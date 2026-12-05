@@ -43,6 +43,8 @@ import {
 } from '../api/guide'
 import { currentGuideViewport, guideClaimPlacements, replanPlacementFor, resolveGuideActions, subscribeGuideViewport, type GuideStepPlan, type ResolvedGuideAction } from './guideActions'
 import { abortProbes, findReport } from './findByName'
+import { linkWalkableHere, resolveGuideLink } from './guideLinks'
+import { announceGuideLinkNotice } from './guideLinkEvents'
 
 /** A `ui.find` step's search, as the gateway may hear it (`findReport`); undefined for any other step. */
 function findReportFor(step: GuideStepPlan | null): ReturnType<typeof findReport> | undefined {
@@ -183,6 +185,11 @@ interface GuideContextValue {
   records: Readonly<Record<string, Guide>>
   /** Hide *slotKey*'s result line, for every tab. */
   dismissRecord: (slotKey: string) => void
+  /** A press on the guide link *href* (`/go/...`): start its guide in this tab
+   *  in one step, open the plain route when the guide cannot run here, or show
+   *  the link notice when the link may not open its place. `replace`: the
+   *  `/go` page itself, which every navigation replaces in the history. */
+  openLink: (href: string, opts?: { replace?: boolean }) => void
 }
 
 const GuideContext = createContext<GuideContextValue | null>(null)
@@ -342,7 +349,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   /** Navigate for the owned guide's current action. Only ever runs after
    *  this tab holds the claim. */
-  const enter = useCallback((g: Guide, leaveGranted = false) => {
+  const enter = useCallback((g: Guide, leaveGranted = false, replace = false) => {
     const resolved = resolveGuideActions(g.actions, g.guide_id)
     if (!resolved.ok) return
     const action = resolved.actions[g.action_index]
@@ -354,7 +361,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     // draft typed meanwhile was never part of that answer.
     navigate(
       action.enter.to({ pathname: locationRef.current.pathname, search: locationRef.current.search }),
-      leaveGranted ? { state: { leaveGranted: true } } : undefined,
+      leaveGranted || replace ? { ...(leaveGranted ? { state: { leaveGranted: true } } : {}), ...(replace ? { replace: true } : {}) } : undefined,
     )
   }, [navigate])
 
@@ -384,6 +391,45 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   }, [busy, guardedLeave, store, enter, refused])
 
   const start = useCallback((g?: Guide) => claim(false, g), [claim])
+
+  const openLink = useCallback((href: string, opts?: { replace?: boolean }) => {
+    const replace = opts?.replace === true
+    const res = resolveGuideLink(href)
+    if (!res.ok) {
+      announceGuideLinkNotice(res.reason)
+      if (replace) navigate('/', { replace: true })
+      return
+    }
+    const here = linkWalkableHere(res)
+    if (!here.ok || busy) {
+      guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
+      return
+    }
+    guardedLeave(async () => {
+      setBusy(true)
+      setError(null)
+      try {
+        const next = await guideApi.open(res.action, here.placements)
+        store(next)
+        if (next && next.owner_tab === TAB_ID && (next.status === 'active' || next.status === 'target_missing')) guardedLeave(() => enter(next, false, replace))
+        else navigate(res.fallbackRoute, replace ? { replace: true } : undefined)
+      } catch (err) {
+        // The gateway said this place is not one a link opens: say so, and
+        // never open its route instead (B3). Any other failure (an older
+        // gateway without the route, a dropped connection) opens the plain
+        // route, which this tab's own check already allowed.
+        const code = apiErrorCode(err)
+        if (code === 'link_refused' || code === 'link_unknown') {
+          announceGuideLinkNotice(code === 'link_unknown' ? 'unknown' : 'refused')
+          if (replace) navigate('/', { replace: true })
+        } else {
+          navigate(res.fallbackRoute, replace ? { replace: true } : undefined)
+        }
+      } finally {
+        setBusy(false)
+      }
+    })
+  }, [busy, guardedLeave, store, enter, navigate])
 
   // One report per step: a second tick must not repeat a write the gateway
   // already accepted, and an owner that lost the claim never writes at all.
@@ -768,8 +814,8 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   const value = useMemo<GuideContextValue>(() => ({
     view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report,
     requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finished: finishedShown, finishedAt, dismissFinished,
-    pendingError, guides, guidesLoaded, records, dismissRecord,
-  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord])
+    pendingError, guides, guidesLoaded, records, dismissRecord, openLink,
+  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord, openLink])
 
   return <GuideContext.Provider value={value}>{children}</GuideContext.Provider>
 }
