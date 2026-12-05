@@ -6438,6 +6438,17 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
+A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
+names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
+build output (`agent_scratch_build_output`) and tool caches
+(`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
+`index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
+with the convention's signature). The tag is the only file read, without
+following a link and only the signature's bytes. Each move into the quarantine
+and each expiry delete logs a WARNING, the gateway's default level, because
+the line is the user's only notice of the delete date.
+
 A user the marker cannot name keeps the tree too. A process that left every
 named group, such as a tool that daemonized out of a runtime (fork, `setsid`,
 fork) and outlived it, is out of reach of the group probe, and of the kill path

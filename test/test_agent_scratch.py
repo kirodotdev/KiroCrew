@@ -1582,10 +1582,11 @@ class TestGitTreesAreQuarantined:
 
     # -- the move ----------------------------------------------------------
 
-    def test_every_move_logs_one_info_line_naming_where_it_went(
+    def test_every_move_logs_one_warning_line_naming_where_it_went(
         self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
-        caplog.set_level("INFO", logger=sc.__name__)
+        # WARNING is the gateway's default level, so the notice reaches gateway.log.
+        caplog.set_level("WARNING", logger=sc.__name__)
         clean, _clone = self._clone_into(upstream)
         unsaved, _feature = self._local_feature(upstream)
         now = time.time() + self.LATER
@@ -1596,7 +1597,7 @@ class TestGitTreesAreQuarantined:
         for path in (clean, unsaved):
             moved = self._moved(path)
             [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
-            assert line.levelname == "INFO"
+            assert line.levelname == "WARNING"
             assert f"moved {path.name} to {moved} instead of deleting it" in line.getMessage()
             assert expires in line.getMessage()
 
@@ -1677,8 +1678,9 @@ class TestGitTreesAreQuarantined:
     # -- the expiry --------------------------------------------------------
 
     def test_a_quarantined_tree_is_deleted_only_after_its_ttl(
-        self, scratch_root: Path, upstream: Path
+        self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
+        caplog.set_level("WARNING", logger=sc.__name__)
         path, _clone = self._local_feature(upstream)
         moved_at = time.time() + self.LATER
         assert sc.sweep_dead_scratch(now=moved_at) == 0
@@ -1688,6 +1690,8 @@ class TestGitTreesAreQuarantined:
         assert moved.exists()
         assert sc.sweep_dead_scratch(now=moved_at + sc.QUARANTINE_TTL_SECONDS + 1) == 1
         assert not moved.exists()
+        # Logged at the gateway's default level, like the move.
+        assert f"deleted {moved}, whose quarantine expired" in caplog.text
 
     def test_each_quarantined_tree_expires_by_its_own_move_time(
         self, scratch_root: Path, upstream: Path

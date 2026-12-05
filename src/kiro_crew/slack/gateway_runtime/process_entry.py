@@ -747,7 +747,7 @@ async def run_gateway(
                 try:
                     await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
-                    logging.getLogger(__name__).debug("agent-scratch sweep failed", exc_info=True)
+                    logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather
                 # than a scheduler of its own: it reclaims on an idle window
                 # with no correctness deadline either, and a second timer would
