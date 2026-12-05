@@ -227,7 +227,7 @@ Every run has a visible parent, the chat it belongs to:
   launch is a new chat's first turn, the project pick before it armed a deferred
   session reset; that reset spends itself with no teardown because the session
   already runs in the chat's project, so the run is not stopped at the turn's end
-  (learn-cron-dashboard.md, "Project switch during a response").
+  (session.md, "Session Resume (SessionMap)").
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs

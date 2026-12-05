@@ -10298,7 +10298,15 @@
       "browser_sites_add_back_title": "把这个浏览网站加回来吗？",
       "browser_sites_restore_risk": "之后应用自带智能体会用你的登录身份，在你浏览器里打开、阅读这些页面，并在上面输入和点击，不再每次询问。只允许可信网站。",
       "bots_scope_tools": "让你为此应用勾选的 Bot 在聊天里使用该应用的工具。其他 Bot 不受影响。",
-      "bots_scope_tools_preview_off": "在功能预览里打开<preview>Bot 聊天里的应用工具</preview>之前，勾选的 Bot 拿不到此 app 工具。"
+      "bots_scope_tools_preview_off": "在功能预览里打开<preview>Bot 聊天里的应用工具</preview>之前，勾选的 Bot 拿不到此 app 工具。",
+      "auto_update_title": "更新",
+      "auto_update_label": "自动更新",
+      "auto_update_hint": "始终：不经询问安装此应用的新版本。从不：保持当前版本。需要新权限的更新始终等待你确认。",
+      "auto_update_follow_on": "与“已安装应用的更新”相同（开启）",
+      "auto_update_follow_off": "与“已安装应用的更新”相同（关闭）",
+      "auto_update_always": "始终",
+      "auto_update_never": "从不",
+      "auto_update_save_failed": "无法保存此应用的更新设置。"
     },
     "appPage": {
       "loading_app": "加载应用…",
@@ -16187,6 +16195,27 @@
         "provider": "提供方",
         "provider_2": "提供方："
       },
+      "planLimits": {
+        "title": "套餐限额",
+        "intro": "各代理提供方为你的账户报告的用量窗口。下方的令牌和费用合计只统计本安装中的轮次。",
+        "window_hours": "{{hours}} 小时",
+        "window_days": "{{days}} 天",
+        "window_minutes": "{{minutes}} 分钟",
+        "window_label": "{{window}}窗口",
+        "summary_window": "{{window}} {{used}}",
+        "summary_no_reading": "暂无读数",
+        "summary_no_limits": "无套餐限额",
+        "used_left": "已用 {{used}} · 剩余 {{left}}",
+        "resets_at": "{{time}} 重置",
+        "reset_passed": "已于 {{time}} 重置，晚于此读数。暂无更新的读数。",
+        "reset_unknown": "提供方未报告重置时间。",
+        "reported_at": "报告于 {{relative}}",
+        "reported_unknown": "报告时间未知",
+        "source_codex": "来自 Codex 在本机写入的会话日志。",
+        "no_reading_codex": "使用 ChatGPT 登录时，Codex 会在每个轮次之后把套餐限额写入会话日志。本机上还没有包含限额的日志。",
+        "no_windows_codex": "Codex 报告当前登录没有套餐限额。使用 API 密钥或其他模型提供方的登录没有限额。",
+        "details_label": "{{provider}} 套餐限额"
+      },
       "usageTab": {
         "avg_messages_session": "平均消息数/会话",
         "billing": "账单",
@@ -20504,6 +20533,13 @@
         "row_label": "静音 {{app}} 打开的会话",
         "failed_to_save": "无法保存 {{app}} 的静音设置。",
         "config_load_failed": "无法加载你已保存的应用静音设置。加载完成前，这些开关不可用。"
+      },
+      "appUpdates": {
+        "title": "已安装应用的更新",
+        "mode_label": "自动更新应用",
+        "mode_hint": "每 6 小时检查一次，并在应用空闲时安装新版本。需要新权限的更新会等待你确认。",
+        "save_failed": "无法保存应用更新设置。",
+        "load_failed": "无法加载应用更新设置。"
       }
     },
     "settingsPage": {
@@ -21268,8 +21304,11 @@
       "profile_dashboard_card_send_failed_off": "无法关闭一键发送，仍为开启。请重试。",
       "goals_loading": "正在加载目标…",
       "goals_load_failed": "无法加载目标。",
-      "bot_sessions_all_switch": "在我的会话中显示所有 bot",
-      "bot_sessions_this_switch": "在我的会话中显示 {{name}}",
+      "bot_sessions_all_switch": "在“会话”中显示所有 bot 的会话",
+      "bot_sessions_all_switch_desc": "bot 为工作打开的会话也会显示在“会话”页面，各放在所属 bot 的文件夹中。",
+      "bot_sessions_this_switch": "在“会话”中显示 {{name}} 的会话",
+      "bot_sessions_this_switch_desc": "{{name}} 为工作打开的会话也会显示在“会话”页面，放在 {{name}} 文件夹中。",
+      "bot_sessions_this_switch_all_on": "已在 {{place}} 中为所有 bot 打开。",
       "goals_save_failed": "无法保存这项更改，请重试。",
       "goals_page_gone": "这一项已在别处删除，无法保存。需要的话，请先复制你的文字。",
       "goals_page_gone_draft": "你未保存的文字",
@@ -22394,7 +22433,7 @@
       "composer_approval_mode": "消息框控制栏中的审批模式选择器，用于设置是只有查找类操作直接运行（常规）、它自己的记忆、对话、技能和知识搜索也直接运行（读取）、信任本会话（信任），还是全部自动批准（YOLO）。",
       "composer_project_aws_profile": "项目选择器底部的 AWS profile 行，点消息框下方的文件夹按钮即可打开选择器。它显示这个聊天所在的文件夹，以及该文件夹里新聊天使用的 AWS profile；展开后可以选择在 AWS Control 应用中注册过的 profile，或在 aws.project_profiles 中已绑定到文件夹的 profile，也可以输入其他 profile 名，或改回网关自身 AWS 登录。只存在于电脑 AWS 配置里的 profile 不会列出：两个来源都没有 profile 时此行不显示，请到 AWS Control → 添加账户 → 注册所选中注册一个。文档 Configuration 页的 An AWS profile per project 一节有说明。",
       "composer_voice_input": "消息框中的麦克风按钮，按下即可用语音输入代替打字；在触摸屏上它会在键盘和按住说话之间切换。",
-      "members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着这个 bot 的名字。打开后，这个 bot 的会话也会显示在你自己的会话列表中。"
+      "members_bot_sessions_switch": "bot 资料卡“会话”标签页顶部的开关，标签里写着该 bot 名字。打开后，这个 bot 打开的会话也会显示在“会话”页面，放在对应文件夹中。默认关闭。"
     }
   },
   "sessionEnvironments": {

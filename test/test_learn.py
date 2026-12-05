@@ -918,7 +918,7 @@ class TestLessonLogLine:
         assert "Rotate the deploy key" in caplog.text
 
     def test_a_long_rule_is_cut_in_the_log_and_stored_whole(self, tmp_path: Path, caplog) -> None:
-        rule = "Keep the build fast. " + "x" * 480
+        rule = "Keep the build fast. " + "x" * 470
         store = LessonStore(base_dir=tmp_path)
         with caplog.at_level("INFO", logger="kiro_crew.learn"):
             store.save(_make_lesson(rule))

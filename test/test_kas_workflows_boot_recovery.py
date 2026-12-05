@@ -22,6 +22,7 @@ from kas_workflow_helpers import FakeRuntime, name_chat_session
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON, KasWorkflowRouter
+from kiro_crew.testing.wait import await_until, finished
 
 pytestmark = pytest.mark.asyncio
 
@@ -150,29 +151,68 @@ async def test_chats_are_capped_per_boot_most_recent_first():
     assert _outcome(outcomes, "w0") == "skipped: over the 2-chat boot cap"
 
 
-async def test_reconnects_run_at_most_concurrency_at_a_time():
+async def _peak_while_held(concurrency: int, *, want: int, timeout: float | None = None) -> int:
+    """Boot-recover five chats with every reconnect held open; the peak once *want* run.
+
+    The wait for *want* reconnects in flight at once is bounded, so a recovery that
+    never runs that many fails naming the bound instead of hanging. The held
+    reconnects are released and the recovery awaited either way.
+    """
     chat_keys = [f"chat-{n}" for n in range(5)]
     router, _reader = _router(
         [_run(f"w{n}", f"chat-{n}", n=n, **STALE) for n in range(5)], chat_keys
     )
     in_flight = 0
     peak = 0
-    # Each reconnect holds its slot until two are in flight at once, so an
-    # unbounded fan-out would start all five before any of them finishes.
-    both_slots_taken = asyncio.Event()
+    enough = asyncio.Event()
+    release = asyncio.Event()
 
     async def reconnect(_slot_key: str) -> bool:
         nonlocal in_flight, peak
         in_flight += 1
         peak = max(peak, in_flight)
-        if in_flight >= 2:
-            both_slots_taken.set()
-        await both_slots_taken.wait()
-        in_flight -= 1
+        if in_flight >= want:
+            enough.set()
+        try:
+            await release.wait()
+        finally:
+            in_flight -= 1
         return True
 
-    await router.recover_on_boot(lambda _s: True, reconnect, concurrency=2)
-    assert peak == 2
+    recovery = asyncio.ensure_future(
+        router.recover_on_boot(lambda _s: True, reconnect, concurrency=concurrency)
+    )
+    try:
+        await await_until(
+            enough,
+            timeout=timeout,
+            what=f"{want} reconnects in flight at once with concurrency={concurrency}",
+        )
+        # Every reconnect task has run up to its first wait by the time the
+        # event wakes this test, so a fan-out past the bound shows in the peak.
+        return peak
+    finally:
+        release.set()
+        await finished(recovery, "the boot recovery after its reconnects were released")
+
+
+async def test_reconnects_run_at_most_concurrency_at_a_time():
+    # Given: five chats to reconnect at boot, each reconnect held open
+    # When: the recovery runs with a concurrency of two
+    # Then: two reconnects are in flight at once, never more
+    assert await _peak_while_held(2, want=2) == 2
+
+
+async def test_a_serial_recovery_fails_the_concurrency_check_by_name():
+    # Given: a recovery that runs one reconnect at a time
+    # When: the check waits for two reconnects in flight at once
+    # Then: it fails naming the bound instead of hanging
+    with pytest.raises(AssertionError, match="2 reconnects in flight at once with concurrency=1"):
+        await _peak_while_held(
+            1,
+            want=2,
+            timeout=0.2,  # flake-ok: the expiry is the result under test, no second one starts
+        )
 
 
 async def test_a_run_already_driven_here_is_not_considered():

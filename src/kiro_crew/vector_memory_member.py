@@ -34,6 +34,7 @@ from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
     extracted_lesson_applies,
+    oversized_lesson_reason,
     utf8_encodable,
 )
 from kiro_crew.memory_kind_routing import (
@@ -756,7 +757,9 @@ def apply_consolidation(
                 ):
                     continue
                 scope = canonical_scope(raw_scope)
-                if contains_volatile_lesson_fact(rule, negative):
+                if contains_volatile_lesson_fact(rule, negative) or oversized_lesson_reason(
+                    rule, negative
+                ):
                     continue
                 # A lone surrogate is JSON-legal but not UTF-8 encodable, and
                 # ``_lesson_key`` hashes rule plus scope via ``str.encode()``; a

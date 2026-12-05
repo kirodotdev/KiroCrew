@@ -124,6 +124,69 @@ def test_both_units_and_the_reconstructed_span_answer_as_before(kib, prompt_pass
     assert sum(byte_sizes.values()) == len(prompt.encode("utf-8"))
 
 
+@pytest.mark.parametrize("kib", [20, 60, 150])
+def test_one_extent_reading_reads_the_prompt_no_more_than_one_classification(kib, prompt_passes):
+    prompt, span, _ = _prompt(kib)
+    chars = split_blocks(prompt, user_span=span)
+    byte_sizes = split_blocks(prompt, user_span=span, utf8_bytes=True)
+    prompt_passes.clear()
+    split_blocks(prompt, user_span=span)
+    one_classification = len(prompt_passes)
+    prompt_passes.clear()
+
+    reading = measure_prompt(prompt, user_span=span, lifecycle="warm")
+
+    assert len(prompt_passes) <= one_classification, (
+        f"{len(prompt_passes)} whole-prompt regex passes to measure one "
+        f"{len(prompt):,}-character prompt, where classifying it once takes "
+        f"{one_classification}; the byte sizes come from the same hits as the character sizes"
+    )
+    blocks = reading["blocks"]
+    assert {label: block["chars"] for label, block in blocks.items()} == chars
+    assert {label: block["bytes"] for label, block in blocks.items()} == byte_sizes
+    assert byte_sizes != chars
+
+
+class _RangeCounter:
+    """A closer pattern that records each search of a block's range."""
+
+    def __init__(self, pattern: "re.Pattern[str]", searches: "list[int]") -> None:
+        self._pattern = pattern
+        self._searches = searches
+
+    def finditer(self, text, *args):
+        self._searches.append(len(text))
+        return self._pattern.finditer(text, *args)
+
+
+def test_one_extent_reading_finds_each_block_end_once(monkeypatch):
+    prompt, span, _ = _prompt(60)
+    searches: list[int] = []
+    counted = {
+        label: _RangeCounter(pat, searches) for label, pat in context_blocks._CLOSERS.items()
+    }
+    monkeypatch.setattr(context_blocks, "_CLOSERS", counted)
+    split_blocks(prompt, user_span=span)
+    one_classification = len(searches)
+    searches.clear()
+
+    measure_prompt(prompt, user_span=span, lifecycle="warm")
+
+    assert one_classification > 0
+    assert len(searches) == one_classification, (
+        f"{len(searches)} closer searches to measure one prompt, where classifying it "
+        f"once takes {one_classification}; both units share the same block ends"
+    )
+
+
+def test_an_empty_prompt_is_not_read(prompt_passes):
+    reading = measure_prompt("", user_span=(0, 0), lifecycle="minimal")
+
+    assert prompt_passes == []
+    assert reading["blocks"] == {}
+    assert (reading["chars"], reading["bytes"]) == (0, 0)
+
+
 def _sample_openers(pattern: str) -> "list[str]":
     """The plainest texts *pattern* is written to match, one per alternative, from its source."""
     text = pattern.replace(r"\b(?! tools\])", "")

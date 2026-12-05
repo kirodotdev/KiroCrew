@@ -10736,7 +10736,15 @@
       "browser_sites_add_back_title": "Aggiungere di nuovo questo sito?",
       "browser_sites_restore_risk": "Poi l'agente dell'app potrà aprire, leggere, digitare e fare clic su queste pagine nel tuo browser, con il tuo accesso, senza chiedere ogni volta. Permetti solo un sito di cui ti fidi.",
       "bots_scope_tools": "Consente a un Bot che spunti per questa app di usare i suoi strumenti nella sua chat. Gli altri Bot non cambiano.",
-      "bots_scope_tools_preview_off": "Prima di attivare <preview>Strumenti delle app nelle chat dei Bot</preview> in Anteprime delle funzionalità, i Bot spuntati non riceveranno gli strumenti di questa app."
+      "bots_scope_tools_preview_off": "Prima di attivare <preview>Strumenti delle app nelle chat dei Bot</preview> in Anteprime delle funzionalità, i Bot spuntati non riceveranno gli strumenti di questa app.",
+      "auto_update_title": "Aggiornamenti",
+      "auto_update_label": "Aggiorna automaticamente",
+      "auto_update_hint": "Sempre installa le nuove versioni di questa app senza chiedere. Mai la mantiene a questa versione. Un aggiornamento che chiede nuove autorizzazioni attende sempre te.",
+      "auto_update_follow_on": "Come Aggiornamenti delle app installate (attivato)",
+      "auto_update_follow_off": "Come Aggiornamenti delle app installate (disattivato)",
+      "auto_update_always": "Sempre",
+      "auto_update_never": "Mai",
+      "auto_update_save_failed": "Impossibile salvare l'impostazione di aggiornamento di questa app."
     },
     "appPage": {
       "loading_app": "Caricamento dell'app…",
@@ -17069,6 +17077,27 @@
         "provider": "Provider",
         "provider_2": "Provider:"
       },
+      "planLimits": {
+        "title": "Limiti del piano",
+        "intro": "Le finestre di utilizzo che ogni provider di agenti segnala per il tuo account. I totali di token e costi qui sotto contano solo i turni di questa installazione.",
+        "window_hours": "{{hours}} ore",
+        "window_days": "{{days}} giorni",
+        "window_minutes": "{{minutes}} minuti",
+        "window_label": "Finestra di {{window}}",
+        "summary_window": "{{window}}: {{used}}",
+        "summary_no_reading": "Ancora nessuna lettura",
+        "summary_no_limits": "Nessun limite del piano",
+        "used_left": "{{used}} usato · {{left}} rimanente",
+        "resets_at": "Si azzera {{time}}",
+        "reset_passed": "Azzerato alle {{time}}, dopo questa lettura. Ancora nessuna lettura più recente.",
+        "reset_unknown": "Il provider non ha segnalato l'ora di azzeramento.",
+        "reported_at": "Segnalato {{relative}}",
+        "reported_unknown": "Ora della segnalazione sconosciuta",
+        "source_codex": "Dai log di sessione che Codex scrive su questa macchina.",
+        "no_reading_codex": "Con un accesso ChatGPT, Codex scrive i limiti del piano nei log di sessione dopo ogni turno. Nessun log su questa macchina li contiene ancora.",
+        "no_windows_codex": "Codex segnala che l'accesso attuale non ha limiti del piano. Un accesso con chiave API o con un altro provider di modelli non ne ha.",
+        "details_label": "Limiti del piano di {{provider}}"
+      },
       "usageTab": {
         "avg_messages_session": "Media messaggi/sessione",
         "billing": "Fatturazione",
@@ -21534,6 +21563,13 @@
         "row_label": "Silenzia le sessioni aperte da {{app}}",
         "failed_to_save": "Impossibile salvare il silenziamento per {{app}}.",
         "config_load_failed": "Impossibile caricare i silenziamenti salvati delle tue app. Gli interruttori non sono disponibili finché non vengono caricati."
+      },
+      "appUpdates": {
+        "title": "Aggiornamenti delle app installate",
+        "mode_label": "Aggiorna le app automaticamente",
+        "mode_hint": "Controlla ogni 6 ore e installa le nuove versioni quando l'app è inattiva. Gli aggiornamenti che chiedono nuove autorizzazioni aspettano te.",
+        "save_failed": "Impossibile salvare l'impostazione di aggiornamento delle app.",
+        "load_failed": "Impossibile caricare le impostazioni di aggiornamento delle app."
       }
     },
     "settingsPage": {
@@ -22350,8 +22386,11 @@
       "profile_dashboard_card_send_failed_off": "Impossibile disattivare l'invio con un clic. È ancora attivo. Riprova.",
       "goals_loading": "Caricamento degli obiettivi…",
       "goals_load_failed": "Impossibile caricare gli obiettivi.",
-      "bot_sessions_all_switch": "Mostra tutti i bot nelle mie sessioni",
-      "bot_sessions_this_switch": "Mostra {{name}} nelle mie sessioni",
+      "bot_sessions_all_switch": "Mostra le sessioni di tutti i bot in Sessioni",
+      "bot_sessions_all_switch_desc": "Le sessioni che i tuoi bot aprono per il loro lavoro compaiono anche nella pagina Sessioni, ognuna nella cartella del suo bot.",
+      "bot_sessions_this_switch": "Mostra le sessioni di {{name}} in Sessioni",
+      "bot_sessions_this_switch_desc": "Le sessioni che {{name}} apre per il suo lavoro compaiono anche nella pagina Sessioni, in una cartella {{name}}.",
+      "bot_sessions_this_switch_all_on": "Attivo per tutti i bot in {{place}}.",
       "goals_save_failed": "Impossibile salvare la modifica. Riprova.",
       "goals_page_gone": "Questo elemento è stato rimosso altrove, quindi non può essere salvato. Copia il testo se vuoi conservarlo.",
       "goals_page_gone_draft": "Il tuo testo non salvato",
@@ -23498,7 +23537,7 @@
       "composer_approval_mode": "Il selettore della modalità di approvazione nella riga dei controlli della casella del messaggio. Stabilisce se solo le consultazioni vengono eseguite senza chiedere, se vengono eseguite anche le sue ricerche nella memoria, nelle chat, nelle skill e nelle conoscenze, se ci si fida di questa sessione o se tutto viene approvato automaticamente (YOLO).",
       "composer_project_aws_profile": "La riga del profilo AWS in fondo al selettore di progetto, che si apre con il pulsante della cartella sotto la casella del messaggio. Indica la cartella di questa chat e il profilo AWS che usano le nuove chat in quella cartella; aprila per scegliere un profilo registrato nell'app AWS Control o già associato a una cartella in aws.project_profiles, scrivere un altro nome di profilo o tornare all'accesso AWS del gateway stesso. I profili presenti solo nella configurazione AWS del computer non sono elencati: se nessuna delle due fonti ne ha uno, la riga non compare, quindi registrane uno in AWS Control → Aggiungi account → Registra selezionati. La pagina della documentazione Configuration, sezione An AWS profile per project, lo spiega.",
       "composer_voice_input": "Il pulsante del microfono nella casella del messaggio. Premilo per dettare invece di scrivere; su un touchscreen passa dalla tastiera alla modalità tieni premuto per parlare.",
-      "members_bot_sessions_switch": "L’interruttore in cima alla scheda Sessioni, nella scheda profilo di un bot. La sua etichetta riporta il nome del bot; se attivo, le sessioni di quel bot compaiono anche nel tuo elenco delle sessioni."
+      "members_bot_sessions_switch": "L’interruttore in cima alla scheda Sessioni, nella scheda profilo di un bot. La sua etichetta riporta il nome del bot; se attivo, le sessioni che quel bot apre compaiono anche nella pagina Sessioni, nella sua cartella. Disattivato per impostazione predefinita."
     }
   },
   "sessionEnvironments": {

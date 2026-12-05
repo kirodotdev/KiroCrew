@@ -632,7 +632,7 @@ async def api_memory_provider_item(request: web.Request) -> web.Response:
             isinstance(expected, bool) or not isinstance(expected, int) or expected < 0
         ):
             return _json_error("expected_revision must be an integer", "invalid_item")
-        if migration.screen_refuses(new):
+        if migration.screen_refuses(new, new_lesson=False):
             return _respond(
                 {"outcome": "refused", "reason": "content_screen", "provider": provider_id}
             )

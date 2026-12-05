@@ -929,6 +929,9 @@ async def _consolidate(
         # agree. Only enforce changes the prompt; off and shadow ask today's text.
         from kiro_crew import memory_tier_policy as _tier_policy
 
+        # Local, so the facade serves no constant its owners do not define.
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         tier_mode = _tier_policy.configured_mode() if include_history else _tier_policy.MODE_OFF
         if include_history:
             keys.append(
@@ -948,6 +951,8 @@ async def _consolidate(
                 "drops the whole lesson. OMIT it when unsure and for anything that "
                 "applies everywhere -- a scoped lesson is withheld outside its "
                 "repository. "
+                f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+                "a longer lesson is refused whole, never shortened, so state it briefly. "
                 "Empty [] if no corrections. Skip general preferences. "
                 f"Max {_MAX_LESSONS_PER_CONSOLIDATION} items. "
                 "IMPORTANT: Only extract lessons that the user did NOT explicitly ask "

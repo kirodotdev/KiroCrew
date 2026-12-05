@@ -893,7 +893,9 @@ item with no value), which copy the writers' own tests; and its `lesson.*` rule,
 which copies the `lesson.*` reroute's. A test drives an item under each skip
 rule, its value over the bound where it has one, through both writers in a whole
 pass. In a pass the reroute has already moved or dropped every `lesson.*`
-create, so a `lesson.*` item reaches the screen only as a delete. An item
+create, so a `lesson.*` item reaches the screen only as a delete; the rerouted
+lesson, like every item of the `lessons` array, meets the lesson length cap
+("Lesson length cap") rather than this bound. An item
 those checks refuse or skip -- a malformed or unallowed key, a low confidence, a
 value over the byte ceiling or one the injection check flags, metadata that is not
 an object or holds an invalid field -- is left untouched, and its writer refuses or
@@ -976,8 +978,9 @@ block on its own (`caps.semantic`, from `_SEMANTIC_MEMORY_CAP` in
 `context_assembly/budget.py`, the budget for all facts together; a test pins the
 bound under it), it matches the episodic `text` maximum the same prompt states,
 and it refuses only the long tail of values. Only consolidation is bound: owner
-edits, imports, the dashboard and lessons keep the byte ceiling alone
-([Semantic Memory](#semantic-memory)).
+edits, imports and the dashboard keep the byte ceiling alone
+([Semantic Memory](#semantic-memory)), and a new lesson meets its own field cap
+instead ("Lesson length cap").
 
 A refused value is carried to the same session's next pass instead:
 `_audit_oversized_semantic` also adds each one, whole, with its key and length, to
@@ -1887,7 +1890,7 @@ alone does not enable V2; canonical admission must supply the stable member/stor
 
 SQLite table `semantic_memory` — structured key-value store with:
 - **Allowed keys**: `_BUILTIN_PREFIXES` is `pref.*`, `project.*`, `user.*`, `lesson.*` (+ user-configurable `extra_prefixes`). The first three are the fact prefixes the consolidation prompt offers the LLM; `lesson.*` is the lessons tier writing into the same table.
-- **Key format**: `^[a-z][a-z0-9_.]*[a-z0-9]$`, max 100 chars; value JSON max 4,096 bytes. The lower bound is a decoded one: a value that is null, empty, or only whitespace is refused as `VALUE_EMPTY`, so no row can hold a value that reads as absent. An automated consolidation write is also held to 2,000 characters per value as the facts block renders it (`_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS`; a dict or list counts as its JSON text, non-ASCII as written), refused as `consolidation_value_size` in each write path, after kind routing, only when `validate_semantic` and the writer's metadata check would accept it, so a value the checks here refuse keeps their code and the conflict resolution below is not consulted; owner edits, imports, the dashboard and lessons keep the 4,096-byte ceiling alone.
+- **Key format**: `^[a-z][a-z0-9_.]*[a-z0-9]$`, max 100 chars; value JSON max 4,096 bytes. The lower bound is a decoded one: a value that is null, empty, or only whitespace is refused as `VALUE_EMPTY`, so no row can hold a value that reads as absent. An automated consolidation write is also held to 2,000 characters per value as the facts block renders it (`_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS`; a dict or list counts as its JSON text, non-ASCII as written), refused as `consolidation_value_size` in each write path, after kind routing, only when `validate_semantic` and the writer's metadata check would accept it, so a value the checks here refuse keeps their code and the conflict resolution below is not consulted; owner edits, imports and the dashboard keep the 4,096-byte ceiling alone, and a new lesson meets its own 500-character field cap instead ("Lesson length cap"); a stored lesson keeps the ceiling alone.
 - **Confidence gating**: writes whose source is not `user_explicit` require confidence ≥ `_DEFAULT_CONFIDENCE_THRESHOLD` (0.8); `user_explicit` bypasses the threshold
 - **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
 - **Injection detection**: the `_INJECTION_PATTERNS` regex set (`vector_memory_constants.py`) is scanned on every value write. A run of invisible characters (Unicode `Default_Ignorable_Code_Point`, such as a zero-width space or a soft hyphen; `_DEFAULT_IGNORABLE_RE`) cannot hide a directive: `_contains_injection` turns each run into one word joiner and scans `_INJECTION_PATTERNS_INVISIBLE`, the same patterns rewritten to let that mark sit inside a word or stand for whitespace. Words fused with no invisible character between them still do not match
@@ -5104,7 +5107,11 @@ default. Any other number, NaN included, is forwarded as sent. A non-numeric thr
 is a 400.
 `PUT /api/memory/semantic` clamps a numeric `confidence` to `0..1` (an integer too
 large for a float included), stores `true`/`false` as 1.0/0.0, and stores 1.0 for
-NaN or a non-number, as it does for a missing one.
+NaN or a non-number, as it does for a missing one. A `lesson.*` key whose rule or
+NOT-clause (a mapping's `rule` and `negative`, or a string value read as one rule, in
+one linear pass before any store check) is longer than
+`MAX_SHORT_STRING` is refused with 422 and `code` `rule_too_long` /
+`negative_too_long` before `set_semantic` runs (the lesson length cap, below).
 `consolidate` follows the canonical execution record of its target session and verifies
 the caller's authority over that session; a store selector cannot retarget it.
 Embedding configuration and `settings` remain installation-wide controls.
@@ -5556,7 +5563,8 @@ whose `repo_scope` is present but unusable counts as neither.
   delete retires the old one. The authority pre-pass declines a pure semantic
   near-duplicate instead: above 0.85 cosine it carries no new text, while a lexical match
   can carry a new condition the user may want
-- Allowlist validation, injection scanning, audit logging
+- Allowlist validation, injection scanning, audit logging, and the lesson length cap
+  (`rule_too_long` / `negative_too_long`, "Lesson length cap" below)
 
 Substring-delete and topic-overlap are not independent: verbatim containment at word
 boundaries makes the stored rule's keyword set a subset of the submitted rule's, so
@@ -5679,6 +5687,42 @@ is audited and, in a shared Crew, announced (see Shared Crew,
 2. **Task runner** (on failure): step fails → LLM extracts lesson → `write_lesson(source="task_runner")`
 3. **Consolidation** (background): extracts corrections not already saved via `learn_add`. V1 and V2 call `write_lesson(source="consolidation")` at confidence 0.9.
 4. **Dashboard/CLI** (manual): `POST /api/lessons` → `write_lesson()`
+
+**Lesson length cap.** A new lesson's `rule` and `negative` are each at most
+`MAX_SHORT_STRING` (500) characters on every source, measured on the form each writer stores.
+Sources 1 and 4 and `kirocrew learn add` refuse a longer field at `LEARN_ADD_SCHEMA`.
+The others ask `oversized_lesson_reason` (`lesson_validation.py`) beside the
+volatile-fact predicate below: `write_lesson()` returns `outcome="refused"` with
+`reason="rule_too_long"` or `"negative_too_long"`, the JSONL `LessonStore` insert
+answers `refused`, the member store's consolidation lesson branch skips the item
+(its receipt counts no lesson), the memory provider's `put_lesson` skips it, and `PUT /api/memory/semantic`
+answers 422 for a `lesson.*` key. The onboarding import is exempt: it brings the
+user's own text from another tool, so it keeps the planner's 2,000-character
+paragraph limit ([onboarding-import](onboarding-import.md)), and its writers pass
+`LessonStore.save(..., new_lesson=False)` and `screen_refuses(..., new_lesson=False)`
+(its vector-store and `lesson.*` row writes go through `set_semantic_if_absent`,
+which the cap is not in). Writes through a memory provider meet it in the
+provider content screen (`memory_provider/migration.screen_refuses`): `POST
+/api/memory/provider/items` refuses an over-cap `rule` / `finding` as `content_screen`
+(provider consolidation, whose extraction prompt states the cap too, measures after
+redaction, below), while a provider move and a `PATCH` edit of a stored item pass
+`new_lesson=False` and keep it. Redaction (`redact_model_written`) runs after that
+screen and can lengthen or shorten a lesson, so provider consolidation, `put_lesson`
+and the provider's `learn_add` route measure only the redacted item
+(`migration.published_lesson_reason`) right before `put`; consolidation's content
+screen runs with `new_lesson=False`. A provider-backed `learn_add` can therefore
+refuse a rule the schema accepted when a credential in it redacts longer. The lesson is refused whole, never cut, and the
+consolidation and task-runner extraction prompts state the cap so the model writes a
+shorter lesson instead; a refused task-runner lesson is logged by its reason (never
+the rule), by the task runner for Crew's stores and by `put_lesson` for a provider.
+A lesson already stored longer stays: the cap is not in
+`validate_semantic`, so `update_lesson_applies`, the memory editor and
+`delete_lesson` still reach it (re-submitting it to attach a NOT-clause is a new
+write of an over-cap rule and is refused), a copy of it into Global V1's
+`lessons.jsonl` by a provider move or restore passes `LessonStore.save(...,
+new_lesson=False)`, `LEARN_UPDATE_SCHEMA` selects it up to
+`MAX_MEDIUM_STRING`, and the legacy `lessons.jsonl` import (`source="migration"`) is
+the one `write_lesson()` source the cap skips. An edit through the memory editor or a provider `PATCH` is not capped, so it can lengthen a lesson.
 
 **The lesson-create request spends no bulk inference.** `POST /api/lessons` embeds the
 submitted rule once and calls `write_lesson()`, which embeds no stored lesson: one that
@@ -9341,6 +9385,12 @@ scopes and the mutes they hold.
 descriptor's kernel path (the identity check and the within-root checks) the same way. The
 identity comparison itself is unchanged. Its caller is `agent_capabilities._read_spec`, the
 spec read behind the member start and the Capabilities pane.
+
+`safe_read_prefix(..., canonical_gate=True)` takes it too, the same way: the `realpath` its
+`validate_file_path` computes and the opened descriptor's kernel path are judged by
+`is_sensitive_canonical_path`. Its caller is the dashboard's branch-label read
+(`dashboard/file_api/project_dirs._read_git_meta_prefix`, a repository's `.git` pointer file and
+`HEAD`, read on a worker), so a resolver stall cooldown cannot drop a healthy repository's label.
 
 When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
 which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
