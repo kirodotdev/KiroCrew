@@ -163,7 +163,7 @@ def _parse_field(raw: Any, where: str, *, in_row: bool) -> dict[str, Any] | str:
         return f"{where}.key must be 1 to 64 lowercase letters, digits or _.- characters"
     kind = raw.get("type")
     allowed = _ROW_FIELD_TYPES if in_row else FIELD_TYPES
-    if kind not in allowed:
+    if not isinstance(kind, str) or kind not in allowed:
         return f"{where}.type must be one of {', '.join(allowed)}"
     for name, cap in (("label", LABEL_MAX_CHARS), ("help", HELP_MAX_CHARS)):
         error = _text_error(raw.get(name), f"{where}.{name}", cap, required=name == "label")
@@ -193,15 +193,15 @@ def _parse_field(raw: Any, where: str, *, in_row: bool) -> dict[str, Any] | str:
             return choices
         field["choices"] = choices
     if kind == FIELD_TEXT:
-        cap = _int_option(raw, "maxLength", TEXT_DEFAULT_MAX_CHARS, TEXT_MAX_CHARS, where)
-        if isinstance(cap, str):
-            return cap
-        field["maxLength"] = cap
+        max_length = _int_option(raw, "maxLength", TEXT_DEFAULT_MAX_CHARS, TEXT_MAX_CHARS, where)
+        if isinstance(max_length, str):
+            return max_length
+        field["maxLength"] = max_length
     if kind in (FIELD_PAIRS, FIELD_LIST):
-        rows = _int_option(raw, "maxItems", ROWS_DEFAULT_MAX, ROWS_MAX, where)
-        if isinstance(rows, str):
-            return rows
-        field["maxItems"] = rows
+        max_items = _int_option(raw, "maxItems", ROWS_DEFAULT_MAX, ROWS_MAX, where)
+        if isinstance(max_items, str):
+            return max_items
+        field["maxItems"] = max_items
     if kind == FIELD_LIST:
         fields = _parse_fields(raw.get("fields"), where, MAX_ROW_FIELDS, in_row=True)
         if isinstance(fields, str):
@@ -358,7 +358,7 @@ def check_values(
     for key, field in declared.items():
         value = values.get(key)
         if field["type"] == FIELD_LIST:
-            rows = [] if value is None else _check_value(field, value, f"{where}.{key}")
+            rows: list[Any] = [] if value is None else _check_value(field, value, f"{where}.{key}")
             if field["required"] and not rows:
                 raise ValuesRefused(f"{where}.{key} needs at least one row")
             if value is not None:
