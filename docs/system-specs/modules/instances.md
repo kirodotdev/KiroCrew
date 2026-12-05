@@ -2842,7 +2842,7 @@ existing session, on either side. Consequences worth stating:
 
 | Field | Travels? | Why |
 |---|---|---|
-| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. |
+| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: a cron notification, an app message, a workflow or heartbeat wake) travels as the `user` prompt the model received, with an additive `injected: <kind>` key; an importer drops the key, so the row lands as a `user` turn. |
 | **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent); the conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
 | **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
@@ -3553,7 +3553,9 @@ rendered text is never resident, and both formats are reclaimed by one sweep.
 
 **What it does not carry.** Tool calls are not in the bundle: `messages` holds
 only `session_transfer._VISIBLE_ROLES` (`user`, `assistant`), and the transcript's
-`tool` rows are filtered out before the bundle exists. Rendering them means
+`tool` rows are filtered out before the bundle exists. A `user` message marked
+`injected` is headed by its sender (`## Cron`, `## App`, `## Workflow`, else
+`## Injected`) rather than `## User`. Rendering them means
 widening the egress boundary with its own redaction pass over tool inputs, which
 is its own change.
 
