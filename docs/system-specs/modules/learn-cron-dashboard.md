@@ -497,7 +497,9 @@ queue cannot hold the write past the MCP client timeout; when that embed returns
 no vector, the lesson is stored without one and its sweep is skipped, like any
 missed sweep, until the next write on the topic. The sweep considers only
 `on_topic` candidates whose writer is known and is not a person
-(`_candidate_sweepable_source` in `cron_lesson_supersede.py`, reading the
+(`_candidate_sweepable_source` in `cron_lesson_supersede.py`, through the
+writer rule history consolidation's delete also applies,
+`lesson_events.lesson_writer_is_automatic`, reading the
 `source` that `find_contradiction_candidates` carries): a `user_explicit` row,
 or one with a missing or non-string `source`, is never deleted on a model
 verdict. The delete re-checks that in its own UPDATE
