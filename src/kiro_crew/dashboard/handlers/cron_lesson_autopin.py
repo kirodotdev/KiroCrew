@@ -39,11 +39,10 @@ def _person_in_turn(slot: Any, classify: Any, human: str) -> bool:
     """Whether a person opened *slot*'s running turn or steered a message into it.
 
     The rows after the opener are the ones admitted into this turn; a message still
-    queued for the next turn has its own role and does not count, and neither does a
-    steer the person took back before the turn read it.
+    queued for the next turn has its own role and does not count. A steer counts only
+    once the turn has read it (``consumed``): one still ``written``, taken back or
+    requeued may never reach the turn.
     """
-    from kiro_crew.dashboard.chat_delivery import is_retracted_steer_row
-
     opener = getattr(slot, "_turn_row", None)
     if opener is None:
         return False
@@ -52,8 +51,18 @@ def _person_in_turn(slot: Any, classify: Any, human: str) -> bool:
     rows = getattr(slot, "messages", None) or []
     after = next((i for i, row in enumerate(rows) if row is opener), None)
     return after is not None and any(
-        classify(row) == human and not is_retracted_steer_row(row) for row in rows[after + 1 :]
+        classify(row) == human and _read_by_turn(row) for row in rows[after + 1 :]
     )
+
+
+def _read_by_turn(row: dict[str, Any]) -> bool:
+    """Whether the turn read *row*: any row but a steer, and a steer once ``consumed``."""
+    from kiro_crew.dashboard.chat_delivery import STEER_STATE_CONSUMED
+
+    meta = row.get("meta")
+    if not isinstance(meta, dict) or meta.get("steer") is not True:
+        return True
+    return meta.get("steerState") == STEER_STATE_CONSUMED
 
 
 def _stored_tier(vectors: Any, key: str) -> str:

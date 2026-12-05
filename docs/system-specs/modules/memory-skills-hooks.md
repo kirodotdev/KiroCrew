@@ -6295,7 +6295,9 @@ where it is off is not told to pin anything.
   (the route's lock and every check an agent's pin runs). Asked only for internal
   auth with a session key the transport attests (`session_key_is_attested`), a turn a
   person is in (its frozen opener, `slot._turn_row`, is a person's by
-  `memory_origin_gate.classify_turn`, or a person's message was steered into it), a
+  `memory_origin_gate.classify_turn`, or a person's steer that the turn has read,
+  `steerState` `consumed`, is in it; a steer still `written`, `requeued` or taken back
+  does not count), a
   key (the row the save wrote, or on an exact repeat the row that already holds it:
   `LessonWriteResult.match_key`), and a stored row that is a standing rule (its own
   `applies` unstated or `always`; an `on_topic` finding is not pinned). A lesson a

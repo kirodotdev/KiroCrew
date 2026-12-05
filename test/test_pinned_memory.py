@@ -1836,8 +1836,11 @@ class TestAutoPinDecision:
         alone = SimpleNamespace(_turn_row=nudge, messages=[earlier, nudge])
         assert not auto._person_in_turn(alone, classify_turn, TURN_HUMAN)
 
-    def test_a_steer_the_person_took_back_does_not_count(self):
-        from kiro_crew.dashboard.chat_delivery import STEER_STATE_RETRACTED
+    @pytest.mark.parametrize(
+        "steer_state, counts",
+        [("consumed", True), ("written", False), ("requeued", False), ("retracted", False)],
+    )
+    def test_a_steer_counts_only_once_the_turn_read_it(self, steer_state, counts):
         from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
         from kiro_crew.memory_origin_gate import (
             HUMAN_TURN_META_KEY,
@@ -1846,10 +1849,10 @@ class TestAutoPinDecision:
         )
 
         nudge = {"role": "nudge", "content": "cycle", "meta": {}}
-        meta = {HUMAN_TURN_META_KEY: True, "steer": True, "steerState": STEER_STATE_RETRACTED}
-        withdrawn = {"role": "user", "content": "", "meta": meta}
-        slot = SimpleNamespace(_turn_row=nudge, messages=[nudge, withdrawn])
-        assert not auto._person_in_turn(slot, classify_turn, TURN_HUMAN)
+        meta = {HUMAN_TURN_META_KEY: True, "steer": True, "steerState": steer_state}
+        steer = {"role": "user", "content": "always X", "meta": meta}
+        slot = SimpleNamespace(_turn_row=nudge, messages=[nudge, steer])
+        assert auto._person_in_turn(slot, classify_turn, TURN_HUMAN) is counts
 
     def test_the_answer_says_what_the_pin_did(self):
         from kiro_crew.mcp_tools import learn
