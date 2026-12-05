@@ -10,6 +10,7 @@ import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { runWaitingUntil } from '../utils/cronRunWait'
+import { FailedRunReason } from './SchedulePageFailedRunReason'
 
 /** The Next Run column is narrow: a long status wraps inside it rather than
  *  running under the pinned Actions column. */
@@ -61,9 +62,10 @@ export function jobWhenTitle(j: CronJob): string {
  * after N failures), Never runs. Line 2 is the last run, worded by how it
  * ended. A healthy job reads "in 3h / Last run 2h ago" in the muted colour;
  * only a state the user may act on takes a colour, and its reason is the hover
- * text.
+ * text. A failed run also shows, under its badge, the line of its error that
+ * names the failure and a button to its run log (`onOpenLog`).
  */
-export function JobWhen({ job: j }: { job: CronJob }) {
+export function JobWhen({ job: j, onOpenLog }: { job: CronJob; onOpenLog?: () => void }) {
   const waitingUntil = runWaitingUntil(j)
   const note = backoffNote(j)
   // A state that replaces the next run is a status, so it is a `Badge`.
@@ -113,7 +115,10 @@ export function JobWhen({ job: j }: { job: CronJob }) {
         ? ended('warn', i18nT('pages.schedulePage.partial'), 'cron-partly-blocked-note', i18nT('pages.schedulePage.partial_hint'))
         : isCancelledByUser(j)
           ? ended('warn', i18nT('components.executionsView.cancelled'), 'cron-cancelled-badge')
-          : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
+          : <>
+            {ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')}
+            {onOpenLog && <FailedRunReason job={j} onOpenLog={onOpenLog} />}
+          </>
   }
 
   return (
