@@ -4,8 +4,8 @@
  * These live apart from `useKasWorkflows.ts` (the run/state hooks) so the
  * recipe list can do three things that file does not: follow KAS's
  * `recipes_changed` push live, offer a manual Refresh, and create / delete
- * recipe files. They REUSE `useKasWorkflows`'s query key (`kasRecipesKey`) and
- * live state, so there is still one recipe cache and one state read — this file
+ * recipe files. They REUSE `useKasWorkflows`'s recipe read (`useKasRecipes`) and
+ * live state, so there is still one recipe query and one state read — this file
  * only adds the invalidation and the mutations around them.
  */
 import { useEffect, useRef } from 'react'
@@ -13,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
-import { KAS_QUERY_PREFIX, kasRecipesKey, useKasState } from './useKasWorkflows'
+import { KAS_QUERY_PREFIX, kasRecipesKey, useKasRecipes, useKasState } from './useKasWorkflows'
 
 export const kasRecipeDetailKey = (cwd: string, source: string) =>
   [...KAS_QUERY_PREFIX, 'recipeDetail', cwd, source] as const
@@ -35,12 +35,7 @@ export interface KasRecipesResult {
  */
 export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResult {
   const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: kasRecipesKey(cwd),
-    queryFn: () => api.kasRecipes(cwd),
-    enabled: enabled && !!cwd,
-    staleTime: 30_000,
-  })
+  const query = useKasRecipes(cwd, enabled)
 
   // Follow KAS's `recipes_changed` push: the shared live state surfaces the
   // revision, so a change to the recipe set on disk re-reads the list here.
