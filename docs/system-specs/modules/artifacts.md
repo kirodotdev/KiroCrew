@@ -1313,6 +1313,9 @@ inputs, distinguished by the leading **star** column:
   banner instead). Search matches name/source (incl. the
   originating session title); the file-type filter applies to both inputs.
 
+A refused folder create, rename, move or delete shows the page's error banner;
+a refused delete leaves the folder where it was.
+
 The page opens on the **All** view by default. The Starred/All selection is
 persisted per-browser (`localStorage['mc-artifacts-pinned-only']`), so a user
 who last chose **Starred** resumes there on their next visit.
