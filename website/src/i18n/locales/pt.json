@@ -8810,7 +8810,7 @@
       "discard_and_switch": "Descartar alterações e mudar"
     },
     "restartRequiredBadge": {
-      "label": "alterações exigem reinício",
+      "label": "entra em vigor após uma reinicialização",
       "tooltip": "Esta configuração não pode mudar enquanto o {{productName}} está em execução. O valor salvo é mantido e aplicado na próxima vez que o {{productName}} reiniciar (Configurações → Sobre, ou o terminal de onde você o iniciou).",
       "schema_unavailable": "Não foi possível verificar se esta configuração exige reinicialização."
     },

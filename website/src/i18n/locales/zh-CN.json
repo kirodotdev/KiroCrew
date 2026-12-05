@@ -8462,7 +8462,7 @@
       "discard_and_switch": "丢弃改动并切换"
     },
     "restartRequiredBadge": {
-      "label": "修改后需重启",
+      "label": "重启后生效",
       "tooltip": "{{productName}} 运行期间无法更改此设置。已保存的值会保留，并在 {{productName}} 下次重启后应用（设置 → 关于，或启动它的终端）。",
       "schema_unavailable": "无法检查此设置是否需要重启。"
     },

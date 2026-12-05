@@ -8810,7 +8810,7 @@
       "discard_and_switch": "Scarta le modifiche e passa"
     },
     "restartRequiredBadge": {
-      "label": "le modifiche richiedono un riavvio",
+      "label": "ha effetto dopo un riavvio",
       "tooltip": "Questa impostazione non può cambiare mentre {{productName}} è in esecuzione. Il valore salvato viene conservato e applicato al prossimo riavvio di {{productName}} (Impostazioni → Informazioni, oppure il terminale da cui lo hai avviato).",
       "schema_unavailable": "Impossibile verificare se questa impostazione richiede un riavvio."
     },
