@@ -663,8 +663,11 @@ def runtime_budget_exceeded(loop: "NudgeLoop", now: float | None = None) -> bool
     return runtime_elapsed(loop, loop.created_ts) >= loop.max_runtime_secs
 
 
-def runtime_elapsed(loop: "NudgeLoop", created_ts: float) -> float:
+def runtime_elapsed(loop: "NudgeLoop | MonitorState", created_ts: float) -> float:
     """Seconds of the runtime budget spent since *created_ts*.
+
+    *loop* is a prompt loop, or a structured watch's state, whose budget the
+    monitor controller keeps on the same clock.
 
     ``created_ts`` is wall-clock and persisted, which is what lets the budget
     survive a restart. The time spent is read from it once per process -- on
@@ -751,7 +754,9 @@ def hold_span(loop: "NudgeLoop", kind: str, since: float, now: float) -> tuple[f
     return mono - (now - since), now - since
 
 
-def credit_held_runtime(loop: "NudgeLoop", previous_created: float, held: float) -> None:
+def credit_held_runtime(
+    loop: "NudgeLoop | MonitorState", previous_created: float, held: float
+) -> None:
     """Hand *held* seconds of a hold that just ended back to the budget's anchor.
 
     The caller has moved ``created_ts`` forward by the hold's wall-clock span,
@@ -765,6 +770,34 @@ def credit_held_runtime(loop: "NudgeLoop", previous_created: float, held: float)
     anchor = loop.__dict__.get(_RUNTIME_ANCHOR)
     if anchor is not None and anchor[0] == previous_created:
         loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, anchor[1] - held, anchor[2])
+
+
+#: How far the wall clock must have moved away from a watch's awake time before
+#: :func:`keep_monitor_budget_awake` moves its ``created_ts``. The gap is measured
+#: from the budget's anchor, not from the last read, so a slower drift is credited
+#: in full once it reaches this; the floor only keeps a read from rewriting
+#: ``created_ts`` for jitter between the two clock reads.
+_MONITOR_CLOCK_GAP_FLOOR_SECS = 1.0
+
+
+def keep_monitor_budget_awake(state: MonitorState) -> None:
+    """Move a structured watch's ``created_ts`` so its wall-clock budget reads awake time.
+
+    The watch's budget readers take ``now - created_ts`` on the wall clock. Moving
+    ``created_ts`` by the wall clock's gain over :func:`runtime_elapsed` hands a
+    suspend or a wall-clock step back the way a released hold does, and the anchor
+    is re-keyed to the moved ``created_ts`` with its awake time unchanged. The first
+    call on a state takes the anchor and moves nothing, unless the stored
+    ``created_ts`` is in the future, when the budget starts again at now, as
+    :func:`runtime_elapsed` reads it.
+    """
+    created = state.created_ts
+    awake = runtime_elapsed(state, created)
+    gap = (time.time() - created) - awake
+    if abs(gap) < _MONITOR_CLOCK_GAP_FLOOR_SECS:
+        return
+    state.created_ts = max(0.0, created + gap)
+    credit_held_runtime(state, created, 0.0)
 
 
 def cap_reached(loop: "NudgeLoop") -> bool:
