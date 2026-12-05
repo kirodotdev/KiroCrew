@@ -269,8 +269,11 @@ holding their Kiro token. Name each operation in the manifest:
 Installing approves none of them: the trust prompt lists the names, and the owner
 approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
 its notice lists the waiting names, and its button reads **Approve these Kiro
-operations**, or **Approve new permissions** when other permissions wait too or some
-names were approved before. An update that adds a name holds it there too;
+operations**. When other permissions an install leaves off wait too and nothing of
+these kinds, Kiro operations included, is approved yet, it reads **Approve these
+permissions**; when some are approved already, or an update widened another
+permission, **Approve new permissions**. An
+update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
