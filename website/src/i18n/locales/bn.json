@@ -9292,7 +9292,9 @@
       "owner_ceilings_state_unreadable": "Kiro Crew এখন এই সেটিং পড়তে পারছে না, তাই এখানে এটি বদলানো যাবে না।",
       "owner_ceilings_state_corrupt": "এই সেটিংয়ের ফাইল নষ্ট হয়ে গেছে, তাই এখানে এটি বদলানো যাবে না।",
       "owner_ceilings_state_outside_shape": "এই সেটিংয়ে এমন মান আছে যা এই পেজ দেখাতে পারে না, তাই এখানে এটি বদলানো যাবে না।",
-      "owner_ceilings_state_refused": "Kiro Crew এই অ্যাপের জন্য এই সেটিং রাখে না, তাই এখানে এটি বদলানো যাবে না।"
+      "owner_ceilings_state_refused": "Kiro Crew এই অ্যাপের জন্য এই সেটিং রাখে না, তাই এখানে এটি বদলানো যাবে না।",
+      "owner_ceilings_pair_unnamed": "{{label}}-এ একটি সারিতে মান আছে কিন্তু নাম নেই। একটি নাম যোগ করো বা সারিটি সরাও।",
+      "owner_ceilings_pair_duplicate": "{{label}}-এ দুটি সারি একই নাম {{name}} ব্যবহার করছে। প্রতিটি সারিকে আলাদা নাম দাও।"
     },
     "appPage": {
       "loading_app": "অ্যাপ লোড হচ্ছে…",

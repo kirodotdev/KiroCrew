@@ -9466,7 +9466,9 @@
       "owner_ceilings_state_unreadable": "O Kiro Crew não consegue ler esta configuração agora, então ela não pode ser mudada aqui.",
       "owner_ceilings_state_corrupt": "O arquivo desta configuração está danificado, então ela não pode ser mudada aqui.",
       "owner_ceilings_state_outside_shape": "Esta configuração tem valores que esta página não consegue mostrar, então ela não pode ser mudada aqui.",
-      "owner_ceilings_state_refused": "O Kiro Crew não guarda esta configuração para este app, então ela não pode ser mudada aqui."
+      "owner_ceilings_state_refused": "O Kiro Crew não guarda esta configuração para este app, então ela não pode ser mudada aqui.",
+      "owner_ceilings_pair_unnamed": "Em {{label}}, uma linha tem valor mas não tem nome. Adicione um nome ou remova a linha.",
+      "owner_ceilings_pair_duplicate": "Em {{label}}, duas linhas usam o nome {{name}}. Dê a cada linha um nome próprio."
     },
     "appPage": {
       "loading_app": "Carregando app…",

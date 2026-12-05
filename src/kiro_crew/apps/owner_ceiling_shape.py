@@ -375,18 +375,26 @@ def check_values(
 
 
 def stored_values(fields: list[dict[str, Any]], document: dict[str, Any]) -> dict[str, Any]:
-    """The declared fields' values in a stored *document*, or :class:`ValuesRefused`.
+    """The declared fields' values in *document*, exactly as stored, or :class:`ValuesRefused`.
 
-    Stricter than :func:`check_values` on one point: a stored empty ``choice``,
-    ``choices``, ``text`` or ``pairs`` (``""`` or a blank string, ``[]``, ``{}``,
-    ``null``) and a ``list`` stored as ``null`` refuse, at the top level and inside a
-    ``list`` row, because this page never writes one and an app may read it differently
-    from an absent key. Every key the fields do not declare is
-    ignored here; the writer keeps them in the file as they are.
+    Stricter than :func:`check_values` in two ways, both because the page shows these
+    values and a save writes them back. A stored empty ``choice``, ``choices``, ``text``
+    or ``pairs`` (``""`` or a blank string, ``[]``, ``{}``, ``null``) and a ``list``
+    stored as ``null`` refuse, at the top level and inside a ``list`` row: this page
+    never writes one, and an app may read it differently from an absent key. And a value
+    :func:`check_values` would store differently refuses (a text, a pair name or a pair
+    value with spaces around it): saving an unrelated field would otherwise rewrite it,
+    and an app that compares it exactly would then match what it did not before. Every
+    key the fields do not declare is ignored here; the writer keeps them in the file as
+    they are.
     """
     present = {f["key"]: document[f["key"]] for f in fields if f["key"] in document}
     _refuse_stored_empties(fields, present, "file")
-    return check_values(fields, present, where="file")
+    checked = check_values(fields, present, where="file")
+    for key, value in present.items():
+        if checked.get(key) != value:
+            raise ValuesRefused(f"file.{key} holds a value this page would save differently")
+    return checked
 
 
 def _refuse_stored_empties(

@@ -248,6 +248,23 @@ def test_a_stored_empty_value_is_outside_the_shape(document) -> None:
         shape.stored_values(_declared()["fields"], document)
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        # The app compares a label exactly, so a save of an unrelated field must not trim
+        # " prod " into "prod" and start matching signals the stored rule did not.
+        {"source": "p", "mode": "act", "label_match": {"env": " prod "}},
+        {"source": "p", "mode": "act", "label_match": {" env": "prod"}},
+        {"source": " pagerduty", "mode": "act", "resource_glob": "db-*"},
+    ],
+)
+def test_a_stored_value_the_page_would_save_differently_is_outside_the_shape(rule) -> None:
+    with pytest.raises(shape.ValuesRefused, match="save differently"):
+        shape.stored_values(_declared()["fields"], {"autonomy_rules": [rule]})
+    _path().write_text(json.dumps({"autonomy_rules": [rule]}), encoding="utf-8")
+    assert owner_ceilings.read_ceiling(APP, _declared()).state == "outside_shape"
+
+
 # ── which file core serves ──────────────────────────────────────────────────
 
 
@@ -380,6 +397,19 @@ def test_a_file_with_a_second_name_is_unreadable(tmp_path: Path) -> None:
     _path().write_text(json.dumps({"mode": "observe"}), encoding="utf-8")
     os.link(_path(), tmp_path / "second-name.json")
     assert owner_ceilings.read_ceiling(APP, _declared()).state == "unreadable"
+
+
+def test_a_save_the_read_would_refuse_is_not_published() -> None:
+    """Within every declared cap, escaped text can still pass the read's size cap."""
+    labels = {f"k{i}": "界" * shape.PAIR_VALUE_MAX_CHARS for i in range(shape.ROWS_DEFAULT_MAX)}
+    rules = [{"source": f"s{i}", "mode": "act", "label_match": labels} for i in range(10)]
+    keys: list[list[str]] = []
+    with pytest.raises(owner_ceilings.CeilingWriteRefused) as refused:
+        owner_ceilings.write_ceiling(
+            APP, _declared(), {"autonomy_rules": rules}, "", before_publish=keys.append
+        )
+    assert refused.value.code == "owner_ceiling_too_large"
+    assert keys == [] and not _path().exists()
 
 
 def test_a_raising_audit_writes_nothing() -> None:

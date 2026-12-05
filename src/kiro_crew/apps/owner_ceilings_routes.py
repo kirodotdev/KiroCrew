@@ -43,6 +43,7 @@ _STATUS_FOR_CODE = {
     "owner_ceiling_unreadable": 409,
     "owner_ceiling_corrupt": 409,
     "owner_ceiling_outside_shape": 409,
+    "owner_ceiling_too_large": 413,
 }
 
 

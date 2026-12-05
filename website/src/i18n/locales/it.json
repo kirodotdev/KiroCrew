@@ -9466,7 +9466,9 @@
       "owner_ceilings_state_unreadable": "Kiro Crew non riesce a leggere questa impostazione in questo momento, quindi non si può cambiare qui.",
       "owner_ceilings_state_corrupt": "Il file di questa impostazione è danneggiato, quindi non si può cambiare qui.",
       "owner_ceilings_state_outside_shape": "Questa impostazione contiene valori che questa pagina non può mostrare, quindi non si può cambiare qui.",
-      "owner_ceilings_state_refused": "Kiro Crew non conserva questa impostazione per questa app, quindi non si può cambiare qui."
+      "owner_ceilings_state_refused": "Kiro Crew non conserva questa impostazione per questa app, quindi non si può cambiare qui.",
+      "owner_ceilings_pair_unnamed": "In {{label}}, una riga ha un valore ma nessun nome. Aggiungi un nome o rimuovi la riga.",
+      "owner_ceilings_pair_duplicate": "In {{label}}, due righe usano il nome {{name}}. Dai a ogni riga un nome diverso."
     },
     "appPage": {
       "loading_app": "Caricamento dell'app…",

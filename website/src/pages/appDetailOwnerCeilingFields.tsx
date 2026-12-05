@@ -6,7 +6,9 @@
  *
  * Empty is spelled the way the gateway stores it (`apps/owner_ceiling_shape.py`): an empty
  * choice, choice list, text or name and value list leaves its key out, and a list with no
- * rows is `[]`.
+ * rows is `[]`. Name and value rows that cannot become one object as entered (two rows with
+ * one name, a value with no name) stop the save with a {@link CeilingFormProblem} instead
+ * of losing a row.
  */
 import { Btn, Checkbox, Input } from '../components/ui'
 import type { AppOwnerCeilingField } from '../api/client/apps'
@@ -38,19 +40,55 @@ export function toFormRow(fields: AppOwnerCeilingField[], row: unknown): Ceiling
   return Object.fromEntries(fields.map(f => [f.key, toForm(f, source[f.key])]))
 }
 
+/** A form the page does not send as it stands; the message says what to change. */
+export class CeilingFormProblem extends Error {}
+
+const isPairRow = (row: unknown): row is [string, string] =>
+  Array.isArray(row) && row.length === 2 && typeof row[0] === 'string' && typeof row[1] === 'string'
+const isFormRow = (row: unknown): row is CeilingFormRow =>
+  Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+
+/**
+ * *value* when it already has *field*'s form shape, else the field's empty form value: a
+ * draft made for an older declaration of the same file never reaches a control as the
+ * wrong shape.
+ */
+export function formValueFor(field: AppOwnerCeilingField, value: unknown): CeilingFormValue {
+  switch (field.type) {
+    case 'choice':
+    case 'text':
+      return typeof value === 'string' ? value : ''
+    case 'choices':
+      return Array.isArray(value) && value.every(v => typeof v === 'string') ? (value as string[]) : []
+    case 'pairs':
+      return Array.isArray(value) && value.every(isPairRow) ? (value as [string, string][]) : []
+    case 'list':
+      return Array.isArray(value) && value.every(isFormRow) ? (value as CeilingFormRow[]) : []
+  }
+}
+
 /** The stored value for *field*, or `undefined` when the field is left empty. */
-export function toWire(field: AppOwnerCeilingField, value: CeilingFormValue): unknown {
+export function toWire(field: AppOwnerCeilingField, raw: unknown): unknown {
+  const value = formValueFor(field, raw)
   switch (field.type) {
     case 'choice':
     case 'text': {
-      const text = typeof value === 'string' ? value.trim() : ''
+      const text = (value as string).trim()
       return text ? text : undefined
     }
     case 'choices':
-      return Array.isArray(value) && value.length ? value : undefined
+      return (value as string[]).length ? value : undefined
     case 'pairs': {
-      const rows = (value as [string, string][]).filter(([k, v]) => k.trim() || v.trim())
-      return rows.length ? Object.fromEntries(rows.map(([k, v]) => [k.trim(), v.trim()])) : undefined
+      const pairs = new Map<string, string>()
+      for (const [k, v] of value as [string, string][]) {
+        const name = k.trim()
+        const text = v.trim()
+        if (!name && !text) continue
+        if (!name) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_unnamed', { label: field.label }))
+        if (pairs.has(name)) throw new CeilingFormProblem(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: field.label, name }))
+        pairs.set(name, text)
+      }
+      return pairs.size ? Object.fromEntries(pairs) : undefined
     }
     case 'list':
       return (value as CeilingFormRow[]).map(row => toWireRow(field.fields ?? [], row))
@@ -82,7 +120,7 @@ function FieldHeader({ field, htmlFor }: { field: AppOwnerCeilingField; htmlFor?
 
 interface FieldProps {
   field: AppOwnerCeilingField
-  value: CeilingFormValue
+  value: unknown
   onChange: (value: CeilingFormValue) => void
   /** A page-unique id prefix for this field's controls. */
   id: string
@@ -190,18 +228,19 @@ function ListField({ field, value, onChange, id, disabled }: FieldProps) {
   )
 }
 
-/** The control for one declared field. */
+/** The control for one declared field, given its value in the field's own form shape. */
 export function CeilingField(props: FieldProps) {
+  const shaped = { ...props, value: formValueFor(props.field, props.value) }
   switch (props.field.type) {
     case 'choice':
-      return <ChoiceField {...props} />
+      return <ChoiceField {...shaped} />
     case 'choices':
-      return <ChoicesField {...props} />
+      return <ChoicesField {...shaped} />
     case 'text':
-      return <TextField {...props} />
+      return <TextField {...shaped} />
     case 'pairs':
-      return <PairsField {...props} />
+      return <PairsField {...shaped} />
     case 'list':
-      return <ListField {...props} />
+      return <ListField {...shaped} />
   }
 }
