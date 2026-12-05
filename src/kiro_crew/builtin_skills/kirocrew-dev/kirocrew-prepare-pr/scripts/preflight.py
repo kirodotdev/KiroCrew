@@ -17,6 +17,7 @@ Usage:  python3 preflight.py
 Exit:   0 READY | 30 BLOCKER (see printed reason) | 2 environment or usage error
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -39,6 +40,26 @@ from push_guard import (
     run_child,
     ssh_batch_env,
 )
+
+
+def _sibling(filename, name):
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _sibling("_bounded_run.py", "_prepare_pr_preflight_bounded_run")
 
 _WORKTREE_ROOT_UNRESOLVED = object()
 _WORKTREE_ROOT = _WORKTREE_ROOT_UNRESOLVED
@@ -63,7 +84,7 @@ def _resolve_worktree_root():
         _WORKTREE_ROOT = ""
         return _WORKTREE_ROOT
     try:
-        proc = subprocess.run(
+        proc = _bounded_run.run(
             [git_exe_abs, "rev-parse", "--show-toplevel"],
             env=child_env(),
             capture_output=True,

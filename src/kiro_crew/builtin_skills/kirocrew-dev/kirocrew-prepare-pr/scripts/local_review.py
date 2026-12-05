@@ -161,6 +161,8 @@ _base_files = _load_sibling("_lr_base_files", "_review_base_files.py")
 _quoting = _load_sibling("_lr_quoting", "_review_quoting.py")
 # Which model each review lane runs on: its pin, its tier, or an operator's choice.
 _models = _load_sibling("_lr_models", "_review_models.py")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -846,8 +848,12 @@ def list_served_models() -> Optional[list[str]]:
     if refused:
         return None
     try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        proc = _bounded_run.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_LIST_MODELS_TIMEOUT_SECS,
         )
     except (OSError, subprocess.TimeoutExpired):
