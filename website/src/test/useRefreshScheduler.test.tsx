@@ -20,6 +20,10 @@ import { render, cleanup, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useRefreshScheduler, type UseRefreshSchedulerOptions } from '../hooks/useRefreshScheduler'
 import { __resetRefreshOnceForTests } from '../api/refreshOnce'
+import { dropAllPictures, keepPicturesOf } from '../pages/overview/memoryGraph/pictureStore'
+
+// The memory graph's stored pictures, watched: no browser store in these tests.
+vi.mock('../pages/overview/memoryGraph/pictureStore', () => ({ dropAllPictures: vi.fn(async () => {}), keepPicturesOf: vi.fn(async () => {}) }))
 
 const ProbeComponent = ({ opts }: { opts?: UseRefreshSchedulerOptions }): null => {
   useRefreshScheduler(opts)
@@ -143,6 +147,9 @@ describe('useRefreshScheduler', () => {
     await advance(19 * ONE_HOUR_MS + 1000)
 
     expect(onChainRevoked).toHaveBeenCalledTimes(1)
+    // Signed out for good: the memory graph's stored pictures go, after being kept for alice only.
+    expect(keepPicturesOf).toHaveBeenCalledWith('alice')
+    expect(dropAllPictures).toHaveBeenCalledTimes(1)
 
     const callsAfter = fetchMock.mock.calls.length
     await advance(120 * ONE_HOUR_MS)
