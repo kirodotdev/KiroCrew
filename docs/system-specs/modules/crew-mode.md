@@ -4109,7 +4109,8 @@ text ends in an `[OPTIONS: ...]` line, every `ask_question` card still waiting
 there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
-the chat, a steer) or by pressing a change card in that thread (applied,
+the chat, a steer, but not a steer the person took back,
+`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
 either ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads

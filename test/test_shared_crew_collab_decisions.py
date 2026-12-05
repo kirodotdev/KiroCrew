@@ -245,6 +245,15 @@ def test_turn_initiator_reads_the_latest_user_author():
     assert turn_initiator(None).is_unknown
 
 
+def test_turn_initiator_steps_past_a_withdrawn_steer():
+    withdrawn = {"steer": True, "steerState": "retracted", "author": BOB.to_dict()}
+    messages = [
+        {"role": "user", "content": "a", "meta": {"author": ALICE.to_dict()}},
+        {"role": "user", "content": "", "meta": withdrawn},
+    ]
+    assert turn_initiator(messages) == ALICE
+
+
 # -- Slot approve handler with two verified principals ----------------------
 
 SLOT = "selected"
