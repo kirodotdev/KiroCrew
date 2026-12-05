@@ -26,7 +26,9 @@ export const KAS_QUERY_PREFIX = ['kas-workflows'] as const
 /** `GET /api/workflows/engine`: which engine owns workflows on this gateway. */
 export const KAS_ENGINE_KEY = ['workflow-engine'] as const
 export const KAS_STATE_KEY = [...KAS_QUERY_PREFIX, 'state'] as const
-export const kasRecipesKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'recipes', cwd] as const
+/** The prefix of every project's recipe list; invalidating it re-reads them all. */
+export const KAS_RECIPES_PREFIX = [...KAS_QUERY_PREFIX, 'recipes'] as const
+export const kasRecipesKey = (cwd: string) => [...KAS_RECIPES_PREFIX, cwd] as const
 export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as const
 
 /**

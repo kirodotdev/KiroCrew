@@ -21,13 +21,10 @@
  *  workflows, is only marked stale: no request goes out for it. */
 import type { QueryClient } from '@tanstack/react-query'
 
-import { KAS_QUERY_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix } from '../../components/workflows/kas/useKasWorkflows'
+import { KAS_RECIPES_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix } from '../../components/workflows/kas/useKasWorkflows'
 
 export const KAS_WORKFLOW_REVISION_FRAME = 'kas_workflow_revision'
 export const KAS_STEP_TRANSCRIPT_FRAME = 'kas_step_transcript_changed'
-
-/** The prefix of every project's recipe list (`kasRecipesKey`). */
-const KAS_RECIPES_PREFIX = [...KAS_QUERY_PREFIX, 'recipes'] as const
 
 /** Re-read the router's state now. A read already in flight is replaced,
  *  because its answer may predate the change that sent this frame. */
