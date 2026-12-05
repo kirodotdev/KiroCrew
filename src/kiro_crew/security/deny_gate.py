@@ -67,6 +67,13 @@ def _audit_clip(text: str) -> str:
         return redact_and_truncate(text, 200)
 
 
+#: The audit writes of one :func:`is_denied` judgement, held while it runs so that only
+#: the final verdict's are written (the spaced-twin reads run the whole gate again).
+_AUDIT_HELD: "ContextVar[list[tuple[str, tuple[str, ...]]] | None]" = ContextVar(
+    "deny_gate_audit_held", default=None
+)
+
+
 def _schedule_push_allow_audit(command: str) -> None:
     """Fire-and-forget audit write offloaded to the maintenance executor.
 
@@ -76,6 +83,10 @@ def _schedule_push_allow_audit(command: str) -> None:
     synchronous write when no event loop is running (sync/test contexts).
     """
     if _AUDIT_MUTED.get():
+        return
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("push", (command,)))
         return
     try:
         loop = asyncio.get_running_loop()
@@ -254,7 +265,9 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
     # like the walk below: this is the permission gate, so a decoder that raises
     # must cost the extra view, never the decision.
     try:
-        start = _shell_normalizer._decode_shell_quoted_literals(segment).lower()
+        start = (
+            _submodule("shell_normalizer_escapes")._decode_shell_quoted_literals(segment).lower()
+        )
     except Exception:
         logger.debug("deny-view quote decode failed; raw view only", exc_info=True)
         start = segment.lower()
@@ -728,15 +741,14 @@ def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-@sharing_views
-@_refusing_uncheckable_characters
-def is_denied(
+def _is_denied_once(
     tool_name: str,
     extra_patterns: list[str] | None = None,
     *,
     denied_regexes: list[str] | None = None,
     reason_notes: dict[str, str] | None = None,
     waived: "frozenset[str]" = frozenset(),
+    waiver: "_DenyWaiver | None" = None,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -830,7 +842,8 @@ def is_denied(
 
     lower = tool_name.lower()
     _submodule("shell_normalizer")._keep_submitted_command(tool_name)
-    waive = _DenyWaiver(tool_name, frozenset(waived))
+    # One judgement's waiver, shared by its twin reads, audits each key once.
+    waive = waiver if waiver is not None else _DenyWaiver(tool_name, frozenset(waived))
 
     def _reason(
         matched: str,
@@ -1503,6 +1516,10 @@ def _emit_deny_event(
     """
     if _AUDIT_MUTED.get():
         return
+    held = _AUDIT_HELD.get()
+    if held is not None:
+        held.append(("deny", (tool_name, deny_pattern, segment, raw_segment)))
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1559,10 +1576,19 @@ def _emit_deny_exception_event(
 
     While :func:`would_deny` decides, the log is built but nothing is written, so an
     exception is granted only if the log can be built.
+
+    Inside :func:`is_denied` the row is held, like the deny and push rows, and written
+    with the final verdict against the command as submitted (never a twin's text). The
+    exception is then granted if the log can be built, and a write that fails at the
+    end turns the allow into this rule's refusal.
     """
     try:
         sel = SecurityEventLog()
         if _AUDIT_MUTED.get():
+            return True
+        held = _AUDIT_HELD.get()
+        if held is not None:
+            held.append(("exception", (deny_pattern, mechanism)))
             return True
         sel.log(
             SecurityEvent(
@@ -1636,3 +1662,214 @@ def audit_injection_dropped(
             surface,
             exc_info=True,
         )
+
+
+_NAIVE_TWIN_TOO_LONG = (
+    "Blocked by security policy: this command is too long to verify its separators glued "
+    "before an assignment, and it names the product or holds a $ or backtick that could "
+    "compute the product command or an argument.\n"
+    "Split the command into shorter commands. "
+    "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-naive-twin-cap"
+)
+
+
+def _judge_with_twins(
+    tool_name: str,
+    extra_patterns: list[str] | None = None,
+    *,
+    denied_regexes: list[str] | None = None,
+    reason_notes: dict[str, str] | None = None,
+    waived: "frozenset[str]" = frozenset(),
+) -> str | None:
+    """:func:`_is_denied_once`, plus the spaced-twin read for a glued command: a command
+    whose separators are glued to the next word gets the verdict its spaced spelling
+    gets, unless every computed assignment on it is strictly BENIGN. Each read after the
+    first starts with a ``mark`` in the held audit, so :func:`is_denied` can tell them
+    apart."""
+    waiver = _DenyWaiver(tool_name, frozenset(waived))
+    held = _AUDIT_HELD.get()
+    verdict = _is_denied_once(
+        tool_name,
+        extra_patterns,
+        denied_regexes=denied_regexes,
+        reason_notes=reason_notes,
+        waived=waived,
+        waiver=waiver,
+    )
+    if verdict is not None or not isinstance(tool_name, str):
+        return verdict
+    from . import shell_normalizer_glue as glue
+
+    if not (glue._wants_glue_frame(tool_name) or glue._wants_glue_frame(tool_name.lower())):
+        return None
+    base = glue._cap_text(tool_name)
+    spaced = glue._spaced(base)
+    if spaced == base:
+        if glue._quote_walk_closes(base) and not glue._payload_is_glued(base):
+            # Spacing is a no-op under the quote-aware walk. Allow as-written, EXCEPT when the
+            # walk cannot be trusted to place quotes (a ``<<`` heredoc body or a ``#`` comment
+            # can hold a quote the walk pairs wrongly, or an apostrophe beside a ``"`` may
+            # mis-pair against a ``$(...)``/backtick) and so may hide a glued separator. Then
+            # the fast-allow is withheld: under the twin-read cap the naive twin is read below;
+            # over the cap it falls through to the ``_cap_could_mint`` refusal, failing closed,
+            # since no twin is read past the cap and no cheap read can place a hidden separator.
+            if not glue._spacing_ambiguous(base):
+                return None
+    if len(base) > glue._NAIVE_TWIN_MAX_CHARS:
+        # A twin is read by the whole gate again; past this length that read costs
+        # seconds (it outran the 25 s loop-stall watchdog at 19 KB), so no twin is read:
+        # a command whose spacing could change its answer is refused (fails closed) and
+        # any other keeps its as-written answer.
+        work_exceeded = glue._over_cap_assignment_work_exceeded(base)
+        if not work_exceeded and not glue._cap_could_mint(tool_name):
+            return None
+        if (
+            not work_exceeded
+            and glue._quote_walk_closes(base)
+            and glue._glued_values_all_benign(base)
+        ):
+            # Every glued value is a strictly benign computed substitution and no listed name
+            # is shadowed, so a twin read would find no mint the as-written pass missed: keep
+            # the as-written answer, the same shortcut the under-cap path takes below.
+            return None
+        _rules = _submodule("denied_rules")
+        floors = (
+            None
+            if denied_regexes is None
+            else frozenset(p for p in denied_regexes if p in _rules._SELF_PROTECTION_FLOOR_PATTERNS)
+        )
+        if not work_exceeded and not glue._over_cap_could_reach_product(base, floors):
+            # Not trivially simple, but it names no product word and has no computed command
+            # word, so past the cap it cannot reach the product CLI: keep main's as-written
+            # answer rather than refuse an ordinary long command (a big ``curl`` or heredoc)
+            # with a credential-mint reason.
+            return None
+        mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
+        # The rule's effective set, as _is_denied_once reads it: an operator who
+        # disabled the mint rule has disabled this refusal too. Never waived.
+        if denied_regexes is None:
+            denied_regexes = _rules.compute_effective_denied(
+                _rules.BUILTIN_DENIED_RULES, (), False, (), ()
+            )
+        if mint not in denied_regexes:
+            return None
+        if held is not None:
+            held.append(("mark", ()))
+        _emit_deny_event(tool_name, mint, tool_name.lower())
+        return _NAIVE_TWIN_TOO_LONG
+    # When every glued assignment is trapped in a child scope no command reads, a twin refusal
+    # for the credential-mint rule is only main's own scope-blind false positive and is dropped
+    # below. This is rule-scoped, not a twin skip: the twin is still read, so a self-protection
+    # floor (ssh-self, git/tar-self, kill) that the spaced spelling would trip is still enforced.
+    mint_is_child_scoped = glue._glue_scope_allows_as_written(base)
+    needs_naive = (
+        not glue._quote_walk_closes(base)
+        or glue._payload_is_glued(base)
+        or glue._spacing_ambiguous(base)
+    )
+    twins = [spaced] if spaced != base else []
+    if needs_naive:
+        naive = glue._naively_spaced(base)
+        if naive != base and naive not in twins:
+            twins.append(naive)
+    if glue._quote_walk_closes(base) and glue._glued_values_all_benign(base):
+        # Every assignment glued to a separator is a benign computed value, so the twin
+        # read would find no mint the as-written pass missed; keep its ALLOW verdict.
+        return None
+    for twin in twins:
+        if held is not None:
+            held.append(("mark", ()))
+        verdict = _is_denied_once(
+            twin,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+            waiver=waiver,
+        )
+        if verdict is not None:
+            if mint_is_child_scoped and "credential-exfil-kirocrew-token" in verdict:
+                continue  # a child-scoped binding: main's scope-blind mint refusal, not ours
+            return _twin_refusal_for(tool_name, verdict)
+    return None
+
+
+_TWIN_DIAGNOSTIC_RE = re.compile(r"^Refusal diagnostic: rule=(\S+) component=(\S+) span=.*$", re.M)
+
+
+def _twin_refusal_for(tool_name: str, verdict: str) -> str:
+    """*verdict*, a refusal a spaced-twin read made, with its diagnostic line rebuilt for the
+    command as submitted. The twin holds spaces the submitted command does not, so the span and
+    character census the floor took from it point at offsets *tool_name* does not have; the
+    line names the whole submitted command instead (Opus 5.5)."""
+    _diag = _submodule("diagnostics")
+    return _TWIN_DIAGNOSTIC_RE.sub(
+        lambda found: _diag.refusal_diagnostic(found[1], found[2], tool_name).as_line(), verdict
+    )
+
+
+@sharing_views
+@_refusing_uncheckable_characters
+def is_denied(
+    tool_name: str,
+    extra_patterns: list[str] | None = None,
+    *,
+    denied_regexes: list[str] | None = None,
+    reason_notes: dict[str, str] | None = None,
+    waived: "frozenset[str]" = frozenset(),
+) -> str | None:
+    """:func:`_judge_with_twins`, with its SEL audit written for the final verdict only,
+    against the command as submitted (never a twin's text). A refusal a twin read made
+    records one deny event and no exception row: the exceptions an earlier read granted
+    did not allow the command. Any other verdict records the as-written read's rows as
+    that read made them and, on an allow, each exception only a twin read granted, once,
+    with the ``push_allowed`` at most once. An exception row that cannot be written
+    turns the allow into that rule's refusal."""
+    if _AUDIT_HELD.get() is not None:  # a nested judgement: the outer one writes
+        return _judge_with_twins(
+            tool_name,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+        )
+    held: "list[tuple[str, tuple[str, ...]]]" = []
+    token = _AUDIT_HELD.set(held)
+    try:
+        verdict = _judge_with_twins(
+            tool_name,
+            extra_patterns,
+            denied_regexes=denied_regexes,
+            reason_notes=reason_notes,
+            waived=waived,
+        )
+    finally:
+        _AUDIT_HELD.reset(token)
+    reads: "list[list[tuple[str, tuple[str, ...]]]]" = [[]]
+    for kind, args in held:
+        if kind == "mark":
+            reads.append([])
+        else:
+            reads[-1].append((kind, args))
+    if verdict is not None and len(reads) > 1:
+        deny = next((args for kind, args in reads[-1] if kind == "deny"), None)
+        if deny is not None:
+            _emit_deny_event(tool_name, deny[1], tool_name.lower())
+        return verdict
+    refused = verdict is not None
+    granted: "set[tuple[str, ...]]" = set()
+    for index, read in enumerate(reads):
+        for kind, args in read:
+            if kind == "deny" and refused:
+                _emit_deny_event(*args)
+            elif kind == "exception" and not (index and args in granted):
+                granted.add(args)
+                if not _emit_deny_exception_event(tool_name, *args) and not refused:
+                    _emit_deny_event(tool_name, args[0], tool_name.lower())
+                    return _submodule("denied_rules")._deny_reason(args[0], reason_notes)
+    # A push an allowed command makes may be recognised only by a twin read (it exposed a
+    # glued separator the as-written read ran past), so scan EVERY read, not just the
+    # first. Emit one audit, attributed to the submitted command text.
+    if not refused and any(kind == "push" for read in reads for kind, _args in read):
+        _schedule_push_allow_audit(tool_name)
+    return verdict

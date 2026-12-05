@@ -6,6 +6,8 @@ rule matches the name and the verb within one command segment.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import (
@@ -661,3 +663,129 @@ class TestCredentialMintInertHeredocBody:
     )
     def test_body_a_program_runs_stays_refused(self, cmd):
         assert _denied_by(cmd) is not None
+
+
+class TestBackslashEscapedExpansionReadsBothWays:
+    """A backslash a double quote leaves before an expanded ``$NAME`` must not hide the name
+    from the matchers. Bash removes that escape as it reads each carrier layer, so for the
+    counts that actually run the CLI the carrier descent collapses it to the bare name, and
+    the mint/kill floors see it -- exactly as origin/main does. ``P=<name>; eval "\\$P
+    <verb>"``, ``P=crew; eval "kiro\\$P <verb>"``, the two-backslash forms and the nested
+    ``eval "eval ..."`` forms all run the CLI in real bash, so they refuse. Three or more
+    backslashes (single layer) leave a literal ``$P`` / ``\\name`` that never runs, so they
+    keep main's allow; the counts are from a real-bash stub probe.
+    """
+
+    _MINT_CASES = [
+        ("eval", "P=" + _NAME + '; eval "\\$P ' + _TOK + '"'),
+        ("bash_c", "P=" + _NAME + '; bash -c "\\$P ' + _TOK + '"'),
+        ("sh_c", "P=" + _NAME + '; sh -c "\\$P ' + _TOK + '"'),
+        ("nested_eval", "P=" + _NAME + '; eval eval "\\$P ' + _TOK + '"'),
+        # the escape mid-word, splicing the name or the verb across the expansion
+        ("mid_name", 'P=crew; eval "kiro\\$P ' + _TOK + '"'),
+        ("mid_name_brace", 'P=crew; eval "kiro\\${P} ' + _TOK + '"'),
+        ("mid_verb", 'V=ken; eval "' + _NAME + ' to\\$V"'),
+        # a COMPUTED value that resolves to a protected NAME, which the carrier descent
+        # exposes the same way, refuses as on origin/main.
+        ("computed_sub", "P=$(echo " + _NAME + '); eval "\\$P ' + _TOK + '"'),
+        ("computed_bq", "P=`printf " + _NAME + '`; eval "\\$P ' + _TOK + '"'),
+        ("computed_bashc", "P=$(echo " + _NAME + '); bash -c "\\$P ' + _TOK + '"'),
+        ("computed_nested_eval", "P=$(echo " + _NAME + '); eval eval "\\$P ' + _TOK + '"'),
+        # the name split across TWO literal fragments, reassembled at the running depth
+        ("lit_split", 'A=kiro; B=crew; eval "\\$A\\$B ' + _TOK + '"'),
+        # TWO backslashes: a double quote collapses ``\\`` to ``\`` and expands ``$P``, then
+        # the carrier layer drops the ``\`` -- these run the CLI in real bash, so they refuse.
+        ("double_eval", "P=" + _NAME + '; eval "\\\\$P ' + _TOK + '"'),
+        ("double_bashc", "P=" + _NAME + '; bash -c "\\\\$P ' + _TOK + '"'),
+        ("double_pipe", "P=" + _NAME + '; echo "\\\\$P ' + _TOK + '" | bash'),
+        # NESTED carriers run at higher backslash counts (each layer drops one): five and
+        # six backslashes through two ``eval`` layers run the CLI, matching origin/main.
+        ("nested_5bs", "P=" + _NAME + '; eval "eval ' + "\\" * 5 + "$P " + _TOK + '"'),
+        ("nested_6bs", "P=" + _NAME + '; eval "eval ' + "\\" * 6 + "$P " + _TOK + '"'),
+    ]
+    _KILL_CASES = [
+        ("lead", "K=" + _PK + '; eval "\\$K -f ' + _NAME + '"'),
+        ("mid_prog", 'K=ill; eval "pk\\$K -f ' + _NAME + '"'),
+        ("mid_target", 'K=crew; eval "' + _PK + ' -f kiro\\$K"'),
+        ("double_lead", "K=" + _PK + '; eval "\\\\$K -f ' + _NAME + '"'),
+        ("nested_5bs", "K=" + _PK + '; eval "eval ' + "\\" * 5 + "$K -f " + _NAME + '"'),
+    ]
+    # THREE or FOUR backslashes in a SINGLE layer leave a literal ``$P`` / ``\name`` that
+    # never runs in real bash, so origin/main allows them and so must this head.
+    _ALLOW_HIGH_BACKSLASH = [
+        ("triple_eval", "P=" + _NAME + '; eval "\\\\\\$P ' + _TOK + '"'),
+        ("quad_eval", "P=" + _NAME + '; eval "\\\\\\\\$P ' + _TOK + '"'),
+        ("triple_bashc", "P=" + _NAME + '; bash -c "\\\\\\$P ' + _TOK + '"'),
+    ]
+    _BENIGN = "P=" + _NAME + '; echo "\\$P ' + _TOK + '"'
+    _PRINTF_DECODE = "T=" + _TOK + '; printf "\\$T"'
+    # A computed value the resolver over-approximates to the token VERB, used as a chat
+    # message. No carrier runs the arg, so ``\$T`` stays ``\<verb>`` -- a backslashed word,
+    # not the bare ``token`` verb -- and the name is only a chat message. ALLOW on both.
+    _BENIGN_COMPUTED_VERB = "T=$(printf " + _TOK + "); " + _NAME + ' chat -m "\\$T"'
+
+    @pytest.mark.parametrize("name,cmd", _MINT_CASES)
+    def test_a_backslash_escaped_expansion_to_the_cli_is_a_mint(self, name, cmd):
+        assert _denied_by(cmd) == _RULE_MINT, name
+
+    @pytest.mark.parametrize("name,cmd", _KILL_CASES)
+    def test_a_backslash_escaped_expansion_to_a_kill_program_is_refused(self, name, cmd):
+        assert _denied_by(cmd) == _RULE_KILL, name
+
+    def test_the_name_only_printed_through_the_escape_is_allowed(self):
+        # ``echo`` treats its arguments as data, so the name is a mention, not a run.
+        assert _denied_by(self._BENIGN) is None
+
+    def test_the_printf_escape_value_keeps_mains_answer(self):
+        # ``printf "\$T"`` with T a bare value: a data consumer, name absent, so not a mint.
+        # Allowed on origin/main and here alike.
+        assert _denied_by(self._PRINTF_DECODE) is None
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason=(
+            "The gate's Windows arm reads a backslash-escaped expansion (\\$P) differently "
+            "from the POSIX arm -- a '\\' is a path separator there -- so it refuses these "
+            "triple/quad-backslash forms on Windows. This case pins the POSIX allow-parity "
+            "with origin/main; the Windows reading is a separate, platform-specific answer, "
+            "not an over-refusal this change introduced."
+        ),
+    )
+    @pytest.mark.parametrize("name,cmd", _ALLOW_HIGH_BACKSLASH)
+    def test_three_or_more_backslashes_keep_mains_allow(self, name, cmd):
+        # Real bash leaves a literal ``$P`` / ``\name`` here, so it never runs the CLI;
+        # over-refusing it would diverge from origin/main's allow.
+        assert _denied_by(cmd) is None, name
+
+    def test_a_computed_token_verb_message_stays_allowed(self):
+        # The ``-m`` argument keeps its leading backslash (no carrier re-tokenizes it), so
+        # it is a backslashed word, not the bare ``token`` verb: a benign chat, not a mint.
+        assert _denied_by(self._BENIGN_COMPUTED_VERB) is None
+
+    def test_the_two_produced_fragment_split_matches_main(self):
+        # ``kiro``/``crew`` each from their OWN command substitution: neither fragment is a
+        # protected name, so the resolver binds neither and no name is formed -- ALLOW on
+        # origin/main and here alike (closing it needs modelling the computed value's text,
+        # outside this fix).
+        split = 'A=$(echo kiro); B=$(echo crew); eval "\\$A\\$B ' + _TOK + '"'
+        assert _denied_by(split) is None
+
+
+class TestAliasShadowedCommandLocalPrefixIsRefused:
+    """``set -o posix; alias n=:; true;T=token n; <name> $T`` is REFUSED, glued and spaced alike.
+    An ``alias`` (or ``hash``/``enable``/``command``, a ``name()`` function, or a PATH/ENV steer)
+    that the reader sees means the command word of the ``T=token n`` prefix can resolve to a
+    special built-in that persists the prefix, so the prefix is not proven command-local and the
+    spaced twin's mint verdict stands (``_glue_scope_wants_frame`` reusing
+    ``_could_shadow_benign_command``). origin/main refuses only the spaced spelling; the glued
+    form was a main-resolver gap this closes from the reader's own alias detection, no new
+    parsing."""
+
+    _GLUED = "set -o posix\nalias n=:\ntrue;T=" + _TOK + " n;" + _NAME + " $T"
+    _SPACED = "set -o posix\nalias n=:\ntrue; T=" + _TOK + " n;" + _NAME + " $T"
+
+    def test_the_glued_form_is_now_refused(self):
+        assert _denied_by(self._GLUED) == _RULE_MINT
+
+    def test_the_spaced_twin_is_refused(self):
+        assert _denied_by(self._SPACED) == _RULE_MINT

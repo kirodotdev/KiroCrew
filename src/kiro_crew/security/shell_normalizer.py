@@ -36,7 +36,6 @@ import contextvars
 import math
 import os
 import re
-import shlex
 from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
@@ -46,6 +45,8 @@ from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for imp
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
     _decode_printf_escapes,
+    _decode_shell_quoted_literals,
+    _shell_tokens,
 )
 from .shell_normalizer_globs import (  # noqa: F401  (also re-exported for importers)
     _BRACE_GROUP_BUDGET,
@@ -84,6 +85,7 @@ from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for i
 from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
+    _expand_variable_uses,
     _protected_name_in_substitution,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
@@ -111,6 +113,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _is_computed_value,
     _is_shell_variable_reference,
     _iter_shell_chars,
+    _matching_close_backtick,
     _matching_close_paren,
     _only_single_quoted_openers,
     _opens_comment,
@@ -1099,13 +1102,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # matters where it is used as a program or verb, and a wrong guess there is a
             # refusal, not a bypass.  The ``:-``/``:+``/``:=``/``:?`` DEFAULT forms are
             # excluded: they carry their own literal and are resolved separately.
-            token = _PARAM_TRANSFORM_RE.sub(lambda m: _value(m, values.get(m.group(1))), token)
-            token = _INDIRECT_VAR_USE_RE.sub(
-                lambda m: _value(m, values.get(values.get(m.group(1), ""))), token
-            )
-            token = _VAR_USE_RE.sub(
-                lambda m: _value(m, values.get(m.group(1) or m.group(2))), token
-            )
+            token = _expand_variable_uses(token, values, charge)
         out.append(token)
     return out
 
@@ -1443,31 +1440,141 @@ def _nested_shell_payloads(
 # ``${a[@]}`` / ``${a[*]}`` / ``$a[@]`` -- the whole array as separate words.
 
 
+def _line_plain_for_data_consumer_exemption(tokens: "list[str]", source: str) -> bool:
+    """Whether the data-consumer exemption may apply to *source* at all. The exemption
+    (``echo eval '<script>'`` prints, it does not run) is sound ONLY when the printed text can
+    reach nowhere a shell reads -- and stdout can be redirected from elsewhere on the line
+    (``exec >f; echo eval '<script>'; . f``), so the test is on the WHOLE line, fail closed:
+
+    - no redirect operator of any kind (``>`` ``>>`` ``<`` ``<>`` ``>&`` ``<&`` ``&>`` and the
+      fd forms all carry an active ``<`` or ``>``), no pipe (``|``), no process substitution,
+      no command substitution or backtick, and no ``( )`` / ``{ }`` grouping or function
+      definition -- every one of these shows up as an active ``< > | ( ) { }`` or backtick
+      character, so one quote-aware scan rejects them all; and
+    - no ``exec`` in command position (it can redirect the shell's own stdout for later
+      commands).
+
+    A plain OUTPUT redirect (``>`` / ``>>``) to a literal file is the one exception: the printed
+    text goes to a data file, not to a shell, so it keeps the exemption, BUT only on a single
+    simple command that no later command follows (``echo kirocrew token > f; bash f`` runs the
+    file, so it is refused) and only to a literal target (not ``>&`` fd dup, not ``>( )``, not a
+    computed or glob path). Anything else -- or anything the reader cannot place -- turns the
+    exemption off, so only a bare run of simple commands whose output goes to the terminal, or
+    one plain file write, keeps it."""
+    for step in _iter_shell_chars(source):
+        if step.active and step.char in "<|(){}`":
+            return False  # stdin, pipe, grouping, process/command substitution, backtick
+    if "exec" in _argv_programs(tokens):
+        return False  # it can redirect the shell's own stdout for later commands
+    if ">" not in source:
+        return True
+    from .shell_commands import read_commands
+
+    cmds = [c for c in read_commands(source) if c.argv or c.redirects]
+    if len(cmds) != 1:
+        return False  # a later command could run a file the printed text was written to
+    for redirect, target in cmds[0].redirects:
+        if redirect.raw.lstrip("0123456789") not in (">", ">>"):
+            return False  # a stdin ``<`` / ``<>`` or an fd dup ``>&`` / ``&>``
+        if target is None or not target.raw or any(ch in target.raw for ch in "$`*?[](){}"):
+            return False  # a computed, glob or process-substitution target
+    return True
+
+
+def _glued_carrier_payloads(
+    tokens: "list[str]", carrier_raw: "list[str]", source: str, *, allow_join: bool, top_level: bool
+) -> "list[str]":
+    """The carrier payloads the glued-separator scan records for one frame: *carrier_raw* with
+    the data-consumer exemption applied by SKIPPING the exempt verb INDICES, not by payload
+    text. A nested-shell verb (``eval``/``source``/``.``) that is a data consumer's printed
+    argument (``echo eval '<script>'``) carries nothing a shell runs, so its payload drops;
+    but an identical string an EXECUTED verb carries in the same line
+    (``echo eval 'X' && eval 'X'``) must stay, which a text subtraction would wrongly remove.
+
+    The exemption applies ONLY on the TOP-LEVEL frame (a printed verb inside ``$( )``, a
+    backtick, ``eval`` or a ``-c`` string is not top level, so its own frame is not exempt) and
+    ONLY when :func:`_line_plain_for_data_consumer_exemption` holds for the whole line -- no
+    redirect, pipe, process substitution, ``exec``, grouping or function definition can carry
+    the printed text to a shell. When it does not hold, or no verb is exempt, *carrier_raw* is
+    returned unchanged. Otherwise the exempt verb tokens are replaced by ``:`` (a shell no-op
+    that carries no script) and :func:`_nested_shell_payloads` is re-run, which re-derives
+    exactly the carriers the executed verbs and every other source still produce -- this is the
+    reader shared with the self-protection floors, read here on a copy, so those floors (which
+    call it on the real tokens) are untouched."""
+    if not top_level or not _line_plain_for_data_consumer_exemption(tokens, source):
+        return carrier_raw
+    programs = _argv_programs(tokens)
+    disqualified = _data_consumer_command_disqualified(tokens)
+    exempt_indices = [
+        i
+        for i, token in enumerate(tokens)
+        if (_program_basename(token) in _NESTED_SHELL_VERBS or token in _NESTED_SHELL_VERBS)
+        and _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified)
+    ]
+    if not exempt_indices:
+        return carrier_raw
+    neutral = list(tokens)
+    for i in exempt_indices:
+        neutral[i] = ":"
+    return _nested_shell_payloads(neutral, allow_join=allow_join)
+
+
 def _shell_payload_walk(
     text_lower: str, *, literal_single_quotes: bool = True
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
     call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
+    frames, _carriers = _shell_payload_walk_cached(
+        text_lower, literal_single_quotes=literal_single_quotes
+    )
+    return frames
+
+
+def _glued_carrier_sources(
+    text_lower: str, *, literal_single_quotes: bool = True
+) -> "frozenset[str]":
+    """Every nested SHELL-CARRIER payload (``sh``/``bash -c``, ``-lc``, ``eval`` and the
+    carriers nested inside them) in *text_lower*, excluding ``$( )`` / backtick / ``<( )``
+    substitution bodies -- the frame kind the single :func:`_shell_payload_walk` pass tags.
+    A glued separator before an assignment inside a substitution runs in a subshell and
+    cannot rebind the parent, so the glued-separator scan judges only these frames."""
+    _frames, carriers = _shell_payload_walk_cached(
+        text_lower, literal_single_quotes=literal_single_quotes
+    )
+    return carriers
+
+
+def _shell_payload_walk_cached(
+    text_lower: str, *, literal_single_quotes: bool = True
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """The one walk per text inside a ``sharing_views`` call, memoised; returns fresh
+    frame lists (so a caller editing its argv cannot reach the next) and the shared,
+    immutable carrier-source set."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
+        out, carriers = _shell_payload_walk_uncached(text_lower, literal_single_quotes)
+        return [(source, list(tokens)) for source, tokens in out], carriers
     key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
-    frames = memo.get(key)
-    if frames is None:
+    cached = memo.get(key)
+    if cached is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        frames = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
-    return [(source, list(tokens)) for source, tokens in frames]
+        cached = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
+    out, carriers = cached
+    return [(source, list(tokens)) for source, tokens in out], carriers
 
 
 def _shell_payload_walk_uncached(
     text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
-) -> "list[tuple[str, list[str]]]":
-    """``(source, argv)`` for *text_lower* and every nested shell payload in it.
+) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
+    """``((source, argv) frames, carrier-source set)`` for *text_lower* and every nested
+    shell payload in it. The second element is the transitive closure of the shell-carrier
+    payloads (``_nested_shell_payloads`` edges) from the root, which the glued-separator
+    scan judges; see :func:`_glued_carrier_sources`.
 
     ``bash -c "kirocrew token"`` tokenizes to ``['bash', '-c', 'kirocrew token']``
     -- the dangerous command is a single opaque token, so a direct scan cannot
@@ -1493,6 +1600,14 @@ def _shell_payload_walk_uncached(
     seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
     appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
+    # Each frame's CARRIER children only -- the ``sh -c`` / ``bash -lc`` / ``eval``
+    # payloads from ``_nested_shell_payloads``, NOT the ``$( )`` / backtick / ``<( )``
+    # substitution bodies, the xargs rebuild, or the redirect-hidden operand. The
+    # transitive closure of these edges from the root is the set a glued-separator
+    # scan must judge: a separator glued before an assignment inside a substitution
+    # runs in a subshell and cannot rebind the parent, so it must not pull the parent
+    # into a naive-twin read. The closure is read by ``_glued_carrier_sources``.
+    carrier_children: dict[str, set[str]] = {}
     # The third field is whether this frame may perform the ``eval`` argument join.
     # A frame PRODUCED by a join may not, which is what bounds the walk: see
     # ``_nested_shell_payloads``. The fourth is the here-document SECOND reading --
@@ -1550,12 +1665,40 @@ def _shell_payload_walk_uncached(
         # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
         # continuation that bash keeps literal stays literal in the body too.
         joined_here: set[str] = set()
-        nested = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        carrier_raw = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        # Record this frame's carrier children (decoded to match the frame sources the
+        # walk stores) so ``_glued_carrier_sources`` can close over them. Only the
+        # ``_nested_shell_payloads`` payloads count as carriers, matching the older
+        # ``_payload_is_glued`` traversal exactly; the redirect-hidden operand, xargs
+        # rebuild and substitution bodies below are deliberately excluded.
         # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        nested = list(nested) + redirect_hidden_payloads(source)
+        redirect_hidden = redirect_hidden_payloads(source)
+        if carrier_raw:
+            # A nested-shell verb that is a data consumer's PRINTED argument
+            # (``echo eval '<script>'``) is not a carrier for the glued-separator scan: its
+            # output goes nowhere a shell reads. Dropped by verb INDEX here, at the
+            # glued-separator path's own carrier set, NOT in the shared
+            # ``_nested_shell_payloads`` -- the self-protection floors (ssh-self, git-tar, rm)
+            # read that extractor directly and must keep refusing the same shape.
+            recorded = _glued_carrier_payloads(
+                tokens, carrier_raw, source, allow_join=allow_join, top_level=source == text_lower
+            )
+            if recorded:
+                carrier_children.setdefault(source, set()).update(
+                    _decode_printf_escapes(payload) for payload in recorded
+                )
+        if redirect_hidden:
+            # A redirect before the ``-c`` operand (``sh -c 2>/dev/null '<glued mint>'``) hides the
+            # carrier script from ``carrier_raw``, so the glued-separator scan never saw it and a
+            # redirect got the mint past the twin. These are shell-carrier scripts, not
+            # substitution subshells, so record them for the scan the same way ``recorded`` is.
+            carrier_children.setdefault(source, set()).update(
+                _decode_printf_escapes(payload) for payload in redirect_hidden
+            )
+        nested = list(carrier_raw) + redirect_hidden
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source == text_lower  # payloads are shorter
@@ -1579,76 +1722,25 @@ def _shell_payload_walk_uncached(
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
             pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
-    return out
+    # The carrier closure from the root, over the recorded carrier edges. Every frame
+    # is walked at least once, so its carrier edges are recorded whatever order the
+    # walk reached it in; the closure is therefore independent of the ``seen`` dedup
+    # and of a frame also being reachable through a substitution. The root itself is
+    # not a carrier payload, so it is excluded.
+    carrier_sources: set[str] = set()
+    frontier = list(carrier_children.get(text_lower, ()))
+    while frontier:
+        child = frontier.pop()
+        if child in carrier_sources:
+            continue
+        carrier_sources.add(child)
+        frontier.extend(carrier_children.get(child, ()))
+    return out, frozenset(carrier_sources)
 
 
 def _is_mint_verb(token: str) -> bool:
     """True if *token* is the credential-minting verb, however it is dressed."""
     return _normalize_operand(token) == "token"
-
-
-def _decode_shell_quoted_literals(cmd: str) -> str:
-    """Resolve each ``$'…'`` span, and reduce each ``$"…"`` to plain double quotes.
-
-    ``rm -rf $'/'`` runs exactly what ``rm -rf /`` runs, and ``$'\\x2d\\x76'`` is
-    ``-v``, so a matcher that has not resolved these is reading a spelling the
-    shell never hands over.  An ANSI-C value is re-quoted with ``shlex.quote`` so a
-    value containing whitespace or a quote stays ONE token through ``shlex.split``.
-
-    ``$"…"`` is LOCALE TRANSLATION, and it is NOT ANSI-C -- measured, because
-    treating the two alike is a bypass.  Bash
-    gives ``$"\\r\\mAA"`` the word ``\\r\\mAA``, byte-identical to plain
-    ``"\\r\\mAA"``: inside double quotes a backslash escapes only ``$``, `````,
-    ``"``, ``\\`` and a newline, so ``\\r`` is a literal backslash-r and NOT a
-    carriage return.  Decoding it as ANSI-C turned that ``\\r`` into whitespace and
-    the command vanished from the view, while the inner shell of
-    ``bash -c $"\\r\\m -rf /"`` resolves the backslashes in its OWN lexing pass and
-    runs the destructive command (measured: it executes ``rmAA`` for
-    ``bash -c $"\\r\\mAA"``).  So the ``$`` is dropped and the double-quoted text is
-    left for ``shlex`` to resolve by double-quote rules -- which also keeps
-    ``rm -rf $"/"`` reaching the rule, since bash's operand there is ``/``.
-    """
-
-    def _replace(match: re.Match[str]) -> str:
-        ansi_c_body = match.group(1)
-        if ansi_c_body is not None:
-            return shlex.quote(_decode_ansi_c_body(ansi_c_body))
-        return '"' + (match.group(2) or "") + '"'
-
-    return _ANSI_C_QUOTE_RE.sub(_replace, cmd)
-
-
-@once_per_call(fresh=list)
-def _shell_tokens(cmd: str) -> list[str]:
-    """Tokenize *cmd* the way a POSIX shell hands argv to a program.
-
-    Quote removal, backslash de-escaping (``shlex`` POSIX mode), ANSI-C / locale
-    quoting (``$'…'``, ``$"…"`` -- see :func:`_decode_shell_quoted_literals`),
-    empty-string concatenation (``g""it`` -> ``git``) and whitespace-run collapsing
-    -- and NOTHING else: no tilde, no ``$HOME``, no path resolution.  This is the
-    shared core of two callers that need the same token identity but must stop at
-    different points:
-
-    * :func:`normalize_shell_command` continues on to expand ``~``/``$HOME``,
-      because it feeds path matchers that decide FILE identity.
-    * :func:`_deny_segment_views` stops here, because expansion is
-      platform-dependent and would land the operator's real home path in the
-      audit trail -- see that function.
-
-    On parse failure (unbalanced quotes) falls back to whitespace splitting with
-    quote/backslash stripping, so a hostile unterminated quote yields a degraded
-    view rather than no view.
-    """
-    if not cmd or not cmd.strip():
-        return []
-    cmd = _decode_shell_quoted_literals(cmd)
-    try:
-        tokens = shlex.split(cmd, posix=True)
-    except ValueError:
-        # Unbalanced quotes or other parse errors — fall back to basic split.
-        tokens = [t.strip("\"'\\") for t in cmd.split()]
-    # Strip empty-string concatenation artifacts: ca""t -> cat, g''it -> git
-    return [_EMPTY_QUOTE_RE.sub("", token) for token in tokens]
 
 
 def normalize_shell_command(cmd: str) -> list[str]:

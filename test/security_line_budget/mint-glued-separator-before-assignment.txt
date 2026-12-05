@@ -1,0 +1,76 @@
++1946
+A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
+assignment from the credential-mint resolver, because shlex keeps it in one token
+that does not begin with an assignment, so the glued line was allowed while its
+spaced twin (true; T=token; kirocrew $T) was refused. deny_gate.is_denied now reads
+the command's spaced twin through the whole gate, and, when the quoting cannot be
+proven (an apostrophe in a comment or here-document) or a quoted -c/eval payload
+carries a glued separator, its naive twin too, unless every assignment the spacing
+exposes is a strictly benign computed value. Past a length cap no twin is read: the
+gate cannot judge the spaced spelling, so shell_normalizer_glue._cap_could_mint ALLOWS
+only a command the existing reader proves trivially simple and refuses everything else,
+failing closed on anything it cannot be sure of. Past the cap a spacing-ambiguous command
+whose spaced twin matches it does NOT take the as-written fast-allow when the text is
+spacing-ambiguous (shell_normalizer_glue._spacing_ambiguous: a << here-document, a # comment,
+or an apostrophe beside a double quote). The walk cannot place a quote a mis-pairing hid, and
+no twin is read past the cap; it falls through to a refusal gated on whether the command could
+actually reach the product (shell_normalizer_glue._over_cap_could_reach_product: a command
+substitution $(...) or backtick anywhere, a command word that itself carries $ or a backtick
+or a string runner handed a $/backtick argument (both read from argv_rules._commands), a
+resolved command word naming the product plainly, encoded or with an unexpanded brace, or a
+naive spaced twin that is a credential mint under origin/main's own
+argv_floor._is_credential_mint -- reusing main's program classification so a name appearing
+somewhere is judged a run only where main's mint floor would, with no second name list). A
+plain $VAR parameter expansion only in an ordinary argument keeps main's as-written answer past
+the cap; a command that could compute or name the product fails closed. Before that refusal,
+an over-cap command whose quoting closes and whose every glued value is a strictly benign
+computed substitution keeps main's as-written answer, the same shortcut the under-cap path
+takes. Under the cap those read the naive twin instead. An allowed push
+a twin read recognises is audited once on the final allow, attributed to the submitted command
+text, by scanning every held read rather than only the first. A glued mint
+wholly inside a
+$(...)/backtick substitution runs in a subshell the walk marks double-quoted; the carrier-frame
+reader never judges a substitution body, so that mint is a main gap this guard does not close.
+Under the cap a glued assignment trapped in a command substitution body, or in a plain ( )
+subshell that closes before any command in it, keeps main's as-written answer, since its spaced
+twin only reproduces main's own scope-blind refusal of a child binding
+(shell_normalizer_glue._glue_scope_allows_as_written); a glued assignment with the verb in the
+same subshell still refuses, and a case arm or an unbalanced paren fails closed to the twin.
+Trivially simple means the quoting
+closes; no here-document, pipe, $(...), backtick or <( ) / >( ) process substitution;
+and every command's program, resolved past the wrappers by argv_rules._commands, is a
+read-only data consumer (shell_normalizer_programs._DATA_CONSUMER_PROGRAMS or the local
+cd/pushd), never eval/source/. or any other program. A richer command past the cap, even
+a safe one, is a known over-refusal rather than a risk: that keeps the check one linear
+pass and leaves no shape through which a mint can slip. The readers live in the sibling
+shell_normalizer_glue.py, which the deny gate loads lazily, so no server's module-listing
+budget grows.
+Three CI-review fixes on this head add to the count: a declaration-builtin set
+(declare/typeset/local) the scope check treats like export/readonly so a glued
+true;T=token declare -x T;kirocrew $T stays refused; and an inert-heredoc reach check
+(shell_normalizer_glue._all_substitutions_inert / _substitution_is_inert_read) that lets a
+command substitution reading only a here-document through a non-writing data consumer pass the
+over-cap product-reach gate, so a routine gh pr create --body "$(cat <<'EOF' ... EOF)" is not
+refused as a mint, while a value-computing $(printf ...)/$(echo ...) still fails closed. The
+inert check admits only a SINGLE simple command (read via shell_commands.read_commands, each
+here-document body read as data) with no unquoted ;/&/| separator and no redirect other than
+the here-string/here-document it reads, so a second command riding in a substitution
+($(cat <<<y; ssh localhost id)) is not inert and stays refused.
+The spaced twin keeps a pipe fused to the operator after it (||/|& stay whole rather than
+splitting into a spurious standalone | pipe that matched curl ... | sh and refused a command the
+shell never pipes), and spaces a separator only when it is glued to what follows, dropping the
+old trailing .replace calls that collapsed ;  /&  /|  anywhere, including inside a quoted argument.
+A redirect before a -c operand (sh -c 2>/dev/null '<script>') hides the carrier script from
+carrier_raw, so shell_normalizer records redirect_hidden_payloads into carrier_children too, the
+same way the nested-shell carriers are, so the glued-separator scan sees the redirect-hidden
+carrier script.
+Past the cap a computed $(...)/backtick is treated as reaching the product only where it can run
+-- a command word, or an argument of a runner/wrapper (argv_rules._WRAPPERS) or the product. A
+substitution whose output is only an ordinary argument of a benign command, directly or through a
+confined VAR=$(...) assignment whose every use of VAR is such an argument (shell_normalizer_glue.
+_confined_substitution_opens / _top_level_words), does not reach the product, so a routine
+gh pr create with a computed title/body is allowed. Fail-closed: any uncertainty leaves the
+substitution to the blanket refuse. A `echo eval '<glued mint>' # don't run` printed next to an
+apostrophe comment stays over-refused (a known gap), because the comment's apostrophe leaves the
+quote-walk unable to place quotes and the naive twin main itself refuses is read; clearing it
+needs a comment- and quote-accurate parser.

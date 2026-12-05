@@ -310,6 +310,29 @@ class TestSelfGuardNeverOverridden:
         if offered:
             assert key == deny_reason_key(verdict.reason)
 
+    _OVER_CAP_GLUED_MINT = "echo " + "a" * 1100 + "; true;T=token;kirocrew $T"
+
+    def test_the_over_cap_glued_twin_refusal_is_a_self_guard(self, audit_ok):
+        # Past the twin-read cap a glued mint that names the product is refused with
+        # _NAIVE_TWIN_TOO_LONG. Its reason key must be a self-guard, so a waiver cannot
+        # re-allow it (the over-cap branch never reads a waiver anyway).
+        reason = is_denied(self._OVER_CAP_GLUED_MINT)
+        key = deny_reason_key(reason or "")
+        assert key is not None and deny_key_is_self_guard(key), reason
+        assert "glue-naive-twin-cap" in (reason or "")
+        assert deny_reason_key(is_denied(self._OVER_CAP_GLUED_MINT, waived=frozenset({key})) or "")
+        assert audit_ok == []
+
+    def test_no_override_card_for_the_over_cap_glued_twin(self, monkeypatch):
+        # The over-cap refusal offered an override card whose key the guard did not accept, so
+        # approving it was a no-op; the card must not be offered at all.
+        _no_pins(monkeypatch)
+        monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+        verdict = ToolHookResult.deny(is_denied(self._OVER_CAP_GLUED_MINT) or "")
+        verdict.tier = "deny-rules"
+        event = _shell_event(tool_input=json.dumps({"command": self._OVER_CAP_GLUED_MINT}))
+        assert override_offer_key(verdict, _make_slot(), event) is None
+
 
 # ── The dashboard turn ──
 

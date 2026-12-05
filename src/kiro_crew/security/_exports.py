@@ -404,7 +404,6 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "_memory_audit_matches",
     "_memory_stores_to_scan",
     "_might_contain_credential",
-    "_mint_verb_in_substitution",
     "_nested_shell_payloads",
     "_next_stop_indexes",
     "_normalize_operand",

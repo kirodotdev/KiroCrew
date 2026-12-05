@@ -89,7 +89,10 @@ def deny_key_is_self_guard(key: str) -> bool:
     Every self-protection floor (the ungated ones included), the git-publish
     floor's unverifiable-target key, the substitution-depth cap's key (past it no
     floor can read the command, so a waiver would only refuse again), the substitution
-    budget's key (past it the floors read less than the shell runs), and every rule of
+    budget's key (past it the floors read less than the shell runs), the glued-twin
+    cap's key (``_NAIVE_TWIN_TOO_LONG``: past the cap no twin is read and the over-cap
+    branch never consults a waiver, so an override card would be a no-op and its key
+    does not name the mint rule the audit records), and every rule of
     the self-protection or credential-exfil family, by category or id prefix. No
     override reaches one:
     waiving the credential-mint rule would hand the agent the owner credential
@@ -99,13 +102,22 @@ def deny_key_is_self_guard(key: str) -> bool:
     """
     from kiro_crew.security.deny_gate import (  # the gate imports this module
         _DEPTH_REFUSAL,
+        _NAIVE_TWIN_TOO_LONG,
         _UNCHECKABLE_REFUSAL,
     )
 
     rule_id = _rule_id_for_pattern(key) or key
     rule = _RULES_BY_ID.get(rule_id)
+    naive_twin_cap_key = deny_reason_key(_NAIVE_TWIN_TOO_LONG)
     return bool(key) and (
-        key in (_UNVERIFIABLE_PUSH_KEY, _DEPTH_REFUSAL, _SUBSTITUTION_REFUSAL, _UNCHECKABLE_REFUSAL)
+        key
+        in (
+            _UNVERIFIABLE_PUSH_KEY,
+            _DEPTH_REFUSAL,
+            _SUBSTITUTION_REFUSAL,
+            _UNCHECKABLE_REFUSAL,
+            naive_twin_cap_key,
+        )
         or rule_id in _SELF_PROTECTION_UNGATED_FLOOR_IDS
         or rule_id in _SELF_PROTECTION_FLOOR_RULE_IDS
         or (rule is not None and rule.category in _SELF_GUARD_FAMILIES)

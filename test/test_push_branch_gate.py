@@ -284,6 +284,23 @@ class TestGitPushEnforcement:
         assert planted[: 200 - 190] in audited, audited
         assert "Feature-" in audited, audited
 
+    def test_twin_exposed_feature_push_is_audited(self, captured_sel_events) -> None:
+        """A feature push only a twin read allows still records ONE push_allowed.
+
+        ``true;C='git push origin feature/x'; eval "$C"`` carries a glued
+        separator-assignment, so it is judged as its spaced twin too. The twin's
+        read is what recognises and allows the feature push; the as-written read
+        records none. On a final allow the audit must flush the push whichever
+        read found it, attributed to the submitted command text (never the
+        synthetic twin spelling). Before the fix only the first read was scanned,
+        so this allowed push left no SEL trail.
+        """
+        cmd = f"true;C='{PUSH} origin feature/x'; eval \"$C\""
+        assert is_denied(cmd) is None
+        allow = [e for e in captured_sel_events if e.event_type == "push_allowed"]
+        assert len(allow) == 1
+        assert allow[0].metadata["command"] == cmd
+
     def test_protected_push_blocked_no_audit(self, captured_sel_events) -> None:
         assert is_denied(f"{PUSH} origin main").startswith("Blocked by security policy")
         assert is_denied(f"{PUSH} --force origin master").startswith("Blocked by security policy")

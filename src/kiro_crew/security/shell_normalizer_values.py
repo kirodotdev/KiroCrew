@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from .shell_normalizer_walk import _shell_quote_walk
+from .shell_normalizer_walk import _VAR_USE_RE, _shell_quote_walk
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 
@@ -57,3 +57,38 @@ _PARAM_TRANSFORM_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@
 # ``${!VAR}`` expands to the value of the variable NAMED by ``VAR`` -- one more hop
 # than ``${VAR}``, through the same table.
 _INDIRECT_VAR_USE_RE = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_variable_uses(token: str, values: "dict[str, str]", charge) -> str:
+    """Expand ``$NAME`` / ``${NAME}`` in *token* from *values*.
+
+    A backslash a double quote left before the use (``\\$NAME``) is kept as written, NOT
+    doubled: bash removes that escape as it reads each carrier layer, so the carrier
+    descent (``_shell_payload_walk`` re-tokenizing an ``eval`` / ``bash -c`` payload)
+    collapses it to the bare name at the depth bash would run it, exactly as origin/main
+    does. Doubling the escape held a backslash in front of the value across every descent,
+    which hid a glued product name or by-name kill from the matchers at depth (``eval
+    "\\$P token"`` and the nested and multi-backslash forms) -- so the escape is left for
+    the descent to remove.
+
+    Every substitution is charged to the gate call's budget (*charge*) before it is
+    built: a use whose value is not tracked, or whose growth the budget refuses, stays
+    as written so the gate reads and refuses it.
+    """
+
+    def expand(pattern, text: str, lookup) -> str:
+        def replace(match) -> str:
+            value = lookup(match)
+            if value is None or not charge(len(value) - len(match.group(0))):
+                return match.group(0)
+            return value
+
+        return pattern.sub(replace, text)
+
+    token = expand(_PARAM_TRANSFORM_RE, token, lambda m: values.get(m.group(1)))
+    token = expand(
+        _INDIRECT_VAR_USE_RE,
+        token,
+        lambda m: values.get(values.get(m.group(1), "")),
+    )
+    return expand(_VAR_USE_RE, token, lambda m: values.get(m.group(1) or m.group(2)))
