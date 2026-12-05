@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
+from conftest import requires_symlinks
 from kiro_crew import project_mcp_approvals as approvals
 from kiro_crew import snapshot as snap
 
@@ -210,7 +211,9 @@ def test_a_record_that_cannot_be_written_refuses_the_restore(tmp_path, monkeypat
 def test_the_record_follows_the_data_home_resolver(tmp_path, monkeypatch):
     from kiro_crew.config.paths import config_dir
 
+    # Windows expands `~` from USERPROFILE, POSIX from HOME.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("KIROCREW_HOME", "~/tilde-home")
 
     expected = (tmp_path / "tilde-home").resolve() / approvals.PROJECT_APPROVALS_LEAF
@@ -218,6 +221,7 @@ def test_the_record_follows_the_data_home_resolver(tmp_path, monkeypatch):
     assert config_dir() / approvals.PROJECT_APPROVALS_LEAF == expected
 
 
+@requires_symlinks
 def test_a_dangling_record_link_still_stops_the_first_scan(tmp_path, monkeypatch):
     project, bundle = _project_bundle(tmp_path, monkeypatch)
     _home(tmp_path, monkeypatch, "fresh")
