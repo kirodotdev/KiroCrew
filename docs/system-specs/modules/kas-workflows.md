@@ -942,7 +942,8 @@ and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to; the hand-off to the agent is offered only where the surface
 holds no unsent draft (a launch form's inputs, a question's picked answers, a
-step's reply).
+step's reply), so a Task Runner run card, which shares its page with the launch
+form, offers none.
 
 A step that waits on the person has one name, Needs you, the word the run's own
 badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists

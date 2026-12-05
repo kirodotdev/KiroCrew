@@ -251,7 +251,10 @@ export function KasTaskRunnerRunCard({
       </div>
       {failure ? (
         <div className="pl-8 pr-2 pb-1.5">
-          <ErrorNotice message={failure} variant="inline" askAgent testId="kas-control-error" />
+          {/* No hand-off: the hand-off leaves the page, and the page holds a
+              picked workflow's launch form inputs and the other tabs' unsaved
+              drafts (the workspace override, a refined spec). */}
+          <ErrorNotice message={failure} variant="inline" testId="kas-control-error" />
         </div>
       ) : null}
       {expanded ? (
