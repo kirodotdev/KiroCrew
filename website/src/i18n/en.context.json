@@ -681,7 +681,7 @@
     "pages.settings.securityPanel.sandbox_off": "State badge on the Process Sandbox row of Settings > Security: the sandbox is turned off. Not the preposition or the adverb.",
     "pages.settings.securityPanel.strict": "Name of a sandbox level on the Process Sandbox row's badge, beside \"Standard\". An adjective describing the level.",
     "pages.settings.securityPanel.sandbox_unenforced": "State badge on the Process Sandbox row: a sandbox level is set but nothing applies it on this host.",
-    "pages.settings.securityPanel.sandbox_unavailable": "State badge on the Process Sandbox row: this host cannot build the sandbox, so agents that need it do not start.",
+    "pages.settings.securityPanel.sandbox_unavailable": "State badge on the Process Sandbox row when a sandbox level is set but this host cannot build the sandbox, so the gateway refuses to start the process. Names what the gateway does (it refuses), not that the process runs unsandboxed (sandbox_unenforced) or that the page could not read the state (postureDisclosure.unavailable).",
     "pages.settings.securityPanel.sandbox_off_note": "Line under the Process Sandbox row while it is off. \"It\" is the sandbox. Says what turning it on changes for the person's work.",
     "pages.settings.securityPanel.sandbox_unenforced_note": "Line under the Process Sandbox row when a sandbox level is set and this computer cannot build the sandbox. \"The sandbox\" and \"it\" are this product's process sandbox; \"the setting\" is the sandbox level.",
     "pages.settings.securityPanel.sandbox_refused_note": "Line under the Process Sandbox row when this computer cannot build the sandbox and agents that depend on it are not started. \"It\" is the sandbox.",
