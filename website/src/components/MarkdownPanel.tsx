@@ -178,15 +178,10 @@ import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { useScrollMemory } from '../hooks/useScrollMemory'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
-import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 
-/** The docked panel's Escape layer ranks just above the composer's and below
- *  every other layer. Above the composer because that layer yields a press its
- *  gate declines (it does while this panel is open), which would end the walk
- *  before this layer could arm its after-the-composer close; the panel passes
- *  every press it does not aim at itself, so the composer layer still sees it. */
-const DOCKED_PANEL_ESCAPE_PRIORITY = ESCAPE_PRIORITY.composer + 1
 /** The full-screen annotation toolbar's rank: just under the full-screen
  *  panel's dialog rank, which passes it the press while the box is open. */
 const FULLSCREEN_TOOLBAR_ESCAPE_PRIORITY = ESCAPE_PRIORITY.dialog - 1
@@ -1244,8 +1239,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // see. The whole local dashboard is equally invisible while a remote Crew is
   // showing. A docked panel ranks below the flyouts, menus and dialogs: it
   // stays open while the user works around it, so anything opened over or
-  // beside it answers first (see DOCKED_PANEL_ESCAPE_PRIORITY for the
-  // composer). Full screen is a modal over everything, so it then ranks with
+  // beside it answers first. It ranks just above the composer's layer (the
+  // hook's default): that layer yields a press its gate declines, which would
+  // end the walk before this layer could arm; the panel passes every press it
+  // does not aim at itself, so the composer layer still sees it. Full screen is a modal over everything, so it then ranks with
   // the dialogs.
   //
   // The layer yields (acts on nothing, consumes nothing):
@@ -1276,14 +1273,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // composer that closes on Escape (the prompt stash list). The panel acts
   // only when no handler stopped the press or claimed it with preventDefault,
   // and then claims it so a later unclaimed-press listener stays out.
-  const escapeAfterRef = useRef<(() => void) | null>(null)
-  useEffect(() => () => escapeAfterRef.current?.(), [])
-  const answerEscape = (): void => {
-    if (findOpen) closeFind()
-    else if (fullscreen) void guardDraft(() => setFullscreen(false))
-    else void guardedClose()
-  }
-  useEscapeLayer(active && !crewHidden, e => {
+  useEscapeLayerAfterHandlers(active && !crewHidden, e => {
     if (confirmOpen || e.repeat) return 'yield'
     // The annotation box's layer ranks under this one: pass, so it is asked.
     if (composerOpenRef.current) return 'pass'
@@ -1294,24 +1284,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     const path = e.composedPath()
     const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
     if (isEditableTarget(e) && !findOpen && !fullscreen && path.includes(splitRowRef.current!)) return 'yield'
-    escapeAfterRef.current?.()
-    const after = (ev: KeyboardEvent) => {
-      if (ev !== e) return
-      done()
-      if (e.defaultPrevented) return
-      e.preventDefault()
-      answerEscape()
-    }
-    // A press stopped on the way never reaches document bubble: drop the
-    // listener once the press is over.
-    const timer = setTimeout(() => done(), 0)
-    const done = () => { clearTimeout(timer); document.removeEventListener('keydown', after); escapeAfterRef.current = null }
-    document.addEventListener('keydown', after)
-    escapeAfterRef.current = done
     // A press inside the panel is the panel's: no layer under it is asked.
     // Any other press goes on to the layers under it, the composer's above all.
-    return inPanel ? 'yield' : 'pass'
-  }, fullscreen ? ESCAPE_PRIORITY.dialog : DOCKED_PANEL_ESCAPE_PRIORITY)
+    return inPanel ? 'act' : 'act-and-pass'
+  }, () => {
+    if (findOpen) closeFind()
+    else if (fullscreen) void guardDraft(() => setFullscreen(false))
+    else void guardedClose()
+  }, { priority: fullscreen ? ESCAPE_PRIORITY.dialog : undefined })
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
