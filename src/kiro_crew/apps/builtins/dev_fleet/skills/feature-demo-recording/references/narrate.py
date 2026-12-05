@@ -21,6 +21,7 @@ Script file format (JSON):
     {"role":"intro","eyebrow":"THE FEATURE","title":"Command Bar",
      "sub":"one line under the title","say":"what is spoken","cap":"what is shown"},
     {"role":"footage","say":"spoken over the capture","cap":"subtitle"},
+    {"role":"footage","say":"a second speaker","cap":"subtitle","voice":"Ruth"},
     {"role":"outro","title":"Command Bar","sub":"closing line",
      "say":"spoken","cap":"subtitle"}
   ]
@@ -31,6 +32,10 @@ badly in TTS, and a subtitle must be shorter than a spoken sentence. `role` is
 one of intro (a designed slide), footage (spoken over the screen capture), or
 outro. The COUNT of footage lines must equal the number of beats the recorder
 marks -- that is the contract between the two steps.
+
+`voice` is optional and polly only: a Polly voice id that speaks that one line
+in place of `--polly-voice`, so a film can have a narrator and a second
+speaker. A line without it uses `--polly-voice`.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +75,7 @@ _AUTHORED_TEXT_FIELDS = ("say", "cap", "title", "sub", "eyebrow")
 # the file's contents to a cloud speech service as narration. Refuse the prefix
 # for every field and provider rather than trusting one call site to be safe.
 _CLI_FILE_PREFIXES = ("file://", "fileb://")
+_POLLY_VOICE_ID = re.compile(r"[A-Za-z]{2,32}")
 
 
 def _no_cli_file(label: str, value: str) -> str:
@@ -108,7 +115,31 @@ def _require_fields(lines: list[dict]) -> list[dict]:
             title = line.get("title")
             if not isinstance(title, str) or not title.strip():
                 raise SystemExit(f"line {i} ({role}): title must be a non-empty string")
+        if "voice" in line:
+            voice = line["voice"]
+            if not isinstance(voice, str) or not voice.strip():
+                raise SystemExit(f"line {i} ({role}): voice must be a non-empty string")
     return lines
+
+
+def _check_line_voices(lines: list[dict], provider: str) -> None:
+    """Refuse every malformed per-line voice before the first speech call.
+
+    Each polly line is a billed request, so a value that is not a voice name is
+    refused up front. A well-formed but unknown name still fails at its own
+    line, as an unknown --polly-voice does.
+    """
+    voiced = [i for i, line in enumerate(lines) if "voice" in line]
+    if not voiced:
+        return
+    if provider != "polly":
+        raise SystemExit(
+            f"line(s) {voiced} set a voice, which only --provider polly supports; "
+            f"this run uses {provider}"
+        )
+    bad = [i for i in voiced if not _POLLY_VOICE_ID.fullmatch(lines[i]["voice"])]
+    if bad:
+        raise SystemExit(f"line(s) {bad}: voice must be a Polly voice id such as Ruth")
 
 
 def _scrub_script(lines: list[dict]) -> list[dict]:
@@ -428,6 +459,7 @@ def main() -> int:
 
     spec_voice = spec.get("voice", "")
     provider = resolve_provider(args.provider, args.piper_binary, args.piper_model)
+    _check_line_voices(lines, provider)
     # The voice model is read by a CHILD process, once per line. Pin it with a
     # descriptor-pinned private copy ONCE -- a validated pathname could be swapped
     # between the check and any of those opens, and copying per line would move a
@@ -445,11 +477,12 @@ def main() -> int:
 
     parts, t = [], 0.0
     for i, line in enumerate(lines):
+        line_voice = line.get("voice", voice)
         raw = synthesize(
             provider,
             line["say"],
             aud / f"raw{i:02d}",
-            voice=voice,
+            voice=line_voice,
             piper_binary=args.piper_binary,
             piper_model=piper_model,
             aws_profile=args.aws_profile,
@@ -465,7 +498,8 @@ def main() -> int:
         line["start"], line["dur"], line["end"] = round(t, 3), dur, round(t + dur, 3)
         parts.append(mp3)
         t = round(t + dur + gap, 3)
-        print(f"  line{i:02d} {line['role']:8s} {dur:7.3f}s  start={line['start']:8.3f}")
+        own = f"  voice={line_voice}" if "voice" in line else ""
+        print(f"  line{i:02d} {line['role']:8s} {dur:7.3f}s  start={line['start']:8.3f}{own}")
 
     total = round(t - gap, 3)
 
