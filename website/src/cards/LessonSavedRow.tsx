@@ -99,8 +99,13 @@ export default function LessonSavedRow({ lesson }: { lesson: LessonSavedRef }) {
   )
 }
 
+/** A pinned-memory change as the reader's language says it: the row and the live region share it. */
+export function pinnedMemoryText(entry: Pick<PinnedMemoryRef, 'status' | 'text'>): string {
+  return i18nT(PINNED_TEXT_KEYS[entry.status], { text: entry.text })
+}
+
 export function PinnedMemoryRow({ entry }: { entry: PinnedMemoryRef }) {
-  const text = i18nT(PINNED_TEXT_KEYS[entry.status], { text: entry.text })
+  const text = pinnedMemoryText(entry)
   return (
     <div className="flex justify-center px-3 py-1.5" data-testid="pinned-memory-row" data-pinned-status={entry.status}>
       <p className="m-0 inline-flex max-w-full items-start gap-2.5 text-[12px] text-muted">

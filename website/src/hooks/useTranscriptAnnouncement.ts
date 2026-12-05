@@ -41,6 +41,8 @@ import { isInvisibleOnly } from '../utils/invisibleText'
 import { isSystemNoticeKind } from '../lib/systemNotice'
 import { displayBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
+import { readPinnedMemoryRef } from '../cards/ConversationCard'
+import { pinnedMemoryText } from '../cards/LessonSavedRow'
 import type { ChatMessage } from '../types'
 import { messageAnnouncementText } from '../utils/messageAnnouncement'
 import { extractInlineThinking } from '../app-sdk/protocol/inlineThinking'
@@ -80,14 +82,22 @@ export interface AnnouncementTail {
  * The transcript's last row as the live region should read it. A gateway
  * status row (a timeout, a retry) is drawn from localized copy keyed on its
  * notice token rather than from its English `content`, so its spoken text is
- * that same copy (`resolveGatewayNotice`); every other row is passed through.
+ * that same copy (`resolveGatewayNotice`); a pinned-memory change is drawn from
+ * localized copy keyed on its status, and is spoken as that copy too
+ * (`pinnedMemoryText`); every other row is passed through.
  */
 export function announcementTail(messages: readonly ChatMessage[]): ChatMessage | undefined {
   const index = messages.length - 1
   const last = messages[index]
   if (!last) return undefined
   const notice = resolveGatewayNotice(last, messages, index)
-  return notice ? { ...last, content: notice.text } : last
+  return notice ? { ...last, content: notice.text } : withPinnedText(last)
+}
+
+/** *row* with a pinned-memory change's content in the reader's language; any other row as it is. */
+function withPinnedText<T extends { role?: string, content?: string, meta?: Record<string, unknown> | null }>(row: T): T {
+  const pinned = readPinnedMemoryRef({ role: row.role ?? '', meta: row.meta ?? undefined } as Pick<ChatMessage, 'role' | 'meta'>)
+  return pinned ? { ...row, content: pinnedMemoryText(pinned) } : row
 }
 
 /** Ids minted for rows that carry none of their own (`rowIdentity`). */
@@ -257,7 +267,7 @@ function priorJudgement({ row, speaker }: PriorRow, assistantName: string | unde
   if (role === 'assistant' && (next === 'more' || next === 'end')) return silent()
   if (role === 'assistant' && next === '' && running) return silent(true)
   if (role !== 'assistant' && role !== 'error' && role !== 'notice') return silent()
-  if (role === 'notice') return said('', row.content ?? '')
+  if (role === 'notice') return said('', withPinnedText(row).content ?? '')
   const source = role === 'assistant' ? assistantSpokenSource(row.content ?? '') : (row.content ?? '')
   return said(assistantName || i18nT('pages.chat.assistantMessage.speaker_heading'), source)
 }
