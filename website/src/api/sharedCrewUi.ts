@@ -290,6 +290,7 @@ export function messageAuthor(meta: Record<string, unknown> | undefined): Public
       login: typeof a.display?.login === 'string' ? a.display.login : '',
       captured_at: typeof a.display?.captured_at === 'number' ? a.display.captured_at : null,
     },
+    ...(typeof a.provider === 'string' && a.provider ? { provider: a.provider } : {}),
   }
 }
 
