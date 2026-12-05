@@ -76,6 +76,132 @@ def _mcp_content_text(payload: dict[str, Any]) -> str | None:
     return "\n".join(parts)
 
 
+#: Fields of a ``Json`` result item that may describe the run rather than carry its
+#: output. kiro-cli's shell envelope spells the exit code as a string
+#: (``"exit status: 0"``), so a text test alone would read every shell result
+#: as holding text its stdout display left out. Such a field is set aside only
+#: while its value reads as a run status (:func:`_is_run_status`): a free-text
+#: ``status`` beside ``stdout`` is output the display left out, like any field.
+_JSON_RESULT_STATUS_FIELDS = frozenset({"exit_status", "exit_code", "status", "returncode"})
+
+#: The words a run-status field holds, lower-cased.
+_RUN_STATUS_WORDS = frozenset(
+    {
+        "ok",
+        "success",
+        "succeeded",
+        "completed",
+        "complete",
+        "done",
+        "failed",
+        "failure",
+        "error",
+        "cancelled",
+        "canceled",
+        "timeout",
+        "killed",
+        "interrupted",
+    }
+)
+
+#: An exit code as a status field spells it: ``0``, ``-1``, ``exit status: 1``,
+#: ``exit code 127``. Three digits at most, so a number no exit code takes (a count
+#: a tool put in its ``status``) is output. The prefixes are compared exactly,
+#: case-folded, and the code must be one to three decimal digits.
+_RUN_STATUS_CODE_PREFIXES = ("exit status", "exit code", "exit_status", "exit_code")
+
+
+def _is_exit_code_text(text: str) -> bool:
+    """Whether ``text`` is an exit code, bare or behind an ``exit status``/``exit code`` prefix."""
+    code = text.casefold()
+    for prefix in _RUN_STATUS_CODE_PREFIXES:
+        if code.startswith(prefix):
+            code = code[len(prefix) :].removeprefix(":").removeprefix(" ")
+            break
+    code = code.removeprefix("-")
+    return 1 <= len(code) <= 3 and code.isdecimal()
+
+
+def _is_run_status(value: Any) -> bool:
+    """Whether a status field's value reads as a run status rather than as output.
+
+    A boolean or a null is never output. An integer is an exit code only within the
+    range one takes; any other value counts as output, so a reader that treats the
+    display as the whole result stands down rather than trusting it.
+    """
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return -255 <= value <= 255
+    if isinstance(value, str):
+        text = value.strip()
+        return not text or text.lower() in _RUN_STATUS_WORDS or _is_exit_code_text(text)
+    return False
+
+
+def _json_result_omits_text(payload: dict[str, Any]) -> bool:
+    """True when a ``Json`` result item carries output the ``stdout`` selection drops.
+
+    The display text of a ``Json`` item with a non-empty ``stdout`` is that
+    field alone, so a tool that also returned ``stderr``, or any other
+    output-bearing field (a non-blank string, a number, a non-empty object or
+    list), has output the dashboard row never shows. A reader of the row text
+    as evidence of the whole result, such as the chat runner's echo check for a
+    banner-shaped answer, needs to know the evidence is partial. A status field
+    (``exit_status``) is not output while it reads as a run status, and neither
+    is a boolean or a null.
+    """
+    return any(
+        key != "stdout"
+        and not (key in _JSON_RESULT_STATUS_FIELDS and _is_run_status(value))
+        and _json_value_is_output(value)
+        for key, value in payload.items()
+    )
+
+
+def _mcp_result_omits_output(payload: dict[str, Any]) -> bool:
+    """True when an MCP result envelope holds output its text blocks leave out.
+
+    The display text of a pure-text envelope is its ``content`` text blocks
+    (:func:`_mcp_content_text`), so ``structuredContent``, or any other
+    output-bearing field beside ``content``, never reaches ``tool_output``. The
+    ``isError`` flag is a boolean, which is not output; ``_meta`` counts when it
+    holds anything, since nothing keeps a server's output out of it.
+    """
+    return any(key != "content" and _json_value_is_output(value) for key, value in payload.items())
+
+
+def _json_value_is_output(value: Any) -> bool:
+    """Whether one ``Json`` field holds output a reader could echo.
+
+    A number counts (a count the tool returned is exactly what an answer may
+    repeat), and so does any value of an unknown type: claiming it holds nothing
+    would let its absence from the display read as proof.
+    """
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (dict, list, tuple)):
+        return bool(value)
+    return True
+
+
+def _json_result_holds_image(payload: dict[str, Any]) -> bool:
+    """Whether a ``Json`` result item is an MCP envelope that holds an image block.
+
+    kiro-cli forwards an MCP ``tools/call`` result verbatim as a ``Json`` item, so
+    an image the tool returned sits in its ``content`` list. Neither display of
+    that item (the envelope's text blocks, or ``json.dumps`` of the envelope)
+    carries the figure the image depicts, however small the encoded bytes are.
+    """
+    if not isinstance(payload, dict):
+        # An array or scalar ``data`` is plain output, never an MCP envelope.
+        return False
+    blocks = payload.get("content")
+    return isinstance(blocks, list) and any(tool_call_content_is_image(b) for b in blocks)
+
+
 # ACP tool-call ``content`` entry types this parser understands: ``content``
 # wraps a ContentBlock, ``diff`` becomes a unified diff in the tool_call
 # builder (``_build_tool_call_event``), ``terminal`` is a live-terminal handle
@@ -133,6 +259,42 @@ def tool_call_content_text(entry: Any) -> str | None:
         return None
     text = inner.get("text")
     return str(text) if text else None
+
+
+def tool_call_content_omits_text(entry: Any) -> bool:
+    """Whether one ``content`` entry holds result content ``tool_output`` leaves out.
+
+    True for a ContentBlock, wrapped (``{"type": "content", "content": {...}}``)
+    or bare, that :func:`tool_call_content_text` renders no text for -- an image,
+    an embedded ``resource``, a ``resource_link``, audio, or a block type Crew does
+    not know inside the wrapper. A text block whose text is empty carries
+    nothing. A ``diff`` or ``terminal`` entry is the tool call's own preview, not
+    result content, so it omits nothing either.
+    """
+    if not isinstance(entry, dict) or tool_call_content_text(entry):
+        return False
+    inner = entry.get("content")
+    if entry.get("type") == "content":
+        return isinstance(inner, dict) and inner.get("type") != "text"
+    return entry.get("type") in _KNOWN_CONTENT_BLOCK_TYPES - {"text"}
+
+
+def tool_call_content_is_image(entry: Any) -> bool:
+    """Whether one ACP tool-call ``content`` entry is an image block.
+
+    Reads the SAME two shapes :func:`tool_call_content_text` reads -- the
+    canonical wrapper ``{"type": "content", "content": {"type": "image", ...}}``
+    and the bare ``{"type": "image", ...}`` block -- so an image counts however
+    the backend framed it. The text parsers render nothing for an image (it is a
+    known block that legitimately carries no text), so a tool result that holds
+    one shows its pixels, and any number they depict, nowhere in ``tool_output``.
+    """
+    if not isinstance(entry, dict):
+        return False
+    inner = entry.get("content")
+    if not isinstance(inner, dict) and entry.get("type") == "image":
+        inner = entry
+    return isinstance(inner, dict) and inner.get("type") == "image"
 
 
 def _rendered_shape_type(value: Any) -> str:

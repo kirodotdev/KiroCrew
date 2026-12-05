@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_utils import (
     SUBAGENT_COMPLETION_KIND,
     _remove_queued_by_id,
     _stamped_turn_actor,
+    extend_user_authority,
     is_synthetic_payload_item,
     is_system_injection_item,
 )
@@ -958,13 +959,15 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     _refusal_notices_settled = turn._refusal_notices_settled
     slot = turn.slot
     state = turn.state
-    _had_person_steer = bool(getattr(slot, "_pending_steers", None))
+    _steers_before_settle = list(getattr(slot, "_pending_steers", None) or ())
+    _user_steers = [s for s in _steers_before_settle if slot._steer_user_origin.get(s)]
     _consumed_wake = _settle_consumed_steers(slot, event.text or "", state)
     if _consumed_wake is not None:
         # This turn took a loop's steered wake, so it carries that loop's cycle: a
         # fault that ends it is charged to the loop. It gains no wake authority. The
         # steer names the slot's live loop at its current generation.
         turn._wake_cycle = _consumed_wake
+    _had_person_steer = bool(_steers_before_settle)
     if _had_person_steer:
         # A person's steer is in this turn (kiro-cli echoes
         # consumption BEFORE the model's reply streams). Whether
@@ -973,6 +976,15 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
         # before the settle, which clears the entry.
         _person_steered_turn = True
         turn._person_steered_turn = _person_steered_turn
+    # The provider-budget banner's topic/count signal, read before the settle
+    # released the origin records. A consumed steer the session's own human typed
+    # extends the user authority the capacity gate and the count check read; a
+    # peer's or app's never does. Consumed means what the settle released:
+    # registered before, gone after.
+    _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
+    turn._user_authority_text, _ = extend_user_authority(
+        turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)
+    )
     if _refusal_notices:
         # Same echo, same parser as the user-steer ledger: an
         # empty echo is no evidence, and treating it as delivery

@@ -144,6 +144,7 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         _turn_actor=_turn_actor,
         _consumed_reported=turn._consumed_reported,
         _current_message=_current_message,
+        _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
     )
     _auth_required = True
@@ -191,6 +192,7 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
         _prompt_depth=_prompt_depth,
         _turn_emitted=_turn_emitted,
         _is_synthetic=_is_synthetic,
+        _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
         _stop_pressed=functools.partial(_stop_pressed, turn),
         turn=turn,
@@ -402,7 +404,9 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         )
         # The verbatim requeue carries the retry identity forward via
         # _queue_recovery itself (one mechanism for every recovery
-        # family), so this site needs no site-local re-stamp.
+        # family), so this site needs no site-local re-stamp. The
+        # recovery provenance is the current row's recognized owner,
+        # passed explicitly rather than reconstructed from the text.
         _queue_recovery(
             turn,
             0,
@@ -411,6 +415,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # Verbatim replay, tagged like its siblings: ORIGINAL for the
             # person's words, CONTINUATION for the runner's own text.
             payload=payload_for_replay(turn._is_synthetic),
+            provenance=turn._current_recovery_provenance,
         )
         # Fresh conversation ⇒ fresh ladder for the recovery cycle.
         slot._transient_5xx_retries = 0

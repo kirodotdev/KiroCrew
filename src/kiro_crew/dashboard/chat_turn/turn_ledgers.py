@@ -13,7 +13,11 @@ from kiro_crew.dashboard.chat_delivery import (
     SOUND_AUTOMATION_META_KEY,
     attachment_meta,
 )
-from kiro_crew.dashboard.chat_utils import RecoveryPayload
+from kiro_crew.dashboard.chat_utils import (
+    RECOVERY_PROVENANCE_META_KEY,
+    RecoveryPayload,
+    RecoveryProvenance,
+)
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.slot_queue_repository import (
@@ -101,6 +105,7 @@ def _queue_recovery(
     payload: str = "",
     extra_meta: dict | None = None,
     keep_merge_cards: bool = False,
+    provenance: RecoveryProvenance | None = None,
 ) -> str:
     """Queue a retry without losing a producer's consumption settlement.
 
@@ -225,6 +230,12 @@ def _queue_recovery(
         # retry. True keeps the peer quiet; False tells the drain not to fall
         # back to an unchanged automation actor. Restore trusts only False.
         _recovery_meta[SOUND_AUTOMATION_META_KEY] = turn._sound_automation
+    # Host-minted recovery ownership (see RecoveryProvenance). Callers that
+    # requeue within the current recovery episode pass its recognized owner; a
+    # producer that starts a new episode omits it, and an intentional ownership
+    # change names its tag.
+    if provenance is not None:
+        _recovery_meta[RECOVERY_PROVENANCE_META_KEY] = provenance.value
     if payload == RecoveryPayload.ORIGINAL and isinstance(_current_replay_message, dict):
         # ORIGINAL replays must preserve the triggering row's attachment
         # lists. The provider prompt already carries the full markers, but
@@ -380,6 +391,7 @@ def _requeue_owed_completion(turn) -> None:
             if _current_message is not None and isinstance(_current_message.get("meta"), dict)
             else None
         ),
+        provenance=turn._current_recovery_provenance,
     )
 
 
