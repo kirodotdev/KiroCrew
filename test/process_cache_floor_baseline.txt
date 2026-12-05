@@ -105,9 +105,6 @@ apps/builtins/issue_radar/backend/routes.py::_probe_inflight
 apps/builtins/issue_radar/backend/routes.py::_probe_memo
 apps/builtins/issue_radar/backend/store_repos.py::_ci_watch_generations
 apps/builtins/issue_radar/backend/watch.py::_watch_task
-apps/builtins/ops_mission_control/backend/providers/incidentio.py::_roster_cache
-apps/builtins/ops_mission_control/backend/providers/schedule_file.py::_login_cache
-apps/builtins/ops_mission_control/backend/registry.py::_registry
 apps/credential_masks.py::_cache
 apps/dev_mode.py::_dev_apps_cache
 apps/dev_mode.py::_watch_task

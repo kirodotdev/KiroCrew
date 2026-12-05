@@ -1296,10 +1296,8 @@ Masking a credential leaf as a FILE leaves its publish temp to account for separ
 because a mask covers a path and the temp has a different one. The gateway's two auth
 stores — `token_signing.key` and `refresh_chains.json` — publish through
 `auth-store-staging`, and so does every other gateway-written hidden FILE leaf in the
-data-home root that would otherwise stage beside itself with `atomic_write`: the Ops
-Mission Control secret store and policy ceiling (`ops_mission_control_secrets.json`,
-`ops_mission_control_policy.json`), and the data home's `.env`, which holds the
-chat-channel tokens.
+data-home root that would otherwise stage beside itself with `atomic_write`: the data
+home's `.env`, which holds the chat-channel tokens.
 They go through
 `hidden_leaf_staging.publish_through_auth_store_staging`,
 which stages with `atomic_write` inside the validated staging directory, renames onto the
@@ -4737,8 +4735,7 @@ no file, and a sandboxed process cannot create the file first with `disable_all`
   before any content reaches it, so the keystone never exists in a
   world-readable file: 0o600 on POSIX, owner-only DACL on Windows. On a
   lockdown failure `atomic_write` raises by default (the same fail-loud
-  contract the other keystone writers in `apps/builtins/*` use for their
-  `policy_store.py` and `secrets.py`), so a transient lockdown failure cannot
+  contract the other keystone writers keep), so a transient lockdown failure cannot
   leave the ceiling under the inherited parent DACL.
   `_reload_live_hooks` splices the new opt-out fields onto the live
   `HookManager` (preserving its flat hook keys) so the change enforces without

@@ -30,7 +30,6 @@
  1 apps/builtins/issue_radar/backend/github_queries.py
  5 apps/builtins/issue_radar/backend/gitlab_client.py
  2 apps/builtins/issue_radar/backend/http_routes/pr_actions.py
- 1 apps/builtins/ops_mission_control/backend/providers/cloudwatch.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
  3 apps/manifest_memory_providers.py

@@ -160,9 +160,9 @@ export default function SegmentedControl<T extends string = string>({ segments, 
   }, [])
 
   // Arrow/Home/End move focus only; Space/Enter (a native button click)
-  // commits. Several consumers write server state on every change (the update
-  // channel, the Ops Mission Control autonomy ceiling, tag agent policy), so
-  // keyboard traversal must never persist an option the user only passed over.
+  // commits. Some consumers write server state on every change (the update
+  // channel, tag agent policy), so keyboard traversal must never persist an
+  // option the user only passed over.
   const handleRadioKeyDown = useCallback((event: React.KeyboardEvent<HTMLButtonElement>, currentKey: T) => {
     const { key } = event
     const isNavigationKey = key === 'ArrowLeft' || key === 'ArrowUp' || key === 'ArrowRight'

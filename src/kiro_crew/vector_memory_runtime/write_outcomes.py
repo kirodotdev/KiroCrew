@@ -60,7 +60,7 @@ class EpisodicWriteOutcome(str, Enum):
     """What an episodic write DID, for callers that must tell refusals apart.
 
     ``write_episodic`` returns ``False`` for every refusal. A caller that
-    records refused rows as handled (the ops-mission-control ledger cursor) must
+    records refused rows as handled (a cursor over its own source rows) must
     retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, and
     a copy counts a ``DUPLICATE`` as already there, so each needs the cause the
     store decided, not a guess made afterwards.

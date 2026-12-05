@@ -130,21 +130,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.issueRadar.manifest.use_case_1'],
     configuration: ['apps.issueRadar.manifest.configuration_1'],
   },
-  'ops-mission-control': {
-    displayName: 'apps.opsMissionControl.manifest.display_name',
-    description: 'apps.opsMissionControl.manifest.description',
-    pageLabel: 'apps.opsMissionControl.manifest.page_label',
-    highlights: [
-      'apps.opsMissionControl.manifest.highlight_1',
-      'apps.opsMissionControl.manifest.highlight_2',
-      'apps.opsMissionControl.manifest.highlight_3',
-      'apps.opsMissionControl.manifest.highlight_4',
-      'apps.opsMissionControl.manifest.highlight_5',
-      'apps.opsMissionControl.manifest.highlight_6',
-    ],
-    useCases: ['apps.opsMissionControl.manifest.use_case_1'],
-    configuration: ['apps.opsMissionControl.manifest.configuration_1'],
-  },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',
     description: 'apps.workflows.manifest.description',

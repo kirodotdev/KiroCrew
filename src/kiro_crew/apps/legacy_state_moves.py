@@ -37,7 +37,7 @@ narrow: a row exists only for a layout core itself created, so the move's code i
 core's, and so is the row that binds it to the app. The built-in cannot declare it, since
 its package leaves the wheel while an adopted host still needs the move. A row goes with
 its move, once no supported upgrade path can still hold that layout.
-``test_builtin_adoption_pins.py`` fails on a key outside its stated exception list, and
+``test_builtin_adoption_names_no_app.py`` fails on a key outside its stated exception list, and
 ``test_core_md_notebook_decoupling.py`` and ``test_core_auto_research_decoupling.py`` list
 the Notes and Research Lab keys with that reason. Owning
 spec: app-kit-platform.md § Former built-in adoption, "A legacy state move holds the

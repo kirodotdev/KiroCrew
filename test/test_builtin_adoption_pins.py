@@ -1,8 +1,10 @@
-"""The adoption pin table: validation (matrix row 21), the shipped file, no app names in core (row 20)."""
+"""The adoption pin table: validation (matrix row 21) and the shipped file.
+
+Matrix row 20, no app names in the adoption modules, is ``test_builtin_adoption_names_no_app.py``.
+"""
 
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 
@@ -698,12 +700,130 @@ _SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
-        "version": "0.1.2",
-        "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
-        "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
-        "minAppSdkLevel": 10,
+        "commit": "9ad67c679dc532f3aaf1e6fc1816930e96190220",
+        "version": "0.2.4",
+        "treeSha256": "64a3f617ae46492d4f99805ff31095d9f2e85761e5aec205757df4b8cac2040c",
+        "archiveSha256": "0303d146b4fbf3fea8d7b7af3925b06c9348065ab5b47d5a3bb477aa667a7116",
+        "minAppSdkLevel": 58,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
+        # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
+        # commit that deleted it, its ``agentTools`` grant entry included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/ops-mission-control",
+                    "/api/apps/ops-mission-control/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "/api/approvals",
+                    "/api/approvals/*",
+                ],
+                "events": ["slots", "notification"],
+                "network": True,
+                "storage": True,
+                "cron": True,
+                "mcpTools": [
+                    "cron_add",
+                    "cron_list",
+                    "send_message",
+                    "spawn_run",
+                    "learn_add",
+                    "ops_mission_control_api",
+                ],
+                "webhookSource": True,
+                "slack": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/ops-mission-control",
+                    "/api/apps/ops-mission-control/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "/api/approvals",
+                    "/api/approvals/*",
+                ],
+                "events": ["slots", "notification"],
+                "slack": ["configuredChannels"],
+                "agentTools": ["ops_mission_control_api@f9ca1fe71886"],
+            },
+            "agentTools": {
+                "route": "agent-tools",
+                "tools": [
+                    {
+                        "name": "ops_mission_control_api",
+                        "title": "Call Ops Mission Control",
+                        "description": (
+                            "Call the Ops Mission Control app's HTTP API with the gateway's own "
+                            "credential. This is the ONLY way an agent session reaches that "
+                            "API: raw HTTP has no credential and is refused with 403, and no "
+                            "CLI or environment variable provides one. Use it for every call an "
+                            "ops-mission-control SOP asks for — reading "
+                            "state/signals/incidents/rotation/ledger, claiming and "
+                            "transitioning incidents, arming the rotation, posting ledger "
+                            "entries. Paths are rooted at the app base (pass '/state', not the "
+                            "full URL) and only the SOP surface is reachable: provider "
+                            "configuration, settings, webhook ingest and the human "
+                            "proposal-decision routes are deliberately not callable from here."
+                        ),
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "method": {
+                                    "type": "string",
+                                    "enum": ["GET", "POST"],
+                                    "description": "HTTP method",
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "enum": [
+                                        "/dispatch",
+                                        "/handover",
+                                        "/incident/action",
+                                        "/incident/claim",
+                                        "/incident/transition",
+                                        "/incidents",
+                                        "/ledger",
+                                        "/ledger/contradictions",
+                                        "/ledger/hygiene",
+                                        "/rotation",
+                                        "/rotation/arm",
+                                        "/signals",
+                                        "/state",
+                                    ],
+                                    "description": (
+                                        "API path relative to /api/apps/ops-mission-control. "
+                                        "GET: /state /signals /incidents /handover /rotation "
+                                        "/ledger /ledger/contradictions. POST: /dispatch "
+                                        "/incident/transition /incident/claim /incident/action "
+                                        "/rotation/arm /ledger /ledger/hygiene."
+                                    ),
+                                },
+                                "query": {
+                                    "type": "string",
+                                    "maxLength": 512,
+                                    "description": (
+                                        "Optional query string without the leading '?', GET "
+                                        "only — e.g. 'status=investigating' or 'id=INV-42' on "
+                                        "/incidents"
+                                    ),
+                                },
+                                "body_json": {
+                                    "type": "string",
+                                    "maxLength": 32768,
+                                    "description": (
+                                        "JSON object for POST bodies, serialized as a string — "
+                                        'e.g. \'{"id": "INV-42", "status": "resolved"}\' '
+                                        "for /incident/transition"
+                                    ),
+                                },
+                            },
+                            "required": ["method", "path"],
+                        },
+                        "maxResultChars": 60000,
+                    },
+                ],
+            },
+        },
     },
     {
         "name": "crew-companion",
@@ -1022,78 +1142,6 @@ def test_a_deleted_copy_keeps_its_limits_only_through_its_frozen_row(tmp_path, m
 def test_the_package_ships_the_pin_file():
     setup = (_SRC.parents[1] / "setup.cfg").read_text(encoding="utf-8")
     assert "apps/adoption-pins.json" in setup
-
-
-_ADOPTION_MODULES = (
-    "apps/builtin_adoption.py",
-    "apps/builtin_adoption_apply.py",
-    "apps/builtin_adoption_baseline.py",
-    "apps/builtin_adoption_checks.py",
-    "apps/builtin_adoption_fetch.py",
-    "apps/builtin_adoption_markers.py",
-    "apps/builtin_adoption_mcp.py",
-    "apps/builtin_adoption_pins.py",
-    "apps/builtin_adoption_state.py",
-    "apps/manager_adopt.py",
-    "apps/agent_config_writer.py",
-    "apps/legacy_state_moves.py",
-)
-
-#: The one stated exception to "no adoption module names a built-in": the row keys of
-#: ``legacy_state_moves.LEGACY_STATE_MOVES``. A row binds a move out of a layout core
-#: itself created (so the move's code is core's) to the app it moves state for, and goes
-#: with that move once no supported upgrade path can still hold the layout
-#: (app-kit-platform.md § 33, "A legacy state move holds the swap"). A new row fails here
-#: until it is listed with the same reason.
-_STATED_NAME_EXCEPTIONS: dict[str, frozenset[str]] = {
-    "apps/legacy_state_moves.py": frozenset({"auto-research", "md-notebook"}),
-}
-
-
-def _builtin_identifiers() -> set[str]:
-    """Every built-in name and package dir, and every pinned name with its package spelling.
-
-    The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
-    """
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-    from kiro_crew.apps.execution import _shipped_builtin_apps
-
-    names = set(BUILTIN_NAMES)
-    for root, name in _shipped_builtin_apps():
-        names |= {name, root.name}
-    document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
-    for name in parse_adoption_pins(document):
-        names |= {name, name.replace("-", "_")}
-    return names
-
-
-def _string_literals(source: str) -> set[str]:
-    return {
-        node.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
-
-
-@pytest.mark.parametrize("rel", _ADOPTION_MODULES)
-def test_no_adoption_module_names_a_shipped_built_in(rel):
-    builtins = _builtin_identifiers()
-    assert builtins, "the census found no shipped built-in"
-    literals = _string_literals((_SRC / rel).read_text(encoding="utf-8"))
-    assert sorted(literals & builtins) == sorted(_STATED_NAME_EXCEPTIONS.get(rel, ()))
-
-
-def test_the_legacy_state_move_rows_are_the_stated_exception():
-    """The live keys, not only the literals: a key spelled through a constant counts too."""
-    from kiro_crew.apps.legacy_state_moves import LEGACY_STATE_MOVES
-
-    assert set(LEGACY_STATE_MOVES) == _STATED_NAME_EXCEPTIONS["apps/legacy_state_moves.py"]
-    assert set(LEGACY_STATE_MOVES) <= _builtin_identifiers()
-
-
-def test_the_literal_scan_finds_a_planted_name():
-    some = sorted(_builtin_identifiers())[0]
-    assert some in _string_literals(f"X = {some!r}\n")
 
 
 # --------------------------------------------------------------------------- #
