@@ -3489,22 +3489,45 @@ active agent does not reach it whole (its `tools` is not `"*"` and names neither
 `"*"` nor `@<server>`, or an `excludedTools` entry could cover one of its tools:
 `@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, `@powers`
 or any glob), when its entry has a key outside
-`command`, `args`, `env`, `type`, `timeout`, `timeoutMs`, `versionNegotiation` (a
-no-op `disabled: false` or `disabledTools: []` aside) or a `versionNegotiation`
-KAS does not know, or when an `env` value holds `${` (KAS expands a reference only
+`command`, `args`, `env`, `type`, `timeout`, `timeoutMs`, `versionNegotiation`,
+`waitForReady` (a no-op `disabled: false` or `disabledTools: []` aside), a
+`versionNegotiation` KAS does not know or a `waitForReady` that is not a bool, or
+when an `env` value holds `${` (KAS expands a reference only
 in the block and passes a session-level element's env verbatim, measured on the
-0.66.33 bundle). No user server moves for an agent whose block keeps one of its
-own that sets `waitForReady` (`kas_agents_session_hoist.hoist_servers_for_session`).
-That key keeps its entry in the block, KAS queues the block behind the
-session-level array when the session starts in the start agent
-(`kas_start_agent`), and each prompt waits for that server only for its own
-`timeout`. Every moved server would connect ahead of it, and with enough of them
-KAS refuses the first prompt with `Required MCP server <name> did not become
-ready in time`. Such an agent's block is sent with its waited servers first and
-the rest in map order, because a session that starts in the agent itself (one
-that mounts the sub-agent tool, a full batch, a `session/load`) queues the block
-ahead of the array, in the order it is sent. Each classic server of such an
-agent is started twice. The
+0.66.33 bundle). A moved server that sets `waitForReady` carries it in
+`_meta.kiro`, where KAS reads it (a top-level key of a session-level element is
+dropped by the 0.66.117 engine's parse), and goes right after Crew's own servers
+(`kas_agents_session_hoist._managed_first`). KAS then holds every prompt until it
+has connected, for at most its `timeout`, and `session/new` too: when any
+session-level server sets the key, the engine answers `session/new` only once every
+waited server has connected (or the longest of their budgets ran out), and
+`session/load` does not wait. So that request's own timeout grows by the longest
+connect budget of every waited server, in the array or in the block of the agent
+the session starts in (`_meta.kiro.modeId`; `kas_agents_session_hoist.waited_start_secs`,
+KAS's 60 s when an entry names none, at most 600 s); the waits after it keep the
+plain budget. The start holds its session-start gate permit (`runtime_start`)
+while the server connects, where, with none in the array, a waited server in the
+block holds only the first prompt; one that never connects fails the start, not
+the first prompt. The prompt wait has no agent
+filter, so a prompt of another agent of the batch waits for it too. shortcut: a
+waited server the engine starts from an `mcp.json` or a power is not counted (the
+engine also waits for powers after the rest, not alongside), the
+hold lands in the start-latency samples the adaptive controller reads (a p95 over
+30 s is its slow-start signal), and a sub-agent's startup watchdog
+(`SubagentManager._startup_deadline`) is not widened by it, so a waited server
+whose own budget runs past that window is reaped there first; revisit if a
+waited server that slow is reported. For an agent whose block declares a server with
+`waitForReady`, its own servers move all or none
+(`kas_agents_session_hoist.hoist_servers_for_session`): they move only when every
+server of its block moves. Otherwise none moves, the block is sent with its waited
+servers first and the rest in map order, and each classic server of that agent is
+started twice. Either partial move would queue a server ahead of a waited one: KAS
+queues the session-level array before the block when the session starts in the
+start agent (`kas_start_agent`), and the block before the array when it starts in
+the agent itself (one that mounts the sub-agent tool, a full batch, a
+`session/load`); each prompt waits for a waited server only for its own `timeout`,
+and with enough servers ahead of it KAS refuses the first prompt with `Required
+MCP server <name> did not become ready in time`. The
 session-level array reaches every agent of the batch, so
 each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the
@@ -3564,12 +3587,18 @@ spawn queue after a restart can take longer than 60 s. The engine
 copies every `_meta.kiro` key of a session-level entry into the server's config
 from 0.66.111 on; 0.66.102 and older read only `disabledTools`, `waitForReady`
 and `versionNegotiation` there and ignore the timeout. A pooled broker stub of
-any other server (`mcp_mount_check.stub_server`) carries `_meta.kiro.timeout`
-only: the `timeout` (or `timeoutMs`) it copies from its declaration, which KAS
+any other server (`mcp_mount_check.stub_server`) carries `_meta.kiro.timeout`:
+the `timeout` (or `timeoutMs`) it copies from its declaration, which KAS
 does not read on a session-level element, else the active agent's block default
 (`_crewSettingsMcp`, `kas_settings_mcp.stamp_settings_mcp`; 120 s for an agent
 that carries no stamp), so the server gets
-the budget `finish_settings_mcp` would give it in the block instead of 60 s. Any
+the budget `finish_settings_mcp` would give it in the block instead of 60 s. It
+also carries `_meta.kiro.waitForReady: true` when its declaration sets the key
+(the stub keeps it only at the top level, where KAS drops it) and the active
+agent loads the server (it is not in that agent's `kas_settings_mcp.excluded_whole`),
+and then goes right after Crew's own servers instead of in name order, as a moved
+waited server does (above). A stub kept only for a sub-agent target holds nothing
+back. Any
 other caller entry, non-managed or command-less, keeps the host defaults (a moved
 user server carries its own, above), and the agent-block path carries no pin.
 
