@@ -6039,8 +6039,9 @@ then formats them only in `spec_keys_notice`. Both gate rows use
 `platform.spec_denied_gate.shell_denies_match`: a match is refused by
 `spec-denies`, a definite no-match keeps the normal approval policy, and an
 unknown result holds a worker's non-read-only command at `spec-unjudged-denies`.
-Unknown includes redirects, chains containing `#` or `[[`, and non-ASCII commands
-against ASCII-only patterns. The preview and the kit view return these
+Unknown includes a redirect `allowed_commands.split_redirects` does not take off (a
+plain one, `> out.log` or `2>&1`, comes off before the judge reads the command),
+chains containing `#` or `[[`, and non-ASCII commands against ASCII-only patterns. The preview and the kit view return these
 conditional entries as `conditional_denies`, apart from `unenforced_denies`
 (`mate_spec_policy.conditional_denies`), and the pane names them in a second
 group, "Blocked commands it can check only in simple form", under a sentence

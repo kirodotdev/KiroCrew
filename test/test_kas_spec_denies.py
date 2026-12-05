@@ -388,7 +388,8 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
         ("ls --% && docker push x", False),
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
-        ("docker push x > out", False),
+        ("docker push x > out", True),
+        ("docker push x > 'out'", False),
         ("cd app\ndocker push x", False),
         ("docker push x &", False),
         ("docker\tpush x", False),
@@ -399,7 +400,8 @@ def test_an_uncarried_deny_refuses_each_command_of_a_chain_not_a_substitution(
     command: str, refused: bool
 ) -> None:
     """What the notice says, measured at the gate: with the uncarried record and no
-    grant, a chain is refused piece by piece; a substitution or a redirect is not."""
+    grant, a chain is refused piece by piece, its plain redirects taken off; a
+    substitution, or a redirect the splitter does not read, is not."""
     out, grant = _project(toolsSettings=_UNCARRIED)
     tier = _judge(_shell(command), out, grant).tier
     assert (tier == "spec-denies") is refused

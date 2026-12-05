@@ -94,11 +94,16 @@ def _is_write(call: ToolCall, names: tuple[str, ...]) -> bool:
 def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool | None:
     """The refusal row's shell judgement: match, definite no-match, or unknown.
 
-    A redirect or unsplittable command is unknown. A ``#`` or ``[[`` in a chain
-    can change which pieces execute, so those chains are unknown too. A match
-    wins over an unknown piece, preserving the ordinary session's refusal.
+    The plain redirects the grant check takes off come off here first
+    (``allowed_commands.split_redirects``, as ``chain_matches_all`` applies it),
+    so ``yes > out.log 2>&1`` is judged as ``yes``; what a redirect opens is not
+    judged here (``platform.redirect_floor`` does that). Any other redirect, or a
+    command that does not split into plain commands, is unknown. A ``#`` or ``[[``
+    in a chain can change which pieces execute, so those chains are unknown too.
+    A match wins over an unknown piece, preserving the ordinary session's refusal.
     """
-    pieces = allowed_commands.chain_commands(command) or ()
+    split = allowed_commands.split_redirects(command)
+    pieces = allowed_commands.chain_commands(split[0]) if split is not None else None
     if not pieces or (len(pieces) > 1 and ("#" in str(command) or "[[" in str(command))):
         return None
     unknown = False
@@ -115,10 +120,12 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
     refusal is the spec's state, as for ``spec-shell-allowlist``.
 
-    A chain is judged one command at a time (``allowed_commands.chain_commands``)
+    A chain is judged one command at a time (``allowed_commands.chain_commands``),
+    its plain redirects taken off first (``allowed_commands.split_redirects``),
     and refused when a deny names any of them. A command that does not split there
     (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
-    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
+    ``[[`` in a chain, any other redirect, ``$(...)``, a backtick) is not refused
+    here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None

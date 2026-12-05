@@ -5076,11 +5076,14 @@ The `spec-denies` deny row refuses a call a deny names: a shell command one
 (`make clean` refuses `make clean now`, not `make cleanup`), while the grant check
 reads every leading piece, so a mid-word match only asks, or a write whose target, in any spelling, a deny
 covers. A chain is judged one command at a time with the grant side's splitter
-(`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), so `docker push x && true`
-or `true; docker push x` is refused when a deny names one of its commands; a
-command that does not split there (a quote, backslash, `#`, non-ASCII character or
-PowerShell `--%` in a chain, a redirect, `$(...)`, a backtick) is not refused by the
-row, as before, and the recorded grant does not cover it. The row adds two cases
+(`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), its plain redirects taken
+off first as the grant check takes them (`allowed_commands.split_redirects`; what a
+redirect opens is `redirect_floor`'s to judge, never a deny's), so `docker push x && true`,
+`true; docker push x` or `docker push x > out.log 2>&1` is refused when a deny names
+one of its commands; a command that does not split there (a quote, backslash, `#`,
+non-ASCII character or PowerShell `--%` in a chain, any other redirect, `$(...)`, a
+backtick) is not refused by the row, as before, and the recorded grant does not
+cover it. The row adds two cases
 itself: a `#` may start a comment that holds a separator, so a piece after it
 might never run; and inside a `[[ ... ]]` test a separator is part of the test,
 not a new command (`(( ... ))` already holds a parenthesis, so it never splits). `spec-builtin-grant` honours the recorded grant only after the same
@@ -5171,7 +5174,7 @@ before, and the session-start notice names it as not refused
 (`kas_spec_denies.unread_denied_commands`). A refused uncarried entry is named too,
 marked `GATE_JUDGED_MARK` ("refused by Kiro Crew's gate"), and the notice says what
 the row does not judge: any command `allowed_commands.chain_commands` cannot split
-into plain commands (`$(...)`, a backtick, a redirect, a newline, a lone `&`, a tab,
+into plain commands once its plain redirects are off (`$(...)`, a backtick, any other redirect, a newline, a lone `&`, a tab,
 a `( )` group, a quote, a backslash, a non-ASCII character, PowerShell's `--%`, `#` or `[[`
 in a chain, past the length or part bounds),
 which runs without a refusal (`spec_denied_gate.spec_denies_refusal`). An
