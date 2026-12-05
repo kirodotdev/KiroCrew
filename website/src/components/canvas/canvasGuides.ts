@@ -18,6 +18,8 @@ export interface Guides { lines: GuideLine[]; gaps: GuideGap[] }
 export type Anchors = readonly number[]
 const ALL: Anchors = [0, 0.5, 1]
 const SAME = 0.5
+/** Two gaps this close count as equal: a centred spot between shapes can land half a unit off after rounding. */
+const GAP_SAME = 1
 /** How far a spacing marker sits beyond the shapes it measures. */
 const MARK_OFFSET = 12
 
@@ -25,6 +27,10 @@ const lo = (b: Box, a: Axis) => (a === 'x' ? b.x : b.y)
 const len = (b: Box, a: Axis) => (a === 'x' ? b.w : b.h)
 const hi = (b: Box, a: Axis) => lo(b, a) + len(b, a)
 const cross = (a: Axis): Axis => (a === 'x' ? 'y' : 'x')
+/** Whether `o` holds all of `b`: a section or background the shape sits in, never a neighbour of it. */
+const contains = (o: Box, b: Box) => o.x <= b.x && o.y <= b.y && o.x + o.w >= b.x + b.w && o.y + o.h >= b.y + b.h
+/** The shapes in a row beside `box` on `axis`: those that overlap it across, bar the ones it sits inside. */
+const rowOf = (box: Box, others: Box[], axis: Axis) => others.filter(o => overlaps(o, box, cross(axis)) && !contains(o, box))
 const overlaps = (a: Box, b: Box, axis: Axis) => lo(a, axis) < hi(b, axis) && lo(b, axis) < hi(a, axis)
 const shift = (b: Box, axis: Axis, d: number): Box => (axis === 'x' ? { ...b, x: b.x + d } : { ...b, y: b.y + d })
 
@@ -51,7 +57,7 @@ function pull(box: Box, others: Box[], axis: Axis, tol: number, anchors: Anchors
     for (const o of others) for (const g of ALL) offer(lo(o, axis) + g * len(o, axis) - at)
   }
   if (spacing) {
-    const row = others.filter(o => overlaps(o, box, cross(axis))).sort((p, q) => lo(p, axis) - lo(q, axis))
+    const row = rowOf(box, others, axis).sort((p, q) => lo(p, axis) - lo(q, axis))
     const w = len(box, axis)
     // A spacing spot counts only where the box would sit clear of every shape in the row.
     const spot = (to: number) => {
@@ -105,12 +111,12 @@ export function guidesFor(box: Box, others: Box[], xs: Anchors = ALL, ys: Anchor
       }
     }
     if (!spacing) continue
-    const row = [...others.filter(o => overlaps(o, box, c)), box].sort((p, q) => lo(p, axis) - lo(q, axis))
+    const row = [...rowOf(box, others, axis), box].sort((p, q) => lo(p, axis) - lo(q, axis))
     const at = row.indexOf(box)
     const gapAt = (i: number) => lo(row[i + 1], axis) - hi(row[i], axis)
     const mine = [at - 1, at].filter(i => i >= 0 && i + 1 < row.length && gapAt(i) >= 1).map(gapAt)
     for (const g of mine) {
-      const equal = row.slice(0, -1).map((_, i) => i).filter(i => Math.abs(gapAt(i) - g) < SAME)
+      const equal = row.slice(0, -1).map((_, i) => i).filter(i => Math.abs(gapAt(i) - g) <= GAP_SAME)
       if (equal.length < 2) continue
       for (const i of equal) {
         const [p, q] = [row[i], row[i + 1]]

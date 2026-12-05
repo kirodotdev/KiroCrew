@@ -46,6 +46,22 @@ describe('guide geometry', () => {
     expect(snapDelta(box(-20, 0, 50, 100), row, 6, [], [], true).dx).toBeNull()
   })
 
+  it('spaces a shape inside a section: the section that holds it is no neighbour and blocks no spot', () => {
+    // Section 0..600; A 24..124 and B 170..270 are 46 apart; a 100-wide card at 318 is 2 off the equal gap at 316.
+    const others = [box(0, 0, 600, 200), box(24, 20), box(170, 20)]
+    expect(snapDelta(box(318, 20), others, 6, [], [], true).dx).toBe(-2)
+    const g = guidesFor(box(316, 20), others, [], [], true)
+    expect(g.gaps.map(m => [m.from, m.to])).toEqual([[124, 170], [270, 316]])
+    // A section beside the card, not around it, still counts as a shape in the row.
+    expect(snapDelta(box(318, 20), [box(420, 0, 100, 200), box(24, 20), box(170, 20)], 6, [], [], true).dx).toBe(-2)
+  })
+
+  it('counts gaps within a unit as equal, so a centred spot with an odd space still gets its markers', () => {
+    // 127 free between A and B leaves a 50-wide card gaps of 38 and 39 once rounded.
+    const g = guidesFor(box(138, 0, 50, 100), [box(0, 0, 100, 100), box(227, 0, 100, 100)], [], [], true)
+    expect(g.gaps).toHaveLength(2)
+  })
+
   it('draws no spacing marker for a gap that matches nothing', () => {
     expect(guidesFor(box(300, 0), [box(0, 0), box(150, 0)].slice(0, 1), [], [], true).gaps).toEqual([])
   })
@@ -153,5 +169,13 @@ describe('guides in the editor', () => {
     drag([300, 300], [403, 398])
     expect(latest().shapes[1].w).toBe(104)
     expect(latest().shapes[1].y).toBe(300)
+  })
+
+  it('a card moved inside a section snaps to the equal gap between its neighbours', () => {
+    const section: Shape = { id: 's', kind: 'section', x: 0, y: 0, w: 600, h: 200, text: '', color: 'silver' }
+    show([section, rect('a', 24, 20, 100, 100), rect('b', 170, 20, 100, 100), rect('c', 400, 20, 100, 100)])
+    // The grid alone would put the card at 324; the equal gap is 316.
+    drag([450, 70], [368, 70])
+    expect(latest().shapes.find(s => s.id === 'c')!.x).toBe(316)
   })
 })
