@@ -570,8 +570,9 @@ export function useTranscriptPaging({
   }, [activeSlot, setPinExpanded, setPinned])
 
   // Stable: setRefusedPress never changes, so the steer callback is not rebuilt.
-  const reportSlashRefusal = useCallback((res: { stage?: SlashStage; error?: string }) => {
-    setRefusedPress(slashRefusal(res))
+  // `null` takes the notice down (a /workflow-* command went through).
+  const reportSlashRefusal = useCallback((res: { stage?: SlashStage; error?: string } | null) => {
+    setRefusedPress(res ? slashRefusal(res) : null)
   }, [setRefusedPress])
   return {
     handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal,
