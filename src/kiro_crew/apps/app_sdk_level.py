@@ -308,6 +308,13 @@ count of deliberate model picks on the slot; ``model_pick_by_runtime``, whether 
 newest was the gateway's own write; ``model_withheld``, the backend's verdict on the
 slot's model; and ``retry_queued``, whether a retry of a message sent with consumption
 callbacks waits in the slot's queue.
+
+Level 53 adds ``legacy`` on ``ctx.chat_slots.read_log``: a former built-in whose
+adoption pin row names the core crew log entry types its ledger writer appended
+(``legacyLogEntryTypes``) reads back, from its own slots' units, the entries of those
+types the gateway's own writer signed, beside its ``app:<name>/`` ones, so the record it
+held before the seam is not lost. It reads only, and a pin table or row that cannot be
+read refuses the read and writes a denial row.
 """
 
-APP_SDK_LEVEL = 52
+APP_SDK_LEVEL = 53
