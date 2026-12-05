@@ -4672,6 +4672,7 @@ scope or `yolo_max_seconds` bounds it, and it is refused when an `approval_modes
 policy denies `yolo`. The grant is the dashboard's only (`SafetyOverride.is_cli_launch`):
 Slack's `is_yolo_mode` ignores it, and so does a dashboard turn a channel message
 started or steered, or one in a channel-linked slot (`DashboardState.yolo_reaches`),
+and so does a Kiro Workflows step of such a chat (`chat_turn/kas_step_mode._kas_step_mode_reader`),
 and so do dashboard channel agents.
 Those keep asking exactly as without the flag. Other channels already auto-approve
 under the flag itself. That policy, and picking another mode in the dashboard,

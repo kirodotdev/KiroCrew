@@ -485,6 +485,8 @@ class DashboardHooks:
       held step ask (gap 6); ``retire(key)`` marks it read once the ask is gone.
     - ``append_marker(slot_key, content, meta) -> bool``: append one notice row
       to a chat's transcript (gap 10), True when written.
+    - ``changed(revision)``: the router's revision moved; called on the loop by
+      every bump and must return at once (the dashboard coalesces and pushes).
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
@@ -496,6 +498,7 @@ class DashboardHooks:
     notify: Callable[[str, str, str, str, Mapping[str, Any]], None] | None = None
     retire: Callable[[str], None] | None = None
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
+    changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
 
 

@@ -43,6 +43,7 @@ from kiro_crew.dashboard.slot_ownership import (
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -736,6 +737,21 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         else:
             return web.json_response(
                 {"error": "index or ts required", "code": "index_or_ts_required"}, status=400
+            )
+
+        # The rewind route's Kiro Workflows guard, on this sibling door: this
+        # edit discards the same native conversation (``discard_conversation``
+        # below), so a live run launched from this message on is refused here
+        # too, before any mutation.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[index].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
             )
 
         # A hold a restart restored into this idle slot is owed to this turn, above

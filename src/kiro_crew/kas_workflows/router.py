@@ -296,10 +296,30 @@ class KasWorkflowRouter:
         self._marked_ends: dict[str, None] = {}
         #: Crew "always allow in this step" grants: step session -> grant keys.
         self._step_grants: dict[str, set[str]] = {}
-        #: Bumped on every change a surface would render; a cheap poll key.
-        self.revision = 0
-        #: Bumped on every ``recipes_changed`` push (the recipe list's poll key).
+        #: Backs :attr:`revision`; set directly here so construction fires no hook.
+        self._revision = 0
+        #: Bumped on every ``recipes_changed`` push (the recipe list's change key).
         self.recipes_revision = 0
+
+    @property
+    def revision(self) -> int:
+        """The counter every surface reads as its change key.
+
+        Moved on every change a surface would render, from any of the router's
+        modules; each move reaches the dashboard's ``changed`` hook at once.
+        """
+        return self._revision
+
+    @revision.setter
+    def revision(self, value: int) -> None:
+        self._revision = value
+        changed = self._hooks.changed
+        if changed is None:
+            return
+        try:
+            changed(value)
+        except Exception:  # noqa: BLE001 -- a hook costs the signal, never the run
+            logger.debug("KAS workflow changed hook failed", exc_info=True)
 
     # ── Sinks (run ON a runtime's reader loop: never block) ──
 
