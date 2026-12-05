@@ -836,11 +836,15 @@ heading right after the key list. The code adds one floor, on CREATE only: after
 a key the store does not hold yet, unless its value appears as a whole word in a
 user turn the person wrote (`person_wrote`, after Unicode NFC on both): not inside
 a path, an email address or an identifier (`rkim.py`, `j_rkim`), and never in an
-agent relay, an automation turn (a cron run carries the automation principal) or a
-turn stamped with another person. The rule asks the model to store a name exactly
-as the user wrote it, in their script, so the check can find it. It stops a name that appears nowhere in the person's words. Two
-limits are accepted. The check reads no meaning, so a pasted email or a quoted
-coworker's name passes it. A key the store already holds, and a delete, pass
+agent relay, an automation turn (every envelope `session_summary.is_injected_text`
+names, and a cron run, which carries the automation principal) or a turn stamped
+with another person. Email addresses are blanked out of the turn before the
+search. The rule asks the model to store a name exactly
+as the user wrote it, in their script, so the check can find it. It stops a name that appears nowhere in the person's words. Three
+limits are accepted. The check reads no meaning, so a quoted coworker's name
+passes it. A process that never learned the configured owner id (`kirocrew
+consolidate` when the gateway runs with one) cannot tell the owner's stamped turns
+from another person's, so a name the owner wrote there is dropped, never invented. A key the store already holds, and a delete, pass
 unchanged: a wrong stored name is fixed by the paths every fact takes (V1: a later
 consolidation write; V2: the person approves the pending proposal, or edits the
 fact on the Memory page). History prose, episodes, the other identity facts and

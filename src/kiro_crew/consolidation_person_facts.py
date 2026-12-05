@@ -6,9 +6,14 @@ for "the user" unless the person named themselves, and the code keeps a NEW name
 fact only when its value appears in a turn the person wrote.
 
 shortcut: the code check reads no meaning. It stops a name that appears nowhere
-in the person's words, and cannot tell a pasted email or a quoted coworker from
-the person speaking about themself. A name the store already holds is changed
-only by the paths every other fact takes.
+in the person's words (an email address does not count as their words), and
+cannot tell a quoted coworker from the person speaking about themself. A name
+the store already holds is changed only by the paths every other fact takes.
+shortcut: a process that never learned the configured owner id (the
+``kirocrew consolidate`` command, when the gateway was started with one) cannot
+tell the owner's stamped turns from another person's, so a name the owner wrote
+there is dropped, never invented; read the owner id in that process if this
+matters.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ _NAME_KEY = re.compile(
     r"(?:(?:first|last|full|given|family|middle|preferred|display|real|legal|nick|"
     r"english|chinese|native|birth)_?)?(?:name|surname)(?:_[a-z]{2})?"
 )
-_AUTOMATION_PREFIXES = ("[Cron notification", "[Subagent completion", "[auto-nudge")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Characters a path, an email address or an identifier puts around a login
 # ("/srv/rkim", "rkim@", "rkim.py", "j_rkim"); a name inside one is not a name.
 _TOKEN_BEFORE = r"(?<![/@\\.-])(?<![A-Za-z0-9]_)"
@@ -55,24 +60,27 @@ def _normal(text: str) -> str:
 
 
 def _text(message: dict) -> str | None:
+    """The message's text, with every email address blanked out."""
     content = message.get("content")
-    return _normal(content) if isinstance(content, str) else None
+    return _EMAIL.sub(" ", _normal(content)) if isinstance(content, str) else None
 
 
 def _from_the_person(message: dict) -> bool:
     """Whether *message* is a user turn the person (or the owner, on a shared Crew) wrote.
 
-    An agent relay, an automation turn (a cron run is stamped with the automation
-    principal) and a turn stamped with another person never are. An unstamped user
-    turn (a channel turn, an older transcript) is.
+    An agent relay, an automation turn (every injected envelope
+    :func:`kiro_crew.session_summary.is_injected_text` names, and a cron run stamped
+    with the automation principal) and a turn stamped with another person never
+    are. An unstamped user turn (a channel turn, an older transcript) is.
     """
     from kiro_crew.memory_origin_gate import TURN_AGENT, classify_turn
+    from kiro_crew.session_summary import is_injected_text
     from kiro_crew.shared_crew.attribution import is_person, message_author
     from kiro_crew.shared_crew.contracts import PrincipalKind
     from kiro_crew.shared_crew.owner import is_owner_principal
 
     text = _text(message)
-    if message.get("role") != "user" or text is None or text.startswith(_AUTOMATION_PREFIXES):
+    if message.get("role") != "user" or text is None or is_injected_text(text):
         return False
     if classify_turn(message) == TURN_AGENT:
         return False

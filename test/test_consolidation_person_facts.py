@@ -198,6 +198,8 @@ def test_another_persons_turn_never_holds_the_owners_name():
     ("text", "value", "wrote"),
     (
         ("Mail the report to alex.smith@example.com", "Alex", False),
+        ("Mail the report to alex+reports@example.com", "Alex", False),
+        ("Ask Alexander to review it", "Alex", False),
         ("Open Alex.py and fix it", "Alex", False),
         ("Look in /srv/小明/docs", "小明", False),
         ("Run it as j_alex", "Alex", False),
@@ -211,6 +213,21 @@ def test_a_name_counts_as_a_word_and_never_inside_a_path_or_address(text, value,
     from kiro_crew.consolidation_person_facts import person_wrote
 
     assert person_wrote(value, [{"role": "user", "content": text}]) is wrote
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "[Subagent batch completion event] Alex finished the review.",
+        "[Monitor wake] Alex's PR went green.",
+        "[Work-ledger wake] item for Alex is done.",
+        "=== Restored context === Alex asked for this.",
+    ),
+)
+def test_an_injected_envelope_never_holds_the_users_name(text):
+    from kiro_crew.consolidation_person_facts import person_wrote
+
+    assert not person_wrote("Alex", [{"role": "user", "content": text}])
 
 
 def test_a_cron_run_never_holds_the_users_name():

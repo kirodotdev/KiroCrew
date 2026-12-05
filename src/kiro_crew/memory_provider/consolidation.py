@@ -25,8 +25,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
+from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.memory_provider import chokepoints
 from kiro_crew.memory_provider.contract import NewItem, ProviderError, truncate_text
 
