@@ -9958,6 +9958,11 @@
       "check_updates": "अपडेट देखो",
       "refused": "यह लिंक उस जगह को नहीं खोल सकता।",
       "open_settings": "सेटिंग्स खोलो"
+    },
+    "externalOpenFailed": {
+      "title": "ब्राउज़र नहीं खुल सका",
+      "copy": "लिंक कॉपी करो",
+      "copied": "कॉपी हो गया"
     }
   },
   "hooks": {

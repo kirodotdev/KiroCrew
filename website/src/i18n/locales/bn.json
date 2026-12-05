@@ -9958,6 +9958,11 @@
       "check_updates": "আপডেট দেখো",
       "refused": "এই লিংক ওই জায়গাটা খুলতে পারে না।",
       "open_settings": "সেটিংস খোলো"
+    },
+    "externalOpenFailed": {
+      "title": "ব্রাউজার খোলা গেল না",
+      "copy": "লিঙ্ক কপি করো",
+      "copied": "কপি হয়েছে"
     }
   },
   "hooks": {

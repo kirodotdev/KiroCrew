@@ -10165,6 +10165,11 @@
       "check_updates": "Verificar atualizações",
       "refused": "Este link não pode abrir esse lugar.",
       "open_settings": "Abrir Configurações"
+    },
+    "externalOpenFailed": {
+      "title": "Não foi possível abrir o navegador",
+      "copy": "Copiar link",
+      "copied": "Copiado"
     }
   },
   "hooks": {

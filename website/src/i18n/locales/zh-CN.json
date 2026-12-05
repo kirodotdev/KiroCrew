@@ -9751,6 +9751,11 @@
       "check_updates": "检查更新",
       "refused": "这个链接打不开那个地方。",
       "open_settings": "打开设置"
+    },
+    "externalOpenFailed": {
+      "title": "无法打开浏览器",
+      "copy": "复制链接",
+      "copied": "已复制"
     }
   },
   "hooks": {

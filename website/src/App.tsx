@@ -56,6 +56,7 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // App-contributed link opening (`contributes.linkOpen`): click detection only; an
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
+const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
@@ -699,6 +700,8 @@ export default function App() {
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
+    {/* A pop-out is its own window: the desktop app reports a refused link to it. */}
+    {isPopout && <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>}
     {/* The keyboard cycle, the session pickers and the auto-compact write all
         dispatch this notice in a popout and an embed window too, and for several
         of them it is the only surface: the picker closes on failure, and the
@@ -1096,6 +1099,9 @@ export default function App() {
       {/* Remote instance panes — embedded dashboards kept warm (mounted, hidden)
           so switching is instant; the active instance fills the pane. */}
       <InstancesViewport macInset={macInset} />
+      {/* Outside the Local pane: the desktop app reports a refused link to the
+          whole window, so it must show while a Remote Crew tab is active too. */}
+      <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>
       {/* The local pane hides its notices with it while a Remote Crew tab is
           shown, but the fullscreen hint is about the window, so it shows here. */}
       {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
