@@ -70,6 +70,11 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/profiles/gitlab_repo/glab_cli.py::glab_prefers_ssh",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_run",
         "apps/builtins/auto_improvement/backend/clone_setup.py::list_clone_branches",
+        # Read-only ls-remote with a validated configured remote, fixed refs and pinned transport.
+        "apps/builtins/auto_improvement/backend/clone_setup.py::_live_branch_refs",
+        # Fixed git commands create fixture branches in the temporary bare repository.
+        "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"
+        "::test_live_picker_omits_retired_and_unavailable_branches",
         # The git-clone spawn's argv is built from validated owner/repo
         # components, never raw user text, so it is benign.
         "apps/builtins/auto_improvement/backend/clone_setup.py::_setup_safe_clone",

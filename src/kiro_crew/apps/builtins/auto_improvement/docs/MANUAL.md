@@ -112,7 +112,9 @@ The gate runs your suite several times per candidate (build → lint → collect
    the `dashboard.gitlab_hosts` allowlist and resolves to a public address. A host that
    resolves to a private (RFC 1918), loopback, link-local or other reserved address is
    refused even when it is listed.
-2. Pick a **base branch**.
+2. Pick a **base branch**. The picker shows branches that the remote still lists and
+   the scratch clone can check out, with the remote default first when available.
+   If the remote query fails, the picker uses the clone's branch list.
 
 The app clones into its own scratch directory and immediately **disables push** on that
 clone (both the fetch and push URLs are neutralized). It then re-checks this before every
