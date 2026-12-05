@@ -1342,7 +1342,12 @@ Claude and Antigravity launches need additional detail here:
   `Run create_file?` and writes it as a new `Running edit_file` step under its own
   id, so that step passes when it opened after Crew allowed a non-MCP ask for the
   same single path and the ask is still allowed when it completes
-  (`acp/antigravity_new_file_ask.py`); every other unpaired call still trips. Its
+  (`acp/antigravity_new_file_ask.py`); every other unpaired call still trips. After
+  a step error Antigravity reports every call still open as `failed`, and a
+  still-running call Crew allowed then completes under the same id; so a `failed`
+  update for an id Crew allowed, or for a new-file step its allowed ask vouches
+  for, leaves a per-id record that lets at most one later `completed` of that id
+  pass. Its
   `configOptions` `model` select is the canonical id vocabulary; the separate
   `thinking_level` select carries effort. The response's `models` rows combine the
   two (for example `gemini-3.8-flash-high`), and that combined value is not a model
