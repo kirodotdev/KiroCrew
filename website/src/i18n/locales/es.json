@@ -377,8 +377,12 @@
     "chatSession": {
       "create_returned_no_session": "La sesión se creó, pero el servidor no la devolvió. Inténtalo de nuevo."
     },
+    "refusal": {
+      "ask_agent": "Pedir al agente que lo explique",
+      "ask_agent_prompt": "Explícame este mensaje de una app: qué no puede hacer la app y qué tendría que cambiar su desarrollador para activarlo. Solo explícalo; no cambies nada.\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "Esta app no puede mostrar pull requests: sus permisos no declaran {{path}}."
+      "not_declared": "Esta app no puede mostrar pull requests. Solo el desarrollador de la app puede activarlo. Desarrollador: añade {{path}} a los permisos de la app."
     },
     "fileTree": {
       "not_declared": "Esta app no puede mostrar los archivos del proyecto: sus permisos no declaran {{path}}.",
@@ -386,11 +390,11 @@
       "status_failed": "No se pudo comprobar qué archivos cambiaron, así que los archivos cambiados no están marcados."
     },
     "projectPicker": {
-      "not_declared": "Esta app no puede mostrar el selector de proyectos: sus permisos no declaran {{path}}."
+      "not_declared": "Esta app no puede mostrar el selector de proyectos. Solo el desarrollador de la app puede activarlo. Desarrollador: añade {{path}} a los permisos de la app."
     },
     "sessionChanges": {
-      "not_declared": "Esta app no puede mostrar los cambios de este chat. El desarrollador de esta app no lo ha permitido: los permisos de la app no declaran {{path}}. Pídele al desarrollador de la app que lo añada.",
-      "diff_not_declared": "Esta app no puede mostrar los cambios de este archivo. El desarrollador de esta app no lo ha permitido: los permisos de la app no declaran {{path}}. Pídele al desarrollador de la app que lo añada.",
+      "not_declared": "Esta app no puede mostrar los cambios de este chat. Solo el desarrollador de la app puede activarlo. Desarrollador: añade {{path}} a los permisos de la app.",
+      "diff_not_declared": "Esta app no puede mostrar los cambios de este archivo. Solo el desarrollador de la app puede activarlo. Desarrollador: añade {{path}} a los permisos de la app.",
       "pick_a_file": "Elige un archivo para ver sus cambios.",
       "diff_unavailable": "Este chat no registró el archivo completo antes y después de este cambio, así que no hay diff que mostrar."
     },
@@ -418,7 +422,7 @@
       "loading": "Cargando incidencias…",
       "loading_more": "Cargando…",
       "more_people": "+{{n}}",
-      "not_declared": "Esta app no puede mostrar incidencias: sus permisos no declaran {{path}}.",
+      "not_declared": "Esta app no puede mostrar incidencias. Solo el desarrollador de la app puede activarlo. Desarrollador: añade {{path}} a los permisos de la app.",
       "open_in": "Abrir en {{provider}}",
       "opened_by": "Abierta por {{name}}",
       "priority": "Prioridad: {{priority}}",
@@ -995,84 +999,6 @@
         "page_label": "Dev Fleet",
         "use_case_1": "Gestiona los worktrees de funciones de Kiro Crew y pods de vista previa aislados sin alterar el gateway en producción.",
         "configuration_1": "Apunta la app a un checkout de Kiro Crew; las acciones de PR necesitan gh autenticado, mientras que los pods requieren systemd --user en Linux, launchd en macOS o el Programador de tareas en Windows y deben aprovisionarse primero."
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "Backend no accesible:",
-        "cannot_open_folder": "No se puede abrir esta carpeta",
-        "folder_unavailable": "Esta carpeta no está disponible.",
-        "go_to_parent_folder": "Ir a la carpeta principal",
-        "chat_about_this": "Chatear sobre esto",
-        "copy_path": "Copiar ruta",
-        "open": "Abrir",
-        "open_as_workspace_root": "Abrir como raíz del espacio de trabajo",
-        "resize_panel": "Redimensionar panel",
-        "reveal_parent": "Mostrar la carpeta superior",
-        "link_open_failed": "No se pudo abrir {{path}}.",
-        "link_target_missing": "No hay ningún archivo ni carpeta en esa ruta.",
-        "link_target_relative": "No se puede abrir {{path}}: los enlaces necesitan una ruta completa.",
-        "link_target_unsupported": "Esa ruta no es un archivo ni una carpeta."
-      },
-      "fileViewer": {
-        "binary_file": "Archivo binario",
-        "copy_path": "Copiar ruta",
-        "copy_path_2": "Copiar ruta: {{path}}",
-        "download": "Descargar",
-        "more_options": "Más opciones",
-        "reload": "Recargar",
-        "select_a_file_to_view": "Selecciona un archivo para verlo",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "Archivo sensible — evita compartir tu pantalla mientras ves credenciales",
-        "tip_ctrl_cmd_f_to_search": "Consejo: Ctrl/Cmd+F para buscar",
-        "truncated": "· truncado"
-      },
-      "manifest": {
-        "description": "Explora y lee archivos en la máquina que ejecuta Kiro Crew sin salir del panel. Mantén varios archivos abiertos en pestañas, recorre el árbol de directorios con el estado de git de cada archivo al lado, busca una cadena en toda una carpeta y lee el markdown renderizado en lugar del código fuente. Es de solo lectura por diseño: abre y busca archivos, pero nunca los edita, los mueve ni los elimina, y solo puede llegar a tu directorio home, al directorio temporal del sistema y, en Linux y macOS, a los árboles /home, /opt y /workplace.",
-        "display_name": "Archivos",
-        "highlight_1": "Solo lectura: abre y busca archivos, y nunca los escribe, los mueve ni los elimina",
-        "highlight_2": "Varios archivos abiertos a la vez en pestañas, con resaltado de sintaxis",
-        "highlight_3": "Los archivos Markdown se muestran como texto con formato en lugar del código fuente",
-        "highlight_4": "El árbol de directorios muestra el estado de git de cada archivo en línea",
-        "highlight_5": "Busca en un directorio con coincidencias por línea y una vista previa del contexto",
-        "highlight_6": "Las rutas accesibles se limitan a tu directorio home, al directorio temporal del sistema y, en Linux y macOS, a /home, /opt y /workplace — los enlaces simbólicos hacia fuera se rechazan",
-        "page_label": "Archivos",
-        "use_case_1": "Lee, busca, previsualiza, descarga o comenta archivos del host del gateway sin conceder a la página acceso de escritura.",
-        "configuration_1": "Activa la app y abre un directorio permitido desde la barra de ruta; no se requiere ninguna cuenta, y Git o ripgrep solo añaden funciones opcionales de estado y búsqueda."
-      },
-      "pathBar": {
-        "click_to_edit_path": "Clic para editar la ruta",
-        "folder_path": "Ruta de la carpeta",
-        "path_to_folder": "/path/to/folder",
-        "refresh_folder": "Actualizar carpeta"
-      },
-      "searchPanel": {
-        "capped": "(limitado)",
-        "close_esc": "Cerrar (Esc)",
-        "close_search": "Cerrar la búsqueda",
-        "comma_separated_glob_patterns": "Patrones glob separados por comas",
-        "glob_e_g_md": "glob (p. ej. *.md)",
-        "glob_filter_comma_separated_patterns": "Filtro glob (patrones separados por comas)",
-        "no_matches": "Sin coincidencias",
-        "search_failed": "falló la búsqueda",
-        "search_in": "Buscar en {{name}}",
-        "search_in_2": "Buscar en {{name}}…",
-        "searching": "buscando…"
-      },
-      "tabStrip": {
-        "close_file_tab": "Cerrar la pestaña de archivo",
-        "close_workspace_tab": "Cerrar la pestaña del espacio de trabajo",
-        "new_workspace_tab": "Nueva pestaña de espacio de trabajo",
-        "new_workspace_tab_ctrl_cmd_t": "Nueva pestaña de espacio de trabajo (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "Renombrar la pestaña del espacio de trabajo"
-      },
-      "treeNode": {
-        "loading": "cargando...",
-        "git_added": "añadido",
-        "git_deleted": "eliminado",
-        "git_modified": "modificado",
-        "git_status_code": "estado de git {{code}}",
-        "git_renamed": "renombrado",
-        "git_untracked": "sin seguimiento"
       }
     },
     "issueRadar": {
@@ -4477,6 +4403,8 @@
         "members_desc": "Puede añadir Bots a tu equipo, darles trabajo y volver a eliminarlos. Nunca cambia ni elimina un Bot que creaste tú u otra app.",
         "unattended_heading": "Sus propios agentes también trabajan mientras nadie mira",
         "unattended_desc": "Sus propios agentes pueden ejecutar tareas sin que nadie las vigile. Una llamada a una herramienta se ejecuta sin preguntar solo cuando la tarea permite esa herramienta, cada archivo que toca está en la carpeta propia de la app y tu política lo permite. Cualquier otra llamada se rechaza y nunca se pregunta, y cada decisión queda auditada.",
+        "slack_heading": "Esta app también publica en Slack",
+        "slack_desc": "Puede publicar y editar sus propios mensajes en los canales de Slack que configuraste para {{productName}}, y responder en los hilos que inició. Nunca edita otro mensaje ni publica en otro canal, y cada publicación queda registrada.",
         "host_data_heading": "Esta app también puede usar tus perfiles de AWS y tus artefactos",
         "host_data_desc": "{{productName}} hace cada una de estas cosas por la app, así que la app nunca abre sus archivos.",
         "host_data_aws_profiles_read": "Ver tus perfiles de AWS guardados: sus nombres, regiones e ID de cuenta de AWS, nunca sus claves. También ve los nombres de los perfiles de tus archivos de configuración de AWS.",
@@ -4784,6 +4712,7 @@
       "close_terminal": "Cerrar la terminal",
       "focus_popout": "Enfocar la ventana emergente",
       "hide_terminal_panel": "Ocultar el panel de la terminal",
+      "hide": "Ocultar",
       "new_terminal": "Nueva terminal",
       "pop_out_to_window": "Abrir en ventana",
       "resize_terminal_panel": "Redimensionar el panel de la terminal",
@@ -4796,7 +4725,6 @@
       "closing_terminal": "Cerrando terminal…",
       "fullscreen": "Pantalla completa",
       "exit_fullscreen": "Salir de pantalla completa",
-      "fullscreen_shortcut": "Pantalla completa ({{shortcut}})",
       "exit_fullscreen_shortcut": "Salir de pantalla completa ({{shortcut}})",
       "copy_all_output": "Copiar toda la salida",
       "find": "Buscar"
@@ -5691,8 +5619,6 @@
       "scroll_suggestions_right": "Desplazar las sugerencias a la derecha",
       "send_now": "Enviar ahora",
       "send_now_2": "Enviar ahora: {{option}}",
-      "action_closes_this_session": "Cerrar la sesión — {{label}}",
-      "action_click_again_to_close": "Haz clic de nuevo para cerrar — {{label}}",
       "action_note": "Añadir al chat como nota: {{label}}",
       "action_note_failed": "No se guardó la nota. Inténtalo de nuevo."
     },
@@ -6741,7 +6667,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
         "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto.",
         "kiro_cli_on_kas_title": "Kiro CLI ahora funciona con Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración."
+        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración.",
+        "bots_follow_settings_harness_title": "Los Bots ahora usan {{harness}}",
+        "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
@@ -10069,8 +9997,10 @@
       "default_colour": "Color predeterminado",
       "delete": "Eliminar",
       "delete_connector": "Eliminar conector",
+      "dismiss": "Descartar",
       "edge_white": "Blanco (predeterminado)",
       "empty_hint": "Elige una nota adhesiva del dock o pulsa S y luego haz clic en el lienzo para agregar una.",
+      "add_image": "Agregar imagen",
       "empty_title": "Un lienzo en blanco",
       "eyedropper": "Cuentagotas",
       "eyedropper_label": "Tomar un color de la pantalla",
@@ -10081,6 +10011,13 @@
       "fit": "Ajustar al lienzo",
       "hex_colour": "Color hexadecimal",
       "hue": "Tono",
+      "image_alt": "Descripción de la imagen",
+      "image_alt_placeholder": "Describe esta imagen",
+      "image_load_failed": "No se pudo cargar esta imagen",
+      "image_missing": "No se encuentra esta imagen",
+      "image_note_size": "Esa imagen es demasiado grande para agregarla.",
+      "image_note_type": "Solo se pueden agregar imágenes PNG, JPEG, WebP y GIF.",
+      "image_upload_failed": "No se pudo agregar la imagen",
       "label": "Lienzo",
       "label_readonly": "Lienzo, solo lectura",
       "line_colour": "Color de línea",
@@ -10703,6 +10640,7 @@
       "grants_reconsent_link_open_full_url": "Direcciones completas de los enlaces abiertos: la app también ve la parte de un enlace después de ? o #, que puede contener un código de inicio de sesión.",
       "grants_reconsent_members": "Añadir Bots propios a tu equipo, darles trabajo y volver a eliminarlos.",
       "grants_reconsent_unattended": "Ejecutar tareas de sus propios agentes mientras nadie mira, solo con las herramientas de cada tarea y dentro de la carpeta propia de la app.",
+      "grants_reconsent_slack": "Publicar y editar sus propios mensajes en los canales de Slack que configuraste, y responder en los hilos que inició.",
       "grants_reconsent_worker_auto_approve": "Aprobar llamadas a herramientas en sus propias sesiones en segundo plano, para que sigan trabajando mientras nadie las vigila.",
       "worker_auto_approve_desc": "Puede aprobar llamadas a herramientas en las sesiones en segundo plano que inicia ella misma, nunca en tus chats. Cada permiso caduca, queda auditado y termina cuando se desactiva la app.",
       "chat_slots_desc": "Ejecuta sesiones de chat propias, que aparecen bajo la app, y puede mantenerlas en marcha con un temporizador. Nunca tus chats.",
@@ -13511,6 +13449,7 @@
       "sign_in_then_resume": "Inicia sesión y luego pulsa Reanudar",
       "needsMeCard": {
         "card_label": "{{title}}: te necesita",
+        "close": "Cerrar",
         "recap": "Resumen",
         "recap_none": "Aún no hay resumen.",
         "needs_you": "Te necesita",
@@ -18813,10 +18752,18 @@
         "optimize_before_sending": "Optimizar antes de enviar",
         "optimize_before_sending_desc": "Enviar ejecuta primero Optimizar el prompt y deja la reescritura en el campo de mensaje. Revísala o edítala y vuelve a pulsar Enviar para enviarla; {{chord}} recupera lo que escribiste. Los comandos con barra, los mensajes enviados por voz y los enviados mientras el agente trabaja se envían tal cual. Cada mensaje añade una llamada al optimizador.",
         "optimize_prompt_model": "Modelo de Optimizar el prompt",
-        "optimize_prompt_model_hint": "El modelo con el que se ejecuta “Optimizar el prompt”. \"Igual que en segundo plano\" lo ejecuta con el modelo que usa tu trabajo en segundo plano; elige un modelo para ejecutar solo Optimizar el prompt con él.",
+        "optimize_prompt_model_hint": "El modelo con el que se ejecuta «Optimizar el prompt». Sin definir, usa el Modelo en segundo plano, o tu Modelo predeterminado mientras el Modelo en segundo plano sea automático. Elige un modelo para ejecutar solo Optimizar el prompt con él.",
         "optimize_prompt_effort": "Esfuerzo de Optimizar el prompt",
-        "optimize_prompt_effort_hint": "El esfuerzo de razonamiento con el que se ejecuta “Optimizar el prompt”. \"Igual que en segundo plano\" usa tu esfuerzo en segundo plano de la pestaña Modelo. Solo se aplica en modelos con razonamiento.",
+        "optimize_prompt_effort_hint": "El esfuerzo de razonamiento con el que se ejecuta «Optimizar el prompt». Sin definir, usa el Esfuerzo en segundo plano; si ese es el predeterminado del modelo, se aplica el esfuerzo propio del modelo y no se usa tu Esfuerzo de razonamiento predeterminado. Solo se aplica a modelos con razonamiento.",
         "same_as_background": "Igual que en segundo plano",
+        "same_as_background_model": "Igual que en segundo plano ({{model}})",
+        "same_as_background_auto": "Igual que en segundo plano (automático)",
+        "same_as_background_effort": "Igual que en segundo plano ({{effort}})",
+        "same_as_background_model_default": "Igual que en segundo plano (predeterminado del modelo)",
+        "optimize_prompt_instructions": "Instrucciones de Optimizar el prompt",
+        "optimize_prompt_instructions_hint": "Las reglas y los ejemplos que sigue «Optimizar el prompt» al reescribir un borrador. Edítalos para cambiar cómo reescribe. El marco que se muestra en Ver el prompt completo no cambia: conserva intactos los marcadores de pegado y las menciones con @.",
+        "failed_to_load_optimize_prompt_instructions": "No se pudieron cargar las instrucciones de Optimizar el prompt",
+        "failed_to_save_optimize_prompt_instructions": "No se pudieron guardar las instrucciones de Optimizar el prompt",
         "show_optimize_prompt": "Mostrar Optimizar el prompt",
         "show_optimize_prompt_desc": "Muestra “Optimizar el prompt” en el menú del campo de mensaje y permite que {{chord}} optimice lo que escribiste. Desactívalo para ocultarlo; Optimizar antes de enviar también queda desactivado.",
         "show_pasted_text_in_full": "Mostrar el texto pegado completo",
@@ -19721,6 +19668,11 @@
         "recordMetricsEgressLegacyName": "Tu recolector (config.json)",
         "recordMetricsSaveRefusedEgress": "El registro no se activó: hay recolectores configurados, así que activarlo aquí empezaría a enviar métricas fuera de esta computadora. Actívalo en config.json en su lugar.",
         "recordMetricsStatusUnavailable": "No se pudo cargar el ajuste de registro de métricas. El interruptor queda bloqueado hasta que se cargue."
+      },
+      "promptInstructionsEditor": {
+        "save": "Guardar",
+        "reset_to_default": "Restablecer valores predeterminados",
+        "see_the_full_prompt": "Ver el prompt completo"
       },
       "postureDisclosure": {
         "filter": "Filtrar {{label}}",
@@ -24135,7 +24087,7 @@
     "adv_title": "Avanzado",
     "adv_admission": "Admisión equitativa",
     "adv_principal": "Tareas simultáneas por persona",
-    "adv_crew": "Tareas simultáneas de toda la Crew (0 = auto)",
+    "adv_crew": "Tareas simultáneas de toda la Crew (0 = sin límite)",
     "adv_typing": "Bloqueo de escritura inactivo (segundos)",
     "adv_direct": "Enlace directo por tailnet",
     "setup_ssm": "AWS SSM",

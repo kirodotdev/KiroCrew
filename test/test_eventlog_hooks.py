@@ -1430,3 +1430,18 @@ class TestTheCeilingHoldsWhenTwoCallersInterleave:
             assert hooks.submit(lambda: None) is True
             hooks._inflight.clear()
         assert hooks._reserved == 0
+
+    def test_a_pool_that_cannot_be_built_releases_only_its_own_reservation(self, monkeypatch):
+        # A first worker the host refuses to start raises from ``io_executor()``; the
+        # handler must not give back a reservation another caller still holds.
+        import kiro_crew.eventlog_hooks as hooks
+
+        def refused():
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(hooks, "_overflowing", False)
+        monkeypatch.setattr(hooks, "_reserved", 1)  # another caller's, mid-submit
+        hooks._inflight.clear()
+        monkeypatch.setattr(hooks, "io_executor", refused)
+        assert hooks.submit(lambda: None) is False
+        assert hooks._reserved == 1, "the refused call released another caller's slot"

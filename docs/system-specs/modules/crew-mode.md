@@ -2543,11 +2543,14 @@ Both facts ride `GET /api/members`: `has_goal` and `heartbeat_on`, read off each
 member's own goal record (`member_goals.read_goals`) in one thread hop for the
 roster (`dashboard/members_roster_goals.goal_facts_for_rows`); an unreadable record
 reads as neither, so the row still renders and the Goals tab is where that fault
-is reported. A goal record changes rarely and nothing else announced those writes
+is reported. The two facts change rarely and nothing else announced those writes
 to the dashboard, so `members_roster_goals.start_roster_refresh` (started beside
 `crewmate_feed.start`) registers one `member_goals.add_change_listener` that pushes
-an `agents` refresh frame on the serving loop after every write -- the frame the
-roster query already re-reads on, its key sitting under `kirocrew-agents`.
+an `agents` refresh frame on the serving loop -- the frame the roster query already
+re-reads on, its key sitting under `kirocrew-agents` -- after a write that moves
+either fact from what the last push announced for that member, and after the first
+write since the gateway started. A write that leaves both as they were, such as a
+key-result reading, pushes nothing.
 The closed chip shows a small `warn` needs-you dot over the face stack, and adds
 that label to its accessible name, only while a Bot OTHER than the open one
 needs you: the open Bot's parked turn is already on screen in its thread.
@@ -4008,7 +4011,9 @@ only strings they lengthen (credential-shaped URLs), readings above all, eat int
 that margin. Every
 goal string leaves the record through the dashboard's exfiltration-URL and
 credential scrubbers (`member_goals.scrub_text`): the Goals tab and `goal_read`
-view (`public_view`) and the saved report's title and Markdown. The goal
+view (`public_view`) and the saved report's title and Markdown. Both routes build
+that view off the serving loop, as the app and Crew API reads of it do, because it
+scrubs every reading the record holds. The goal
 and key-results compare-and-sets accept the scrubbed form the page was shown as
 `expected`, and a saved string that is exactly the scrubbed form of the stored one
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
@@ -6700,7 +6705,8 @@ gate's backend, so a model that harness cannot serve gives that harness's defaul
 A person whose unpinned Bots left KAS only because they follow the Settings harness
 (source `settings`, harness not KAS) gets one bell note, once per install, at the
 first Bot cold start (`crewmate_harness_notice.deliver_moved`, awaited from
-`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS.
+`refresh_session_verdict`): it names the harness and how to set a Bot back to KAS,
+in the dashboard's language (`bots_follow_settings_harness`).
 It is claimed with an `O_EXCL` marker (`announced-bots-follow-settings-harness`)
 under the data home before it goes out, as `kiro_on_kas_notice` does. The cold
 start also rings the per-Bot KAS note above when the fresh read says the Bot's own

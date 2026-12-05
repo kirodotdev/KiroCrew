@@ -924,7 +924,7 @@ It is in `ACP_BACKENDS_KNOWN` and it IS selectable.
 | 7 selectability | **Selectable**, on a routing that is verified rather than declared. |
 | routing | `VERIFIED_SEEDED_SETTINGS`, and the cheapest instance of it: the seed is one environment variable and the read-back is a field on the response that opens the session. |
 | 8 live spill | Reached. A live turn, and a corpus live for ALL SEVEN required classes — the first onboarding here to synthesize nothing, because this harness emitted a `session/request_permission` frame for both a builtin tool and one of Crew's own MCP tools. |
-| verified range | goose **1.50.x** (1.50.1 recorded). Three wire facts of that release, not spec guarantees, each with its own failure direction: the mode read-back (`modes.currentModeId`) and the tool identity channel (`_meta.goose.toolCall`) fail **closed** when absent — refused sessions, refused approvals; the mid-session `current_mode_update` emission the mode tripwire rests on fails **open** — a release that stops emitting it narrows enforcement back to the open/restore read-back with nothing announcing it. All three are pinned by the corpus; re-verify all three, and re-capture the mode move deliberately, before raising the range. A session on a release outside it is named at the handshake (`_note_goose_version`, off `agentInfo.version`), once per process — the one signal before the first prompt that the open-failing fact may not hold. |
+| verified range | goose **1.61.x** (1.61.1 recorded). Three wire facts of that release, not spec guarantees, each with its own failure direction: the mode read-back (`modes.currentModeId`) and the tool identity channel (`_meta.goose.toolCall`) fail **closed** when absent — refused sessions, refused approvals; the mid-session `current_mode_update` emission the mode tripwire rests on fails **open** — a release that stops emitting it narrows enforcement back to the open/restore read-back with nothing announcing it. All three are pinned by the corpus; re-verify all three, and re-capture the mode move deliberately, before raising the range. A session on a release outside it is named at the handshake (`_note_goose_version`, off `agentInfo.version`), once per process — the one signal before the first prompt that the open-failing fact may not hold. |
 
 Three things this run produced that the checklist did not ask for.
 
@@ -1196,7 +1196,8 @@ any call reported `completed` with no permission request stops it too, after tha
 call ran, unless it is a read-only built-in (the spawn arms
 `AcpClient._tripwire_pi_gate`, the tripwire MiMo Code uses, with Antigravity's
 `HARNESS_UNASKED_TOOL_IDS` row; an unasked read is named from its `Running <name>`
-title), and the prompt-command allowlist admits only `plan` and `usage`, so `/logout` cannot
+title) or the step that writes a new file Crew allowed under its separate
+`Run create_file?` ask (`acp/antigravity_new_file_ask.py`), and the prompt-command allowlist admits only `plan` and `usage`, so `/logout` cannot
 arrive through channel or subagent text. `default` advertises the prompt flow, but
 a signed-in turn ran every file read without asking, so Crew does not claim that
 this harness can serve a `"tools": []` worker.

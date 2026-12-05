@@ -91,11 +91,6 @@
 0.302 src/kiro_crew/apps/builtins/auto_improvement/tests/test_suite_scope.py
 0.053 src/kiro_crew/apps/builtins/auto_improvement/tests/test_windows_text_io.py
 0.385 src/kiro_crew/apps/builtins/aws_control/tests/test_aws_control_windows.py
-0.101 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
-0.014 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
-3.602 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py
-0.013 src/kiro_crew/apps/builtins/file_explorer/tests/test_windows_extended_prefix.py
-0.055 src/kiro_crew/apps/builtins/file_explorer/tests/test_windows_subprocess_encoding.py
 0.538 src/kiro_crew/apps/builtins/issue_radar/tests/test_assignees.py
 2.210 src/kiro_crew/apps/builtins/issue_radar/tests/test_auto_approve_seam.py
 1.391 src/kiro_crew/apps/builtins/issue_radar/tests/test_azure.py

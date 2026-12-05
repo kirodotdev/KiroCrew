@@ -34,10 +34,13 @@
   "permissions": {
     "api": [
       "/api/apps/issue-radar",
-      "/api/apps/issue-radar/*"
+      "/api/apps/issue-radar/*",
+      "=/api/usage/turns"
     ],
     "network": true,
     "storage": true,
+    "agentTurns": true,
+    "chatSlots": true,
     "githubCli": [
       "GET user",
       "GET users/{login}/events",

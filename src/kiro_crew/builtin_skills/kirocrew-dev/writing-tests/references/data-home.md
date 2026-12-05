@@ -56,11 +56,10 @@ Six shapes escape the env var:
   projected the developer's *installed* agent specs and failed with an
   `AcpRuntimeError` naming a prompt file in an unrelated worktree.
 
-  Some entries are excluded, and for two opposite reasons — already redirected
-  elsewhere (the macOS launchd set, moved as one group by `_isolate_launchd_paths`),
-  or a **security anchor that must never move**: the file browser's allow-list root
-  `file_explorer/server._HOME`. **Stub the reader, never
-  move the anchor.** Redirecting a matcher so a test can pass makes it assert against a
+  Some entries are excluded because they are already redirected elsewhere (the macOS
+  launchd set, moved as one group by `_isolate_launchd_paths`). A binding that is a
+  **security anchor must never move** either: **stub the reader, never move the
+  anchor.** Redirecting a matcher so a test can pass makes it assert against a
   pattern that no longer matches the thing it protects. An anchor that stops being an
   import-time `Path.home()` binding leaves this tripwire's reach entirely —
   `kiro_usage_api`'s kiro-cli sqlite tuples now resolve the home inside

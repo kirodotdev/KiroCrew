@@ -207,7 +207,7 @@ def _reply(response) -> tuple[int, dict[str, Any]]:
 def turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
-    async def _fake_run_chat(_state, slot, _prompt):
+    async def _fake_run_chat(_state, slot, _prompt, **_kwargs):
         started.append(slot.key)
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)

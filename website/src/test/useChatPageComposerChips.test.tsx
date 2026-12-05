@@ -210,7 +210,7 @@ describe('the inherited model a slot shows', () => {
     const { opts, hook } = harness()
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
     hook.rerender({ ...opts, currentSlot: { key: 'slot-b', agent: '', app: 'demo-app' } as ChatSlot })
-    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('default', 'demo-app'))
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('default', 'demo-app', undefined))
   })
 
   it('names the model the engine promoted, and keeps the agent\'s model for the pin row', async () => {
@@ -242,6 +242,13 @@ describe('the inherited model a slot shows', () => {
     const { opts, hook } = harness()
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
     hook.rerender({ ...opts, currentSlot: { key: 'slot-c', agent: 'builder' } as ChatSlot })
-    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined))
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, undefined))
+  })
+
+  it('asks in the namespace the slot was stamped in, as its turn resolves the name', async () => {
+    const { opts, hook } = harness()
+    const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
+    hook.rerender({ ...opts, currentSlot: { key: 'slot-t', agent: 'builder', agent_kind: 'template' } as ChatSlot })
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, 'template'))
   })
 })

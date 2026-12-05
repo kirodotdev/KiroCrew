@@ -167,5 +167,18 @@
  * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
  * refuses a hardlinked file, and the host's refuse-only provenance check of an
  * executable); the dashboard gains nothing at that level.
+ *
+ * Level 47 adds the same `onStatus` to `ChatEmbed`.
+ *
+ * Level 48 adds the backend SDK's `stricter_sandbox_mode`, the stricter of two sandbox
+ * tiers; the dashboard gains nothing at that level.
+ *
+ * Level 49 adds the checkout pin and build state to `pod status --json` and the service
+ * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
+ *
+ * Level 50 adds the backend's `ctx.slack`, granted by `permissions.slack`, which the trust
+ * prompt shows and the app's page holds when an update adds it: the app's own messages in
+ * a Slack channel the owner configured, and replies under a thread it started; a page
+ * gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 46
+export const APP_SDK_LEVEL = 50

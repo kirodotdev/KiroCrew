@@ -343,8 +343,12 @@
     "chatSession": {
       "create_returned_no_session": "会话已创建，但服务器没有返回它。请重试。"
     },
+    "refusal": {
+      "ask_agent": "请代理解释原因",
+      "ask_agent_prompt": "请解释这条应用显示的消息：这个应用不能做什么，以及开发者需要修改什么才能开启它。只解释，不要做任何修改。\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "此应用无法显示拉取请求：其权限未声明 {{path}}。"
+      "not_declared": "此应用无法显示拉取请求。只有应用开发者可以开启此功能。开发者：在应用权限中添加 {{path}}。"
     },
     "fileTree": {
       "not_declared": "此应用无法显示项目文件：其权限未声明 {{path}}。",
@@ -352,11 +356,11 @@
       "status_failed": "无法检查哪些文件已更改，因此未标记已更改的文件。"
     },
     "projectPicker": {
-      "not_declared": "此应用无法显示项目选择器：其权限未声明 {{path}}。"
+      "not_declared": "此应用无法显示项目选择器。只有应用开发者可以开启此功能。开发者：在应用权限中添加 {{path}}。"
     },
     "sessionChanges": {
-      "not_declared": "此应用无法显示此聊天的改动。此应用的开发者未允许此操作：其权限未声明 {{path}}。请让应用开发者添加它。",
-      "diff_not_declared": "此应用无法显示此文件的改动。此应用的开发者未允许此操作：其权限未声明 {{path}}。请让应用开发者添加它。",
+      "not_declared": "此应用无法显示此聊天的改动。只有应用开发者可以开启此功能。开发者：在应用权限中添加 {{path}}。",
+      "diff_not_declared": "此应用无法显示此文件的改动。只有应用开发者可以开启此功能。开发者：在应用权限中添加 {{path}}。",
       "pick_a_file": "选择一个文件以查看其改动。",
       "diff_unavailable": "此聊天没有记录这次改动前后的完整文件，因此没有可显示的差异。"
     },
@@ -380,7 +384,7 @@
       "loading": "正在加载议题…",
       "loading_more": "正在加载…",
       "more_people": "+{{n}}",
-      "not_declared": "此应用无法显示议题：其权限未声明 {{path}}。",
+      "not_declared": "此应用无法显示议题。只有应用开发者可以开启此功能。开发者：在应用权限中添加 {{path}}。",
       "open_in": "在 {{provider}} 中打开",
       "opened_by": "创建者：{{name}}",
       "priority": "优先级：{{priority}}",
@@ -945,84 +949,6 @@
         "highlight_6": "给开发 Kiro Crew 本身的人用 — 日常使用并不需要它",
         "highlight_7": "Pod 可以跑在 Linux（systemd --user）、macOS（launchd）和 Windows（任务计划程序）上 — 但 macOS 上的 Pod 没有强制的内存/CPU 上限；Make Live 在所有平台都会暂存指针，自动重启需要 systemd --user 单元或 macOS LaunchAgent；机群视图、PR 状态、同步、变基和清理在任何平台都可用",
         "page_label": "Dev Fleet"
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "无法连接后端：",
-        "cannot_open_folder": "无法打开此文件夹",
-        "folder_unavailable": "此文件夹不可用。",
-        "go_to_parent_folder": "转到上级文件夹",
-        "chat_about_this": "就此发起聊天",
-        "copy_path": "复制路径",
-        "open": "打开",
-        "open_as_workspace_root": "作为工作区根目录打开",
-        "resize_panel": "调整面板大小",
-        "reveal_parent": "显示上级目录",
-        "link_open_failed": "无法打开 {{path}}。",
-        "link_target_missing": "该路径下没有文件或文件夹。",
-        "link_target_relative": "无法打开 {{path}}：链接需要使用完整路径。",
-        "link_target_unsupported": "该路径不是文件或文件夹。"
-      },
-      "fileViewer": {
-        "binary_file": "二进制文件",
-        "copy_path": "复制路径",
-        "copy_path_2": "复制路径：{{path}}",
-        "download": "下载",
-        "more_options": "更多选项",
-        "reload": "重新加载",
-        "select_a_file_to_view": "选择要查看的文件",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "敏感文件 — 查看凭证时请避免共享屏幕",
-        "tip_ctrl_cmd_f_to_search": "提示：Ctrl/Cmd+F 搜索",
-        "truncated": "· 已截断"
-      },
-      "manifest": {
-        "use_case_1": "在不授予页面写入权限的前提下，读取、搜索、预览、下载或讨论网关主机上的文件。",
-        "configuration_1": "启用应用并从路径栏打开允许访问的目录；无需账号，git 和 ripgrep 仅用于增强可选的状态显示与搜索。",
-        "description": "不用离开仪表板，就能浏览和阅读运行 Kiro Crew 那台机器上的文件。多个文件在标签页里同时打开，沿目录树浏览时每个文件旁边都显示 git 状态，可以在整个文件夹里搜字符串，markdown 也是渲染后阅读而不是看源码。它按设计就是只读的：只打开和搜索文件，从不编辑、移动或删除，可访问范围仅限主目录、系统临时目录，以及 Linux 和 macOS 上的 /home、/opt 和 /workplace 目录树。",
-        "display_name": "文件",
-        "highlight_1": "只读：只打开和搜索文件，从不写入、移动或删除",
-        "highlight_2": "多个文件在标签页里同时打开，带语法高亮",
-        "highlight_3": "Markdown 文件渲染为排版后的文本，而不是原始源码",
-        "highlight_4": "目录树在每个文件旁直接显示 git 状态",
-        "highlight_5": "跨目录搜索，给出行级匹配和上下文预览",
-        "highlight_6": "可访问路径仅限主目录、系统临时目录，以及 Linux 和 macOS 上的 /home、/opt 和 /workplace — 指向外部的符号链接会被拒绝",
-        "page_label": "文件"
-      },
-      "pathBar": {
-        "click_to_edit_path": "点击编辑路径",
-        "folder_path": "文件夹路径",
-        "path_to_folder": "/path/to/folder",
-        "refresh_folder": "刷新文件夹"
-      },
-      "searchPanel": {
-        "capped": "（已截断）",
-        "close_esc": "关闭 (Esc)",
-        "close_search": "关闭搜索",
-        "comma_separated_glob_patterns": "以逗号分隔的 glob 模式",
-        "glob_e_g_md": "glob（例如 *.md）",
-        "glob_filter_comma_separated_patterns": "Glob 过滤（以逗号分隔的模式）",
-        "no_matches": "无匹配项",
-        "search_failed": "搜索失败",
-        "search_in": "在 {{name}} 中搜索",
-        "search_in_2": "在 {{name}} 中搜索…",
-        "searching": "正在搜索…"
-      },
-      "tabStrip": {
-        "close_file_tab": "关闭文件标签页",
-        "close_workspace_tab": "关闭工作区标签页",
-        "new_workspace_tab": "新建工作区标签页",
-        "new_workspace_tab_ctrl_cmd_t": "新建工作区标签页 (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "重命名工作区标签页"
-      },
-      "treeNode": {
-        "loading": "加载中…",
-        "git_added": "已添加",
-        "git_deleted": "已删除",
-        "git_modified": "已修改",
-        "git_status_code": "git 状态 {{code}}",
-        "git_renamed": "已重命名",
-        "git_untracked": "未跟踪"
       }
     },
     "issueRadar": {
@@ -4261,6 +4187,8 @@
         "members_desc": "它可以向你的团队添加 Bot，为它们分配工作，并再次移除它们。它绝不会更改或移除由你或其他应用创建的 Bot。",
         "unattended_heading": "它自己的智能体还会在无人值守时工作",
         "unattended_desc": "它自己的智能体可以在无人值守时运行任务。只有当任务允许该工具、它触及的每个文件都在此应用自身文件夹中，并且你的策略允许时，工具调用才会无需提示地运行。其他所有调用都会被拒绝，绝不会询问你，每个决定都会被审计。",
+        "slack_heading": "此应用还会在 Slack 中发帖",
+        "slack_desc": "它可以在你为 {{productName}} 设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。它绝不会编辑其他消息或在其他频道发帖，每次发帖都会记入审计日志。",
         "host_data_heading": "此应用还能使用你的 AWS 配置文件和产物",
         "host_data_desc": "{{productName}} 会代应用完成下列每一项，因此应用从不打开它们的文件。",
         "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：名称、区域和 AWS 账户 ID，绝不包括密钥。还能看到你的 AWS 设置文件中各配置文件的名称。",
@@ -4556,6 +4484,7 @@
       "close_terminal": "关闭终端",
       "focus_popout": "聚焦弹出窗口",
       "hide_terminal_panel": "隐藏终端面板",
+      "hide": "隐藏",
       "new_terminal": "新建终端",
       "pop_out_to_window": "弹出到窗口",
       "resize_terminal_panel": "调整终端面板大小",
@@ -4568,7 +4497,6 @@
       "closing_terminal": "正在关闭终端…",
       "fullscreen": "全屏",
       "exit_fullscreen": "退出全屏",
-      "fullscreen_shortcut": "全屏 ({{shortcut}})",
       "exit_fullscreen_shortcut": "退出全屏 ({{shortcut}})",
       "copy_all_output": "复制全部输出",
       "find": "查找"
@@ -5417,8 +5345,6 @@
       "scroll_suggestions_right": "向右滚动建议",
       "send_now": "立即发送",
       "send_now_2": "立即发送：{{option}}",
-      "action_closes_this_session": "关闭会话 — {{label}}",
-      "action_click_again_to_close": "再次点击以关闭 — {{label}}",
       "action_note": "作为备注添加到聊天：{{label}}",
       "action_note_failed": "备注未保存。请重试。"
     },
@@ -6453,7 +6379,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} 已请求 KAS 关闭遥测",
         "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。",
         "kiro_cli_on_kas_title": "Kiro CLI 现在运行在 Kiro Agent 上",
-        "kiro_cli_on_kas_body": "Kiro CLI 现在运行在 Kiro Agent 上，所以新会话已经在用它。打开“代理运行框架”，把 Kiro Agent 保存为你的设置。"
+        "kiro_cli_on_kas_body": "Kiro CLI 现在运行在 Kiro Agent 上，所以新会话已经在用它。打开“代理运行框架”，把 Kiro Agent 保存为你的设置。",
+        "bots_follow_settings_harness_title": "Bot 现在使用 {{harness}}",
+        "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
@@ -9655,8 +9583,10 @@
       "default_colour": "默认颜色",
       "delete": "删除",
       "delete_connector": "删除连接线",
+      "dismiss": "忽略",
       "edge_white": "白色（默认）",
       "empty_hint": "从停靠栏选取便签，或按 S 后点击画布来添加。",
+      "add_image": "添加图片",
       "empty_title": "空白画布",
       "eyedropper": "取色器",
       "eyedropper_label": "从屏幕取色",
@@ -9667,6 +9597,13 @@
       "fit": "适应画布",
       "hex_colour": "十六进制颜色",
       "hue": "色相",
+      "image_alt": "图片描述",
+      "image_alt_placeholder": "描述这张图片",
+      "image_load_failed": "无法加载这张图片",
+      "image_missing": "找不到这张图片",
+      "image_note_size": "这张图片太大，无法添加。",
+      "image_note_type": "只能添加 PNG、JPEG、WebP 和 GIF 图片。",
+      "image_upload_failed": "无法添加图片",
       "label": "画布",
       "label_readonly": "画布，只读",
       "line_colour": "线条颜色",
@@ -10271,6 +10208,7 @@
       "grants_reconsent_link_open_full_url": "所打开链接的完整地址：应用还会看到链接中 ? 或 # 之后的部分，其中可能含有登录码。",
       "grants_reconsent_members": "向你的团队添加它自己的 Bot，为它们分配工作，并再次移除它们。",
       "grants_reconsent_unattended": "在无人值守时运行它自己智能体的任务，仅用各任务的工具，并且只在此应用自身文件夹中。",
+      "grants_reconsent_slack": "在你设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。",
       "grants_reconsent_worker_auto_approve": "在它自己的后台会话中批准工具调用，让它们在无人值守时继续工作。",
       "worker_auto_approve_desc": "可以在它自己启动的后台会话中批准工具调用，绝不会在你的对话中。每次授权都会过期、会被审计，并在应用关闭时结束。",
       "chat_slots_desc": "运行显示在该应用下的自有对话会话，并可通过定时器让它们持续运行。绝不包括你的对话。",
@@ -12897,6 +12835,7 @@
       "sign_in_then_resume": "先登录，再点“恢复”",
       "needsMeCard": {
         "card_label": "{{title}}：需要你处理",
+        "close": "关闭",
         "recap": "概要",
         "recap_none": "还没有概要。",
         "needs_you": "需要你",
@@ -17841,10 +17780,18 @@
         "optimize_before_sending": "发送前优化提示词",
         "optimize_before_sending_desc": "按发送时先运行“优化提示词”，并把改写结果留在消息输入框中。检查或修改后，再按一次发送即可发出；按 {{chord}} 可恢复你输入的原文。斜杠命令、语音发送的消息和代理工作时发送的消息会按原样发出。每条消息会多调用一次优化器。",
         "optimize_prompt_model": "优化提示词模型",
-        "optimize_prompt_model_hint": "“优化提示词”使用的模型。“与后台相同”让它使用后台工作所用的模型；选择一个模型则只让“优化提示词”在该模型上运行。",
+        "optimize_prompt_model_hint": "“优化提示词”使用的模型。未设置时使用后台模型；后台模型为自动时，使用你的默认模型。选择一个模型后，只有“优化提示词”在该模型上运行。",
         "optimize_prompt_effort": "优化提示词推理强度",
-        "optimize_prompt_effort_hint": "“优化提示词”使用的推理强度。“与后台相同”使用“模型”中的后台推理强度。仅对具备推理能力的模型生效。",
+        "optimize_prompt_effort_hint": "“优化提示词”使用的推理强度。未设置时使用后台推理强度；如果后台推理强度为模型默认，则使用模型自身的推理强度，不会使用你的默认推理强度。仅适用于支持推理的模型。",
         "same_as_background": "与后台相同",
+        "same_as_background_model": "与后台相同（{{model}}）",
+        "same_as_background_auto": "与后台相同（自动）",
+        "same_as_background_effort": "与后台相同（{{effort}}）",
+        "same_as_background_model_default": "与后台相同（模型默认）",
+        "optimize_prompt_instructions": "优化提示词指令",
+        "optimize_prompt_instructions_hint": "“优化提示词”改写草稿时遵循的规则和示例。编辑它们即可改变改写方式。“查看完整提示词”中显示的框架部分保持不变：它会原样保留粘贴占位符和 @ 提及。",
+        "failed_to_load_optimize_prompt_instructions": "加载“优化提示词”指令失败",
+        "failed_to_save_optimize_prompt_instructions": "保存“优化提示词”指令失败",
         "show_optimize_prompt": "显示优化提示词",
         "show_optimize_prompt_desc": "在消息输入框的菜单中显示“优化提示词”，并让 {{chord}} 优化你输入的内容。关闭后会隐藏它，“发送前优化提示词”也随之停用。",
         "show_pasted_text_in_full": "完整显示粘贴内容",
@@ -18739,6 +18686,11 @@
         "recordMetricsEnvPinned": "环境变量 {{envVar}} 已锁定此设置。从环境中移除该变量后才能在此更改。",
         "recordMetricsOverlayPinned": "config.local.json 中的某个条目已锁定此设置。移除该条目后才能在此更改。",
         "recordMetricsStatusUnavailable": "无法加载指标记录设置。加载完成前开关保持锁定。"
+      },
+      "promptInstructionsEditor": {
+        "save": "保存",
+        "reset_to_default": "恢复默认",
+        "see_the_full_prompt": "查看完整提示词"
       },
       "postureDisclosure": {
         "filter": "筛选 {{label}}",
@@ -23033,7 +22985,7 @@
     "adv_title": "高级",
     "adv_admission": "按人公平排队",
     "adv_principal": "每人并发任务数",
-    "adv_crew": "整个 Crew 的并发任务数（0 = 自动）",
+    "adv_crew": "整个 Crew 的并发任务数（0 = 不限）",
     "adv_typing": "共用会话输入锁空闲时间(秒)",
     "adv_direct": "直连 Tailscale 地址",
     "setup_ssm": "AWS SSM",

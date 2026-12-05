@@ -1168,6 +1168,10 @@ side is the irreversible false positive, which nothing undoes.
   its own older history until the retention sweep removed it. They are renamed
   aside (`history_files.stage_archive_removal`) in the same step as the
   transcript unlink, so a refusal of either puts both back, and purged after.
+  The purge, like the staged attachments' and reply threads', retries a Windows
+  sharing violation for about three seconds (`platform_compat.remove_with_retry`),
+  as the staging rename retries its own (`atomic_write.rename_with_retry`); a
+  file still held after that is logged and left, never served.
   The segments are listed with `history_files.archive_segments_listed`
   (`os.listdir`), not the glob: `Path.glob` yields nothing for a folder it
   cannot list, so an unreadable `archive/` fails the delete (`False`, with the
@@ -1272,7 +1276,12 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
 `INCOGNITO_MEMORY_MODES` in `history_derivation.py`), and redact their output:
 
 - `search_chat_history` — keyword lookup over past transcripts (ranked snippets). When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier.
-- `get_chat_session` — read one full transcript by `session_key`.
+- `get_chat_session` — read one full transcript by `session_key`. With `tool_call_id` it reads the
+  session's tab chain through the `list_sessions` log (`_chain_log`), which marks that log's chain
+  index stale first: the rebuild stats every transcript and re-reads the metadata line only of
+  those whose stamp moved, so a chain member another writer just added is found, and a repeat
+  read opens only the transcripts of the session it reads. A log built for each call would read
+  every transcript's metadata line.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
@@ -3053,6 +3062,9 @@ archived instead of being permanently deleted:
   removes its record. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
+  The same corpus is what `memory_recall` `open` reads to find a member memory's
+  source span by its stored first and last `ts`, so a rotation between the write
+  and the read does not move the span, and rows a rewrite discarded are not found.
 
 ### Pairing a session key with its files
 

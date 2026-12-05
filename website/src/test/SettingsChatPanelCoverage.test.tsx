@@ -59,6 +59,12 @@ const BASE_MC = {
   knowledge: { embed_rate_limit: 120 },
 }
 
+const OPTIMIZER_PROMPT = vi.hoisted(() => ({
+  framing: 'Fixed framing.\n\n',
+  default_instructions: '## Rules\n1. Keep the intent.',
+  max_chars: 4000,
+}))
+
 const {
   dashboardConfigMock,
   updateDashboardConfigMock,
@@ -67,6 +73,8 @@ const {
   modelsMock,
   tipsStatusMock,
   tipsFeedbackMock,
+  optimizerInstructionsMock,
+  agentResolvedModelMock,
 } = vi.hoisted(() => ({
   dashboardConfigMock: vi.fn(),
   updateDashboardConfigMock: vi.fn(() => Promise.resolve({})),
@@ -81,6 +89,8 @@ const {
   ),
   tipsStatusMock: vi.fn(() => Promise.resolve({ enabled_config: true, opted_out: false })),
   tipsFeedbackMock: vi.fn(() => Promise.resolve({ ok: true })),
+  optimizerInstructionsMock: vi.fn(),
+  agentResolvedModelMock: vi.fn(),
 }))
 
 vi.mock('../api/client', () => ({
@@ -89,7 +99,7 @@ vi.mock('../api/client', () => ({
     updateDashboardConfig: updateDashboardConfigMock,
     kirocrewConfig: kirocrewConfigMock,
     kirocrewAgents: () => Promise.resolve({ agents: [], default_agent: 'default' }),
-    agentResolvedModel: () => Promise.resolve({ model: '', pinned: false }),
+    agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
@@ -106,10 +116,12 @@ vi.mock('../api/client', () => ({
       cached: 0, total: 0, downloading: null,
     }),
     featureVideoFetchAll: () => Promise.resolve({ ok: true }),
+    optimizerInstructions: optimizerInstructionsMock,
   },
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
 import { markModelsAuthRequired, markModelsDegraded } from '../providers/modelListHealth'
@@ -153,6 +165,20 @@ function storedChat(): Record<string, unknown> {
 }
 
 /** Seed the Kiro Crew config query with a deep-merged override of BASE_MC. */
+/** What the gateway says an unset Optimize Prompt Model and Effort run on. */
+/** What the resolver says a new session of the optimizer's agent runs on: the rows' unset value. */
+function inheritForOptimizer(model: string, effort: string) {
+  agentResolvedModelMock.mockReset()
+  agentResolvedModelMock.mockImplementation((agent: string) =>
+    Promise.resolve(agent === OPTIMIZER_AGENT
+      ? { model, reasoning_effort: effort, pinned: false }
+      : { model: '', pinned: false })
+  )
+}
+
+const optimizerResolverCalls = () =>
+  agentResolvedModelMock.mock.calls.filter(([agent]) => agent === OPTIMIZER_AGENT).length
+
 function seedMc(over: {
   session?: Record<string, unknown>
   agent?: Record<string, unknown>
@@ -230,6 +256,9 @@ beforeEach(() => {
     Promise.resolve({ enabled_config: true, opted_out: false }) as never
   )
   tipsFeedbackMock.mockImplementation(() => Promise.resolve({ ok: true }) as never)
+  optimizerInstructionsMock.mockReset()
+  optimizerInstructionsMock.mockImplementation(() => Promise.resolve(OPTIMIZER_PROMPT))
+  inheritForOptimizer('', '')
   seedMc()
 })
 
@@ -1445,16 +1474,79 @@ describe('ChatPanel — Optimize prompt model and effort', () => {
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
   })
 
-  it.each([['Optimize Prompt Model'], ['Optimize Prompt Effort']])(
-    '%s labels its unset value Same as Background',
-    async label => {
-      seedMc({ agent: { role_models: { background: 'claude-opus-4.8' } } })
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (claude-sonnet-4.6)'],
+    ['Optimize Prompt Effort', 'Same as Background (Low)'],
+  ])(
+    '%s labels its unset value with what the gateway resolves: %s',
+    async (label, unsetLabel) => {
+      // The Background and Default rows say Opus; the gateway's resolver answers
+      // for the optimizer session (a template pin here), and the label follows it.
+      seedMc({ agent: { model: 'claude-opus-4.8', role_models: { background: 'claude-opus-4.8' } } })
+      inheritForOptimizer('claude-sonnet-4.6', 'low')
       wrap('composer')
+      await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
       const opts = await openSelect(label)
-      expect(opts[0].textContent).toBe('Same as Background')
-      expect(screen.getByRole('combobox', { name: label })).toHaveTextContent('Same as Background')
+      expect(opts[0].textContent).toBe(unsetLabel)
     }
   )
+
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (Auto)'],
+    ['Optimize Prompt Effort', 'Same as Background (Model default)'],
+  ])('%s reads %s while nothing is inherited', async (label, unsetLabel) => {
+    wrap('composer')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
+  })
+
+  it('saves Optimize Prompt Instructions to its own config path', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    expect(box).toHaveValue(OPTIMIZER_PROMPT.default_instructions)
+    fireEvent.change(box, { target: { value: 'One short paragraph.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('agent.optimizer_instructions', 'One short paragraph.')
+    )
+  })
+
+  it('takes the saved instructions from the PATCH reply when the config re-read fails', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    patchConfigMock.mockImplementation((() => Promise.resolve({
+      ...BASE_MC, agent: { ...BASE_MC.agent, optimizer_instructions: 'Custom rules.' },
+    })) as never)
+    kirocrewConfigMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    fireEvent.change(box, { target: { value: 'Custom rules.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith('agent.optimizer_instructions', ''))
+  })
+
+  it('shows a failed Optimize prompt resolver read in the load-error banner, whose Retry re-asks it', async () => {
+    agentResolvedModelMock.mockImplementation((agent: string) =>
+      agent === OPTIMIZER_AGENT ? Promise.reject(new Error('gateway restarting')) : Promise.resolve({ model: '', pinned: false }))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_config'))).toBeInTheDocument()
+    const asked = optimizerResolverCalls()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.chatPanel.retry') }))
+    await waitFor(() => expect(optimizerResolverCalls()).toBeGreaterThan(asked))
+  })
+
+  it('replaces Optimize Prompt Instructions with the load error when the first read fails', async () => {
+    optimizerInstructionsMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_optimize_prompt_instructions'))).toBeInTheDocument()
+    expect(screen.queryByLabelText('Optimize Prompt Instructions')).toBeNull()
+    // The Composer page's soft-stop draft stays on screen, so the notice offers no hand-off.
+    expect(screen.queryByText(i18nT('components.askAgent.ask_the_agent'))).toBeNull()
+  })
 })
 
 describe('ChatPanel — About You and Power', () => {

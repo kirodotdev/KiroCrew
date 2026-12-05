@@ -268,9 +268,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
-  followUpAction,
-  onFollowUpAction,
-  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -1038,9 +1036,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1173,7 +1171,7 @@ function ChatInput({
               <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
                   {(!showGhost || approvalDenyRule) && <div className={showGhost ? 'hidden group-has-[[data-cut]]/card:contents' : 'contents'}>
                       <Lock size={12} className="text-warn shrink-0" />
-                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-0">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
+                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-[10rem]">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
                   </div>}
                   {showGhost && <div className="flex-1 min-w-0 group-has-[[data-cut]]/card:hidden" />}
                   {showGhost && approvalToolCallId && (

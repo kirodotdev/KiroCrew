@@ -683,7 +683,11 @@ class ChatSlotSDK:
         it is already there. *user_origin* says a person sent this text (so a
         session directive in it may act on the user's behalf) and *typed* that
         they typed it rather than composed it from a template; both default to
-        the cautious answer. *on_consumed* and *on_irreversibly_consumed* are the
+        the cautious answer. The app's own message (no *user_origin*) finishes
+        without the turn-complete chime, and a person's message (*user_origin*,
+        typed or not) finishes with it; this marks the sound only, never the actor
+        or the authority.
+        *on_consumed* and *on_irreversibly_consumed* are the
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
@@ -704,7 +708,14 @@ class ChatSlotSDK:
         if reservation is not None and getattr(slot, "task", None) is reservation:
             slot.task = None
         if getattr(slot, "running", False):
-            self._queue(state, slot, message, meta=meta, user_origin=user_origin and typed)
+            self._queue(
+                state,
+                slot,
+                message,
+                meta=meta,
+                user_origin=user_origin and typed,
+                person_sent=user_origin,
+            )
             return None
         run_chat = _host("kiro_crew.dashboard.chat_runner", "_run_chat")
         spawn = _host("kiro_crew.dashboard.turn_dispatch", "spawn_guarded_turn")
@@ -727,6 +738,8 @@ class ChatSlotSDK:
             _directive_user_origin=user_origin,
             _message_is_typed=typed,
             _turn_actor=_APP_TURN_ACTOR,
+            # Only the app's own send is known automation; a person's chimes.
+            _sound_automation=None if user_origin else True,
             _on_consumed=on_consumed,
             _on_irreversibly_consumed=on_irreversibly_consumed,
         )
@@ -753,6 +766,7 @@ class ChatSlotSDK:
         *,
         meta: dict[str, Any] | None,
         user_origin: bool,
+        person_sent: bool,
     ) -> None:
         try:
             # An app slot is scoped, so an UNSTAMPED entry would fail the drain's
@@ -760,12 +774,18 @@ class ChatSlotSDK:
             # at admission, as every plain queue producer does.
             containment_meta = _host("kiro_crew.dashboard.session_control", "containment_meta")
             actor_key = _host("kiro_crew.dashboard.chat_delivery", "TURN_ACTOR_META_KEY")
+            sound_key = _host("kiro_crew.dashboard.chat_delivery", "SOUND_AUTOMATION_META_KEY")
+            # Sound only: the app's own send drains quietly, a person's chimes. The
+            # SDK sets the mark, so a caller's own copy of the key is dropped.
+            entry_meta = {k: v for k, v in (meta or {}).items() if k != sound_key}
+            sound = {} if person_sent else {sound_key: True}
             slot.queue_append(
                 message,
                 meta={
-                    **(meta or {}),
+                    **entry_meta,
                     **containment_meta(state, slot),
                     actor_key: _APP_TURN_ACTOR,
+                    **sound,
                 },
                 directive_user_origin=user_origin,
             )

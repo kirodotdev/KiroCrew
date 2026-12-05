@@ -109,6 +109,13 @@ export const SESSIONS_PER_CREATOR_MIN = 10
 export const SESSIONS_PER_CREATOR_MAX = 450
 export const SESSIONS_PER_CREATOR_DEFAULT = 50
 
+/** `agent.optimizer_instructions`: Optimize prompt's rewrite instructions, `''` for the
+ *  built-in ones. The gateway serves the built-in text and the length cap. */
+export const OPTIMIZER_INSTRUCTIONS_PATH = 'agent.optimizer_instructions'
+
+/** The agent Optimize prompt's session starts on (`dashboard/handlers/optimizer.py`). */
+export const OPTIMIZER_AGENT = 'kirocrew-lite'
+
 /** The loader's own reading of a cadence: zero or below is the built-in schedule,
  *  1-3 rises to the minimum, anything above the ceiling is capped. A save sends
  *  this value, so what the row shows after a save is what the loader runs: the
@@ -215,6 +222,7 @@ export type KirocrewConfigShape = {
     model?: string
     role_models?: { background?: string; subagent?: string; optimizer?: string }
     role_efforts?: { background?: string; subagent?: string; optimizer?: string }
+    optimizer_instructions?: string
     reasoning_effort?: string
     soft_stop_budget_secs?: number
     chat_turn_timeout_secs?: number

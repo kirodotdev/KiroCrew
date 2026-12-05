@@ -75,13 +75,4 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page).toHaveURL(/\/issue-radar/)
     await expect(page.getByText('Welcome to Issue Radar')).toBeVisible({ timeout: 10000 })
   })
-
-  // ── /file-explorer — FileExplorerPage ─────────────────────────────────────
-
-  test('/file-explorer renders File Explorer page', async ({ page }) => {
-    await page.goto('/file-explorer', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/file-explorer/)
-    // FileExplorerPage always renders the mc-fe-root container
-    await expect(page.locator('.mc-fe-root')).toBeVisible({ timeout: 10000 })
-  })
 })

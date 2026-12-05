@@ -148,6 +148,15 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const row = screen.getByTestId('approval-actions-row')
+    expect(row).toHaveClass('flex-wrap')
+    // With no floor the label shrinks to a few characters beside the buttons on a phone.
+    expect(within(row).getByText('List files in tmp')).toHaveClass('truncate', 'min-w-[10rem]')
+  })
+
   it('offers both rejection tiers behind ONE Reject trigger', () => {
     // The row is already at the count AUTOSDE's max-two-buttons-per-row exempts
     // as pre-existing, so a second rejection BUTTON would breach the cap.

@@ -89,12 +89,12 @@ def test_goose_is_not_in_the_capability_sets_it_has_no_evidence_for() -> None:
 
 
 def test_goose_compacts_inline_on_a_driven_capture() -> None:
-    """goose 1.50.1 serves a manual ``/compact`` and finishes it inside the turn.
+    """goose 1.61.1 serves a manual ``/compact`` and finishes it inside the turn.
 
     ``test/fixtures/acp_frames/goose/compact-live.jsonl`` is the drive:
-    ``usage_update.used`` climbed 1529 -> 1991 -> 2453, the ``/compact`` turn
+    ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400, the ``/compact`` turn
     ended with ``end_turn`` and no status frame, and the next ordinary turn read
-    1749. So Crew compacts it, and it is neither harness-managed nor recycled.
+    1274. So Crew compacts it, and it is neither harness-managed nor recycled.
     """
     assert GOOSE in sdk_backends.ACP_BACKENDS_COMPACT
     assert GOOSE in sdk_backends.ACP_BACKENDS_INLINE_COMPACTION
@@ -154,7 +154,7 @@ def _stub(backend: str = GOOSE) -> AcpClient:
 
 
 def _session_response(mode: str | None, *, advertised: bool = True) -> dict:
-    """A ``session/new`` / ``session/load`` result shaped as goose 1.50.1 sends one."""
+    """A ``session/new`` / ``session/load`` result shaped as goose 1.61.1 sends one."""
     resp: dict = {"sessionId": "goose-session-1"}
     if advertised:
         resp["modes"] = {
@@ -167,7 +167,6 @@ def _session_response(mode: str | None, *, advertised: bool = True) -> dict:
                     "name": "smart_approve",
                     "description": "Ask only for sensitive tool calls",
                 },
-                {"id": "chat", "name": "chat", "description": "Chat only, no tool calls"},
             ],
         }
     return resp
@@ -395,7 +394,7 @@ def test_goose_owns_its_own_sessions() -> None:
 #
 # The bug these pin: a spec ``mcp.deny`` set was silently ineffective on goose. The
 # identity readers knew codex's ``rawInput {server, tool}`` and kiro's ``_meta.kiro``;
-# goose sends ``rawInput`` as ``{"": "{}"}`` and states the identity in
+# goose's ``rawInput`` is the tool's own arguments and it states the identity in
 # ``_meta.goose.toolCall``. So the deny check found no identity to match AND the
 # compensating "unidentified MCP approval -> refuse" guard was gated on codex's marker,
 # which goose does not set. On an auto-approve path the switched-off tool ran.
@@ -426,31 +425,16 @@ def _corpus_update(fixture: str, tool_call_id: str) -> dict:
 
 def _goose_shell_update() -> dict:
     """The builtin shell ``tool_call`` from the live turn capture."""
-    return _corpus_update("turn-live.jsonl", "call_ub405veq")
+    return _corpus_update("turn-live.jsonl", "call_live_1")
 
 
 def _goose_tool_call_frame() -> dict:
-    """The ``tool_call`` update from the live MCP capture, field for field.
+    """The ``tool_call`` update from the live MCP capture.
 
-    Copied from ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl`` rather than
-    invented, including the ``rawInput`` of ``{"": "{}"}`` -- which is the whole reason
-    the rawInput channel cannot answer here and is the field a synthesized frame would
-    have gotten wrong.
+    Its ``rawInput`` is the tool's arguments (empty here), with no ``server`` or
+    ``tool`` key, which is why the rawInput channel cannot answer on this harness.
     """
-    return {
-        "sessionUpdate": "tool_call",
-        "toolCallId": "call_h6atgqyn",
-        "title": "crew-probe: crew probe echo",
-        "rawInput": {"": "{}"},
-        "_meta": {
-            "goose": {
-                "toolCall": {
-                    "toolName": "crew-probe__crew_probe_echo",
-                    "extensionName": "crew-probe",
-                }
-            }
-        },
-    }
+    return _corpus_update("mcp-stdio-mount-live.jsonl", "call_live_1")
 
 
 def test_the_shell_fixture_carries_the_harness_tool_identity() -> None:
@@ -660,12 +644,12 @@ def test_a_tool_call_no_channel_classified_is_refused_on_the_auto_approve_path()
 
     assert meta_builtin_shell(stripped) is False
     assert "kind" not in stripped
-    client._tool_call_unclassified["call_ub405veq"] = True
+    client._tool_call_unclassified["call_live_1"] = True
 
     event = AcpEvent(
         kind="permission_request",
         request_id="perm-9",
-        tool_call_id="call_ub405veq",
+        tool_call_id="call_live_1",
     )
     client._build_permission_event = lambda _msg: event  # type: ignore[method-assign]
 
@@ -755,7 +739,7 @@ def test_the_shared_builder_caches_the_shell_signal_for_the_permission_event() -
         tool_name_cache={},
     )
     assert event.is_shell is True
-    assert shell_cache["call_ub405veq"] is True
+    assert shell_cache["call_live_1"] is True
     # And the same frame's identity is still not an MCP server.
     assert event.mcp_server_name == ""
 
@@ -787,11 +771,11 @@ def test_the_client_tool_call_path_classifies_and_records_the_verdict() -> None:
 
     assert event is not None
     assert event.is_shell is True
-    assert client._tool_call_is_shell["call_ub405veq"] is True
+    assert client._tool_call_is_shell["call_live_1"] is True
     # Classified, so the fail-closed refusal does not apply to it.
-    assert client._tool_call_unclassified["call_ub405veq"] is False
+    assert client._tool_call_unclassified["call_live_1"] is False
     # A builtin is not a served tool.
-    assert client._tool_call_mcp_server["call_ub405veq"] == ""
+    assert client._tool_call_mcp_server["call_live_1"] == ""
 
 
 def test_a_frame_with_no_channel_is_recorded_as_unclassified() -> None:
@@ -819,7 +803,7 @@ def test_a_frame_with_no_channel_is_recorded_as_unclassified() -> None:
 
     assert event is not None
     assert event.is_shell is False
-    assert client._tool_call_unclassified["call_ub405veq"] is True
+    assert client._tool_call_unclassified["call_live_1"] is True
 
 
 def test_the_refusal_is_scoped_to_harnesses_that_publish_a_channel() -> None:
@@ -1034,7 +1018,7 @@ def test_a_trusted_identity_naming_an_unplaced_server_is_refused() -> None:
     drifted = AcpEvent(
         kind="permission_request",
         request_id="perm-d",
-        tool_call_id="call_ub405veq",
+        tool_call_id="call_live_1",
         mcp_server_name="dev",
         tool_name="shell",
         mcp_identity_trusted=True,
@@ -1413,17 +1397,17 @@ class TestAReleaseOutsideTheVerifiedRangeIsNamedAtHandshake:
             self._client(tmp_path, "2.0.0")._note_goose_version()
         assert len(self._hits(caplog)) == 2
 
-    @pytest.mark.parametrize("version", ["1.50.1", "1.50.9"])
+    @pytest.mark.parametrize("version", ["1.61.1", "1.61.9"])
     def test_the_verified_range_is_silent(self, tmp_path, caplog, version):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         assert not self._hits(caplog)
 
-    @pytest.mark.parametrize("version", ["1.51.0", "1.500.1", "1.5.0", ""])
+    @pytest.mark.parametrize("version", ["1.62.0", "1.610.1", "1.6.0", ""])
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):
-        """The trailing dot on the prefix keeps 1.500.x and 1.5.x outside the range."""
+        """The trailing dot on the prefix keeps 1.610.x and 1.6.x outside the range."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         hits = self._hits(caplog)
@@ -1503,7 +1487,7 @@ def test_an_unclassified_call_is_refused_on_goose_without_a_deny_set() -> None:
     from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 
     client = _no_deny_set_client(GOOSE)
-    client._tool_call_unclassified["call_ub405veq"] = True
+    client._tool_call_unclassified["call_live_1"] = True
     rejected: list = []
     audited: list = []
 
@@ -1516,7 +1500,7 @@ def test_an_unclassified_call_is_refused_on_goose_without_a_deny_set() -> None:
     client.reject_tool = _reject  # type: ignore[method-assign]
     client.approve_tool = _never  # type: ignore[method-assign]
     client._audit_spec_restriction = lambda **kw: audited.append(kw)  # type: ignore[method-assign]
-    event = AcpEvent(kind="permission_request", request_id="perm-nd", tool_call_id="call_ub405veq")
+    event = AcpEvent(kind="permission_request", request_id="perm-nd", tool_call_id="call_live_1")
     client._build_permission_event = lambda _msg: event  # type: ignore[method-assign]
 
     msg = JsonRpcMessage(id="perm-nd", method="session/request_permission", params={})
@@ -1638,12 +1622,13 @@ def test_the_drift_refusals_run_on_both_answering_sites() -> None:
 
 # ── An unconfigured harness: the declared message, and no retry ──
 
-#: The ``session/new`` error goose 1.50.1 and 1.52.0 return when no provider is
-#: configured, copied off the live wire (``goose acp``, empty config home).
+#: The ``session/new`` error goose 1.61.1 returns when no provider is configured,
+#: copied off the live wire (``goose acp``, empty config home). 1.50.1 and 1.52.0
+#: said ``Failed to resolve provider:``, which the same signature matches.
 _GOOSE_NO_PROVIDER_ERROR = {
     "code": -32603,
     "message": "Internal error",
-    "data": "Failed to resolve provider: Configuration value not found: GOOSE_PROVIDER",
+    "data": "Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER",
 }
 
 

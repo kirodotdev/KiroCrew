@@ -93,7 +93,8 @@ async function openUsageCard(card?: HTMLElement) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // Reset, not clear: one test's colliding thread answer would reach the next test.
+  vi.resetAllMocks()
   localStorage.clear()
   confirm.answer = true
   vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)

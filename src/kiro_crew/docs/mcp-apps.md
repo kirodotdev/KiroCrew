@@ -69,6 +69,8 @@ no setting for it; the two off switches below (`KIROCREW_MCP_APPS` and a stored
 `mcp_gateway.apps_enabled = false`) turn it off too, and take effect for agents
 started after the change. A server you share through the gateway keeps rendering
 through the gateway, exactly as above, and the same tool call never renders twice.
+With an off switch set, a shared server is not told about apps when it next
+starts, even by an agent that was already running.
 
 An app's own calls back to its server go through the engine, with no permission
 prompt, like a web page calling its own backend: the server decides which tools
@@ -76,6 +78,11 @@ an app may call (`_meta.ui.visibility`), and your organization's MCP policy stil
 applies. If the chat's agent is not running when an app calls its server, the app
 is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
 sandbox do not render apps from the engine's servers.
+
+When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+tool that has an app, the app appears in the chat among the turn's steps, above
+the reply. Its header names the sub-agent before the server and tool, and the
+app's own calls work as they do for the agent's.
 
 When a server asks you something during an app's call (an MCP elicitation, such
 as a form to fill in or a link to open), the question appears as a card at the

@@ -2022,13 +2022,11 @@ measures, never above.
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
-     Two exclusions are excluded for **opposite** reasons, and the distinction
-     matters: the launchd paths are excluded because another fixture already
-     redirects them, while the file browser's allow-list root
-     `file_explorer/server._HOME` must **never** be redirected — it is a
-     security anchor whose whole point is naming the real home. **Stub the reader,
-     never move the anchor.** Redirecting a matcher so a test can pass makes it assert
-     against a pattern that no longer matches the thing it protects.
+     The launchd paths are excluded because another fixture already redirects them.
+     A binding that is a security anchor, whose whole point is naming the real home,
+     must **never** be redirected either. **Stub the reader, never move the anchor.**
+     Redirecting a matcher so a test can pass makes it assert against a pattern that
+     no longer matches the thing it protects.
 
 - **Tests MUST NOT derive an expected value from the repo's declared version.**
   `kiro_crew.__version__` is an input the checkout controls, not a constant: a release
@@ -3658,8 +3656,8 @@ Two things about the HOST decided the outcome of a full run before any test did:
 - **`TMPDIR`/`TEMP` must not sit under `~/.kiro` or inside a checkout.** Every temp root
   in the suite derives from it, so `tmp_path` inherits its ANCESTRY: under
   `~/.kiro/crew/workspace` the isolation floor's own self-tests fail (the pinned home is
-  "a real home path"), the file-explorer and design-tweak suites classify every fixture
-  as sensitive or as inside a project, and a walk that runs to the filesystem root finds
+  "a real home path"), the app suites that fence a data home classify every fixture as
+  sensitive or as inside a project, and a walk that runs to the filesystem root finds
   the checkout's `.venv`. About a hundred false reds, none of them defects. An agent
   shell here pre-seeds exactly that (`TEMP` under `~/.kiro/crew/scratch`); export a
   short neutral root (`C:\kc-tmp`, `/tmp/kc`) before a full run.
@@ -4459,6 +4457,36 @@ stdlib or test-runner module. By hand,
 The same reach applies, more mildly, to a patch of `asyncio.create_subprocess_exec` or
 `os.getpid` on the stdlib module: every caller in the worker sees it. Prefer an injected
 value; otherwise patch only for the span of the call, through `monkeypatch`.
+
+**A faked platform flag reaches the worker's background threads.**
+`monkeypatch.setattr(platform_compat, "IS_POSIX", True)` holds for every thread of the
+worker while the test runs, and code that reads the flag at call time on another thread
+takes the other platform's branch. The per-worker SEL writer (`sel-writer`, shared by every
+test through `test/conftest_floor_home.py`) releases its chain lock through
+`platform_compat.release_lock`, which reads `IS_POSIX` when it runs: on Windows a flipped
+flag makes that release import `fcntl` and raise `ImportError`. Two rules keep such a
+failure from reaching other tests:
+
+- **A record that owns a descriptor leaves its registry in the same `finally` that closes
+  it.** A record left behind names a descriptor number the process hands out again at
+  once (the lowest free slot, on Windows as on POSIX), and its next release closes that
+  number under whoever owns it by then. `sel_chain_lock._chain_hold_release` deletes the
+  `_CHAIN_HOLDS` record in a `finally`; `test_sel_chain_lock_publish.py` pins it.
+- **An `EBADF` on a close of the test's own descriptor names a victim, not a cause.**
+  The owner's `close()` raising `OSError: [Errno 9] Bad file descriptor` means something
+  else on the worker closed that number first. Find the closer; tolerating the error at the
+  victim hides one victim and leaves the closer running.
+
+MEASURED: on 12-04 eleven backend jobs, on Linux and Windows, failed with an owner's own
+close raising `EBADF`: a `PinnedDirectory` under `deploy/transfer_staging.py`, the log
+file `cli_server_restart` hands to a faked `Popen`, an event loop's self-pipe. The closer
+was a chain-lock release that had raised and left its hold registered (traced in #47194, fixed by #47384). A Windows run of
+shard 6 with every `os.close` wrapped saw the `sel-writer` thread close one number, fd 14,
+28 times from `_chain_hold_release`, during 28 unrelated tests. To find a closer, load a
+throwaway `-p` plugin that wraps `os.open`, `open` and `os.close` (and on Windows
+`msvcrt.open_osfhandle` and the `CloseHandle` entry points), records each descriptor's
+opener, and reports an `os.close` that raises `EBADF` or that closes a descriptor a live,
+still-open file object owns, with both stacks and the running test.
 
 **A counting spy counts only the calls the code under test makes.**
 `monkeypatch.setattr(mod.os, "scandir", counting)` reads like a patch of `mod`, but

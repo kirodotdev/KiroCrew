@@ -27,9 +27,9 @@
  *  - search filters tiles.
  *
  * Radix DropdownMenu cannot be driven in happy-dom, so the suite routes it
- * through the repo's stateful mock (same pattern as
- * FileExplorerPageCoverage.test.tsx): Trigger click toggles, items render
- * inline with role="menuitem" and respond to fireEvent.click.
+ * through the repo's stateful mock (same pattern as AppsPageDiscover.test.tsx):
+ * Trigger click toggles, items render inline with role="menuitem" and respond to
+ * fireEvent.click.
  *
  * `AppsPageW3Coverage.test.tsx` owns the action FAILURE branches, the
  * uninstall dialog internals, and the updates hint row; the sidebar side of

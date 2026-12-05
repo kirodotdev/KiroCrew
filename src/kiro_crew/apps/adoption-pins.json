@@ -63,14 +63,26 @@
     {
       "name": "file-explorer",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-      "commit": "9ccc81e91d2b86b5d5cde214c0bfdf3a71a570aa",
-      "version": "1.0.2",
-      "treeSha256": "93e6e4b74fecccc7a6eb57f769b186ca866f86dee5af85b55c75a7b8b4535396",
-      "archiveSha256": "f1cee8aacf8b35ca806182fb5b7d31b2824feb942d4eb397cb9b93dc4c454111",
-      "minAppSdkLevel": 1,
+      "commit": "864051f69c16992562f30ebd087644672a9b29fd",
+      "version": "1.0.3",
+      "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
+      "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+      "minAppSdkLevel": 46,
       "legacyNav": {
         "route": "/file-explorer",
         "icon": "FolderTree"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/file-explorer/api"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/apps/file-explorer/api"
+          ]
+        }
       }
     },
     {

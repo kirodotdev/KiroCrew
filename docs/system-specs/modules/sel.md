@@ -374,6 +374,10 @@ reader takes. So a loop-side caller that finds the flock held and the registry
 empty is facing another process, never a thread of its own. Off the loop that
 step is retried with POSIX `file_lock`'s backoff, ceiling and refusal text, and
 the sleep happens outside the mutex, never across it (`_wait_for_chain_hold`).
+The last caller out unlocks, closes the hold's descriptor and deletes its record,
+and the delete runs in a `finally` (`_chain_hold_release`): a record that outlived
+its descriptor would be joined by the next writer, whose release would close the
+same number again under whatever file now owns it.
 
 On the event-loop thread neither potentially-slow step may wait:
 

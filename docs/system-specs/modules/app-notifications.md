@@ -309,6 +309,9 @@ and the note that Kiro Crew asked KAS to turn its telemetry off and cannot confi
 it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver`);
 and the note that a stored Kiro CLI pick now runs on Kiro Agent
 (`kiro_cli_on_kas`, `kiro_on_kas_notice.py::deliver_when_floor_lands`);
+and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
+(`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
+`harness` param);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -323,6 +326,7 @@ producer, its English against the catalog and the meta refusal;
 `test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
 `test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
 `test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
+`test_crewmate_harness_inherit.py` pins the Bots-follow-Settings id, its param and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

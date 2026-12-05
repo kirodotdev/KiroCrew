@@ -343,8 +343,12 @@
     "chatSession": {
       "create_returned_no_session": "セッションは作成されましたが、サーバーから返されませんでした。もう一度お試しください。"
     },
+    "refusal": {
+      "ask_agent": "エージェントに説明を頼む",
+      "ask_agent_prompt": "アプリが表示したこのメッセージを説明してください。アプリにできないことと、それを有効にするために開発者が何を変更すればよいかを教えてください。説明だけにして、何も変更しないでください。\n\n{{message}}"
+    },
     "pullRequestPanel": {
-      "not_declared": "このアプリはプルリクエストを表示できません。権限に {{path}} が宣言されていません。"
+      "not_declared": "このアプリはプルリクエストを表示できません。有効にできるのはこのアプリの開発者だけです。開発者向け：アプリの権限に {{path}} を追加します。"
     },
     "fileTree": {
       "not_declared": "このアプリはプロジェクトのファイルを表示できません。権限に {{path}} が宣言されていません。",
@@ -352,11 +356,11 @@
       "status_failed": "変更されたファイルを確認できなかったため、変更されたファイルに印が付いていません。"
     },
     "projectPicker": {
-      "not_declared": "このアプリはプロジェクトピッカーを表示できません。権限に {{path}} が宣言されていません。"
+      "not_declared": "このアプリはプロジェクトピッカーを表示できません。有効にできるのはこのアプリの開発者だけです。開発者向け：アプリの権限に {{path}} を追加します。"
     },
     "sessionChanges": {
-      "not_declared": "このアプリはこのチャットの変更を表示できません。このアプリの開発者が許可していません。権限に {{path}} が宣言されていません。アプリの開発者に追加を依頼してください。",
-      "diff_not_declared": "このアプリはこのファイルの変更を表示できません。このアプリの開発者が許可していません。権限に {{path}} が宣言されていません。アプリの開発者に追加を依頼してください。",
+      "not_declared": "このアプリはこのチャットの変更を表示できません。有効にできるのはこのアプリの開発者だけです。開発者向け：アプリの権限に {{path}} を追加します。",
+      "diff_not_declared": "このアプリはこのファイルの変更を表示できません。有効にできるのはこのアプリの開発者だけです。開発者向け：アプリの権限に {{path}} を追加します。",
       "pick_a_file": "ファイルを選ぶと変更が表示されます。",
       "diff_unavailable": "このチャットはこの変更の前後のファイル全体を記録していないため、表示できる差分がありません。"
     },
@@ -380,7 +384,7 @@
       "loading": "Issue を読み込み中…",
       "loading_more": "読み込み中…",
       "more_people": "+{{n}}",
-      "not_declared": "このアプリは Issue を表示できません。権限で {{path}} が宣言されていません。",
+      "not_declared": "このアプリは Issue を表示できません。有効にできるのはこのアプリの開発者だけです。開発者向け：アプリの権限に {{path}} を追加します。",
       "open_in": "{{provider}} で開く",
       "opened_by": "作成者: {{name}}",
       "priority": "優先度: {{priority}}",
@@ -1027,84 +1031,6 @@
         "highlight_6": "Kiro Crew自体を開発している人向けに構築 — 日常の使用には不要",
         "highlight_7": "ポッドは Linux（systemd --user）、macOS（launchd）、Windows（タスクスケジューラー）で実行されます。ただし、macOS のポッドにはメモリ/CPU 上限が強制されません。Make Live はすべてのプラットフォームでポインタをステージし、自動再起動には systemd --user ユニットまたは macOS LaunchAgent が必要です。フリート表示、PR 状態、同期、リベース、削除はどのプラットフォームでも利用できます",
         "page_label": "Dev Fleet"
-      }
-    },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "backend_not_reachable": "バックエンドに到達できません：",
-        "cannot_open_folder": "このフォルダーを開けません",
-        "folder_unavailable": "このフォルダーは利用できません。",
-        "go_to_parent_folder": "親フォルダーへ移動",
-        "chat_about_this": "これについてチャット",
-        "copy_path": "パスをコピー",
-        "open": "開く",
-        "open_as_workspace_root": "ワークスペースルートとして開く",
-        "resize_panel": "パネルサイズ変更",
-        "reveal_parent": "親を表示",
-        "link_open_failed": "「{{path}}」を開けませんでした。",
-        "link_target_missing": "そのパスにはファイルもフォルダーもありません。",
-        "link_target_relative": "「{{path}}」は開けません。リンクには完全なパスが必要です。",
-        "link_target_unsupported": "そのパスはファイルでもフォルダーでもありません。"
-      },
-      "fileViewer": {
-        "binary_file": "バイナリファイル",
-        "copy_path": "パスをコピー",
-        "copy_path_2": "パスをコピー：{{path}}",
-        "download": "ダウンロード",
-        "more_options": "その他のオプション",
-        "reload": "再読み込み",
-        "select_a_file_to_view": "表示するファイルを選択",
-        "sensitive_file_avoid_sharing_your_screen_while_v": "機密ファイル — 認証情報を表示しながら画面を共有しないでください",
-        "tip_ctrl_cmd_f_to_search": "ヒント: Ctrl/Cmd+Fで検索",
-        "truncated": "· 省略"
-      },
-      "manifest": {
-        "use_case_1": "ページに書き込みアクセスを与えず、ゲートウェイホスト上のファイルを読み取り、検索、プレビュー、ダウンロード、またはチャットで相談できます。",
-        "configuration_1": "アプリを有効にし、パスバーから許可されたディレクトリを開きます。アカウントは不要で、git または ripgrep は任意のステータス表示と検索機能を追加するだけです。",
-        "description": "Kiro Crewが実行されているマシン上のファイルを閲覧して読み込み、ダッシュボードを離れる必要がありません。複数のファイルをタブで開いたままにして、各ファイルのGitステータスを表示させながらディレクトリツリーを操作して、フォルダー全体の文字列を検索して、マークダウンをレンダリングされたものとして読み込みます。設計上は読み取り専用です。ファイルを開いて検索しますが、決して編集、移動、削除することはなく、ホームディレクトリ、システムの一時ディレクトリ、および Linux と macOS では /home、/opt、/workplace のツリーのみにアクセスできます。",
-        "display_name": "ファイル",
-        "highlight_1": "読み取り専用：ファイルを開いて検索しますが、決して書き込み、移動、削除しません",
-        "highlight_2": "複数のファイルが同時にタブで開かれ、構文ハイライトが表示",
-        "highlight_3": "Markdown ファイルを、未加工のソースではなく整形済みテキストとして表示",
-        "highlight_4": "ディレクトリツリーは各ファイルのGitステータスをインラインで表示",
-        "highlight_5": "マッチレベルと周辺プレビューを含むディレクトリ全体で検索",
-        "highlight_6": "到達可能なパスはホームディレクトリ、システムの一時ディレクトリ、および Linux と macOS では /home、/opt、/workplace に制限 — 外部へのシンボリックリンクは拒否",
-        "page_label": "ファイル"
-      },
-      "pathBar": {
-        "click_to_edit_path": "クリックしてパスを編集",
-        "folder_path": "フォルダーパス",
-        "path_to_folder": "/パス/フォルダー",
-        "refresh_folder": "フォルダーを更新"
-      },
-      "searchPanel": {
-        "capped": "（上限あり）",
-        "close_esc": "閉じる (Esc)",
-        "close_search": "検索を閉じる",
-        "comma_separated_glob_patterns": "カンマ区切りのグロブパターン",
-        "glob_e_g_md": "グロブ（例 *.md）",
-        "glob_filter_comma_separated_patterns": "グロブフィルタ（カンマ区切りパターン）",
-        "no_matches": "マッチしません",
-        "search_failed": "検索に失敗しました",
-        "search_in": "{{name}} 内を検索",
-        "search_in_2": "{{name}} 内を検索…",
-        "searching": "検索中…"
-      },
-      "tabStrip": {
-        "close_file_tab": "ファイルタブを閉じる",
-        "close_workspace_tab": "ワークスペースタブを閉じる",
-        "new_workspace_tab": "新しいワークスペースタブ",
-        "new_workspace_tab_ctrl_cmd_t": "新しいワークスペースタブ (Ctrl/Cmd+T)",
-        "rename_workspace_tab": "ワークスペースタブの名前を変更"
-      },
-      "treeNode": {
-        "loading": "読み込み中…",
-        "git_added": "追加",
-        "git_deleted": "削除",
-        "git_modified": "変更あり",
-        "git_status_code": "git の状態 {{code}}",
-        "git_renamed": "名前変更",
-        "git_untracked": "未追跡"
       }
     },
     "issueRadar": {
@@ -4217,6 +4143,8 @@
         "members_desc": "あなたのクルーに Bot を追加し、作業を任せ、再び削除できます。あなたや他のアプリが作成した Bot を変更したり削除したりすることはありません。",
         "unattended_heading": "このアプリ独自のエージェントは、誰も見ていない間も作業します",
         "unattended_desc": "このアプリ独自のエージェントは、誰も見ていない間にタスクを実行できます。ツール呼び出しが確認なしで実行されるのは、タスクがそのツールを許可し、触れるすべてのファイルがアプリ自身のフォルダー内にあり、あなたのポリシーが許可している場合だけです。それ以外の呼び出しはすべて拒否され、確認を求められることはなく、すべての判断が監査されます。",
+        "slack_heading": "このアプリは Slack にも投稿します",
+        "slack_desc": "{{productName}} 用に設定した Slack チャンネルで、自分のメッセージを投稿・編集できます。また、自分が始めたスレッドに返信できます。ほかのメッセージを編集したり、ほかのチャンネルに投稿したりすることはなく、すべての投稿は監査ログに記録されます。",
         "host_data_heading": "このアプリは AWS プロファイルとアーティファクトも使えます",
         "host_data_desc": "{{productName}} がアプリの代わりにそれぞれを行うため、アプリがそれらのファイルを開くことはありません。",
         "host_data_aws_profiles_read": "保存済みの AWS プロファイルの閲覧。名前、リージョン、AWS アカウント ID まで見え、キーは見えません。AWS の設定ファイルにあるプロファイル名も見えます。",
@@ -4558,6 +4486,7 @@
       "pop_out_to_window": "別ウィンドウに切り離す",
       "close_terminal": "ターミナルを閉じる",
       "hide_terminal_panel": "ターミナルパネルを非表示",
+      "hide": "非表示",
       "new_terminal": "新規ターミナル",
       "resize_terminal_panel": "ターミナルパネルをリサイズ",
       "terminal": "ターミナル",
@@ -4568,7 +4497,6 @@
       "closing_terminal": "ターミナルを閉じています…",
       "fullscreen": "全画面",
       "exit_fullscreen": "全画面を終了",
-      "fullscreen_shortcut": "全画面 ({{shortcut}})",
       "exit_fullscreen_shortcut": "全画面を終了 ({{shortcut}})",
       "copy_all_output": "すべての出力をコピー",
       "find": "検索"
@@ -5417,8 +5345,6 @@
       "scroll_suggestions_right": "提案を右にスクロール",
       "send_now": "今すぐ送信",
       "send_now_2": "今すぐ送信：{{option}}",
-      "action_closes_this_session": "セッションを閉じる — {{label}}",
-      "action_click_again_to_close": "もう一度クリックして閉じる — {{label}}",
       "action_note": "メモとしてチャットに追加: {{label}}",
       "action_note_failed": "メモを保存できませんでした。もう一度お試しください。"
     },
@@ -6453,7 +6379,9 @@
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
         "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
         "kiro_cli_on_kas_title": "Kiro CLI は Kiro Agent で動くようになりました",
-        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。"
+        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。",
+        "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
+        "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
@@ -9655,8 +9583,10 @@
       "default_colour": "デフォルトの色",
       "delete": "削除",
       "delete_connector": "コネクターを削除",
+      "dismiss": "閉じる",
       "edge_white": "白（デフォルト）",
       "empty_hint": "ドックから付箋を選ぶか、S を押してからキャンバスをクリックして追加します。",
+      "add_image": "画像を追加",
       "empty_title": "空白のキャンバス",
       "eyedropper": "スポイト",
       "eyedropper_label": "画面から色を取得",
@@ -9667,6 +9597,13 @@
       "fit": "キャンバスに合わせる",
       "hex_colour": "16進カラー",
       "hue": "色相",
+      "image_alt": "画像の説明",
+      "image_alt_placeholder": "この画像を説明してください",
+      "image_load_failed": "この画像を読み込めませんでした",
+      "image_missing": "この画像が見つかりません",
+      "image_note_size": "この画像は大きすぎて追加できません。",
+      "image_note_type": "追加できる画像は PNG、JPEG、WebP、GIF のみです。",
+      "image_upload_failed": "画像を追加できませんでした",
       "label": "キャンバス",
       "label_readonly": "キャンバス（読み取り専用）",
       "line_colour": "線の色",
@@ -10271,6 +10208,7 @@
       "grants_reconsent_link_open_full_url": "開くリンクの完全なアドレス: アプリはリンクの ? や # 以降の部分も見ます。ここにはサインインコードが含まれることがあります。",
       "grants_reconsent_members": "あなたのクルーに独自の Bot を追加し、作業を任せ、再び削除します。",
       "grants_reconsent_unattended": "誰も見ていない間に独自のエージェントのタスクを実行します。各タスクのツールだけを使い、アプリ自身のフォルダー内に限ります。",
+      "grants_reconsent_slack": "設定済みの Slack チャンネルで自分のメッセージを投稿・編集し、自分が始めたスレッドに返信します。",
       "grants_reconsent_worker_auto_approve": "自身のバックグラウンドセッションでツール呼び出しを承認し、誰も見ていない間も作業を続けられるようにします。",
       "worker_auto_approve_desc": "自分で開始したバックグラウンドセッションでツール呼び出しを承認できます。あなたのチャットでは承認しません。各許可は期限切れになり、監査され、アプリをオフにすると終了します。",
       "chat_slots_desc": "アプリの下に表示される独自のチャットセッションを実行し、タイマーで継続させることができます。あなたのチャットは対象外です。",
@@ -12897,6 +12835,7 @@
       "sign_in_then_resume": "サインインしてから「再開」",
       "needsMeCard": {
         "card_label": "{{title}}：対応が必要です",
+        "close": "閉じる",
         "recap": "要約",
         "recap_none": "要約はまだありません。",
         "needs_you": "対応が必要",
@@ -17841,10 +17780,18 @@
         "optimize_before_sending": "送信前に最適化",
         "optimize_before_sending_desc": "送信を押すと先に「プロンプトを最適化」を実行し、書き換えた文をメッセージ入力欄に残します。確認・編集してからもう一度送信を押すと送信されます。{{chord}} で入力した文に戻せます。スラッシュコマンド、音声で送るメッセージ、エージェントの作業中に送るメッセージは入力したまま送信されます。メッセージごとに最適化の呼び出しが 1 回増えます。",
         "optimize_prompt_model": "「プロンプトを最適化」のモデル",
-        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。「バックグラウンドと同じ」はバックグラウンド処理と同じモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
+        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。未設定ならバックグラウンドモデルを使い、バックグラウンドモデルが「自動」の間はデフォルトモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
         "optimize_prompt_effort": "「プロンプトを最適化」の推論強度",
-        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。「バックグラウンドと同じ」は［モデル］のバックグラウンドの推論強度を使います。推論対応モデルにのみ適用されます。",
+        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。未設定ならバックグラウンドの推論強度を使い、それが「モデルデフォルト」ならモデル自身の強度が適用されます。デフォルト推論努力度は使われません。推論対応モデルにのみ適用されます。",
         "same_as_background": "バックグラウンドと同じ",
+        "same_as_background_model": "バックグラウンドと同じ（{{model}}）",
+        "same_as_background_auto": "バックグラウンドと同じ（自動）",
+        "same_as_background_effort": "バックグラウンドと同じ（{{effort}}）",
+        "same_as_background_model_default": "バックグラウンドと同じ（モデルデフォルト）",
+        "optimize_prompt_instructions": "「プロンプトを最適化」の指示",
+        "optimize_prompt_instructions_hint": "「プロンプトを最適化」が下書きを書き直すときに従うルールと例です。編集すると書き直し方が変わります。「プロンプト全体を表示」に出る枠組みは固定で、貼り付けのプレースホルダーと @ メンションをそのまま残します。",
+        "failed_to_load_optimize_prompt_instructions": "「プロンプトを最適化」の指示を読み込めませんでした",
+        "failed_to_save_optimize_prompt_instructions": "「プロンプトを最適化」の指示を保存できませんでした",
         "show_optimize_prompt": "「プロンプトを最適化」を表示",
         "show_optimize_prompt_desc": "メッセージ入力欄のメニューに「プロンプトを最適化」を表示し、{{chord}} で入力内容を最適化できるようにします。オフにすると非表示になり、「送信前に最適化」も無効になります。",
         "show_pasted_text_in_full": "貼り付けたテキストをそのまま表示",
@@ -18739,6 +18686,11 @@
         "recordMetricsSaveFailed": "設定を変更できませんでした。もう一度お試しください。",
         "recordMetricsSaveRefusedEgress": "記録は有効になりませんでした。コレクターが設定されているため、ここで有効にするとメトリクスがこのマシンの外に送信され始めます。代わりに config.json で有効にしてください。",
         "recordMetricsStatusUnavailable": "メトリクス記録の設定を読み込めませんでした。読み込まれるまでスイッチはロックされます。"
+      },
+      "promptInstructionsEditor": {
+        "save": "保存",
+        "reset_to_default": "デフォルトに戻す",
+        "see_the_full_prompt": "プロンプト全体を表示"
       },
       "postureDisclosure": {
         "filter": "{{label}} をフィルター",
@@ -23033,7 +22985,7 @@
     "adv_title": "詳細",
     "adv_admission": "公平な受け付け",
     "adv_principal": "1人あたりの同時タスク数",
-    "adv_crew": "Crew 全体の同時タスク数（0 = 自動）",
+    "adv_crew": "Crew 全体の同時タスク数（0 = 上限なし）",
     "adv_typing": "入力ロックの待機時間（秒）",
     "adv_direct": "tailnet 直接リンク",
     "setup_ssm": "AWS SSM",
