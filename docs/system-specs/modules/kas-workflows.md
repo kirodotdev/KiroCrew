@@ -789,7 +789,17 @@ Stop only.
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`).
   When several share the name, the reason asks for the workflow's full path,
-  the source Kiro Agent lists for a user workflow, which launches that one.
+  the source Kiro Agent lists for a user workflow, which launches that one. A
+  name or path with spaces goes in double quotes (`/workflow-run "<name>"
+  key=value…`) and is read whole up to the closing quote; without quotes the
+  name is the first word, which is also how an unclosed quote is read. A
+  `/workflow-resume` or `/workflow-cancel` that cannot control a run (no chat,
+  no live run or several, a failed read of the runs, a control Kiro Agent
+  refuses) stays in the composer under "Workflow request failed" with the
+  reason (stage `workflow_control`, which `/workflow-status` shares). A chat
+  pane (`ChatPane.tsx`, the split view and the Crew page) titles its notice
+  the same way, and an app's embedded chat, which does not run these
+  commands, leaves them out of its `/` menu (`EMBED_HIDDEN_COMMANDS`).
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an

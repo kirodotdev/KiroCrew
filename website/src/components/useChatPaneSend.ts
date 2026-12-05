@@ -20,6 +20,7 @@ import { PANE_DICTATION_SCOPE, clearDictated, markDictated, takeDictated, wantsD
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/page/turnActions'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'
@@ -127,7 +128,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
-  const [slashError, setSlashError] = useState<{ slot: string; message: string; elsewhere?: boolean } | null>(null)
+  const [slashError, setSlashError] = useState<{ slot: string; message: string; title?: string; elsewhere?: boolean } | null>(null)
   // A whole message staged as the quote of the next send (one at a time, dropped
   // on a slot switch). Both send paths consume it; a failed send restages it.
   const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined })
@@ -217,9 +218,13 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       if (res.failed) {
         const fallback = res.stage === 'agent' ? 'pages.chatPage.agent_command_not_run' : 'pages.chatPage.side_command_not_run'
         const message = res.error || i18nT(fallback)
+        // A refused /workflow-* command carries the title the chat page's
+        // notice gives it.
+        const workflow = res.stage === 'workflow' || res.stage === 'workflow_control'
+        const title = workflow ? i18nT(REFUSED_PRESS_TITLE_KEYS[slashRefusal(res).action]) : undefined
         // Off screen (the pane was rebound or is gone): the refusal goes to
         // the sending slot's transcript.
-        if (live) setSlashError({ slot: sentSlot, message })
+        if (live) setSlashError({ slot: sentSlot, message, title })
         else dispatch(appendSlotMessage({ slot: sentSlot, message: { role: 'error', content: message, cls: '' } }))
         return
       }

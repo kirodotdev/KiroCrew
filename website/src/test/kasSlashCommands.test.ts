@@ -47,6 +47,38 @@ describe('parseKasWorkflowCommand (gap 15)', () => {
     })
     expect(parseKasWorkflowCommand('/workflow-run solo')).toEqual({ verb: 'run', recipe: 'solo', inputs: {} })
   })
+
+  it.each([
+    ['a quoted path with spaces, then an input', '/workflow-run "/work/my flows/review.workflow.json" pr=1', '/work/my flows/review.workflow.json', { pr: '1' }],
+    ['a quoted name with a space', '/workflow-run "Code Review"', 'Code Review', {}],
+    ['a quoted name, then a quoted input', '/workflow-run "Code Review" pr="1 2"', 'Code Review', { pr: '1 2' }],
+    ['empty quotes, as no name', '/workflow-run "" pr=1', '', { pr: '1' }],
+    ['an unclosed quote, up to the first space as typed', '/workflow-run "/work/my flows/review.workflow.json', '"/work/my', {}],
+    ['an unquoted name, its first word', '/workflow-run review pr=1', 'review', { pr: '1' }],
+  ])('reads /workflow-run with %s', (_case, text, recipe, inputs) => {
+    // Given: the composer text of a /workflow-run command
+    // When: it is parsed
+    const parsed = parseKasWorkflowCommand(text)
+    // Then: the workflow's name or path and its inputs are read as the person meant them
+    expect(parsed).toEqual({ verb: 'run', recipe, inputs })
+  })
+
+  it.each([
+    ['a quoted name no workflow has', '/workflow-run "Code Review"', 'NO_RECIPE Code Review'],
+    ['a quoted path no workflow has', '/workflow-run "/work/my flows/review.workflow.json" pr=1', 'NO_RECIPE /work/my flows/review.workflow.json'],
+    ['empty quotes', '/workflow-run ""', 'NO_NAME'],
+    ['an unclosed quote', '/workflow-run "/work/my flows/review.workflow.json', 'NO_RECIPE "/work/my'],
+  ])('refuses /workflow-run with %s, naming what it looked for', async (_case, text, error) => {
+    // Given: a parsed /workflow-run in a project with no workflow of that name
+    const cmd = parseKasWorkflowCommand(text)
+    const launch = vi.fn()
+    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => ({ problem: 'none' as const }), launch, openWorkflows: vi.fn() }
+    // When: the command runs
+    const result = cmd && (await runKasWorkflowCommand(cmd, ctx, reasons))
+    // Then: it is refused with the whole name it looked for, and nothing launches
+    expect(result).toEqual({ failed: true, error })
+    expect(launch).not.toHaveBeenCalled()
+  })
 })
 
 describe('resolveRunTarget (gap 15)', () => {

@@ -126,4 +126,53 @@ describe('a /workflow-run that cannot launch as typed', () => {
     expect(vi.mocked(launchKasWorkflow)).toHaveBeenCalledTimes(1)
     expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ recipe: global, project: '/work', inputs: { pr: '1' } })
   })
+
+  it('launches the workflow whose quoted full path has spaces in it', async () => {
+    // Given: Kiro Workflows on, a chat in /work, and two workflows named review, one in a folder with a space
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    const spaced = recipe('review', '/work/my flows/review.workflow.json')
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({
+      recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json'), spaced],
+    } as never)
+    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-new', queued: false })
+    const store = storeIn('/work')
+    // When: the person types that workflow's full path in double quotes, then its input
+    const result = await interceptSlashCommand('/workflow-run "/work/my flows/review.workflow.json" pr=1', 'chat-1', store.dispatch)
+    // Then: that workflow launches with the typed input, and the command is done
+    expect(result).toEqual({ intercepted: true })
+    expect(vi.mocked(launchKasWorkflow)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ recipe: spaced, project: '/work', inputs: { pr: '1' } })
+  })
+})
+
+describe('a /workflow-resume or /workflow-cancel that cannot control a run', () => {
+  const live = (workflowId: string) => ({ workflowId, status: 'running', slotKey: 'chat-1' })
+
+  it.each([
+    ['/workflow-resume', null, () => {}, i18nT('pages.chat.chatInput.kas_cmd_no_slot')],
+    ['/workflow-cancel', 'chat-1', () => { vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 0 } as never) }, i18nT('pages.chat.chatInput.kas_cmd_no_run')],
+    ['/workflow-resume', 'chat-1', () => { vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [live('wf_1'), live('wf_2')], approvals: [], revision: 0 } as never) }, i18nT('pages.chat.chatInput.kas_cmd_ambiguous')],
+    ['/workflow-resume', 'chat-1', () => { vi.spyOn(api, 'kasState').mockRejectedValue(new Error('state read failed')) }, 'state read failed'],
+    [
+      '/workflow-cancel wf_1',
+      'chat-1',
+      () => {
+        vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [live('wf_1')], approvals: [], revision: 0 } as never)
+        vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('run wf_1 is not running'))
+      },
+      'run wf_1 is not running',
+    ],
+  ])('%s in chat %j is refused with its reason under "Workflow request failed"', async (text, slot, arrange, reason) => {
+    // Given: Kiro Workflows on, and a chat whose runs or controls stop the command
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    arrange()
+    const store = createTestStore()
+    // When: the person sends the command
+    const result = await interceptSlashCommand(text, slot, store.dispatch)
+    // Then: it fails with that reason, and the notice above the composer names a workflow request, not the side chat
+    expect(result).toEqual({ intercepted: true, failed: true, error: reason, stage: 'workflow_control' })
+    const notice = slashRefusal(result as { stage?: 'workflow_control'; error?: string })
+    expect(i18nT(REFUSED_PRESS_TITLE_KEYS[notice.action])).toBe('Workflow request failed')
+    expect(notice.message).toBe(reason)
+  })
 })
