@@ -56,6 +56,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     KIND_TRUST_APP,
     KIND_WORKFLOW_SAVE,
     KIND_WORKFLOW_UPDATE,
@@ -294,6 +295,40 @@ def _short(value: Any, limit: int = 120) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _human_bytes(value: Any) -> str:
+    """A byte count in the unit a person reads (B / KB / MB)."""
+    size = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if size < 0:
+        size = 0
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _theme_source_label(source: dict[str, Any]) -> str:
+    """One line naming a ``theme.install`` source, as the card shows it."""
+    stype = source.get("type")
+    if stype == "local":
+        return f"local folder: {source.get('path', '')}"
+    if stype == "github":
+        return f"GitHub: {source.get('url', '')}"
+    if stype == "zip":
+        return f"zip file: {source.get('path', '')}"
+    return str(stype or "")
+
+
+def _theme_diff_summary(diff: dict[str, Any]) -> str:
+    """``2 changed, 1 added`` — the short file diff of a reinstall."""
+    parts = []
+    for key, word in (("added", "added"), ("changed", "changed"), ("removed", "removed")):
+        count = diff.get(f"{key}_count")
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            parts.append(f"{count} {word}")
+    return ", ".join(parts) if parts else "no file changes"
 
 
 def _plain(value: Any) -> str:
@@ -944,6 +979,61 @@ def build_preview(
         ]
         out["risk"] = RISK_NORMAL if p["enabled"] else RISK_TIGHTEN
         out["apply"] = [_toggle_step(p, p["enabled"])]
+    elif kind == KIND_THEME_INSTALL:
+        name = str(context.get("name") or "theme")
+        slug = str(context.get("slug") or "")
+        raw_level = context.get("level")
+        level: int = raw_level if isinstance(raw_level, int) else 0
+        raw_vars = context.get("variables")
+        variables: dict[str, Any] = raw_vars if isinstance(raw_vars, dict) else {}
+        diff = context.get("diff") if isinstance(context.get("diff"), dict) else None
+        selected = str(context.get("selected_theme_label") or "built-in default")
+        out["title"] = f"Install theme “{_short(name, 80)}”"
+        out["changes"] = [
+            {"field": "theme", "label": "Theme", "after": f"{name} ({slug})"},
+            {
+                "field": "source",
+                "label": "Source",
+                "after": _theme_source_label(p["source"]),
+            },
+            {"field": "level", "label": "Level", "after": f"L{level}"},
+            {
+                "field": "variables",
+                "label": "Variables",
+                "after": f"dark {variables.get('dark', 0)} · light {variables.get('light', 0)}",
+            },
+            {
+                "field": "size",
+                "label": "Size",
+                "after": f"{context.get('files', 0)} files · {_human_bytes(context.get('bytes', 0))}",
+            },
+            {
+                "field": "replaces",
+                "label": "Installed",
+                "before": "installed" if context.get("replaces") else "not installed",
+                "after": "replaces this pack" if context.get("replaces") else "new install",
+            },
+            {
+                "field": "selected_theme",
+                "label": "Current theme",
+                "after": (f"{selected} → {name}" if p.get("select") else f"{selected} (unchanged)"),
+            },
+        ]
+        if diff is not None:
+            out["changes"].append(
+                {
+                    "field": "theme_files",
+                    "label": "File changes",
+                    "after": _theme_diff_summary(diff),
+                }
+            )
+        # An L2 pack can carry sandboxed overlay/topbar HTML, which runs script
+        # in the dashboard's sandbox; L0/L1 are palette/fonts/CSS only.
+        out["risk"] = RISK_CODE_EXEC if level >= 2 else RISK_NORMAL
+        # The card's press runs the dashboard's own Install Theme route, under
+        # the owner's cookie and the hook's exact-plan check. No agent-callable
+        # install route and no token exist for this.
+        out["apply"] = [step("POST", "/api/themes/install", {"source": p["source"]})]
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
@@ -1305,6 +1395,10 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         # revision stays in the definition's history.
         KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
+        # A theme install overwrites the installed pack's directory; the route
+        # keeps no snapshot of the bytes it replaced, so there is nothing an
+        # Undo could restore.
+        KIND_THEME_INSTALL,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
     ):

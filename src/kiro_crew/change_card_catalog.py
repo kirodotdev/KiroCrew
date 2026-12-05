@@ -69,6 +69,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
@@ -463,11 +464,31 @@ def result_summary(
     title: str,
     *,
     failed_step: int | None = None,
+    context: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
     *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *context* is the preview's read-only facts, for a kind whose outcome names
+    something the gateway resolved (a theme's slug and level).
     """
+    if kind == KIND_THEME_INSTALL:
+        ctx = context or {}
+        theme_name = str(ctx.get("name") or "theme")
+        slug = str(ctx.get("slug") or "")
+        level = ctx.get("level")
+        detail = ", ".join(
+            part for part in (slug, f"L{level}" if isinstance(level, int) else "") if part
+        )
+        suffix = f" ({detail})" if detail else ""
+        if status == "applied":
+            return f"Done: installed theme “{theme_name}”{suffix}"
+        if status == "failed":
+            return f"Failed: install theme “{theme_name}”{suffix}"
+        if status == "cancelled":
+            return f"Cancelled: install theme “{theme_name}”"
+        if status == "expired":
+            return f"Expired: install theme “{theme_name}”"
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
@@ -696,11 +717,13 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/chat/folders/{id}"),
         ("POST", "/api/workflows/definitions"),
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+        # A ``theme.install`` card's press runs the dashboard's Install Theme
+        # route under the owner's cookie; the hook matches the plan exactly.
+        ("POST", "/api/themes/install"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
     }
 )
-#: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
 #: ``crewmate.import`` card can write a new crewmate's rules and files; the
@@ -733,6 +756,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("DELETE", "/api/members/{slug}/import-files"),
     ("POST", "/api/workflows/definitions"),
     ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+    # A theme pack is third-party content, not a setting: the card is the record.
+    ("POST", "/api/themes/install"),
     # A bot's memory belongs to that bot, never to Global memory: the bulk edit
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),

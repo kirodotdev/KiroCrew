@@ -5,12 +5,12 @@
  */
 import type { ComponentType } from 'react'
 import { AlarmClock, Brain,
-  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Palette, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, ThemeInstallOption, type KindBodyProps } from './kindBodies'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
@@ -185,6 +185,12 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     riskNote: () => i18nT('components.changeCards.risk_workflow'),
     decline: () => i18nT('components.changeCards.decline_workflow_save'),
     pressNote: () => i18nT('components.changeCards.press_workflow_save'), Body: NoBody,
+  },
+  'theme.install': {
+    icon: Palette, label: () => i18nT('components.changeCards.kind_theme_install'),
+    primary: () => i18nT('components.changeCards.primary_theme_install'),
+    riskNote: () => i18nT('components.changeCards.risk_theme_install'),
+    Body: NoBody, Option: ThemeInstallOption,
   },
   'workflow.update': {
     icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_update'),

@@ -212,11 +212,23 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 ## Validate and install
 
-**Install IS the validator.** Install via Settings → Display → Install theme
-(local folder path or a `github.com` repo URL). A refusal message names exactly
-what to change; re-install overwrites, which is the update path. Iterate by
-editing the pack source and re-installing — do not hand-edit the installed copy
-under the data directory, which bypasses validation.
+**Install IS the validator.** Two ways to run it:
+
+- **Agent:** propose the `theme.install` change card
+  (`propose_change` with `source` = `{"type": "local", "path": ...}`,
+  `{"type": "github", "url": "https://github.com/..."}` or
+  `{"type": "zip", "path": "/path/pack.zip"}`). The card shows the pack, its
+  validator result, whether it replaces an installed pack, and the current
+  theme; the user's press runs the same Install Theme code. Do NOT ask the user
+  to click through Settings — the card is the one-click path. The selected theme
+  changes only if the user ticks **Select it after install** (off by default).
+- **Person:** Settings → Display → Install theme (local folder path, a
+  `github.com` repo URL, or a `.zip` file).
+
+A refusal message names exactly what to change; re-install overwrites, which is
+the update path. Iterate by editing the pack source and re-installing — do not
+hand-edit the installed copy under the data directory, which bypasses
+validation.
 
 In a Kiro Crew dev checkout, `_validate_theme_dir(pack_dir, installing=True)`
 from `kiro_crew.dashboard.theme_validate` runs the same check programmatically.

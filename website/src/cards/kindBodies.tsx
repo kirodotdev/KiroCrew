@@ -197,6 +197,28 @@ export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {
 }
 
 /**
+ * A `theme.install` card's one option: whether the press also selects the
+ * installed pack. Default off — installing must not change the theme the
+ * person is looking at unless they ask for it here.
+ */
+export function ThemeInstallOption({ card, disabled, preview }: KindBodyProps) {
+  const id = useId()
+  const editable = card.status === 'pending' || card.status === 'failed'
+  return (
+    <div className="mt-2" data-testid="change-card-theme-install-options">
+      <OptionBox
+        id={`${id}-select`}
+        testId="change-card-theme-install-select"
+        label={i18nT('components.changeCards.theme_install_select')}
+        checked={card.params.select === true}
+        disabled={disabled || !editable || !preview}
+        onChange={checked => { void preview?.({ ...card.params, select: checked }) }}
+      />
+    </div>
+  )
+}
+
+/**
  * The values a plan's `user` fills need, typed by the person (a secret's value).
  * They live only in the card's local state, are written only into the declared
  * fill field of the step that names them, and are cleared once that step is

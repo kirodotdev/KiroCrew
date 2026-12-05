@@ -75,6 +75,10 @@ KIND_FOLDER_STEERING = "folder.steering"
 KIND_WORKFLOW_SAVE = "workflow.save"
 KIND_WORKFLOW_UPDATE = "workflow.update"
 WORKFLOW_KINDS = frozenset({KIND_WORKFLOW_SAVE, KIND_WORKFLOW_UPDATE})
+#: Install a theme pack from a local folder, a github.com URL or a ``.zip``
+#: path. The card's apply step is the dashboard's own Install Theme route; an
+#: agent never gets an install route or a token of its own.
+KIND_THEME_INSTALL = "theme.install"
 #: One crewmate from a ``.crewmate`` file
 #: (``docs/request-for-change/rfc-crewmate-share.md``). The owner raises it from
 #: the crewmate dropdown (``POST /api/members/import``); an agent never can, so
@@ -784,6 +788,33 @@ KINDS: dict[str, KindDef] = {
             (),
         ),
         KindDef(
+            KIND_THEME_INSTALL,
+            "Install a theme pack from a local folder, a github.com URL, or a .zip "
+            "path. The card shows the pack, its validator result, and whether it "
+            "replaces an installed pack; nothing is installed until the user "
+            "presses the button. `source` is {type: 'local', path}, "
+            "{type: 'github', url} or {type: 'zip', path}. `select` defaults to "
+            "false: the user's current theme stays selected unless they tick "
+            "'select it after install'.",
+            _obj(
+                {
+                    "source": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["local", "github", "zip"]},
+                            "path": _STR,
+                            "url": _STR,
+                        },
+                        "required": ["type"],
+                        "additionalProperties": False,
+                    },
+                    "select": _BOOL,
+                },
+                ["source"],
+            ),
+            ("select",),
+        ),
+        KindDef(
             KIND_CONNECTION_CONNECT,
             "Connect an account (OAuth) from the Connections registry by slug.",
             _obj({"slug": _STR}, ["slug"]),
@@ -968,6 +999,49 @@ def _clean_str(
     if pattern is not None and value and not pattern.fullmatch(value):
         raise _fail("invalid_param", f"'{key}' has invalid characters")
     return value
+
+
+def _theme_text(params: dict[str, Any], key: str, *, max_len: int) -> str:
+    """A path or URL exactly as given (no ``strip``), for ``theme.install``.
+
+    Install Theme passes the user's text to ``Path``/``urlparse`` unchanged, so
+    the card must not normalise a value into one the installer would read
+    differently.
+    """
+    value = params.get(key)
+    if not isinstance(value, str):
+        raise _fail("invalid_param", f"'{key}' must be a string")
+    if not value.strip():
+        raise _fail("invalid_param", f"'{key}' must not be empty")
+    if len(value) > max_len:
+        raise _fail("invalid_param", f"'{key}' must be at most {max_len} characters")
+    if any(ord(ch) < 0x20 for ch in value):
+        raise _fail("invalid_param", f"'{key}' has control characters")
+    return value
+
+
+def _theme_source(params: dict[str, Any]) -> dict[str, Any]:
+    """A ``theme.install`` source, checked exactly as the install route checks it."""
+    source = params.get("source")
+    if not isinstance(source, dict):
+        raise _fail("invalid_param", "'source' must be an object")
+    stype = source.get("type")
+    if stype == "local":
+        _only(source, {"type", "path"}, "source")
+        return {"type": "local", "path": _theme_text(source, "path", max_len=4096)}
+    if stype == "github":
+        _only(source, {"type", "url"}, "source")
+        url = _theme_text(source, "url", max_len=2048)
+        from kiro_crew.dashboard.theme_validate import _theme_github_url_error
+
+        error = _theme_github_url_error(url)
+        if error is not None:
+            raise _fail("invalid_param", error)
+        return {"type": "github", "url": url}
+    if stype == "zip":
+        _only(source, {"type", "path"}, "source")
+        return {"type": "zip", "path": _theme_text(source, "path", max_len=4096)}
+    raise _fail("invalid_param", "'source.type' must be 'local', 'github' or 'zip'")
 
 
 def _goal_text(params: dict[str, Any], key: str, *, max_len: int, multiline: bool) -> str:
@@ -1772,6 +1846,12 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "enabled": enabled,
             }
         return {"name": _clean_str(p, "name", pattern=_MCP_NAME_RE), "enabled": enabled}
+    if kind == KIND_THEME_INSTALL:
+        _only(p, {"source", "select"})
+        select = p.get("select", False)
+        if not isinstance(select, bool):
+            raise _fail("invalid_param", "'select' must be a boolean")
+        return {"source": _theme_source(p), "select": select}
     if kind == KIND_CONNECTION_CONNECT:
         _only(p, {"slug"})
         return {"slug": _clean_str(p, "slug", max_len=64, pattern=_SLUG_RE)}

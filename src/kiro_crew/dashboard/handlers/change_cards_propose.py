@@ -46,7 +46,9 @@ async def propose_in_slot(
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)
-        preview, before, context = await cards.build(kind, params, state=state, app=app)
+        preview, before, context = await cards.build(
+            kind, params, state=state, app=app, slot_key=slot_key
+        )
         await routes._settle_state(state)
     except catalog.CardCatalogError as exc:
         if exc.code == "no_change":
