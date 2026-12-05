@@ -6635,7 +6635,19 @@ tarball after its upstream sha256 check with the overlay's files swapped in unde
 kept, a file stays a file and a symlink a symlink, every overlay name must
 replace something). The x64 overlay's sha256 flag is `--onnx-overlay-sha256`,
 the arm64 one's `--onnx-overlay-linux-arm64-sha256`. An overlaid tarball is then
-no longer the same tar bytes as the build's; every other platform still is. The installer still accepts a `.tar.zst` manifest entry
+no longer the same tar bytes as the build's; every other platform still is.
+Two scripts let a scheduled job publish a new engine release without a person
+(`packaging/kas-al2/README.md`, "Automated publish"):
+`scripts/kas_al2_reuse.py` reads the AL2 Node tarballs and onnxruntime overlays
+back out of the AL2 release the pin names (every byte checked against that
+manifest, whose digest is the pin's, and the overlay's file names taken from its
+`provenance.json`), and exits 3 instead when the new release changes the Node or
+the `onnxruntime-node` version, which needs a rebuild; `scripts/kas_pin_bump.py`
+reads both new releases back from the CDN, requires every listed file to serve
+its sha256, rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
+`-al2[.<n>]` suffix of `KAS_PIN_AL2_VERSION` and `KAS_PIN_AL2_MANIFEST_SHA256`,
+and with `--open-pr` pushes `chore/kas-pin-<al2-version>` and opens the pull request
+a person merges. The installer still accepts a `.tar.zst` manifest entry
 (stdlib on 3.14+, the `zstandard` package, or a `zstd` executable) for a
 locally built bundle handed to `--from`. The harness reads the flag off the loop and, when
 on (or when the route below is chosen automatically), resolves
