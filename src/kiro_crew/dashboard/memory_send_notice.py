@@ -71,8 +71,7 @@ def notice_text(sender: str, counts: dict[str, int]) -> str:
 
 def _thread_slot_key(member: str) -> str:
     """The receiving bot's own chat, by its binding; ``""`` when it has none. Blocking."""
-    from kiro_crew.members import MemberSlugError, member_slug
-    from kiro_crew.members_parts.dm_bindings import read_dm_binding
+    from kiro_crew.members import MemberSlugError, member_slug, read_dm_binding
 
     try:
         # The persisted identity: two names can slugify alike.
