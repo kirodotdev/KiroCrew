@@ -3784,6 +3784,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "Last synced",
       "loading": "Loading…",
+      "load_failed": "Couldn't load your registries.",
+      "retry_load": "Retry",
       "main": "main",
       "no_external_registries": "No external registries",
       "repo": "Repo *",
