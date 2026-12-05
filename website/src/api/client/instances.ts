@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -379,7 +379,7 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // peer's /api/sessions, and the prefix row that would admit them would also admit
     // clear-all, session-restart, a memory read and a token-spending summarize.
     instanceChatSlots: (id: string) =>
-      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(j),
+      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(jInstanceChatSlots),
     // The crew chat window's wire: a call on a CONNECTED peer's own chat API,
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
     // query included); the hub refuses anything outside `api/chat` and

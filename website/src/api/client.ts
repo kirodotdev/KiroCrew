@@ -1402,6 +1402,9 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 const CREW_PEER_FOLDERS_NOT_CONNECTED: BenignDenial = { status: 503, code: 'proxy_peer_not_connected' }
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_PEER_FOLDERS_NOT_CONNECTED)
 
+const CREW_CHAT_SLOTS_NOT_CONNECTED: BenignDenial = { status: 503, code: 'proxy_peer_not_connected' }
+const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_CHAT_SLOTS_NOT_CONNECTED)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1757,6 +1760,7 @@ const transport: ClientTransport = {
   jConfigPending,
   jKasLoginRead,
   jCrewPeerFolders,
+  jInstanceChatSlots,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,

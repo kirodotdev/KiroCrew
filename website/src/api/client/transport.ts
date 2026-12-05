@@ -93,6 +93,7 @@ export interface ClientTransport {
   jKasLoginRead: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the sidebar folder poll's 503 `proxy_peer_not_connected` (see client.ts). */
   jCrewPeerFolders: (r: Response) => ReturnType<Response['json']>
+  jInstanceChatSlots: (r: Response) => ReturnType<Response['json']>
   /** The shared `X-Session-Key: dashboard:ui` header, for a raw `fetch` that must still carry it. */
   sessionKeyHeader: { 'X-Session-Key': string }
   /** The pre-body 403 `X-Auth-Required` hook, for a method that reads its own response. */

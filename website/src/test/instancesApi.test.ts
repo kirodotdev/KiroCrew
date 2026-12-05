@@ -245,3 +245,41 @@ describe('the sidebar folder poll on an offline peer', () => {
     expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 503 })
   })
 })
+
+describe('the sidebar chat-slots poll on a crew whose tunnel just dropped', () => {
+  const SLOTS_URL = '/api/instances/remote/chat-slots'
+  const refusal = (status: number, body: Record<string, unknown>) => ({
+    ok: false,
+    status,
+    url: SLOTS_URL,
+    headers: { get: () => null },
+    text: async () => JSON.stringify(body),
+  }) as unknown as Response
+
+  it('throws but does NOT journal a 503 proxy_peer_not_connected', async () => {
+    fetchMock.mockResolvedValue(refusal(503, { error: 'instance is not connected', code: 'proxy_peer_not_connected' }))
+    const err = await api.instanceChatSlots('remote').then(() => null, (e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 503, message: 'instance is not connected' })
+    expect(recentErrors()).toHaveLength(0)
+  })
+
+  it.each([
+    ['proxy_no_credential', 503],
+    ['proxy_peer_unreachable', 502],
+    ['proxy_unauthorized', 502],
+    ['proxy_peer_not_connected', 502],
+  ])('still journals a %s refusal of the chat-slots poll', async (code, status) => {
+    fetchMock.mockResolvedValue(refusal(status, { error: 'refused', code }))
+    await expect(api.instanceChatSlots('remote')).rejects.toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(1)
+    expect(recentErrors()[0]).toMatchObject({ source: 'api', status, code })
+  })
+
+  it('still journals a 503 carrying no code', async () => {
+    fetchMock.mockResolvedValue(refusal(503, { error: 'instance is not connected' }))
+    await expect(api.instanceChatSlots('remote')).rejects.toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(1)
+    expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 503 })
+  })
+})
