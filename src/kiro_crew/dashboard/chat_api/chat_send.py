@@ -61,6 +61,7 @@ if TYPE_CHECKING:
         chat_message_frame,
         crew_steer_discarded,
         cron_creator_admission,
+        cron_creator_stamp,
         cron_slot_creator,
         decided_message_handling,
         deny_app_session_control,
@@ -580,7 +581,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # Attribute the slot to the cron that opened it, inside the synchronous
         # window after the mint, as session_control.create_session does for an
         # agent cron's child. Never re-stamped on an existing slot a cron names.
-        slot._created_by = cron_creator
+        slot._created_by = cron_creator_stamp(state, cron_creator)
 
     # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
     # sessionApproval grant (verdict already read) sends one turn, a response option click too, into

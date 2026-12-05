@@ -35,7 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
-from kiro_crew.dashboard.handlers._shared import cron_slot_creator
+from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
@@ -639,10 +639,11 @@ async def api_chat_slot_fork(
         if _sandboxed.rebound_refusal(request, effective_session_key(slot), slot) is not None:
             raise _sandboxed.SessionRebound
 
-    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it.
+    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it,
+    # recording the source's own creator.
     cron_creator = await cron_slot_creator(request)
-    if getattr(source.slot, "_created_by", "") != cron_creator:
-        cron_creator = ""
+    source_creator = str(getattr(source.slot, "_created_by", "") or "")
+    cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
     try:
         result = await fork_slot(

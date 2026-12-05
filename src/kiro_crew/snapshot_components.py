@@ -10,6 +10,7 @@ about it, plus the one filesystem check every component tree root goes through,
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -38,6 +39,11 @@ SECURITY_SENSITIVE_FILES: frozenset = frozenset({"sel_hmac.key", "telemetry_salt
 NEVER_SNAPSHOT_FILES: frozenset = frozenset({"sel_hmac.key"})
 
 
+#: The component carrying each app's ``apps/<name>/data/`` (`manager_records.apps_dir`).
+APP_DATA = "app-data"
+APPS_DIR = "apps"
+
+
 #: Data-home-relative paths, besides the host-local half of ``memory_stores/``, that no
 #: bundle carries in either direction. ``crew-teams/.lock`` is the advisory lock file
 #: `crew_teams.document_lock` opens around every write: empty, this host's runtime state,
@@ -62,6 +68,13 @@ def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
     there. Matching more spellings only keeps more out, which is the safe direction.
     """
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
+    # App dependencies are provisioned from the installed app's requirements on this host.
+    if len(parts) >= 4 and parts[0] == APPS_DIR and parts[2] == "data":
+        # Function-local, so loading this module does not load the app manager.
+        from kiro_crew.apps.manager import _is_generated_deps_artifact_name
+
+        if _is_generated_deps_artifact_name(parts[3]):
+            return True
     if (
         len(parts) == 3
         and parts[0] == "members"
@@ -87,6 +100,8 @@ def _may_hold_host_local(rel_parts: tuple[str, ...]) -> bool:
     parts = tuple(p.split(":", 1)[0].rstrip(". ").casefold() for p in rel_parts)
     if not parts or parts[0] == MEMORY_STORES_DIR_NAME:
         return True
+    if parts[0] == APPS_DIR:
+        return len(parts) <= 2 or (len(parts) == 3 and parts[2] == "data")
     if parts[0] == "members":
         return len(parts) <= 2
     return any(path[: len(parts)] == parts and len(path) > len(parts) for path in _HOST_LOCAL_PATHS)
@@ -116,7 +131,9 @@ def _tree_roots_replace_clears() -> frozenset[str]:
     filter (``snapshot_archive._rejection_recording_filter``) blind to exactly the tree
     that was added last.
     """
-    return frozenset(PurePosixPath(t).parts[0] for s in COMPONENTS.values() for t in s.trees)
+    static = {PurePosixPath(t).parts[0] for s in COMPONENTS.values() for t in s.trees}
+    # `app-data` names its trees per run (`component_trees`), all under `apps/`.
+    return frozenset(static | {APPS_DIR})
 
 
 class Purpose(str, Enum):
@@ -328,6 +345,16 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "(opt-in: only staged when --components names it)"
         ),
     ),
+    # Each installed app's own `apps/<name>/data/` folder (`manager_records.app_data_dir`):
+    # its tracked items, settings and records. The app itself is installed on the target,
+    # which keeps a `data/` it finds there. Like `named-workspaces` its trees are not
+    # static: staging lists the data home's `apps/*/data` and restore the bundle's, both
+    # through :func:`component_trees`.
+    APP_DATA: ComponentSpec(
+        # UNRESOLVED: an app keeps whatever it was given there, a pasted token included.
+        policy=SecretPolicy.UNRESOLVED,
+        help="apps/<name>/data/ (each app's own data folder; not the app's code)",
+    ),
 }
 
 #: The component whose trees come from config.json at staging and from the bundle at restore.
@@ -364,11 +391,39 @@ _NAMED_WORKSPACE_TREES: ContextVar[tuple[str, ...]] = ContextVar(
 )
 
 
+#: The ``app-data`` trees of the current run, ``apps/<name>/data``; set and cleared with
+#: the named workspace trees, and empty outside a run the same way.
+_APP_DATA_TREES: ContextVar[tuple[str, ...]] = ContextVar("app_data_trees", default=())
+
+
 def component_trees(name: str) -> tuple[str, ...]:
     """The trees component *name* carries in the current run."""
     if name == NAMED_WORKSPACES:
         return _NAMED_WORKSPACE_TREES.get()
+    if name == APP_DATA:
+        return _APP_DATA_TREES.get()
     return COMPONENTS[name].trees
+
+
+def app_data_trees(root: Path) -> tuple[str, ...]:
+    """The ``apps/<name>/data`` trees under *root* (a data home or a bundle), sorted.
+
+    Names only: each tree is judged where it is copied, by :func:`safe_tree_root`, so a
+    ``data`` that is a link is recorded as skipped there (``snapshot_build``), and one
+    that is absent is nothing to copy. An app folder that is a link is not listed, nor
+    is one of the gateway's ``.``-prefixed sidecars beside the app folders.
+    """
+    try:
+        entries = list(os.scandir(root / APPS_DIR))
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    return tuple(
+        sorted(
+            f"{APPS_DIR}/{entry.name}/data"
+            for entry in entries
+            if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+        )
+    )
 
 
 @contextmanager
@@ -379,10 +434,17 @@ def named_workspace_scope(trees: tuple[str, ...] = ()) -> Iterator[None]:
     restores what was there before the block.
     """
     token = _NAMED_WORKSPACE_TREES.set(tuple(trees))
+    app_token = _APP_DATA_TREES.set(())
     try:
         yield
     finally:
+        _APP_DATA_TREES.reset(app_token)
         _NAMED_WORKSPACE_TREES.reset(token)
+
+
+def set_app_data_trees(trees: tuple[str, ...]) -> None:
+    """Replace this run's ``app-data`` trees (inside :func:`named_workspace_scope`)."""
+    _APP_DATA_TREES.set(tuple(trees))
 
 
 def set_named_workspace_trees(trees: tuple[str, ...]) -> None:
@@ -599,6 +661,7 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "uploads",
     "members",
     NAMED_WORKSPACES,
+    APP_DATA,
 )
 
 

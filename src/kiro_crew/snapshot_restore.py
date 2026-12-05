@@ -1111,6 +1111,8 @@ def _do_replace(
                 # Saved only when phase two will REPLACE it (the archive carries the tree);
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
         phase_one_done = True
 
@@ -1361,6 +1363,9 @@ def _do_replace_mutations(
                 installed.add(dirname)
                 if d.is_dir():
                     _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
                 # Skips are fatal: the live tree is gone. `must_create` refuses a root
                 # recreated between the rmtree and the copy.
                 facade._copytree_safe(
