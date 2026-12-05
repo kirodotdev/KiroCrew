@@ -755,7 +755,8 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
       "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-      "configKey": "dashboard.default_approval_mode"
+      "configKey": "dashboard.default_approval_mode",
+      "guidable": false
     },
     {
       "id": "chat.auto-compact-threshold",
