@@ -49,10 +49,7 @@ _TOKEN_BEFORE = r"(?<![/@\\.-])(?<![^\W_]_)"
 _TOKEN_AFTER = r"(?![/@\\-])(?!_[^\W_])(?!\.\w)"
 # Scripts written without spaces between words (kana, CJK ideographs, Hangul): a
 # name in one of them sits right next to other letters of its script.
-_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
-_SPACED_LETTER = re.compile(rf"(?![{_UNSPACED}])[^\W_]")
-_BOUNDARY_BEFORE = rf"(?:(?<=[{_UNSPACED}])|(?<![^\W_]))"
-_BOUNDARY_AFTER = rf"(?:(?=[{_UNSPACED}])|(?![^\W_]))"
+_UNSPACED = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
 
 def is_name_key(key: object) -> bool:
@@ -101,12 +98,36 @@ def person_wrote(value: object, messages: list[dict]) -> bool:
     name = _normal(str(value).strip()) if isinstance(value, (str, int, float)) else ""
     if not name:
         return False
-    # A word boundary, in any script, where the name ends in a letter or digit of a
-    # script that spaces its words; a CJK name sits between CJK characters.
-    before = _BOUNDARY_BEFORE if _SPACED_LETTER.match(name[0]) else ""
-    after = _BOUNDARY_AFTER if _SPACED_LETTER.match(name[-1]) else ""
-    found = re.compile(_TOKEN_BEFORE + before + re.escape(name) + after + _TOKEN_AFTER, re.I)
-    return any(_from_the_person(m) and found.search(_text(m) or "") for m in messages)
+    found = re.compile(_TOKEN_BEFORE + re.escape(name) + _TOKEN_AFTER, re.I)
+    return any(_from_the_person(m) and _holds_word(_text(m) or "", found, name) for m in messages)
+
+
+def _in_spaced_word(char: str) -> bool:
+    """Whether *char* is part of a word in a script that spaces its words.
+
+    A letter, a digit and a combining mark (an Indic vowel sign, an accent) all
+    are; a kana, CJK or Hangul character is not, since a name in those scripts
+    sits right next to other letters.
+    """
+    return unicodedata.category(char)[0] in "LNM" and not _UNSPACED.match(char)
+
+
+def _holds_word(text: str, found: re.Pattern[str], name: str) -> bool:
+    """Whether *found* matches *text* somewhere the name is a whole word.
+
+    A side is checked only where the name itself ends in a spaced-script
+    character there; the neighbour on that side must not be one.
+    """
+    check_start, check_end = _in_spaced_word(name[0]), _in_spaced_word(name[-1])
+    pos = 0
+    while (match := found.search(text, pos)) is not None:
+        start, end = match.span()
+        if not (check_start and start > 0 and _in_spaced_word(text[start - 1])) and not (
+            check_end and end < len(text) and _in_spaced_word(text[end])
+        ):
+            return True
+        pos = start + 1
+    return False
 
 
 def drop_unwritten_names(
