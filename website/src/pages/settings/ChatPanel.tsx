@@ -52,6 +52,8 @@ import { useProvider } from '../../providers'
 import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
 import ErrorNotice from '../../components/ErrorNotice'
+import { useUIMode } from '../../hooks/useUIMode'
+import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 import { useAppSelector } from '../../store'
 import { GuideTrustRootProvider } from '../../guide/trustRoot'
@@ -374,6 +376,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // still lives here — the 21-control Messages card is split across Transcript /
   // Side panel / Discovery, and the three one-control sections (Power, Context,
   // Subagents) fold into Advanced so the rail never lists a header per switch.
+  const { uiMode, setUIMode } = useUIMode()
   const railItems: SubNavItem[] = [
     { key: 'transcript', label: i18nT('pages.settings.chatPanel.transcript'), icon: <MessageSquare size={16} /> },
     { key: 'composer', label: i18nT('pages.settings.chatPanel.composer'), icon: <PenLine size={16} /> },
@@ -1081,6 +1084,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <>
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_messages')}>
         <SettingsCard>
+          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.interface')} hint={i18nT('pages.settings.displayPanel.chat_bubbles_or_cli_style_line_by_line_output')} value={uiMode}
+            options={[
+              { value: 'chat', label: i18nT('pages.settings.displayPanel.interface_chat') },
+              { value: 'cli', label: i18nT('pages.settings.displayPanel.interface_cli') },
+            ]}
+            onChange={v => setUIMode(v as 'chat' | 'cli')} />
           <SettingsButtonGroup
             label={i18nT('pages.settings.chatPanel.text_streaming_style')}
             hint={i18nT('pages.settings.chatPanel.immediate_mode_shows_raw_chunks_as_they_arrive_s')}
@@ -1249,6 +1258,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
 
         case 'sessions':
           return (
+          <>
         <SettingsCard>
           <SettingsToggle label={i18nT('pages.settings.chatPanel.split_view_session_grid')} description={i18nT('pages.settings.chatPanel.opt_in_split_the_chat_into_resizable_session_pan', { mod: isMac ? '⌘' : 'Ctrl' })} checked={dashCfg.session_grid} onChange={v => setDash({ session_grid: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.dim_inactive_panes')} hint={i18nT('pages.settings.chatPanel.dim_inactive_panes_desc')} checked={chatCfg.dimInactivePanes} onChange={v => setChat('dimInactivePanes', v)} disabled={dashDisabled || !dashCfg.session_grid} />
@@ -1374,6 +1384,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.project_tags')} description={i18nT('pages.settings.chatPanel.project_tags_desc')} configKey="dashboard.project_tags_enabled" checked={dashCfg.project_tags_enabled ?? true} onChange={v => setDash({ project_tags_enabled: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.topic_tags')} description={i18nT('pages.settings.chatPanel.topic_tags_desc')} configKey="dashboard.topic_tags_enabled" checked={dashCfg.topic_tags_enabled ?? false} onChange={v => setDash({ topic_tags_enabled: v })} disabled={dashDisabled} />
         </SettingsCard>
+          <SessionColorsSettings firstCardIndex={1} />
+          </>
           )
 
         default:

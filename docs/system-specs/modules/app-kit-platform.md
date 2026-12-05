@@ -10862,9 +10862,9 @@ installed under that name is its own app and takes the ordinary path.
 
 | Former app | Switch | Where it is turned on and off |
 |---|---|---|
-| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > Display > View ([command-bar](command-bar.md)) |
-| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > View; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
-| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > View, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
+| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > General > Controls ([command-bar](command-bar.md)) |
+| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > Sidebar; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
+| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > Sidebar, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
 
 On the dashboard the page becomes an ordinary surface (`surfaces/surfaceData.ts`)
 and keeps what its app row had: the nav id (the app's bare name, so the rail's saved

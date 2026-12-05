@@ -443,7 +443,7 @@ left as the user set it.
   system dropped comes back on the next launch (`close-hide-notice.js`). Right-click the tray icon and choose
   **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs
   a gateway it started), or press Cmd+Q / Ctrl+Q, to quit. To make the close button quit instead,
-  turn off **Keep running in the background after closing the window** in Settings → Display → View →
+  turn off **Keep running in the background after closing the window** in Settings → General →
   Desktop app. The row appears in the main window only, local or remote
   gateway alike, because it controls that window's close button (connection
   windows always just close).

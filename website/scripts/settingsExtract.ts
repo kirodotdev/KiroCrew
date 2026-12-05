@@ -125,18 +125,22 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanel.tsx': 'chat',
   'VoicePanel.tsx': 'voice',
   'DisplayPanel.tsx': 'display',
-  // The Theme page's per-part Experience toggles, mounted by DisplayPanel.
-  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Scheduled mode's method choice and location, mounted by DisplayPanel's Theme page.
-  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Task Runner's switch, mounted by DisplayPanel's View page.
-  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // Channels' switch, mounted by DisplayPanel's View page. Drawn only while Channels
+  // The theme's per-part Experience toggles, mounted by DisplayPanel's Appearance page.
+  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Scheduled mode's method choice and location, mounted by DisplayPanel's Appearance page.
+  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Task Runner's switch, mounted by DisplayPanel's Sidebar page.
+  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Channels' switch, mounted by DisplayPanel's Sidebar page. Drawn only while Channels
   // is on, so a search offers it only then (`settingEntryOffered`).
-  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // The Touch screen layout choice, mounted by DisplayPanel's View page. Drawn only on a
+  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Settings > General: language, the top bar, the command bar, the desktop window.
+  'GeneralSettings.tsx': 'general',
+  // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
-  'TouchLayoutSetting.tsx': { tab: 'display', params: { sub: 'view' } },
+  'TouchLayoutSetting.tsx': 'general',
+  // Session colors and session cards, mounted at the foot of Chat > Sessions.
+  'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -346,8 +350,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
-  // The Bot status mark choice, mounted by DisplayPanel's Theme page.
-  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;

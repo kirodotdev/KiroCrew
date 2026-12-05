@@ -11633,6 +11633,7 @@
       "fork_point_open": "{{name}} खोलो"
     },
     "chatSidebar": {
+      "sessions_settings": "सत्र सेटिंग्स…",
       "sign_in_then_resume": "साइन इन करो, फिर “फिर से शुरू करो”",
       "needsMeCard": {
         "card_label": "{{title}}: तुम्हारी ज़रूरत है",
@@ -15524,9 +15525,7 @@
       "all_systems_running": "सभी सिस्टम चल रहे हैं",
       "kiro_sign_in_needed": "Kiro में साइन इन ज़रूरी है: एजेंट जवाब नहीं दे सकते",
       "open_kiro_sign_in": "साइन-इन सेटिंग्स खोलो",
-      "back_to_overview": "अवलोकन पर वापस",
       "connecting": "कनेक्ट हो रहा है…",
-      "overview": "अवलोकन",
       "reconnecting": "फिर कनेक्ट हो रहा है…",
       "stat_cron_jobs": "Cron जॉब",
       "stat_uptime": "अपटाइम",
@@ -17227,7 +17226,6 @@
         "install_theme": "थीम इंस्टॉल करें",
         "intensity": "तीव्रता",
         "interface": "इंटरफ़ेस",
-        "light_or_dark_appearance_for_the_dashboard": "डैशबोर्ड के लिए हल्का या गहरा रूप",
         "installed_theme_could_not_be_loaded": "इंस्टॉल की गई थीम लोड नहीं हो सकी। इसे फिर से इंस्टॉल करो या कोई दूसरी थीम चुनो।",
         "custom_theme_could_not_be_loaded": "यह थीम लोड नहीं हो सकी। कोई दूसरी थीम चुनो या इसे संपादित करो।",
         "local_folder": "स्थानीय फ़ोल्डर",
@@ -17242,7 +17240,6 @@
         "palette": "पैलेट",
         "palette_categorical": "श्रेणीबद्ध",
         "select_a_theme_for_the_dashboard": "डैशबोर्ड के लिए थीम चुनें",
-        "sidebar_colors": "साइडबार रंग",
         "terminal": "टर्मिनल",
         "terminal_font_family": "फ़ॉन्ट",
         "terminal_font_family_desc": "अंतर्निहित टर्मिनल का फ़ॉन्ट. डैशबोर्ड जिस मशीन पर दिख रहा है, उस पर इंस्टॉल किया गया कोई फ़ॉन्ट चुनें, या कोई भी फ़ॉन्ट नाम लिखें — Nerd Font, Powerline और प्रॉम्प्ट-थीम ग्लिफ़ दिखाता है।",
@@ -17295,6 +17292,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "डैशबोर्ड के लिए UI फ़ॉन्ट परिवार। कोड फ़ॉन्ट सक्रिय थीम का अनुसरण करता है।",
         "use_your_browser_s_zoom_your_browser_remembers_i": "अपने ब्राउज़र का ज़ूम उपयोग करें। आपका ब्राउज़र इसे इस साइट के लिए याद रखता है।",
         "view": "दृश्य",
+        "general_language": "भाषा",
+        "general_controls": "नियंत्रण",
+        "session_colors": "सत्र रंग",
+        "dock": "साइडबार",
+        "appearance": "रूप",
         "zoom_font": "ज़ूम और फ़ॉन्ट",
         "zoom_level": "ज़ूम स्तर",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -17326,7 +17328,6 @@
         "custom_font_ligatures": "लिगेचर सक्षम करो",
         "custom_font_ligatures_desc": "जब कस्टम फ़ॉन्ट में हों तो प्रोग्रामिंग लिगेचर (=>, !=, ->) रेंडर करें। संदेशों में कोड और diff अप्रभावित रहते हैं।",
         "translucent_panels": "पारभासी पैनल",
-        "translucent_panels_desc": "शीर्ष पट्टी, टैब पट्टी, संदेश बॉक्स, सुझाव चिप और खोज फ़ील्ड को फ़्रॉस्टेड काँच की तरह दिखाओ, जिसके नीचे स्क्रॉल होती सामग्री झलकती है। बंद होने पर ये ठोस कार्ड होते हैं।",
         "contrast": "कॉन्ट्रास्ट",
         "contrast_desc": "सामान्य तुम्हारी चुनी हुई थीम बनाए रखता है। सिस्टम के अनुसार तब तक हाई कॉन्ट्रास्ट थीम दिखाता है जब तक ऑपरेटिंग सिस्टम अधिक कॉन्ट्रास्ट माँगता है। हमेशा ऊँचा इसे हर समय इस्तेमाल करता है। इसे बंद करने पर तुम्हारी चुनी हुई थीम लौट आती है।",
         "contrast_normal": "सामान्य",
@@ -17356,6 +17357,7 @@
         "milestones_hint": "ऊपर की बार में एक्सप्लोर और नई चैट में \"आज आज़माओ\" कार्ड दिखाओ।",
         "milestones_save_failed": "एक्सप्लोर की सेटिंग सेव नहीं हो सकी। फिर कोशिश करो।",
         "interface_chat": "चैट",
+        "interface_cli": "CLI",
         "theme_mode_auto": "स्वतः",
         "theme_mode_light": "लाइट",
         "theme_mode_dark": "डार्क",
@@ -20841,9 +20843,9 @@
         "description": "ज़ूम, फ़ॉन्ट और कलर थीम प्राथमिकताएँ",
         "label": "डिस्प्ले"
       },
-      "imports": {
-        "description": "किसी दूसरे AI एजेंट से डेटा लाएँ, और {{productName}} कॉन्फ़िगरेशन का बैकअप लें या उसे पुनर्स्थापित करें",
-        "label": "आयात / निर्यात"
+      "general": {
+        "description": "भाषा, शॉर्टकट, आयात और निर्यात",
+        "label": "सामान्य"
       },
       "instances": {
         "description": "SSH या AWS Session Manager के ज़रिए रिमोट क्रू प्रबंधित करो; ऊपर के हेडर से उनके बीच स्विच करो",
@@ -20857,10 +20859,6 @@
         "description": "साउंड इफ़ेक्ट और प्रति-स्रोत अलर्ट प्राथमिकताएँ",
         "label": "सूचनाएँ"
       },
-      "overview": {
-        "description": "सिस्टम स्वास्थ्य, गतिविधि, और उपयोग एक नज़र में",
-        "label": "अवलोकन"
-      },
       "security": {
         "description": "सुरक्षा स्थिति, रक्षा की परतें और प्रमाणन",
         "label": "सुरक्षा"
@@ -20872,6 +20870,10 @@
       "skills": {
         "description": "सेशन से स्वचालित स्किल निर्माण और अनुमोदन गेट",
         "label": "स्किल"
+      },
+      "usage": {
+        "description": "सत्र, संदेश और कोडिंग समय",
+        "label": "उपयोग"
       },
       "voice": {
         "description": "टेक्स्ट-टू-स्पीच और स्पीच-टू-टेक्स्ट (डिक्टेशन) सेटिंग्स",

@@ -389,7 +389,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/knowledge" element={<Navigate to="/capabilities?tab=knowledge" replace />} />
 
       <Route path="/members" element={<ErrorBoundary><Suspense fallback={null}><MembersPage /></Suspense></ErrorBoundary>} />
-      <Route path="/overview" element={<Navigate to="/settings/overview" replace />} />
+      <Route path="/overview" element={<Navigate to="/settings/about" replace />} />
       <Route path="/crew-board" element={<ErrorBoundary><Suspense fallback={null}><CrewBoardPage /></Suspense></ErrorBoundary>} />
       <Route path="/schedule" element={<SchedulePage />} />
       {/* Task Runner: a core page, routed here rather than through the builtin app registry. */}

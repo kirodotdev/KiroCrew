@@ -86,7 +86,7 @@ Bot with the Heartbeat on keeps the mark while it is idle between wakes.
 The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
 is the first switch under [Proactive](#proactive) on the Bot's
 **Schedules** tab.
-**Settings → Display → Theme → Bot status mark** swaps the moving dot for a
+**Settings → Display → Appearance → Bot status mark** swaps the moving dot for a
 **Colored dot**: one still dot on the face's corner whose color says what the Bot
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.

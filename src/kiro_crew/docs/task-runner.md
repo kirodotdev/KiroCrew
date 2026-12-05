@@ -22,7 +22,7 @@ they run. The page has no spec-path field; a spec path is accepted by
 ### Switching it off
 
 It is on unless you turn it off with the **Show Task Runner** switch in
-**Settings > Display > View**. Off, its row leaves the left rail and Search
+**Settings > Display > Sidebar**. Off, its row leaves the left rail and Search
 Everywhere, and the gateway refuses new starts from the page, the agent tool,
 the chat keyword and a saved plan workflow; `kirocrew run` on the host does not
 read the switch. Work already under way carries
