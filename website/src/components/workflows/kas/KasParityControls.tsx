@@ -15,12 +15,13 @@
  * Every button is drawn only when the backend lists it in `run.actions` or
  * `node.actions` (see `kasModel.ts`); nothing here guesses from a status.
  */
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { AlertTriangle, Check, CirclePlay, RotateCcw, X } from 'lucide-react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { Glass } from '../../../components/Glass'
 import { i18nT } from '../../../i18n/t'
 import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
 import { useKasStepMarkConfirm, type KasStepMark } from './KasStepMarkConfirm'
@@ -112,46 +113,53 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
   )
 }
 
-/** Mark a paused step done or failed, once the person confirms what that does
- *  (`KasStepMarkConfirm.tsx`). Beside the reply box, inside its form, so each
- *  button is `type="button"`: a submit would also send the reply draft. */
-export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: KasRunNode }) {
+/** The composer chip recipe Mark done and Mark failed share with the chat's
+ *  conductor mode chip: grey at rest, the text colour on hover. */
+const DECISION_CHIP =
+  'inline-flex items-center gap-1.5 shrink-0 rounded-lg border px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted disabled:cursor-default disabled:opacity-60'
+
+/**
+ * Mark a paused step done or failed, so the run moves on: two chips for the
+ * step composer's control row, and a failed mark's message for under its box,
+ * both from one request. Each chip first asks the confirm that says what the
+ * mark does (`KasStepMarkConfirm.tsx`) and sends only on its yes. The chips sit
+ * inside the composer's form, so each is `type="button"`: a submit would also
+ * send the reply draft. `chips` is null when the step can be neither marked
+ * done nor failed.
+ */
+export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { chips: ReactNode; failure: ReactNode } {
   const { step } = useKasParityActions()
   const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
-  const canDone = nodeCan(node, 'complete')
-  const canFail = nodeCan(node, 'fail')
-  if (!canDone && !canFail) return null
+  // No hand-off: this sits under the step's reply composer, whose draft is not sent.
+  const failure = <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+  const canDone = !!node && nodeCan(node, 'complete')
+  const canFail = !!node && nodeCan(node, 'fail')
+  if (!node || (!canDone && !canFail)) return { chips: null, failure }
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
   const mark = async (status: KasStepMark) => {
     if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
   }
-  // A step waiting for a reply: say that marking it sends none, so neither
-  // button reads as answering or as picking an option.
-  const awaitsReply = stepAwaitsReply(row, node)
-  return (
-    <div className="flex flex-col gap-1" data-testid="kas-step-decision">
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        {awaitsReply ? (
-          <span className="text-[12px] text-muted" data-testid="kas-step-decision-hint">
-            {i18nT('apps.workflows.kas.end_step_no_reply')}
-          </span>
-        ) : null}
-        {canDone ? (
-          <Btn type="button" onClick={() => void mark('completed')} disabled={busy} data-testid="kas-mark-done">
-            <Check className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_done')}
-          </Btn>
-        ) : null}
-        {canFail ? (
-          <Btn type="button" danger onClick={() => void mark('failed')} disabled={busy} data-testid="kas-mark-failed">
-            <X className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_failed')}
-          </Btn>
-        ) : null}
-        {confirmDialog}
-      </div>
-      {/* No hand-off: these sit under the step's reply composer, whose draft is not sent. */}
-      <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
-    </div>
+  // A step waiting for a reply: the tooltip says that marking it sends none,
+  // so neither chip reads as answering or as picking an option.
+  const hint = stepAwaitsReply(row, node) ? i18nT('apps.workflows.kas.end_step_no_reply') : undefined
+  const chips = (
+    <span className="inline-flex items-center gap-0.5 shrink-0" data-testid="kas-step-decision">
+      {canDone ? (
+        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('completed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-text`} data-testid="kas-mark-done">
+          <Check size={13} className="shrink-0" aria-hidden="true" />
+          {i18nT('apps.workflows.kas.mark_done')}
+        </Glass>
+      ) : null}
+      {canFail ? (
+        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('failed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-danger-text`} data-testid="kas-mark-failed">
+          <X size={13} className="shrink-0" aria-hidden="true" />
+          {i18nT('apps.workflows.kas.mark_failed')}
+        </Glass>
+      ) : null}
+      {confirmDialog}
+    </span>
   )
+  return { chips, failure }
 }
 
 /** The small per-step control in the STEPS tree: Retry on a failed step. A

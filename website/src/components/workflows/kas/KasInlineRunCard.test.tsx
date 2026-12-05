@@ -105,9 +105,52 @@ describe('planMetaLine / runFooterLine', () => {
   })
 })
 
+/** Unfold a card drawn folded, as the person's click on its header line does. */
+const unfold = () => fireEvent.click(screen.getByTestId('kas-inline-toggle'))
+/** Open the header's More actions menu, as the person's click on its trigger does. */
+const openMore = () => fireEvent.pointerDown(screen.getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+/** The header's controls after its line, each by its name. */
+const headerControls = () => {
+  const toggle = screen.getByTestId('kas-inline-toggle')
+  const header = toggle.parentElement as HTMLElement
+  return within(header).getAllByRole('button').filter(b => b !== toggle).map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
+}
+
 describe('KasRunCardCompact', () => {
+  it('starts folded to its name, state and controls, and unfolds on a click of its line', () => {
+    // Given: a live run's card
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+    // When: it draws
+    // Then: its header line shows the name, state and controls, and nothing under it
+    expect(screen.getByText('Review and fix')).toBeInTheDocument()
+    expect(screen.getByTestId('kas-run-state')).toHaveTextContent('Running')
+    expect(screen.getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-inline-meta')).toBeNull()
+    expect(screen.queryByTestId('kas-inline-tree')).toBeNull()
+    // and a click on the line unfolds the meta line and the tree, a second folds them
+    unfold()
+    expect(screen.getByTestId('kas-inline-meta')).toBeInTheDocument()
+    expect(screen.getByTestId('kas-inline-tree')).toBeInTheDocument()
+    unfold()
+    expect(screen.queryByTestId('kas-inline-tree')).toBeNull()
+  })
+
+  it('keeps what waits on the person under a folded card', () => {
+    // Given: a run blocked on an approval and asked a question
+    const row = kasRow({
+      blocking: { nodeId: 'review', label: 'Review', kind: 'permission', sessionId: 's-review', toolCallId: 'tc' },
+      controls: kasControls({ primary: 'open', needsAttention: true }),
+    })
+    // When: its card draws folded
+    renderWithProviders(<KasRunCardCompact row={row} approvals={[kasApproval()]} />)
+    // Then: the approval is there to answer without unfolding
+    expect(screen.getByTestId('kas-inline-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('kas-approval')).toBeInTheDocument()
+  })
+
   it('draws title, state, meta, the active step with its agent, and the footer', () => {
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+    unfold()
     const card = screen.getByTestId('kas-inline-card')
     expect(within(card).getByText('Review and fix')).toBeInTheDocument()
     expect(screen.getByTestId('kas-run-state')).toHaveTextContent('Running')
@@ -120,7 +163,6 @@ describe('KasRunCardCompact', () => {
     expect(within(status).getByTestId('kas-agent-tag')).toHaveTextContent('reviewer')
     expect(screen.queryByTestId('kas-inline-footer')).toBeNull()
     expect(screen.getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /open chat/i })).toBeNull()
   })
 
@@ -130,6 +172,7 @@ describe('KasRunCardCompact', () => {
       controls: kasControls({ primary: 'open', needsAttention: true }),
     })
     renderWithProviders(<KasRunCardCompact row={row} approvals={[kasApproval()]} />)
+    unfold()
     expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Review — Waiting for approval')
     // Gap 7: a running run blocked on an approval reads "Needs you", not "Paused".
     expect(screen.getByTestId('kas-run-state')).toHaveTextContent(i18nT('apps.workflows.kas.state_needs_you'))
@@ -144,6 +187,7 @@ describe('KasRunCardCompact', () => {
     const { unmount } = renderWithProviders(
       <KasRunCardCompact row={kasRow({ blocking: { nodeId: 'review', label: 'Review', kind: 'question', sessionId: null, toolCallId: null } })} approvals={[]} />,
     )
+    unfold()
     expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Review · Needs you')
     unmount()
     renderWithProviders(
@@ -152,25 +196,27 @@ describe('KasRunCardCompact', () => {
         approvals={[]}
       />,
     )
+    unfold()
     expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Paused by you')
     expect(screen.getByRole('button', { name: /^resume$/i })).toBeInTheDocument()
   })
 
-  it("a running run's card has one Stop, in its header, and none on the running step's row", () => {
+  it("a running run's card has one Stop, under its header's More actions, and none on the running step's row", async () => {
     // Given: a running run whose running step Kiro Agent lets the person cancel
     renderWithProviders(<KasRunCardCompact row={kasIncludeRow()} approvals={[]} />)
-    // When: the person opens the included workflow that holds that step in the card's tree
+    // When: the person unfolds the card, opens the included workflow that holds that step, and opens More actions
+    unfold()
     fireEvent.click(screen.getByTestId('kas-include-group'))
-    // Then: the card's only Stop is the run's, among the header's controls
-    const stops = screen.getAllByRole('button', { name: /stop/i })
-    expect(stops).toHaveLength(1)
-    expect(within(screen.getByTestId('kas-run-controls')).getByRole('button', { name: /^stop run$/i })).toBe(stops[0])
+    expect(screen.queryAllByRole('button', { name: /stop/i })).toHaveLength(0)
+    openMore()
+    // Then: the card's only Stop is the run's menu item, and the tree has none
+    expect(await screen.findAllByRole('menuitem', { name: /stop/i })).toHaveLength(1)
     expect(within(screen.getByTestId('kas-inline-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 
-  it('Stop shows its words, Stop run, not only a square', () => {
-    // Given: a running run's card in the chat
-    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+  it('Stop shows its words, Stop run, where it is a button', () => {
+    // Given: a card that shows the run read-only, with Stop as its one run control
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} readOnly />)
     // When: the person reads its controls
     const stop = screen.getByRole('button', { name: /^stop run$/i })
     // Then: the Stop button's own text says Stop run
@@ -180,20 +226,40 @@ describe('KasRunCardCompact', () => {
   it('Stop is confirmed before anything is sent', async () => {
     const control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
-    fireEvent.click(screen.getByRole('button', { name: /^stop run$/i }))
+    openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^stop run$/i }))
     const dialog = await screen.findByRole('dialog')
     expect(control).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: /stop run/i }))
     await waitFor(() => expect(control).toHaveBeenCalledWith('wf-1', 'cancel'))
   })
 
-  it('clicking the card selects this run for the chat and opens the Workflows tab', () => {
+  it("a running run's header holds its line, one control and More actions, whose Open run opens the Workflows tab on this run", async () => {
+    // Given: a running run's card in its chat
     const store = createTestStore()
     renderWithProviders(<KasRunCardCompact row={kasRow({ slotKey: 'chat-abc' })} approvals={[]} />, { store })
-    fireEvent.click(screen.getByTestId('kas-inline-open'))
+    // When: the person reads the header, opens More actions and picks Open run
+    expect(headerControls()).toEqual(['Pause', 'More actions for Review and fix'])
+    openMore()
+    const items = (await screen.findAllByRole('menuitem')).map(i => i.textContent)
+    fireEvent.click(screen.getByRole('menuitem', { name: /in the workflows panel/i }))
+    // Then: the menu held Stop run and Open run, and Open run selected this run for the chat and opened the Workflows tab
+    expect(items).toEqual(['Stop run', 'Open Review and fix in the Workflows panel'])
     expect(getKasSelection(store.getState().chat.activeSlot ?? 'chat-abc')).toEqual({ workflowId: 'wf-1' })
     expect(store.getState().chat.activityOpen).toBe(true)
     expect(store.getState().chat.activityTab).toBe('workflows')
+  })
+
+  it('a card with one run control keeps it a button beside More actions, which holds Open run', () => {
+    // Given: a run that waits on the person, whose only control in its chat is Stop
+    const row = kasRow({
+      blocking: { nodeId: 'review', label: 'Review', kind: 'question', sessionId: null, toolCallId: null },
+      controls: kasControls({ primary: 'open', needsAttention: true }),
+    })
+    // When: its card draws
+    renderWithProviders(<KasRunCardCompact row={row} approvals={[]} />)
+    // Then: the header holds Stop run and the menu's trigger
+    expect(headerControls()).toEqual(['Stop run', 'More actions for Review and fix'])
   })
 
   it('a failed control and a failed approval answer each say so in words on the card', async () => {

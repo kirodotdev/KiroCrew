@@ -4,7 +4,7 @@
  * live elapsed times. The run controls themselves are `KasRunControls.tsx`.
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { AlertTriangle, Ban, CheckCircle2, Circle, Loader2, PauseCircle, SkipForward, XCircle } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, Circle, Hourglass, Loader2, PauseCircle, SkipForward, XCircle } from 'lucide-react'
 
 import { i18nT } from '../../../i18n/t'
 
@@ -45,11 +45,15 @@ export function KasRunStatusIcon({ display, attention, size = 14 }: { display: s
   }
 }
 
-/** A step's glyph: ✔ done, spinner running, ○ pending, ✕ failed, ⤼ skipped, grey stopped. */
+/** A step's glyph: ✔ done, spinner running, a still hourglass waiting on a
+ *  watch (`nodeDisplayStatus`: nothing works there, so nothing spins), ○
+ *  pending, ✕ failed, ⤼ skipped, grey stopped. */
 export function KasStepGlyph({ status, size = 13 }: { status: string; size?: number }) {
   switch (status) {
     case 'running':
       return <Loader2 size={size} className={`text-accent shrink-0 ${SPIN}`} aria-hidden="true" data-glyph="running" />
+    case 'waiting':
+      return <Hourglass size={size} className="text-accent shrink-0" aria-hidden="true" data-glyph="waiting" />
     case 'paused':
       return <PauseCircle size={size} className="text-warn shrink-0" aria-hidden="true" data-glyph="paused" />
     case 'completed':
@@ -70,6 +74,8 @@ export function stepStatusLabel(status: string): string {
   switch (status) {
     case 'running':
       return i18nT('apps.workflows.kas.state_running')
+    case 'waiting':
+      return i18nT('apps.workflows.kas.step_waiting')
     case 'paused':
       return i18nT('apps.workflows.kas.state_paused')
     case 'completed':

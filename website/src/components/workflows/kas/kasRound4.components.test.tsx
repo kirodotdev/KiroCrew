@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
@@ -36,6 +36,7 @@ describe('gap 10 — kas_event marker rows', () => {
       name: 'triage',
       status: 'failed',
       durationSecs: 76,
+      workflowId: null,
     })
     expect(parseKasEventMarker(msg({ meta: { kas_event: { type: 'note', name: 'triage', severity: 'warning', message: 'need input', step: 'Review', agent: 'rev' } } }))).toEqual({
       type: 'note',
@@ -53,7 +54,7 @@ describe('gap 10 — kas_event marker rows', () => {
 
   it('renders a failed outcome and a warning note on the right branch', () => {
     // Assert the deterministic branch (data attributes), not the interpolated English.
-    const { unmount } = renderWithProviders(<KasEventMarkerRow marker={{ type: 'outcome', name: 'triage', status: 'failed', durationSecs: 76 }} />)
+    const { unmount } = renderWithProviders(<KasEventMarkerRow marker={{ type: 'outcome', name: 'triage', status: 'failed', durationSecs: 76, workflowId: null }} />)
     const row = screen.getByTestId('kas-event-marker')
     expect(row).toHaveAttribute('data-kind', 'outcome')
     expect(row).toHaveAttribute('data-status', 'failed')
@@ -154,14 +155,53 @@ describe('gaps 1/11/23 — step tree', () => {
     expect(screen.getByTestId('kas-queued-step')).toHaveTextContent('Queued A')
   })
 
-  it('labels the watch marker "Watches for activity" with a matching tooltip (CX r8)', () => {
+  it('names a watch "watch" beside its name, with "Watches for activity" as its tooltip', () => {
     renderWithProviders(<KasStepsTree nodes={treeRow().nodes} selectedPath={null} onSelect={() => {}} row={treeRow()} />)
     const marker = screen.getByTestId('kas-watch-marker')
-    expect(marker).toHaveTextContent('Watches for activity')
+    expect(marker).toHaveTextContent(/^watch$/)
     expect(marker).toHaveAttribute('title', 'Watches for activity')
   })
 
-  it('a collapsed group summarises what it holds', () => {
+  it('draws a running watch, and a parallel only that watch keeps busy, as a still hourglass', () => {
+    // Given: a parallel whose one running node is a watch, beside a finished step
+    const fan = kasRow({
+      nodes: [
+        {
+          ...node({ id: 'checks', type: 'parallel', status: 'running' }),
+          children: [node({ id: 'ci', label: 'Watch CI', type: 'watch', status: 'running' }), node({ id: 'lint', status: 'completed' })],
+        },
+      ],
+    })
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={fan.nodes} selectedPath={null} onSelect={() => {}} row={fan} />)
+    // Then: the watch and its parallel draw the hourglass, which does not spin, and the step its check
+    const glyphOf = (el: Element) => el.querySelector('[data-glyph]')
+    const watch = screen.getByText('Watch CI').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(glyphOf(watch)).toHaveAttribute('data-glyph', 'waiting')
+    expect(glyphOf(watch)?.getAttribute('class')).not.toMatch(/animate-spin/)
+    expect(within(watch).getByText('Waiting')).toBeInTheDocument()
+    expect(glyphOf(screen.getByTestId('kas-step-group'))).toHaveAttribute('data-glyph', 'waiting')
+    expect(glyphOf(screen.getByText('lint').closest('[data-testid="kas-tree-step"]') as HTMLElement)).toHaveAttribute('data-glyph', 'completed')
+  })
+
+  it('names a parallel and a longer branch beside their names', () => {
+    // Given: a parallel whose second branch runs two steps
+    const fan = kasRow({
+      nodes: [
+        {
+          ...node({ id: 'checks', type: 'parallel', status: 'running' }),
+          children: [node({ id: 'test' }), { ...node({ id: 'review', type: 'sequence' }), children: [node({ id: 'a' }), node({ id: 'b' })] }],
+        },
+      ],
+    })
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={fan.nodes} selectedPath={null} onSelect={() => {}} row={fan} />)
+    // Then: the parallel and the branch each say what they are
+    const kinds = screen.getAllByTestId('kas-tree-kind').map(el => [el.getAttribute('data-kind'), el.textContent])
+    expect(kinds).toEqual([['parallel', 'parallel'], ['branch', 'branch']])
+  })
+
+  it('draws the steps of a plain sequence at its own level, with no row for the sequence', () => {
     const row = kasRow({
       nodes: [
         {
@@ -171,26 +211,28 @@ describe('gaps 1/11/23 — step tree', () => {
       ],
     })
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
-    // Groups start open; collapse it to reveal the summary.
-    fireEvent.click(screen.getByTestId('kas-step-group'))
-    expect(screen.getByTestId('kas-group-summary')).toBeInTheDocument()
+    expect(screen.queryByText('Checks')).toBeNull()
+    expect(screen.getAllByTestId('kas-tree-step').map(el => el.textContent)).toEqual([expect.stringContaining('Lint'), expect.stringContaining('Test')])
   })
 })
 
 // ── gap 14: the chat card embeds the step tree ──
 describe('gap 14 — step tree in the chat card', () => {
-  it('shows the tree expanded for a live run and collapsed for a finished one, with a toggle', () => {
-    const { unmount } = renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
-    expect(screen.getByTestId('kas-inline-tree')).toBeInTheDocument()
-    expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
-    unmount()
+  it('folds the card to its header line, live or finished, and its line unfolds the tree', () => {
+    // Given: a live run's card and a finished run's card
     const done = kasRow({ status: 'completed', controls: kasControls({ display: 'completed', primary: null, canStop: false }) })
     expect(isTerminalRun(done)).toBe(true)
-    renderWithProviders(<KasRunCardCompact row={done} approvals={[]} />)
-    // Toggle present, tree collapsed by default on a finished run; a click opens it.
-    expect(screen.getByTestId('kas-inline-tree-toggle')).toBeInTheDocument()
-    expect(screen.queryByTestId('kas-steps-tree')).toBeNull()
-    fireEvent.click(screen.getByTestId('kas-inline-tree-toggle'))
-    expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
+    for (const row of [kasRow(), done]) {
+      const { unmount } = renderWithProviders(<KasRunCardCompact row={row} approvals={[]} />)
+      // When: the card draws, then the person clicks its header line
+      const toggle = screen.getByTestId('kas-inline-toggle')
+      // Then: the tree is folded away until the click, which unfolds it
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByTestId('kas-steps-tree')).toBeNull()
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
+      unmount()
+    }
   })
 })

@@ -37,14 +37,15 @@ export function useRememberedProject(): [string, string, (v: string) => void, (v
 }
 
 /** The project's runs as Kiro Agent lists them, each row replaced by its live
- *  copy from the shared state read when the router holds one. */
-export function useProjectRunRows(project: string) {
-  const state = useKasState(true)
+ *  copy from the shared state read when the router holds one. Reads nothing
+ *  until `enabled`, the engine probe's answer for a surface outside its gate. */
+export function useProjectRunRows(project: string, enabled: boolean) {
+  const state = useKasState(enabled)
   const knownIds = useMemo(
     () => (state.data?.runs ?? []).map(r => r.workflowId).sort().join(','),
     [state.data],
   )
-  const history = useKasProjectRuns(project, true, knownIds)
+  const history = useKasProjectRuns(project, enabled, knownIds)
   const rows = useMemo<KasRunRow[]>(() => {
     const live = new Map((state.data?.runs ?? []).map(r => [r.workflowId, r]))
     return (history.data?.runs ?? []).map(r => live.get(r.workflowId) ?? r)
@@ -70,7 +71,7 @@ export default function KasWorkflowsPanel() {
   const list = recipes.recipes
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const selected = list.find(r => recipeKey(r) === selectedKey) ?? list[0] ?? null
-  const runs = useProjectRunRows(project)
+  const runs = useProjectRunRows(project, true)
 
   return (
     <div className="flex flex-col gap-4" data-testid="kas-workflows-panel">

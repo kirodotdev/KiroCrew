@@ -233,6 +233,19 @@ export type ClosedSessionActions = {
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 
 /**
+ * Which workflow runs an inline code span that is exactly a run's id (`wf_…`)
+ * can open, and how. `runs` maps each run id the host can open to the name
+ * the chip shows; `onRunOpen` opens one, on its current or last step. Both
+ * absent (every host but a chat transcript with Kiro Workflows on) keeps the
+ * span a copy chip.
+ */
+export type WorkflowRunLinks = {
+  runs?: ReadonlyMap<string, string>
+  onRunOpen?: (workflowId: string) => void
+}
+export const WorkflowRunLinkCtx = createContext<WorkflowRunLinks>({})
+
+/**
  * Where a SIDEBAR-folder chip sends its activation, plus the folder list that
  * decides whether a chip is offered at all.
  *

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
 
+import type { MessageRenderContext } from '../../../app-sdk/messageRenderers'
+import type { ChatMessage } from '../../../types'
+import { createTranscriptRenderers } from '../../../pages/chat/transcriptRenderers'
 import { renderWithProviders } from '../../../test/helpers'
-import { KasTurnMarkerRow, parseKasTurnMarker } from './KasTurnMarker'
+import { KasTurnMarkerRow } from './KasTurnMarker'
+import { parseKasTurnMarker } from './kasTurnMarkers'
 
 const TOKEN = 'a'.repeat(32)
 const user = (content: string) => ({ role: 'user' as const, content })
@@ -26,22 +30,28 @@ describe('parseKasTurnMarker', () => {
 })
 
 describe('KasTurnMarkerRow', () => {
-  it('draws one notice line without the token', () => {
-    renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'observe', name: 'investigate', status: 'failed' }} />)
+  it('draws a launch as one notice line without the token', () => {
+    // Given: the launch marker of a run of triage
+    // When: its row is drawn
+    renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'launch', name: 'triage' }} />)
+    // Then: one line names the workflow and carries no token
     const row = screen.getByTestId('kas-turn-marker')
-    expect(row).toHaveTextContent('Workflow investigate failed')
-    expect(row.textContent).not.toContain('observe')
+    expect(row).toHaveTextContent('Starting workflow triage')
+    expect(row.textContent).not.toContain('launch')
   })
+})
 
-  it('renders the observe-turn verbs a step raises: update, waiting, error', () => {
-    const line = (status: string) => {
-      const { unmount } = renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'observe', name: 'triage', status }} />)
-      const text = screen.getByTestId('kas-turn-marker').textContent
-      unmount()
-      return text
-    }
-    expect(line('update')).toBe('Update from workflow triage')
-    expect(line('waiting')).toBe('Workflow triage is waiting for you')
-    expect(line('error')).toBe('A step in workflow triage failed')
+describe('the transcript row of a turn marker', () => {
+  it("draws nothing for an observe turn, whose run-end or note row is the line, and a line for a launch", () => {
+    // Given: the transcript's marker renderer, an observe turn's row and a launch's row
+    const entry = createTranscriptRenderers({}).find(r => r.id === 'kas_turn_marker')
+    const ctx = { key: 'k', row: (el: unknown) => el } as unknown as MessageRenderContext
+    const observe = user(`[Workflow \`build-and-verify\` completed] Kiro Agent's reply follows (observe ${TOKEN})`) as ChatMessage
+    const launch = user(`Start workflow \`triage\` in \`/repo\` (launch ${TOKEN})`) as ChatMessage
+    // When: each row is rendered
+    // Then: the observe row is claimed and draws nothing, the launch row draws its line
+    expect(entry?.match?.(observe)).toBe(true)
+    expect(entry?.render(observe, ctx)).toBeNull()
+    expect(entry?.render(launch, ctx)).not.toBeNull()
   })
 })

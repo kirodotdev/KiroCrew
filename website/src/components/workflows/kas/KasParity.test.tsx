@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import {
   kasAwaitingRow,
@@ -23,7 +24,7 @@ import {
 import { KasApprovalCard, KasRunCard } from './KasRunView'
 import { KasRunDetail } from './KasRunDetail'
 import { KasStepsTree } from './KasStepsTree'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, useKasStepDecision } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasChatDockView, dockHeadline } from './KasChatDock'
 import { KasDockModeSetting } from './KasWorkflowSettings'
@@ -96,11 +97,22 @@ describe('1. loop exhausted', () => {
   })
 })
 
+/** What the run view draws for one step's decision: its chips, then a failed mark's notice. */
+function Decision({ row, node }: { row: KasRunRow; node: KasRunNode }) {
+  const { chips, failure } = useKasStepDecision(row, node)
+  return (
+    <>
+      {chips}
+      {failure}
+    </>
+  )
+}
+
 describe('2. mark done / failed, and no Stop on a step', () => {
   it('Mark done / Mark failed follow node.actions and send complete once confirmed', async () => {
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
-    renderWithProviders(<KasStepDecisionButtons row={row} node={review} />)
+    renderWithProviders(<Decision row={row} node={review} />)
     fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
     await confirmMark(/mark failed/i)
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'failed' }))
@@ -109,11 +121,11 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
   })
 
-  it('a refused mark says why in a notice under the buttons', async () => {
+  it('a refused mark says why in a notice', async () => {
     // Given: marking the step is refused
     stepAction.mockRejectedValue(new Error('This step is not paused.'))
     const row = kasAwaitingRow()
-    renderWithProviders(<KasStepDecisionButtons row={row} node={findNode(row.nodes, 'review')!} />)
+    renderWithProviders(<Decision row={row} node={findNode(row.nodes, 'review')!} />)
     // When: the person marks it done and confirms
     fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
     await confirmMark(/mark done/i)
@@ -121,23 +133,24 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     expect(await screen.findByTestId('kas-parity-error')).toHaveTextContent('This step is not paused.')
   })
 
-  it('on a step waiting for a reply, the buttons say marking sends no reply', () => {
+  it("on a step waiting for a reply, the chips' tooltip says marking sends no reply", () => {
     // Given: a step waiting for a reply, and the same step once it waits for nothing
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
-    const { unmount } = renderWithProviders(<KasStepDecisionButtons row={row} node={review} />)
-    // When / Then: waiting, the row says ending the step sends no reply
-    expect(screen.getByTestId('kas-step-decision-hint')).toHaveTextContent('Ending the step this way sends no reply.')
+    const { unmount } = renderWithProviders(<Decision row={row} node={review} />)
+    // When / Then: waiting, both chips say ending the step sends no reply
+    expect(screen.getByTestId('kas-mark-done')).toHaveAttribute('title', 'Ending the step this way sends no reply.')
+    expect(screen.getByTestId('kas-mark-failed')).toHaveAttribute('title', 'Ending the step this way sends no reply.')
     unmount()
     const notWaiting = { ...review, actions: ['complete' as const, 'fail' as const] }
-    renderWithProviders(<KasStepDecisionButtons row={row} node={notWaiting} />)
-    expect(screen.queryByTestId('kas-step-decision-hint')).toBeNull()
+    renderWithProviders(<Decision row={row} node={notWaiting} />)
+    expect(screen.getByTestId('kas-mark-done')).not.toHaveAttribute('title')
   })
 
   it('only the actions listed are drawn', () => {
     const row = kasAwaitingRow()
     const review = { ...findNode(row.nodes, 'review')!, actions: ['reply' as const, 'complete' as const] }
-    renderWithProviders(<KasStepDecisionButtons row={row} node={review} />)
+    renderWithProviders(<Decision row={row} node={review} />)
     expect(screen.getByRole('button', { name: /mark done/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /mark failed/i })).toBeNull()
   })

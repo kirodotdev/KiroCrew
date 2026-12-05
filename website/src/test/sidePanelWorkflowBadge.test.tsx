@@ -6,8 +6,8 @@
  * `useKasSidebarActivity` is mocked to return an attention summary, so the test
  * drives the badge decision directly without an engine probe / state read.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { render, screen, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
@@ -84,9 +84,13 @@ describe('side panel — a workflow needs you (gap 8)', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 
-  it('offers Workflows for a chat whose only runs are Kiro Workflows runs', async () => {
+  it('puts the Workflows tab on the strip of a chat whose only runs are Kiro Workflows runs', async () => {
     // Given: a chat with no Crew-scripts run, read, and every view but Workflows withheld
     const crewRuns = vi.spyOn(api, 'workflowRuns').mockResolvedValue({ runs: [] } as never)
+    onTestFinished(() => {
+      crewRuns.mockRestore()
+      vi.mocked(useKasChatHasRuns).mockReturnValue(false)
+    })
     vi.mocked(useKasChatHasRuns).mockReturnValue(false)
     const allButWorkflows = new Set([
       'command-center', 'changes', 'issues', 'links', 'pins', 'files', 'artifacts',
@@ -94,18 +98,16 @@ describe('side panel — a workflow needs you (gap 8)', () => {
       'terminal', 'app',
     ])
     const { unmount } = renderPanel(allButWorkflows)
-    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
-    expect(screen.queryByTestId('side-grid-workflow-badge')).toBeNull()
+    await waitFor(() => expect(crewRuns).toHaveBeenCalled())
+    expect(screen.queryByRole('tab', { name: /Workflows/ })).toBeNull()
     unmount()
     // When: the shared Kiro Workflows state holds a run of this chat
     vi.mocked(useKasChatHasRuns).mockReturnValue(true)
     renderPanel(allButWorkflows)
-    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
-    // Then: the panel offers its Workflows entry, with the run's needs-you badge
-    expect(screen.getByTestId('side-grid-workflow-badge')).toBeTruthy()
+    // Then: the strip holds the Workflows tab, with the run's needs-you badge on its chip
+    expect(await screen.findByRole('tab', { name: /Workflows/ })).toBeTruthy()
+    expect(screen.getByTestId('side-tab-workflow-needs-you')).toBeTruthy()
     expect(vi.mocked(useKasChatHasRuns)).toHaveBeenCalledWith('slot-a')
-    crewRuns.mockRestore()
-    vi.mocked(useKasChatHasRuns).mockReturnValue(false)
   })
 
   it('badges the Workflows entry on the pick-a-panel grid', async () => {

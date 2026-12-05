@@ -1,30 +1,32 @@
 /**
- * The IDE-style STEPS tree of a KAS run (or of a proposed plan), drawn as a
- * compact full-width table: one row per step with its status glyph, name, the
- * agent (accent-coloured), `model · effort` and a right-aligned duration. A
- * repeat is one row showing `↻ <passes>` with its body indented beneath it on
- * tree guide lines; the selected step carries an accent left bar, and a looped
- * step an iteration pager `‹ n/m ›` that switches which instance the chat below
- * shows. An included workflow is one collapsible row ("included workflow · N
- * steps"); a watch step shows a watch marker where an agent would sit.
+ * The steps tree of a KAS run (or of a proposed plan), drawn in aligned
+ * columns: each row's status glyph in the first column, so every glyph sits on
+ * one vertical line, then the step's name after its tree lines (`kasTreeRows`),
+ * then what the row is (the agent in the accent colour with `model · effort` in
+ * grey after it, a watch, a loop's passes, a parallel, a branch, an included
+ * workflow) in a column of its own, and the row's duration at the right. A
+ * loop or a parallel has no fold of its own; an included workflow is one row
+ * that opens to its steps. A watch that runs, and a group that only watches
+ * keep busy, draw a still hourglass (`nodeDisplayStatus`). The selected step
+ * carries an accent bar and a looped step an iteration pager `‹ n/m ›` that
+ * switches which instance the chat below shows.
  *
  * Given the live run (`row`) a failed step's row offers Retry when KAS allows
  * it, and rows say which step needs the person and which is only paused. No row
  * offers Stop: the run's one Stop sits at the top right of its card or view.
  */
-import { createContext, useContext, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Eye, RotateCw, Workflow } from 'lucide-react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
+import { ChevronLeft, ChevronRight, Eye, GitBranch, RotateCw, Split, Workflow } from 'lucide-react'
 
 import type { KasNodeDescriptor, KasRunNode, KasRunRow } from '../../../api/client'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
-  groupSummary,
   includeMemberLabel,
   includeStepCount,
   isTerminalRun,
-  loopBodyChildren,
   loopIterationCount,
+  nodeDisplayStatus,
   nodeWaitLabel,
   retryWaitLine,
   stepDurationMs,
@@ -34,82 +36,26 @@ import {
 } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { KasTreeStepControls } from './KasParityControls'
+import { planTreeRows, type KasTreeLane, type KasTreeRow } from './kasTreeRows'
 
-/** A finished step's duration, e.g. `2m 10s`, or null while it runs or when KAS
+/** A finished node's duration, e.g. `2m 10s`, or null while it runs or when KAS
  *  carries no timing for it. */
-function stepDuration(node: KasRunNode): string | null {
+function nodeDuration(node: KasRunNode): string | null {
   if (!node.endedAt) return null
   const ms = stepDurationMs(node, 0)
   return ms != null ? fmtElapsed(ms, { wholeSeconds: true }) : null
 }
 
-/** The row's trailing columns: the agent (accent) or a watch marker, then
- *  `model · effort`, then the step's duration — the IDE's step-row meta. They
- *  shrink before the row overflows: the agent truncates, and `model · effort`
- *  shows only while the tree is 24rem wide or more (the step's chat names its
- *  model too). */
-function StepMeta({ node, isWatch }: { node: KasRunNode; isWatch: boolean }) {
-  const model = [node.model, node.effort].filter(Boolean).join(' · ')
-  const duration = stepDuration(node)
-  if (!node.agent && !model && !duration && !isWatch) return null
-  return (
-    <span className="ml-auto pl-2 flex items-center gap-3 min-w-0 text-[11.5px]" data-testid="kas-step-meta">
-      {isWatch ? (
-        <span
-          className="flex items-center gap-1 text-muted shrink-0"
-          data-testid="kas-watch-marker"
-          title={i18nT('apps.workflows.kas.watch_marker')}
-        >
-          <Eye size={11} className="shrink-0" aria-hidden="true" />
-          {i18nT('apps.workflows.kas.watch_marker')}
-        </span>
-      ) : node.agent ? (
-        <span className="min-w-0 truncate max-w-[10rem] font-mono italic text-accent" data-testid="kas-step-agent">
-          {node.agent}
-        </span>
-      ) : null}
-      {model ? (
-        <span className="hidden @[24rem]/kassteps:inline min-w-0 truncate max-w-[14rem] tabular-nums text-muted" data-testid="kas-step-model">
-          {model}
-        </span>
-      ) : null}
-      {duration ? (
-        <span className="shrink-0 tabular-nums text-muted" data-testid="kas-step-duration">
-          {duration}
-        </span>
-      ) : null}
-    </span>
-  )
-}
-
-/**
- * The tree guide column to the left of a row: a vertical line for each ancestor
- * that still has rows below it, then this node's elbow (`└` last child, `├`
- * otherwise). `prefix[i]` is whether the ancestor at that level continues. A
- * root row (`depth === 0`) draws no guide.
- */
-function TreeGuides({ depth, prefix, isLast }: { depth: number; prefix: readonly boolean[]; isLast: boolean }) {
-  if (depth === 0) return null
-  return (
-    <span className="flex self-stretch shrink-0" aria-hidden="true" data-testid="kas-tree-guide">
-      {prefix.map((line, i) => (
-        <span key={i} className="w-3.5 self-stretch flex justify-center">
-          {line ? <span className="w-px self-stretch bg-border" /> : null}
-        </span>
-      ))}
-      <span className="w-3.5 self-stretch relative flex justify-center">
-        <span className={`w-px bg-border ${isLast ? 'h-1/2 self-start' : 'self-stretch'}`} />
-        <span className="absolute left-1/2 right-0 top-1/2 h-px bg-border" />
-      </span>
-    </span>
-  )
-}
-
-// ── STEPS tree ──
-
 /** The run a tree belongs to, so its rows can offer Retry and say which step
  *  needs the person. Null for a plan preview. */
 const TreeRunContext = createContext<KasRunRow | null>(null)
+
+/**
+ * The columns every row shares (each row is a subgrid of them): status glyph,
+ * name, what the row is, a filler, duration, and the row's own controls. The
+ * name and info columns shrink to nothing before the duration does.
+ */
+const TREE_COLUMNS = 'grid grid-cols-[20px_minmax(0,max-content)_minmax(0,max-content)_minmax(0,1fr)_auto_auto]'
 
 export function KasStepsTree({
   nodes,
@@ -126,25 +72,40 @@ export function KasStepsTree({
   /** The list's accessible name; "Steps" by default. */
   label?: string
 }) {
+  // The included workflows the reader opened, by path; each starts closed.
+  const [openIncludes, setOpenIncludes] = useState<ReadonlySet<string>>(() => new Set())
   if (nodes.length === 0) {
     return <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.no_steps')}</p>
   }
+  const toggleInclude = (path: string) =>
+    setOpenIncludes(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  const rows = planTreeRows(nodes).filter(r => r.includePath.every(path => openIncludes.has(path)))
   return (
     <TreeRunContext.Provider value={row}>
-      <ul className="@container/kassteps m-0 p-0 list-none flex flex-col" aria-label={label ?? i18nT('apps.workflows.kas.steps')} data-testid="kas-steps-tree">
-        {nodes.map((node, i) => (
-          <TreeNode
-            key={node.path}
-            node={node}
-            depth={0}
-            prefix={[]}
-            isLast={i === nodes.length - 1}
-            selectedPath={selectedPath}
-            onSelect={onSelect}
-          />
-        ))}
+      <div className="min-w-0">
+        <ul
+          className={`${TREE_COLUMNS} m-0 p-0 list-none text-[12px] text-text`}
+          aria-label={label ?? i18nT('apps.workflows.kas.steps')}
+          data-testid="kas-steps-tree"
+        >
+          {rows.map(treeRow => (
+            <TreeRow
+              key={`${treeRow.kind}:${treeRow.node.path}`}
+              treeRow={treeRow}
+              selectedPath={selectedPath}
+              onSelect={onSelect}
+              includeOpen={openIncludes.has(treeRow.node.path)}
+              onToggleInclude={toggleInclude}
+            />
+          ))}
+        </ul>
         {row && row.queuedSteps.length > 0 ? <QueuedSteps queued={row.queuedSteps} /> : null}
-      </ul>
+      </div>
     </TreeRunContext.Provider>
   )
 }
@@ -153,7 +114,7 @@ export function KasStepsTree({
  *  this run will apply. Drawn as muted "queued" rows after the live tree. */
 function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
   return (
-    <li className="mt-1 pt-1 border-t border-dashed border-border" data-testid="kas-queued-steps">
+    <div className="mt-1 pt-1 border-t border-dashed border-border" data-testid="kas-queued-steps">
       <p className="m-0 px-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted">
         {i18nT('apps.workflows.kas.queued_plan')}
       </p>
@@ -165,60 +126,31 @@ function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
             data-testid="kas-queued-step"
           >
             <KasStepGlyph status="pending" />
-            <span className="truncate min-w-0">{node.label || node.agent || node.id}</span>
+            {/* `pr-0.5`: room for the italic lean, as on a step's agent. */}
+            <span className="truncate min-w-0 pr-0.5">{node.label || node.agent || node.id}</span>
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border not-italic">
               {i18nT('apps.workflows.kas.queued_badge')}
             </span>
           </li>
         ))}
       </ul>
-    </li>
+    </div>
   )
 }
 
-/** The children a tree node shows. A repeat renders its body ONCE (the latest
- *  iteration's nodes) with the repeat passed as `loop`, so a body step offers
- *  its iteration pager; every other group renders its definition children. */
-function NodeChildren({
-  node,
-  depth,
-  prefix,
-  isLast,
-  selectedPath,
-  onSelect,
-}: {
-  node: KasRunNode
-  depth: number
-  prefix: readonly boolean[]
-  isLast: boolean
-  selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
-}) {
-  const kids = node.type === 'repeat' ? loopBodyChildren(node) : node.children
-  if (kids.length === 0) return null
-  // An included workflow's members carry the include's id as a prefix
-  // (`review/setup`); inside its labelled group they read without it.
-  const includeId = node.include ? node.id : null
-  const loop = node.type === 'repeat' ? node : null
-  // A root node's children draw no ancestor line to its left; deeper ones
-  // extend the guide with whether THIS node still has rows below it.
-  const childPrefix = depth === 0 ? [] : [...prefix, !isLast]
+/** One indent column's tree line: a vertical line (whole, or ending at the row's
+ *  middle) and a stub into the row, as `KasTreeLane` names them. */
+function Lane({ lane }: { lane: KasTreeLane }) {
+  const spine = lane.startsWith('b-')
+  const ends = lane.endsWith('elbow')
+  const stub = ends || lane.endsWith('tee')
   return (
-    <ul className="m-0 p-0 list-none flex flex-col">
-      {kids.map((child, i) => (
-        <TreeNode
-          key={child.path}
-          node={child}
-          depth={depth + 1}
-          prefix={childPrefix}
-          isLast={i === kids.length - 1}
-          selectedPath={selectedPath}
-          onSelect={onSelect}
-          includeId={includeId}
-          loop={loop}
-        />
-      ))}
-    </ul>
+    <span className="relative w-[18px] shrink-0 self-stretch" aria-hidden="true" data-lane={lane}>
+      {lane === 'empty' ? null : (
+        <span className={`absolute top-0 ${ends ? 'h-1/2' : 'bottom-0'} ${spine ? 'left-[4px] w-[2px]' : 'left-[5px] w-px'} bg-border`} />
+      )}
+      {stub ? <span className="absolute top-1/2 left-[5px] right-[3px] h-px bg-border" /> : null}
+    </span>
   )
 }
 
@@ -242,10 +174,7 @@ function IterationPager({
       <button
         type="button"
         className="inline-flex p-0 bg-transparent border-none text-muted cursor-pointer hover:text-text disabled:opacity-40 disabled:cursor-default"
-        onClick={e => {
-          e.stopPropagation()
-          go(index - 1)
-        }}
+        onClick={() => go(index - 1)}
         disabled={index <= 0}
         aria-label={i18nT('apps.workflows.kas.iteration_prev')}
       >
@@ -257,10 +186,7 @@ function IterationPager({
       <button
         type="button"
         className="inline-flex p-0 bg-transparent border-none text-muted cursor-pointer hover:text-text disabled:opacity-40 disabled:cursor-default"
-        onClick={e => {
-          e.stopPropagation()
-          go(index + 1)
-        }}
+        onClick={() => go(index + 1)}
         disabled={index >= instances.length - 1}
         aria-label={i18nT('apps.workflows.kas.iteration_next')}
       >
@@ -270,103 +196,173 @@ function IterationPager({
   )
 }
 
-function TreeNode({
-  node,
-  depth,
-  prefix,
-  isLast,
-  selectedPath,
-  onSelect,
-  includeId = null,
-  loop = null,
-}: {
-  node: KasRunNode
-  depth: number
-  prefix: readonly boolean[]
-  isLast: boolean
-  selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
-  /** The enclosing include group's id, whose `id/` prefix the label drops. */
-  includeId?: string | null
-  /** The enclosing repeat, when this is a loop-body node: enables the pager. */
-  loop?: KasRunNode | null
-}) {
-  const run = useContext(TreeRunContext)
-  const isWatch = node.type === 'watch'
-  const isGroup = node.type !== 'step' && !isWatch
-  const [open, setOpen] = useState(!node.include)
-  const status = stepStatusLabel(node.status)
-  const label = includeMemberLabel(node.label, includeId)
+/** The first column: the status glyph and the status a screen reader hears. A
+ *  selected row's accent bar sits on its left edge. */
+function StatusCell({ status, spoken, selected = false }: { status: string; spoken: string; selected?: boolean }) {
+  return (
+    <span className={`flex items-center justify-center min-h-[22px] border-l-2 ${selected ? 'border-l-accent' : 'border-l-transparent'}`}>
+      <KasStepGlyph status={status} />
+      <span className="sr-only">{spoken}</span>
+    </span>
+  )
+}
 
-  if (isGroup) {
+/** The second column: the row's tree lines, then its name. */
+function NameCell({ lanes, children }: { lanes: readonly KasTreeLane[]; children: ReactNode }) {
+  return (
+    <span className="flex items-stretch min-w-0 min-h-[22px] pr-4 font-mono text-[11.5px]">
+      {lanes.map((lane, i) => (
+        <Lane key={i} lane={lane} />
+      ))}
+      <span className="flex items-center gap-1 min-w-0">{children}</span>
+    </span>
+  )
+}
+
+/** The third column: what the row is, in grey unless it names an agent. */
+function InfoCell({ children }: { children?: ReactNode }) {
+  return <span className="flex items-center gap-1.5 min-w-0 pr-3 text-[11.5px] text-muted">{children}</span>
+}
+
+/** The fifth column: the row's duration, at the right. */
+function DurationCell({ node }: { node: KasRunNode }) {
+  const duration = nodeDuration(node)
+  return (
+    <span className="flex items-center justify-end pl-2 pr-1 tabular-nums text-[11px] text-muted">
+      {duration ? <span data-testid="kas-step-duration">{duration}</span> : null}
+    </span>
+  )
+}
+
+/** A step's agent (accent) and `model · effort` (grey). An `auto` model names
+ *  no model, so it is left out as the step chat leaves it. */
+function StepMeta({ node }: { node: KasRunNode }) {
+  const model = [node.model && node.model !== 'auto' ? node.model : null, node.effort].filter(Boolean).join(' · ')
+  if (!node.agent && !model) return null
+  return (
+    <span className="flex items-center gap-1.5 min-w-0" data-testid="kas-step-meta">
+      {node.agent ? (
+        // `pr-0.5` with `truncate`: an italic glyph leans past its own advance
+        // width, and `overflow: hidden` clips that lean off the last letter.
+        <span className="min-w-0 truncate pr-0.5 italic font-medium text-accent" data-testid="kas-step-agent">
+          {node.agent}
+        </span>
+      ) : null}
+      {model ? (
+        <span className="min-w-0 truncate tabular-nums" data-testid="kas-step-model">
+          {model}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/** What a group row is, in its info column: a loop's passes, a parallel, a
+ *  branch, or an included workflow's step count. */
+function GroupInfo({ treeRow }: { treeRow: KasTreeRow }) {
+  const { node, kind } = treeRow
+  if (kind === 'repeat') {
     const passes = loopIterationCount(node)
     const maxPasses = node.maxIterations ?? node.loop?.max ?? null
-    // An included workflow is one collapsible row: "included workflow · N steps".
-    const includeSummary = node.include
-      ? i18nT('apps.workflows.kas.included_workflow_steps', { n: includeStepCount(node) })
-      : null
-    // Collapsed, a plain group still says what is inside (gap 23).
-    const summary = open || node.include ? null : groupSummary(node)
+    if (passes != null) {
+      return (
+        <span className="flex items-center gap-0.5 tabular-nums shrink-0" data-testid="kas-loop-passes">
+          <RotateCw size={11} className="shrink-0" aria-hidden="true" />
+          {maxPasses != null ? `${passes}/${maxPasses}` : passes}
+        </span>
+      )
+    }
+    // A plan preview has run no passes yet: name the budget instead.
+    return maxPasses != null ? (
+      <span className="tabular-nums shrink-0" data-testid="kas-loop-max">
+        {i18nT('apps.workflows.kas.max_iterations', { max: maxPasses })}
+      </span>
+    ) : null
+  }
+  if (kind === 'parallel' || kind === 'branch') {
+    const Icon = kind === 'parallel' ? Split : GitBranch
     return (
-      <li>
-        <div className="flex items-stretch">
-          <TreeGuides depth={depth} prefix={prefix} isLast={isLast} />
+      <span className="flex items-center gap-1 shrink-0" data-testid="kas-tree-kind" data-kind={kind}>
+        <Icon size={11} className="shrink-0" aria-hidden="true" />
+        {i18nT(kind === 'parallel' ? 'apps.workflows.kas.tree_parallel' : 'apps.workflows.kas.tree_branch')}
+      </span>
+    )
+  }
+  if (kind === 'include') {
+    return (
+      <span className="flex items-center gap-1 min-w-0" data-testid="kas-include-summary">
+        <Workflow size={11} className="shrink-0" aria-hidden="true" />
+        <span className="truncate">{i18nT('apps.workflows.kas.included_workflow_steps', { n: includeStepCount(node) })}</span>
+      </span>
+    )
+  }
+  return null
+}
+
+function TreeRow({
+  treeRow,
+  selectedPath,
+  onSelect,
+  includeOpen,
+  onToggleInclude,
+}: {
+  treeRow: KasTreeRow
+  selectedPath: string | null
+  onSelect: (nodeId: string, path: string) => void
+  includeOpen: boolean
+  onToggleInclude: (path: string) => void
+}) {
+  const run = useContext(TreeRunContext)
+  const { kind, node, lanes, loop, includeId } = treeRow
+  const label = includeMemberLabel(node.label, includeId)
+
+  if (kind !== 'step' && kind !== 'watch') {
+    const status = nodeDisplayStatus(node)
+    const cells = (
+      <>
+        <StatusCell status={status} spoken={stepStatusLabel(status)} />
+        <NameCell lanes={lanes}>
+          {kind === 'include' ? (
+            <>
+              <ChevronRight size={12} className={`shrink-0 text-muted transition-transform ${includeOpen ? 'rotate-90' : ''}`} aria-hidden="true" />
+              <span className="sr-only">{i18nT('apps.workflows.kas.included_workflow')}</span>
+            </>
+          ) : null}
+          <span className={`truncate min-w-0 ${kind === 'include' ? 'font-semibold' : 'font-medium'}`}>{label}</span>
+        </NameCell>
+        <InfoCell>
+          <GroupInfo treeRow={treeRow} />
+        </InfoCell>
+        <span />
+        <DurationCell node={node} />
+      </>
+    )
+    return (
+      <li className="col-span-full grid grid-cols-subgrid">
+        {kind === 'include' ? (
           <button
             type="button"
-            className="flex-1 min-w-0 flex items-center gap-1.5 rounded px-1.5 py-1 bg-transparent border-none text-left text-[12px] text-text cursor-pointer hover:bg-bg-hover"
-            onClick={() => setOpen(v => !v)}
-            aria-expanded={open}
+            className="col-span-5 grid grid-cols-subgrid rounded bg-transparent border-none p-0 text-left text-[12px] text-text cursor-pointer hover:bg-bg-hover"
+            onClick={() => onToggleInclude(node.path)}
+            aria-expanded={includeOpen}
             title={node.include?.path || node.include?.recipe || undefined}
-            data-testid={node.include ? 'kas-include-group' : 'kas-step-group'}
-            data-status={node.status}
+            data-testid="kas-include-group"
+            data-status={status}
           >
-            {open ? (
-              <ChevronDown size={12} className="text-muted shrink-0" aria-hidden="true" />
-            ) : (
-              <ChevronRight size={12} className="text-muted shrink-0" aria-hidden="true" />
-            )}
-            <KasStepGlyph status={node.status} />
-            <span className="sr-only">{status}</span>
-            {node.include ? (
-              <>
-                <Workflow size={12} className="text-muted shrink-0" aria-hidden="true" />
-                <span className="sr-only">{i18nT('apps.workflows.kas.included_workflow')}</span>
-              </>
-            ) : null}
-            <span className="truncate min-w-0 font-medium">{label}</span>
-            {includeSummary ? (
-              <span className="text-[11px] text-muted truncate min-w-0" data-testid="kas-include-summary">
-                {includeSummary}
-              </span>
-            ) : null}
-            {passes != null ? (
-              <span className="flex items-center gap-0.5 text-[11px] text-muted tabular-nums shrink-0" data-testid="kas-loop-passes">
-                <RotateCw size={11} className="shrink-0" aria-hidden="true" />
-                {maxPasses != null ? `${passes}/${maxPasses}` : passes}
-              </span>
-            ) : maxPasses != null ? (
-              // A plan preview has run no passes yet: name the budget instead.
-              <span className="text-[11px] text-muted tabular-nums shrink-0" data-testid="kas-loop-max">
-                {i18nT('apps.workflows.kas.max_iterations', { max: maxPasses })}
-              </span>
-            ) : null}
-            {summary ? (
-              <span className="text-[11px] text-muted truncate min-w-0" data-testid="kas-group-summary">
-                {summary}
-              </span>
-            ) : null}
-            <StepMeta node={node} isWatch={false} />
+            {cells}
           </button>
-        </div>
-        {open ? (
-          <NodeChildren node={node} depth={depth} prefix={prefix} isLast={isLast} selectedPath={selectedPath} onSelect={onSelect} />
-        ) : null}
+        ) : (
+          <div className="col-span-5 grid grid-cols-subgrid" data-testid="kas-step-group" data-kind={kind} data-status={status}>
+            {cells}
+          </div>
+        )}
       </li>
     )
   }
 
   // A loop-body step's realised instances, so the selected row shows a pager
   // and the row reflects whichever instance is selected (else the latest).
+  const isWatch = kind === 'watch'
   const instances = loop ? stepIterationInstances(loop, node.id) : []
   const selectedIdx = instances.findIndex(inst => inst.path === selectedPath)
   const selected = selectedPath === node.path || selectedIdx >= 0
@@ -374,7 +370,7 @@ function TreeNode({
   const pagerIndex = selectedIdx >= 0 ? selectedIdx : instances.length - 1
 
   const needsYou = run ? stepNeedsYou(run, shown) : false
-  // A step row's secondary line, in priority order (gap 1 / 23). A step that
+  // A step row's second fact, in priority order (gap 1 / 23). A step that
   // waits on the person reads "Needs you", the run's own word for it; one that
   // is only paused reads "Paused", though it still takes a reply.
   const retry = retryWaitLine(shown)
@@ -393,50 +389,63 @@ function TreeNode({
             : shown.reason
               ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
               : null
-  const content = (
+  const cells = (
     <>
-      <KasStepGlyph status={shown.status} />
-      <span className="sr-only">{needsYou ? i18nT('apps.workflows.kas.state_needs_you') : status}</span>
-      <span className={`truncate min-w-0 ${shown.status === 'aborted' || shown.status === 'skipped' ? 'text-muted' : ''}`}>{label}</span>
-      {shown.replacementPending ? (
-        <span className="shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border text-muted" data-testid="kas-will-replace">
-          {i18nT('apps.workflows.kas.will_be_replaced')}
-        </span>
-      ) : null}
-      {secondary ? (
-        <span className={`text-[11px] truncate min-w-0 ${secondary.warn ? 'text-warn' : 'text-muted'}`} data-testid={secondary.testid}>
-          {secondary.text}
-        </span>
-      ) : null}
-      {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
-      <StepMeta node={shown} isWatch={isWatch} />
+      <StatusCell status={nodeDisplayStatus(shown)} spoken={needsYou ? i18nT('apps.workflows.kas.state_needs_you') : stepStatusLabel(nodeDisplayStatus(shown))} selected={selected} />
+      <NameCell lanes={lanes}>
+        <span className={`truncate min-w-0 ${shown.status === 'aborted' || shown.status === 'skipped' ? 'text-muted' : ''}`}>{label}</span>
+      </NameCell>
+      <InfoCell>
+        {isWatch ? (
+          <span
+            className="flex items-center gap-1 shrink-0"
+            data-testid="kas-watch-marker"
+            title={i18nT('apps.workflows.kas.watch_marker')}
+          >
+            <Eye size={11} className="shrink-0" aria-hidden="true" />
+            {i18nT('apps.workflows.kas.tree_watch')}
+          </span>
+        ) : (
+          <StepMeta node={shown} />
+        )}
+        {shown.replacementPending ? (
+          <span className="shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border" data-testid="kas-will-replace">
+            {i18nT('apps.workflows.kas.will_be_replaced')}
+          </span>
+        ) : null}
+        {secondary ? (
+          <span className={`truncate min-w-0 ${secondary.warn ? 'text-warn' : ''}`} data-testid={secondary.testid}>
+            {secondary.text}
+          </span>
+        ) : null}
+      </InfoCell>
+      <span />
+      <DurationCell node={shown} />
     </>
   )
-  // The selected row carries an accent LEFT bar; the whole row stays the same
-  // width, so the bar replaces the old full border.
-  const rowClass = `flex-1 min-w-0 flex items-center gap-1.5 rounded-r px-1.5 py-1 text-left text-[12px] border-l-[3px] ${
-    selected ? 'bg-accent-subtle border-l-accent text-text-strong' : 'border-l-transparent text-text'
-  }`
+  const rowClass = `col-span-5 grid grid-cols-subgrid rounded text-left text-[12px] ${selected ? 'bg-accent-subtle text-text-strong' : 'text-text'}`
   return (
-    <li className="flex flex-wrap items-stretch gap-0.5 min-w-0">
-      <TreeGuides depth={depth} prefix={prefix} isLast={isLast} />
+    <li className="col-span-full grid grid-cols-subgrid">
       {shown.sessionId ? (
         <button
           type="button"
-          className={`${rowClass} cursor-pointer bg-transparent hover:bg-bg-hover`}
+          className={`${rowClass} border-none p-0 cursor-pointer ${selected ? '' : 'bg-transparent'} hover:bg-bg-hover`}
           onClick={() => onSelect(shown.id, shown.path)}
           aria-current={selected ? 'true' : undefined}
           data-testid="kas-tree-step"
           data-status={shown.status}
         >
-          {content}
+          {cells}
         </button>
       ) : (
         <div className={rowClass} aria-current={selected ? 'true' : undefined} data-testid="kas-tree-step" data-status={shown.status}>
-          {content}
+          {cells}
         </div>
       )}
-      {run ? <KasTreeStepControls row={run} node={shown} label={label} /> : null}
+      <span className="flex items-center gap-1 min-w-0">
+        {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
+        {run ? <KasTreeStepControls row={run} node={shown} label={label} /> : null}
+      </span>
     </li>
   )
 }

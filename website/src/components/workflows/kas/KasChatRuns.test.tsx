@@ -86,30 +86,61 @@ describe('KasChatRuns — list', () => {
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-with-kas')
   })
 
-  it('lists every live run, then only the 10 newest finished ones; attention shows a warning, not a spinner', async () => {
+  it('groups the runs by status: Needs you first, then the five newest finished under Completed with Show more', async () => {
+    // Given: a run that needs the person, a paused run, a run waiting on a watch, and twelve finished runs
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     const blocked = kasRow({
       workflowId: 'blocked',
       slotKey: 'chat-1',
-      updatedAt: '2026-10-14T00:00:00Z',
       blocking: { nodeId: 'review', label: 'Review', kind: 'permission', sessionId: null, toolCallId: null },
       controls: kasControls({ needsAttention: true }),
     })
+    const paused = kasRow({ workflowId: 'paused', slotKey: 'chat-1', status: 'paused', controls: kasControls({ display: 'paused', primary: 'resume' }) })
+    const waiting = kasRow({ workflowId: 'waiting', slotKey: 'chat-1', waitingOnWatch: true })
     vi.spyOn(api, 'kasState').mockResolvedValue({
-      runs: [...Array.from({ length: 12 }, (_, i) => finished(i)), blocked],
+      runs: [...Array.from({ length: 12 }, (_, i) => finished(i)), waiting, paused, blocked],
       approvals: [],
       revision: 1,
     })
+    // When: the chat's Workflows tab lists them
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(11))
-    const ids = screen.getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))
-    expect(ids[0]).toBe('blocked')
-    expect(ids.slice(1)).toEqual(['done-11', 'done-10', 'done-9', 'done-8', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'done-2'])
-    const first = screen.getAllByTestId('kas-panel-row')[0]
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(4))
+    // Then: the sections that hold runs, in order, each with its count
+    const sections = screen.getAllByTestId('kas-run-section')
+    expect(sections.map(el => el.getAttribute('data-section'))).toEqual(['needs-you', 'paused', 'waiting', 'completed'])
+    expect(screen.getAllByTestId('kas-section-heading').map(el => el.textContent)).toEqual(['Needs you (1)', 'Paused (1)', 'Waiting (1)', 'Completed (12)'])
+    // and Completed shows its five newest, then Show more with how many it holds besides
+    const completed = sections[3]
+    expect(within(completed).getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))).toEqual(['done-11', 'done-10', 'done-9', 'done-8', 'done-7'])
+    expect(within(completed).getByTestId('kas-show-more')).toHaveTextContent('Show more')
+    expect(within(completed).getByTestId('kas-show-more-count')).toHaveTextContent('7')
+    // and a run that needs the person draws a warning, not a spinner; a finished one has no inline controls
+    const first = within(sections[0]).getByTestId('kas-panel-row')
     expect(first.querySelector('[data-icon="warning"]')).not.toBeNull()
     expect(first.querySelector('[data-icon="running"]')).toBeNull()
-    // A finished row offers no inline controls.
-    expect(within(screen.getAllByTestId('kas-panel-row')[1]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
+    expect(within(within(completed).getAllByTestId('kas-panel-row')[0]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
+  })
+
+  it('Show more lists every finished run and becomes a Show less pinned at the bottom, which folds them back', async () => {
+    // Given: eight finished runs in the chat's Workflows tab
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: Array.from({ length: 8 }, (_, i) => finished(i)), approvals: [], revision: 1 })
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    const more = await screen.findByTestId('kas-show-more')
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(5)
+    // When: the person presses Show more
+    fireEvent.click(more)
+    // Then: all eight show and the button reads Show less, pinned to the panel's bottom
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(8)
+    expect(more).toHaveTextContent('Show less')
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    const row = screen.getByTestId('kas-show-more-row')
+    expect(row).toHaveAttribute('data-pinned', 'true')
+    expect(row.className).toMatch(/\bsticky\b/)
+    // and Show less folds back to the five newest
+    fireEvent.click(more)
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(5)
+    expect(screen.getByTestId('kas-show-more-row')).not.toHaveAttribute('data-pinned')
   })
 
   it('a row opens the run detail; Back returns to the list', async () => {

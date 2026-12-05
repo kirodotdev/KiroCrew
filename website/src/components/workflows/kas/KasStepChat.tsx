@@ -4,14 +4,16 @@
  * the reasoning and tool rows that led to each. Every plain reply is preceded
  * by a right-aligned "Thought (N) + Tools (M)" chip holding that work, carries
  * a timestamp beneath it, and a `send_message` note to the parent chat draws
- * its own card. A composer styled like the main chat sits pinned at the bottom,
- * enabled while the step waits for a reply and otherwise disabled with a reason.
+ * its own card. Once the step's turn is over, the main chat's meta line
+ * (`TurnStatsLine`: model · credits · elapsed) closes its latest work. The main
+ * chat's composer (`KasStepComposer`) sits at the bottom of the pane, taking a
+ * reply while the step waits for one and otherwise locked with the reason.
  *
  * Read from `GET /api/workflows/kas/runs/{id}/steps/{node}/transcript`, again
  * each time the gateway reports the step's transcript changed
  * (`useKasStepTranscript`).
  */
-import { useId, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   Brain,
   CheckCircle2,
@@ -23,7 +25,6 @@ import {
   Globe,
   Loader2,
   Search,
-  Send,
   ShieldQuestion,
   Terminal,
   Trash2,
@@ -36,12 +37,14 @@ import { apiErrorCode } from '../../../api/apiError'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { loadChatConfig } from '../../../pages/chat/ChatSettings'
-import { fmtCredits, fmtElapsed, fmtTimeNumeric } from '../../../i18n/format'
+import { TurnStatsLine, type TurnStats } from '../../../pages/chat/TurnStatsLine'
+import { useChatSetting } from '../../../hooks/useChatSetting'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
-import { foldReplies, parseParentMessage, spanMs, type StepChip } from './kasModel'
+import { foldReplies, parseParentMessage, stepReplies, type StepChip } from './kasModel'
 import { SessionMessageCard } from '../../../pages/chat/SessionMessageCard'
-import { useNow } from './KasRunBits'
-import { useKasReplyToStep, useKasStepTranscript } from './useKasWorkflows'
+import { KasStepComposer } from './KasStepComposer'
+import { useKasStepTranscript } from './useKasWorkflows'
 
 /** A prompt longer than this many lines (or characters) starts collapsed. */
 const PROMPT_LINES = 6
@@ -262,14 +265,28 @@ function ParentMessageCard({
   )
 }
 
-/** A reply, with its preceding chip and a timestamp beneath it. */
-function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { kind: 'assistant' }>; chip: StepChip | null; ts: string | null; startOpen: boolean }) {
+/** A reply, with its preceding chip and a timestamp beneath it; `stats`, the
+ *  step's meta line, goes between the two, where a chat reply draws it. */
+function Reply({
+  reply,
+  chip,
+  ts,
+  startOpen,
+  stats,
+}: {
+  reply: Extract<KasStepEntry, { kind: 'assistant' }>
+  chip: StepChip | null
+  ts: string | null
+  startOpen: boolean
+  stats: TurnStats | null
+}) {
   return (
     <>
       {chip ? <WorkChip chip={chip} startOpen={startOpen} /> : null}
       <div className="text-[13px] text-text min-w-0" data-testid="kas-step-assistant">
         <MarkdownRenderer content={reply.text} />
       </div>
+      {stats ? <TurnStatsLine turnStats={stats} /> : null}
       {ts ? (
         <p className="m-0 text-[10.5px] text-muted tabular-nums" data-testid="kas-step-ts">
           {fmtTimeNumeric(ts)}
@@ -279,159 +296,16 @@ function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { 
   )
 }
 
-function Footer({
-  transcript,
-  running,
-  waiting,
-  needsYou,
-}: {
-  transcript: KasStepTranscript
-  running: boolean
-  waiting: boolean
-  needsYou: boolean
-}) {
-  const now = useNow(running)
-  const parts: string[] = []
-  if (transcript.credits != null) parts.push(i18nT('apps.workflows.kas.credits', { credits: fmtCredits(transcript.credits) }))
-  const elapsed = spanMs(transcript.startedAt, running ? null : transcript.updatedAt, now)
-  if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
-  // A step parked for the person's reply is neither in progress nor done: it
-  // needs them, or it is only paused.
-  parts.push(
-    waiting
-      ? needsYou
-        ? i18nT('apps.workflows.kas.state_needs_you')
-        : i18nT('apps.workflows.kas.state_paused')
-      : running
-        ? i18nT('apps.workflows.kas.in_progress')
-        : i18nT('apps.workflows.kas.done'),
-  )
-  return (
-    <p className="m-0 pt-2 border-t border-border text-[11px] text-muted tabular-nums" data-testid="kas-step-footer">
-      {parts.join(' · ')}
-    </p>
-  )
-}
-
 /**
- * The composer under the transcript, styled like the main chat composer and
- * pinned to the bottom of the scrolling pane. It is enabled only while the step
- * waits for the person's next message: Kiro Agent has no way to steer a step
- * that is not parked (a `session/prompt` on a running step would land as an
- * unrelated chat turn), so otherwise it is disabled with a one-line reason.
- * Mark done / Mark failed sit in their own row under it, so the composer's row
- * holds one button, Send.
+ * The step's figures for its meta line: the model its session runs on (else
+ * the run tree's), its credits and the time from its first frame to its latest.
+ * Kiro Agent reports credits for the step session as a whole, not per turn, so
+ * a step the person replied to shows the sum of its turns. Null with no times.
  */
-function StepComposer({
-  workflowId,
-  nodeId,
-  path,
-  canReply,
-  stepRunning,
-  agent,
-  model,
-  effort,
-  actions,
-}: {
-  workflowId: string
-  nodeId: string
-  path: string | null
-  canReply: boolean
-  stepRunning: boolean
-  agent: string | null
-  model: string | null
-  effort: string | null
-  actions?: ReactNode
-}) {
-  const [draft, setDraft] = useState('')
-  // Its own id per mounted composer, so a second copy's label never names this box.
-  const inputId = useId()
-  const reply = useKasReplyToStep(workflowId, nodeId, path)
-  const trimmed = draft.trim()
-  const disabled = !canReply || reply.isPending || trimmed.length === 0
-  const modelLine = [model, effort].filter(Boolean).join(' · ')
-
-  const send = () => {
-    if (disabled) return
-    reply.mutate(trimmed, { onSuccess: () => setDraft('') })
-  }
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault()
-      send()
-    }
-  }
-  const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : null
-
-  return (
-    <form
-      className="sticky bottom-0 z-[1] bg-card pt-2"
-      data-testid="kas-step-reply"
-      data-can-reply={canReply ? 'true' : 'false'}
-      onSubmit={e => {
-        e.preventDefault()
-        send()
-      }}
-    >
-      <div className="rounded-lg border border-border bg-bg focus-within:border-accent">
-        <label htmlFor={inputId} className="sr-only">
-          {i18nT('apps.workflows.kas.reply_label')}
-        </label>
-        <textarea
-          id={inputId}
-          className="w-full min-h-[2.75rem] resize-y rounded-t-lg bg-transparent text-text text-[12.5px] px-2.5 py-2 border-none focus-visible:outline-none disabled:opacity-60"
-          value={draft}
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          disabled={!canReply || reply.isPending}
-          // A reader who opened a waiting step via "Reply" lands in the box.
-          autoFocus={canReply}
-          placeholder={agent ? i18nT('apps.workflows.kas.composer_placeholder_agent', { agent }) : i18nT('apps.workflows.kas.composer_placeholder')}
-          aria-label={i18nT('apps.workflows.kas.reply_label')}
-        />
-        <div className="flex items-center gap-2 px-2 py-1.5 border-t border-border" data-testid="kas-step-reply-actions">
-          {/* The chips take what Send leaves: on a narrow pane they wrap onto
-              a second line and truncate, and Send keeps its width. */}
-          <span className="min-w-0 flex-1 flex flex-wrap items-center gap-1" data-testid="kas-composer-chips">
-            {agent ? (
-              <span className="min-w-0 max-w-full truncate rounded px-1.5 py-px text-[10.5px] font-mono bg-bg-hover text-muted border border-border" data-testid="kas-composer-agent">
-                {agent}
-              </span>
-            ) : null}
-            {modelLine ? (
-              <span className="min-w-0 max-w-full truncate rounded px-1.5 py-px text-[10.5px] text-muted tabular-nums bg-bg-hover border border-border" data-testid="kas-composer-model">
-                {modelLine}
-              </span>
-            ) : null}
-          </span>
-          <span className="ml-auto flex items-center gap-2 shrink-0">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded bg-accent text-accent-fg text-[12px] px-2.5 py-1 border-none cursor-pointer hover:bg-accent-hover disabled:opacity-50 disabled:cursor-default"
-              disabled={disabled}
-              aria-busy={reply.isPending || undefined}
-            >
-              <Send size={12} aria-hidden="true" />
-              {i18nT('apps.workflows.kas.reply_send')}
-            </button>
-          </span>
-        </div>
-      </div>
-      {actions ? (
-        <div className="mt-1.5 flex justify-end" data-testid="kas-step-decision-row">
-          {actions}
-        </div>
-      ) : null}
-      {error ? (
-        // No hand-off: the reply draft in the box above is kept for another try.
-        <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
-      ) : !canReply ? (
-        <p className="m-0 mt-1 text-[11px] text-muted" data-testid="kas-step-reply-hint">
-          {stepRunning ? i18nT('apps.workflows.kas.composer_running_hint') : i18nT('apps.workflows.kas.composer_idle_hint')}
-        </p>
-      ) : null}
-    </form>
-  )
+function stepTurnStats(transcript: KasStepTranscript, treeModel: string | null): TurnStats | null {
+  const elapsed = Date.parse(transcript.updatedAt ?? '') - Date.parse(transcript.startedAt ?? '')
+  if (!(elapsed > 0)) return null
+  return { elapsed_ms: elapsed, credits: transcript.credits ?? undefined, model: transcript.model ?? treeModel ?? undefined }
 }
 
 export function KasStepChat({
@@ -440,7 +314,6 @@ export function KasStepChat({
   path = null,
   stepRunning,
   canReply = false,
-  needsYou = false,
   chatTitle,
   agent,
   stepLabel = null,
@@ -448,6 +321,7 @@ export function KasStepChat({
   model = null,
   effort = null,
   stepActions = null,
+  stepActionsError = null,
 }: {
   workflowId: string
   nodeId: string | null
@@ -457,9 +331,6 @@ export function KasStepChat({
   stepRunning: boolean
   /** The step is parked for the person's next message: enable the composer. */
   canReply?: boolean
-  /** The step waits on the person (`stepNeedsYou`), not only paused: the last
-   *  line says "Needs you" instead of "Paused". */
-  needsYou?: boolean
   /** The parent chat's title, for the breadcrumb; null when unknown. */
   chatTitle: string | null
   /** The step's agent from the run tree, until the transcript names one. */
@@ -469,11 +340,13 @@ export function KasStepChat({
   stepLabel?: string | null
   /** The run's display name, for the parent-note card's KAS meta line. */
   runName?: string | null
-  /** The step's model / effort from the run tree, for the composer's read-only chip. */
+  /** The step's model / effort from the run tree, for a step whose session reported none yet. */
   model?: string | null
   effort?: string | null
-  /** Controls on this step (Mark done / Mark failed); drawn in their own row under the composer. */
+  /** Controls on this step (Mark done / Mark failed); drawn in the composer's control row. */
   stepActions?: ReactNode
+  /** A failed step control, under the composer's box. */
+  stepActionsError?: ReactNode
 }) {
   const query = useKasStepTranscript(workflowId, nodeId, path)
   const transcript = query.data
@@ -481,6 +354,13 @@ export function KasStepChat({
   const agentName = transcript?.agent ?? agent
   // The parent chat's "Collapse all steps" preference: off = chips start open.
   const [collapseAll] = useState(() => loadChatConfig().collapseAllSteps)
+  const entries = transcript?.entries
+  const replies = useMemo(() => stepReplies(entries ?? []), [entries])
+  // Settings > Chat > turn stats, as under a chat reply. The line waits for the
+  // step's turn to end, parked for the person's reply included, as a chat
+  // reply's line waits for its turn.
+  const showTurnStats = useChatSetting('showTurnStats')
+  const stats = transcript && showTurnStats && (canReply || !running) ? stepTurnStats(transcript, model) : null
 
   let body
   if (!nodeId) {
@@ -504,6 +384,11 @@ export function KasStepChat({
   } else if (!transcript) {
     body = <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.loading_step')}</p>
   } else {
+    const blocks = foldReplies(transcript.entries)
+    // The meta line closes the step's latest work: inside a reply, above its
+    // timestamp; after a trailing chip or note card; none under the prompt.
+    const last = blocks[blocks.length - 1]
+    const closing = stats && last && last.kind !== 'prompt' ? last : null
     body = (
       <>
         {transcript.truncated ? (
@@ -513,7 +398,7 @@ export function KasStepChat({
           <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.no_messages')}</p>
         ) : (
           <div className="flex flex-col gap-2">
-            {foldReplies(transcript.entries).map((block, i) => {
+            {blocks.map((block, i) => {
               if (block.kind === 'prompt') return <UserPrompt key={block.entry.id} text={block.entry.text} />
               if (block.kind === 'parent')
                 return (
@@ -528,9 +413,19 @@ export function KasStepChat({
                   />
                 )
               if (block.kind === 'reply')
-                return <Reply key={block.reply.id} reply={block.reply} chip={block.chip} ts={block.ts} startOpen={!collapseAll} />
+                return (
+                  <Reply
+                    key={block.reply.id}
+                    reply={block.reply}
+                    chip={block.chip}
+                    ts={block.ts}
+                    startOpen={!collapseAll}
+                    stats={block === closing ? stats : null}
+                  />
+                )
               return <WorkChip key={`work-${block.chip.entries[0]?.id ?? i}`} chip={block.chip} startOpen={!collapseAll} />
             })}
+            {stats && closing && closing.kind !== 'reply' ? <TurnStatsLine turnStats={stats} /> : null}
           </div>
         )}
       </>
@@ -538,8 +433,11 @@ export function KasStepChat({
   }
 
   return (
-    <section className="flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
-      <p className="m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
+    // Fills what the run view leaves under the steps tree: the breadcrumb on
+    // top, the chat scrolling under it, and the composer at the pane's bottom
+    // even when the chat is short.
+    <section className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
+      <p className="shrink-0 m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
         {i18nT('apps.workflows.kas.from_chat', { chat: chatTitle || i18nT('apps.workflows.kas.this_chat') })}
         {agentName ? (
           <>
@@ -548,25 +446,29 @@ export function KasStepChat({
           </>
         ) : null}
       </p>
-      {body}
+      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 min-w-0" data-testid="kas-step-scroll">
+        {body}
+      </div>
       {nodeId && transcript ? (
-        <>
-          <StepComposer
-            workflowId={workflowId}
-            nodeId={nodeId}
-            path={path}
-            canReply={canReply}
-            stepRunning={!!running}
-            agent={agentName}
-            model={transcript.model ?? model}
-            effort={effort}
-            actions={stepActions}
-          />
-          {/* The existing credits · elapsed · state line sits UNDER the composer. */}
-          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} />
-        </>
+        <KasStepComposer
+          workflowId={workflowId}
+          nodeId={nodeId}
+          path={path}
+          canReply={canReply}
+          stepRunning={!!running}
+          agent={agentName}
+          model={model}
+          effort={effort}
+          modelFields={transcript}
+          replies={replies}
+          actions={stepActions}
+          actionsError={stepActionsError}
+        />
       ) : stepActions ? (
-        <div className="sticky bottom-0 z-[1] bg-card flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
+        <div className="shrink-0 pt-2 pb-1 border-t border-border">
+          <div className="flex justify-end">{stepActions}</div>
+          {stepActionsError}
+        </div>
       ) : null}
     </section>
   )

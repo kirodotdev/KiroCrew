@@ -1,7 +1,8 @@
 /**
  * One name for a step that waits on the person: "Needs you" in the run view's
- * badge, its status line, the step's row and its tag, and the step chat's last
- * line. A step that is only paused reads "Paused" there instead.
+ * badge, its status line, the step's row and its tag. A step that is only
+ * paused reads "Paused" in its row instead. The step's composer under them
+ * names neither.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, within } from '@testing-library/react'
@@ -54,14 +55,14 @@ afterEach(() => {
 })
 
 describe('a paused step that waits for nothing', () => {
-  it('reads "Paused" in its row and its chat, never a waiting name', async () => {
+  it('reads "Paused" in its row, never a waiting name, with its composer drawn', async () => {
     // Given: a run the person paused, its Review step paused with no question listed
     // When: the run view opens on that step
     renderDetail(personPausedRow())
-    // Then: the row and the chat's last line say Paused, and nothing says the step waits on the person
+    // Then: the row says Paused, and once the step's composer is drawn nothing says the step waits on the person
     expect(within(reviewRow()).getByTestId('kas-step-paused')).toHaveTextContent('Paused')
     expect(screen.queryByTestId('kas-step-waiting')).toBeNull()
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent('Paused')
+    await screen.findByLabelText('Reply to this step')
     const detail = screen.getByTestId('kas-run-detail')
     expect(detail).not.toHaveTextContent('Needs you')
     expect(detail).not.toHaveTextContent(OTHER_NAMES)
@@ -69,17 +70,17 @@ describe('a paused step that waits for nothing', () => {
 })
 
 describe('a step that waits on a question', () => {
-  it('the run view names it "Needs you" in the badge, the status line, the row, the tag and the chat', async () => {
+  it('the run view names it "Needs you" in the badge, the status line, the row and the tag', async () => {
     // Given: a paused run whose Review step asked a question
     // When: the run view opens on that step
     renderDetail(questionRow())
-    // Then: every place that names the wait says Needs you, and no other name is drawn
+    // Then: every place that names the wait says Needs you, and once the step's composer is drawn no other name shows
     expect(screen.getByTestId('kas-needs-you')).toHaveTextContent('Needs you')
     expect(screen.getByTestId('kas-detail-blocking')).toHaveTextContent('Review · Needs you')
     const row = reviewRow()
     expect(within(row).getByTestId('kas-step-wait')).toHaveTextContent('Needs you')
     expect(within(row).getAllByText('Needs you')).toHaveLength(2)
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent('Needs you')
+    await screen.findByLabelText('Reply to this step')
     expect(screen.getByTestId('kas-run-detail')).not.toHaveTextContent(OTHER_NAMES)
   })
 
