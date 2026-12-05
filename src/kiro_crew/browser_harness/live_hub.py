@@ -39,6 +39,7 @@ from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub 
     _wheel_settle,
     _wheel_target,
 )
+from kiro_crew.browser_harness.recording import MAX_URL_CHARS, clean_title, clean_url
 from kiro_crew.browser_harness.run_budget import RunCount
 from kiro_crew.browser_harness.screencast import (
     LiveConfig,
@@ -1098,10 +1099,14 @@ class LiveHub:
         browser: str | None = None,
         headless: bool | None = None,
     ) -> None:
+        # The card and its replay header show these: a GET form's fields (a typed
+        # password among them) ride in the address, and in an untitled page's title.
+        # A new address re-cleans the title kept from before it.
         if url is not None:
-            sess.url = str(url)[:2048]
-        if title is not None:
-            sess.title = str(title)[:300]
+            sess.url = clean_url(str(url))
+        if title is not None or url is not None:
+            raw = str(title)[: 2 * MAX_URL_CHARS] if title is not None else sess.title
+            sess.title = clean_title(raw, sess.url)[:300]
         if browser is not None:
             sess.browser = str(browser)
         if headless is not None:
