@@ -765,7 +765,9 @@ tab showed; with neither the result is `nav_failed` and the agent opens it. A
 bounce that answers the guard's own re-open (the re-opened page was sent back to
 sign in) is signed only past `RENEW_WINDOW_S` (30 s), and then it does not
 re-open again (`nav_failed`), so an idle tab whose site answers each re-open that
-late is not signed and re-opened every window without end (#46530). A bounce
+late is not signed and re-opened every window without end (#46530). One that
+comes back inside the window is not signed (`still_redirected`) and keeps its one
+re-open on the browser's own session, as any native outcome does. A bounce
 that no re-open caused, such as the page's script sending the tab to sign in
 later, is renewed and re-opened as before: it looks the same as a token that
 ran out, so the guard cannot tell it from one. While that page
