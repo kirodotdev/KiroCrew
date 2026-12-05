@@ -323,6 +323,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
+  'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
@@ -365,6 +367,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Regex -> URL rule-pair editor (ChatPanel). Same composite contract: `label`
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
+  // Prompt-instructions editor: the same composite contract, a text box with
+  // Save and Reset to default.
+  PromptInstructionsEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)

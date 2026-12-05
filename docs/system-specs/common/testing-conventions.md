@@ -1344,6 +1344,28 @@ field that the lookup walks past, so the default answers instead and `.json()`
 accepts a body production refuses. That is the very divergence the borrow removes, so
 `multidict` is a declared direct dependency rather than `aiohttp`'s transitive one.
 
+The same rule covers **any test that hands a fake `aiohttp` session to a vendor SDK**,
+not only channel clients: pass `FakeWireSession` (for example as
+`AsyncWebClient(session=...)`), never a hand-written response class. `setup.cfg`
+allows a range of SDK releases and CI installs the newest, so the SDK is free to
+start calling a response method a hand-written class lacks. slack-sdk 3.49.0 began
+calling `raise_for_status()` on every response; a fake without it raised
+`AttributeError` inside the SDK before the post was made, and the same twelve
+`test_send_message_session_link.py` cases went red on every pull request while
+production, on a real response, was unaffected.
+
+```python
+# WRONG: models the response by hand; breaks when the SDK reads one more method
+class _Resp:
+    status = 429
+    async def json(self): return {"ok": False, "error": "ratelimited"}
+
+# RIGHT: aiohttp's own read side answers, whatever the SDK calls on it
+wire = FakeWireSession()
+wire.route("POST", "chat.postMessage", WireResponse({"ok": False}, status=429))
+client = AsyncWebClient(token="t", session=wire)
+```
+
 #### Third-party HTTP test doubles: declined for this harness
 
 `aioresponses` was evaluated as a replacement and **declined**. Recorded so the
@@ -1430,7 +1452,7 @@ floor is under your file before you decide what to isolate yourself:
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
-| `src/kiro_crew/apps/builtins/**/tests/` (one level down for most apps, deeper for `aws_control/crew/packaging/tests/`) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement` and `code_review_sage`) |
+| `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
 | `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
@@ -2000,13 +2022,11 @@ measures, never above.
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
-     Two exclusions are excluded for **opposite** reasons, and the distinction
-     matters: the launchd paths are excluded because another fixture already
-     redirects them, while the file browser's allow-list root
-     `file_explorer/server._HOME` must **never** be redirected — it is a
-     security anchor whose whole point is naming the real home. **Stub the reader,
-     never move the anchor.** Redirecting a matcher so a test can pass makes it assert
-     against a pattern that no longer matches the thing it protects.
+     The launchd paths are excluded because another fixture already redirects them.
+     A binding that is a security anchor, whose whole point is naming the real home,
+     must **never** be redirected either. **Stub the reader, never move the anchor.**
+     Redirecting a matcher so a test can pass makes it assert against a pattern that
+     no longer matches the thing it protects.
 
 - **Tests MUST NOT derive an expected value from the repo's declared version.**
   `kiro_crew.__version__` is an input the checkout controls, not a constant: a release
@@ -2647,7 +2667,7 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   operated on whatever repository contained the process CWD — the real checkout's
   `.git/info`. An empty path is not "no repository"; refuse it (`pr_watchers` now returns
   early when no clone is configured).
-- **Fixed `/tmp/<name>` paths race across files.** `test_review_pool.py` wrote `/tmp/x`
+- **Fixed `/tmp/<name>` paths race across files.** One suite wrote `/tmp/x`
   and `test_deploy_round3_fixes.py` `rmtree`'d it; under xdist whichever ran second
   decided the other's outcome. There is no fixed name that is safe under `-n auto`; use
   `tmp_path`, and monkeypatch the constant at its defining module when production owns
@@ -3636,8 +3656,8 @@ Two things about the HOST decided the outcome of a full run before any test did:
 - **`TMPDIR`/`TEMP` must not sit under `~/.kiro` or inside a checkout.** Every temp root
   in the suite derives from it, so `tmp_path` inherits its ANCESTRY: under
   `~/.kiro/crew/workspace` the isolation floor's own self-tests fail (the pinned home is
-  "a real home path"), the file-explorer and design-tweak suites classify every fixture
-  as sensitive or as inside a project, and a walk that runs to the filesystem root finds
+  "a real home path"), the app suites that fence a data home classify every fixture as
+  sensitive or as inside a project, and a walk that runs to the filesystem root finds
   the checkout's `.venv`. About a hundred false reds, none of them defects. An agent
   shell here pre-seeds exactly that (`TEMP` under `~/.kiro/crew/scratch`); export a
   short neutral root (`C:\kc-tmp`, `/tmp/kc`) before a full run.
@@ -4437,6 +4457,36 @@ stdlib or test-runner module. By hand,
 The same reach applies, more mildly, to a patch of `asyncio.create_subprocess_exec` or
 `os.getpid` on the stdlib module: every caller in the worker sees it. Prefer an injected
 value; otherwise patch only for the span of the call, through `monkeypatch`.
+
+**A faked platform flag reaches the worker's background threads.**
+`monkeypatch.setattr(platform_compat, "IS_POSIX", True)` holds for every thread of the
+worker while the test runs, and code that reads the flag at call time on another thread
+takes the other platform's branch. The per-worker SEL writer (`sel-writer`, shared by every
+test through `test/conftest_floor_home.py`) releases its chain lock through
+`platform_compat.release_lock`, which reads `IS_POSIX` when it runs: on Windows a flipped
+flag makes that release import `fcntl` and raise `ImportError`. Two rules keep such a
+failure from reaching other tests:
+
+- **A record that owns a descriptor leaves its registry in the same `finally` that closes
+  it.** A record left behind names a descriptor number the process hands out again at
+  once (the lowest free slot, on Windows as on POSIX), and its next release closes that
+  number under whoever owns it by then. `sel_chain_lock._chain_hold_release` deletes the
+  `_CHAIN_HOLDS` record in a `finally`; `test_sel_chain_lock_publish.py` pins it.
+- **An `EBADF` on a close of the test's own descriptor names a victim, not a cause.**
+  The owner's `close()` raising `OSError: [Errno 9] Bad file descriptor` means something
+  else on the worker closed that number first. Find the closer; tolerating the error at the
+  victim hides one victim and leaves the closer running.
+
+MEASURED: on 12-04 eleven backend jobs, on Linux and Windows, failed with an owner's own
+close raising `EBADF`: a `PinnedDirectory` under `deploy/transfer_staging.py`, the log
+file `cli_server_restart` hands to a faked `Popen`, an event loop's self-pipe. The closer
+was a chain-lock release that had raised and left its hold registered (traced in #47194, fixed by #47384). A Windows run of
+shard 6 with every `os.close` wrapped saw the `sel-writer` thread close one number, fd 14,
+28 times from `_chain_hold_release`, during 28 unrelated tests. To find a closer, load a
+throwaway `-p` plugin that wraps `os.open`, `open` and `os.close` (and on Windows
+`msvcrt.open_osfhandle` and the `CloseHandle` entry points), records each descriptor's
+opener, and reports an `os.close` that raises `EBADF` or that closes a descriptor a live,
+still-open file object owns, with both stacks and the running test.
 
 **A counting spy counts only the calls the code under test makes.**
 `monkeypatch.setattr(mod.os, "scandir", counting)` reads like a patch of `mod`, but

@@ -123,6 +123,7 @@ _CONTEXT_SEAMS = {
     "artifact_library": 39,
     "chat_launch": 40,
     "host_exports": 41,
+    "slack": 50,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -137,10 +138,12 @@ _HOST_ROUTE_LEVELS = {
 }
 
 #: Methods of a context seam published after the seam, with the level that publishes
-#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a). They
-#: count where the method is read off that seam of a context (``ctx.turns.pool(...)``).
+#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a) and
+#: ``ctx.aws_cli.harden_bucket`` (§51). They count where the method is read off that seam
+#: of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
+    "aws_cli.harden_bucket": 51,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -276,8 +279,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
     level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
-    39, 41 with an ``export.*`` entry, and ``permissions.unattended`` at level 44), the
-    context seams any non-test
+    39, 41 with an ``export.*`` entry, ``permissions.unattended`` at level 44 and
+    ``permissions.slack`` at level 50), the context seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
     each backend SDK name or keyword published above level 7 that any of them
@@ -363,6 +366,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.members"] = 36
     if permissions.get("unattended") is True:
         uses["app.json permissions.unattended"] = 44
+    if permissions.get("slack") is True:
+        uses["app.json permissions.slack"] = 50
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         exports = any(str(e).startswith("export.") for e in permissions["hostData"])
         uses["app.json permissions.hostData"] = 41 if exports else 39

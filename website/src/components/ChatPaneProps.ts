@@ -177,7 +177,8 @@ export interface ChatPaneProps {
    *  emptied, while the host does not know which sessions exist (see
    *  `markdown/contexts.ts`), and it should hold only slots the handler can
    *  actually land on (`utils/sessionRoster.sessionTitleRoster`): a chip to a
-   *  destination the switch clears is worse than plain text. */
+   *  destination the switch clears is worse than plain text. `onSessionOpen`
+   *  alone also makes a fork's `↳ <parent>` tag open its parent. */
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string

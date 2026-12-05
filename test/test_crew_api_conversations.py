@@ -77,7 +77,10 @@ def store(tmp_path, clock) -> ConversationStore:
 
 
 def _files(directory: Path | None) -> list[str]:
-    return sorted(p.name for p in directory.iterdir()) if directory and directory.exists() else []
+    """The record files; the event streams' directory beside them is not one."""
+    if not (directory and directory.exists()):
+        return []
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
 
 
 # ── the record ───────────────────────────────────────────────────────────────
@@ -283,19 +286,16 @@ async def test_the_owner_makes_a_conversation_and_reads_it(client, monkeypatch) 
 async def test_what_the_spec_marks_not_served_yet_is_not_served(client) -> None:
     paths = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
     quota = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
-    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {
-        "request-headers": ["Idempotency-Key"],
-        "response-headers": quota,
-    }
+    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {"response-headers": quota}
     assert paths[PATH + "/{conversation_id}"]["get"]["x-crew-not-served-yet"] == {
         "response-headers": quota
     }
-    # The same key twice makes two conversations: the header is not read.
+    # The same key twice makes one conversation (crew_api_idempotency).
     again = {**AS_OWNER, "Idempotency-Key": "one-key"}
     first = await client.post(PATH, json={}, headers=again)
     second = await client.post(PATH, json={}, headers=again)
     made, other = await first.json(), await second.json()
-    assert made["id"] != other["id"]
+    assert made["id"] == other["id"]
     read = await client.get(f"{PATH}/{made['id']}", headers=AS_OWNER)
     for response in (first, second, read):
         assert response.status == 200

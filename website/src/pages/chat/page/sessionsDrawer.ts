@@ -16,6 +16,7 @@ import type { useChatPageResourcesController } from '../useChatPageResourcesCont
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
 import { useAppSelector } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
@@ -668,7 +669,7 @@ export function useSessionsDrawer({
   const workerAutoHidden = useRef<boolean | null>(null)
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
   // inert while the list rule is): a worker picked from the list never closes it.
-  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? state.dashboard.slots.find(row => row.key === activeSlot) : undefined, state.dashboard.slots))
+  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
   useEffect(() => {
     if (viewingWorker) {
       // Entering a worker hides the list only on a desktop page with the preview

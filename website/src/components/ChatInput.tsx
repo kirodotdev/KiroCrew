@@ -8,7 +8,7 @@ import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
-import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
+import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
@@ -268,9 +268,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
-  followUpAction,
-  onFollowUpAction,
-  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -288,6 +286,7 @@ function ChatInput({
   connected = true,
   onOptimizeResult,
   onOptimizingChange,
+  onCloseSidePanel,
 }: ChatInputProps) {
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
@@ -383,7 +382,7 @@ function ChatInput({
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
   } = approval
-  const GhostScrollBox = approvalDenyRule ? OverrideScrollBox : 'div'
+  const GhostScrollBox = approvalDenyRule ? OverrideMirrorBox : 'div'
   const activeSlot = slotId
   // Read the composer-spellcheck preference here rather than as a prop, so every
   // render site of this component honours it and none can forget to pass it.
@@ -753,15 +752,16 @@ function ChatInput({
   // running turn; the Stop button does.
   const composerEscape = useComposerOptimizeEscape({
     anyPickerOpenRef, voiceRecording, voiceDrainCancellable, hasApproval, approvalNudgeActive,
-    optimizingRef, onCancelOptimize: cancelOptimize,
+    optimizingRef, onCancelOptimize: cancelOptimize, onCloseSidePanel,
   })
-  // While an optimize runs the rich-text editor is not editable, so Lexical
-  // drops key events and its Escape command never fires (issue #22470). This
-  // composer then answers Escape through the shared Escape stack, on the same
-  // gate, where it can only cancel the optimize. It owns a press aimed inside
-  // it, or at the page body (where focus lands once the locked editor drops
-  // it) while it was the last composer to hold focus. The textarea keeps its
-  // own keydown path, so a press aimed at it is passed on.
+  // While an optimize runs or a typing lock holds it, the rich-text editor is
+  // not editable, so Lexical drops key events and its Escape command never
+  // fires (issue #22470). This composer then answers Escape through the shared
+  // Escape stack, on the same gate; a typing lock arms it only while there is a
+  // side panel to close. It owns a press aimed inside it (under the lock alone,
+  // inside its editor, not Take over or Stop), or at the page body (where focus
+  // lands once the locked editor drops it) while it last held focus. The
+  // textarea keeps its own keydown path, so a press aimed at it is passed on.
   const ownsFocusRef = useRef(false)
   useEffect(() => {
     ownsFocusRef.current = !!wrapperRef.current?.contains(document.activeElement)
@@ -769,17 +769,19 @@ function ChatInput({
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
-  useEscapeLayer(optimizing, e => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !optimizingRef.current) return 'pass'
+  const lockedRich = lexicalComposer && !lexicalLoadFailed && typingLocked
+  const lockedRichClosesPanel = lockedRich && !!onCloseSidePanel
+  useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
-    const inside = !!target && !!wrapperRef.current?.contains(target)
+    const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
+    const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
     if (target?.tagName === 'TEXTAREA') return 'pass'
     return composerEscape(e, { native: e, composing: e.isComposing || e.keyCode === 229 }) ? 'take' : 'yield'
   }, ESCAPE_PRIORITY.composer)
   const lockedKeyDown = useTypingLockKeys({
-    lockedRich: lexicalComposer && !lexicalLoadFailed && typingLocked,
-    isRunning,
+    lockedRich, isRunning,
     sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
@@ -1034,9 +1036,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1126,7 +1128,7 @@ function ChatInput({
           {/* The mirror and warning scroll so the buttons fit in a short pane.
               shortcut: a sub-agent's task line gives way with them and is cut, not
               scrolled; make it scroll if a cut line is ever reported. */}
-          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
+          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`group/card bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
               <AnimatePresence initial={false}>
                   {showGhost && (
                       <motion.div
@@ -1136,9 +1138,9 @@ function ChatInput({
                           exit={{ height: 0, opacity: 0, y: -6 }}
                           transition={{ type: 'spring', damping: 24, stiffness: 280, mass: 0.7 }}
                           style={{ overflow: 'hidden' }}
-                          className="flex flex-col min-h-0"
+                          className="relative flex flex-col min-h-0 shrink-[999]"
                       >
-                          <GhostScrollBox className="px-3.5 pt-2.5 pb-1" data-testid="approval-ghost-scroll">
+                          <GhostScrollBox className="peer px-3.5 pt-2.5 pb-1" data-testid="approval-ghost-scroll">
                               <div className="inline-flex items-start gap-1 text-[13px] font-mono px-2 py-0.5">
                                   <Lock size={12} className="text-warn shrink-0" style={{ marginTop: '3px' }} />
                                   <span className="text-muted break-words min-w-0 line-clamp-2">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} />
@@ -1161,17 +1163,17 @@ function ChatInput({
                                   payloadTabStop={!!approvalDenyRule}
                               />
                           </GhostScrollBox>
-                          <div className="mx-3.5 h-px shrink-0 bg-[color-mix(in_srgb,var(--warn)_25%,transparent)]" />
+                          <div className="mx-3.5 h-px shrink-0 bg-[color-mix(in_srgb,var(--warn)_25%,transparent)] peer-[.hidden]:hidden" />
                       </motion.div>
                   )}
               </AnimatePresence>
               <ApprovalSubagentTask task={approvalSubagentTask} />
               <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
-                  {!showGhost && <>
+                  {(!showGhost || approvalDenyRule) && <div className={showGhost ? 'hidden group-has-[[data-cut]]/card:contents' : 'contents'}>
                       <Lock size={12} className="text-warn shrink-0" />
-                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-0">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
-                  </>}
-                  {showGhost && <div className="flex-1 min-w-0" />}
+                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-[10rem]">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
+                  </div>}
+                  {showGhost && <div className="flex-1 min-w-0 group-has-[[data-cut]]/card:hidden" />}
                   {showGhost && approvalToolCallId && (
                       <button
                           type="button"
@@ -1598,8 +1600,8 @@ function ChatInput({
           onChange={handleTextareaChange}
           // Locked, no key reaches the composer's own handlers (send, history
           // recall, list continuation): the box only reads, selects and copies.
-          // A running turn keeps its two keys, Escape to stop and the send key
-          // to steer, as the busy buttons do.
+          // A bare Escape still reaches the composer's Escape gate (it never
+          // stops a turn), and a running turn keeps the send key to steer.
           onKeyDown={e => { if (typingLocked) { lockedKeyDown(e); return } noteKeyDown(e); listContinuation.onKeyDown(e); handleKeyDown(e) }}
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides

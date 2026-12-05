@@ -1291,6 +1291,48 @@ class TestRosterRetentionBounds:
         assert detail["history"] == "readable"
         assert detail["history_omitted"] == 0
 
+    @pytest.mark.parametrize("open_workers", [1, 3])
+    def test_the_cut_keeps_every_open_session_ahead_of_closed_ones(
+        self, tmp_path, monkeypatch, open_workers
+    ):
+        """An open worker is the one a patrol waits on; a closed one needs nothing.
+
+        The open keys sort after the closed ones, so a cut in key order alone
+        drops exactly the open workers.
+        """
+        cap = 4
+        monkeypatch.setattr(sc, "MAX_SESSION_STATUS_ROWS", cap, raising=False)
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        closed = [f"chat-1{index}" for index in range(cap)]
+        for key in closed:
+            _emitted(key, caller.key, closed=True)
+        live = [_child(state, f"chat-2{index}", caller).key for index in range(open_workers)]
+
+        out = _status(state, caller)
+        targets = [row["target"] for row in out["sessions"]]
+        rows = _rows(out)
+
+        assert out["roster_omitted"] == open_workers
+        assert [key for key in live if key not in rows] == []
+        assert all(rows[key]["status"] == "idle" for key in live)
+        assert sum(row["status"] == "closed" for row in rows.values()) == cap - open_workers
+        assert targets == sorted(targets), "the kept rows are listed in key order"
+
+    def test_under_the_bound_every_row_is_kept_in_key_order(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sc, "MAX_SESSION_STATUS_ROWS", 8, raising=False)
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        closed = [f"chat-1{index}" for index in range(3)]
+        for key in closed:
+            _emitted(key, caller.key, closed=True)
+        live = _child(state, "chat-20", caller).key
+
+        out = _status(state, caller)
+
+        assert out["roster_omitted"] == 0
+        assert [row["target"] for row in out["sessions"]] == sorted([*closed, live])
+
     def test_a_persisted_title_is_truncated_when_the_row_is_retained(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 

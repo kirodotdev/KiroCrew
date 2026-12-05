@@ -849,6 +849,69 @@ def test_send_message_returns_the_payload_on_success():
     assert out["msg_id"] == "m1"
 
 
+def _recording_client(replies):
+    """A client whose ``_post`` answers *replies* in turn and records each ``msg`` sent."""
+    client = WeixinClient(token="t", account_id="acct1")
+    sent: list[dict] = []
+    pending = list(replies)
+
+    async def fake_post(endpoint, payload, *, timeout_ms):
+        sent.append(dict(payload["msg"]))
+        return pending.pop(0)
+
+    client._post = fake_post  # type: ignore[assignment]
+    return client, sent
+
+
+def test_send_with_a_stale_context_token_is_retried_once_without_it():
+    """iLink answers a stale context token with -2; the token-less resend reaches the peer."""
+    client, sent = _recording_client([{"ret": -2, "errmsg": ""}, {"ret": 0, "msg_id": "m2"}])
+    out = asyncio.run(
+        client.send_message(to="userA", text="hi", context_token="stale", client_id="c1")
+    )
+    assert out["msg_id"] == "m2"
+    assert len(sent) == 2
+    assert sent[0]["context_token"] == "stale"
+    assert "context_token" not in sent[1]
+    assert sent[0]["client_id"] == sent[1]["client_id"] == "c1"
+
+
+@pytest.mark.parametrize(
+    ("context_token", "reply"),
+    [
+        (None, {"ret": -2, "errmsg": "prepare failed"}),
+        ("ctx", {"ret": -14, "errmsg": "session timeout"}),
+    ],
+)
+def test_send_without_a_token_or_with_another_code_is_not_retried(context_token, reply):
+    client, sent = _recording_client([reply, {"ret": 0}])
+
+    async def go():
+        with pytest.raises(WeixinSendError):
+            await client.send_message(
+                to="userA", text="hi", context_token=context_token, client_id="c1"
+            )
+
+    asyncio.run(go())
+    assert len(sent) == 1
+
+
+def test_send_still_rejected_after_the_retry_raises_with_the_errmsg():
+    rejected = {"ret": -2, "errmsg": "prepare failed"}
+    client, sent = _recording_client([rejected, rejected, {"ret": 0}])
+
+    async def go():
+        with pytest.raises(WeixinSendError) as exc:
+            await client.send_message(to="userA", text="hi", context_token="ctx", client_id="c1")
+        return exc.value
+
+    err = asyncio.run(go())
+    assert len(sent) == 2
+    assert "prepare failed" in str(err)
+    assert err.errmsg == "prepare failed"
+    assert WeixinSendError("ep", -2, {"errmsg": "x" * 300}).errmsg == "x" * 200
+
+
 def test_receive_persists_the_context_off_the_event_loop(tmp_path, monkeypatch):
     """The store rewrites a JSON file; doing it inline would stall the poll loop."""
     import kiro_crew.weixin.transport as mod

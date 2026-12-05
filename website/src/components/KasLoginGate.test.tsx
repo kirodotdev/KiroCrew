@@ -4,7 +4,7 @@ import { renderWithProviders } from '../test/helpers'
 import KasLoginGate, { KasLoginEmbedded, SignInBackContext } from './KasLoginGate'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { COMPANY_SIGN_IN_URL_KEY } from '../utils/companySignIn'
+import { COMPANY_SIGN_IN_URL_KEY, rememberCompanySignIn } from '../utils/companySignIn'
 import { fmtTime } from '../i18n/format'
 import { i18next } from '../i18n/all'
 import { attachReport, sendErrorToChat } from '../utils/errorReport'
@@ -587,7 +587,10 @@ describe('KasLoginGate', () => {
     })
   })
 
-  it('company SSO form remembers the submitted URL and region for the next visit', async () => {
+  it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
+    kasLoginPoll.mockResolvedValue({ status: 'authorized' })
+    // With an organization default, only a pair the sign-in confirmed can win over it.
+    withOrgDefault()
     const first = renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
     await screen.findByTestId('kas-login-sso-form')
@@ -598,8 +601,9 @@ describe('KasLoginGate', () => {
       target: { value: 'eu-west-1' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    await waitFor(() => expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBe('https://acme.awsapps.com/start'))
     first.unmount()
+    kasLoginPoll.mockResolvedValue({ status: 'pending' })
 
     // A reload or gateway restart mounts the chooser again; the fields are filled.
     renderWithProviders(<KasLoginGate />)
@@ -607,6 +611,7 @@ describe('KasLoginGate', () => {
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://acme.awsapps.com/start')
     expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
   })
 
@@ -639,8 +644,8 @@ describe('KasLoginGate', () => {
     })
   })
 
-  it('company SSO says nothing about the gateway default when this browser remembered a URL', async () => {
-    localStorage.setItem(COMPANY_SIGN_IN_URL_KEY, 'https://mine.awsapps.com/start')
+  it('company SSO says nothing about the gateway default when a sign-in here confirmed a URL', async () => {
+    rememberCompanySignIn('https://mine.awsapps.com/start', '', { confirmed: true })
     kasLoginStatus.mockResolvedValue({
       authenticated: false,
       provider: null,
@@ -684,6 +689,87 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('')
+  })
+
+  const ORG_DEFAULT = { start_url: 'https://example.awsapps.com/start', region: 'us-east-1' }
+  const withOrgDefault = () =>
+    kasLoginStatus.mockResolvedValue({
+      authenticated: false,
+      provider: null,
+      identity: null,
+      transport: 'device',
+      company_sign_in: ORG_DEFAULT,
+    })
+  const openSsoForm = async () => {
+    const view = renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
+    await screen.findByTestId('kas-login-sso-form')
+    return view
+  }
+
+  it('company SSO keeps nothing from a sign-in that was submitted but never succeeded', async () => {
+    const first = await openSsoForm()
+    fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
+      target: { value: 'https://typo.awsapps.com/start' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBeNull()
+    first.unmount()
+
+    withOrgDefault()
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ code: 'start_url_or_region_rejected' }],
+    [{ code: 'invalid_start_url', reason: 'aws_rejected' }],
+  ])('company SSO drops a remembered URL that AWS refused (%j), and opens next on the organization value', async refusal => {
+    rememberCompanySignIn('https://typo.awsapps.com/start', '', { confirmed: true })
+    kasLoginBeginDevice.mockRejectedValueOnce(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'refused', ...refusal })),
+    )
+    withOrgDefault()
+    const first = await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://typo.awsapps.com/start')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByRole('alert')
+    expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBeNull()
+    first.unmount()
+
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue(ORG_DEFAULT.region)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
+  })
+
+  it('company SSO keeps a confirmed pair when AWS refused the same URL with another Region', async () => {
+    rememberCompanySignIn('https://mine.awsapps.com/start', 'eu-west-1', { confirmed: true })
+    kasLoginBeginDevice.mockRejectedValueOnce(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'refused', code: 'start_url_or_region_rejected' })),
+    )
+    withOrgDefault()
+    const first = await openSsoForm()
+    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), { target: { value: 'eu-north-9' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByRole('alert')
+    first.unmount()
+
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://mine.awsapps.com/start')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
+  })
+
+  it('company SSO opens on the organization value over a remembered URL no sign-in confirmed', async () => {
+    // What a browser holds today when it once submitted a typo: the URL, never confirmed.
+    localStorage.setItem(COMPANY_SIGN_IN_URL_KEY, 'https://typo.awsapps.com/start')
+    withOrgDefault()
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
   })
 
   const PORTAL = "Use your company's AWS access portal URL, which looks like https://your-company.awsapps.com/start."

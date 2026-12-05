@@ -922,8 +922,8 @@ export default function PullRequestPanel({
   // Closes a tab in the source strip. The chat window passes it and remembers
   // the close per session; a host without it renders tabs with no close control.
   onDismiss?: (url: string) => void
-  // Optional so the panel can render outside chat (e.g. the Code Review Sage
-  // page), where there is no composer to hand text to. When absent the
+  // Optional so the panel can render outside chat (e.g. an app's detail pane),
+  // where there is no composer to hand text to. When absent the
   // chat-handoff affordances are hidden rather than rendered inert.
   onAddToChat?: (text: string) => void
 }) {
@@ -987,9 +987,8 @@ export default function PullRequestPanel({
     // review or comment, so without this a reopened panel could present an
     // hour-old discussion as current. Younger data is NOT refetched: the
     // gateway would answer from its cache with the same bytes, and a sibling
-    // view that shares this key (Code Review Sage mounts its pane and this
-    // panel together) would otherwise pay two provider reads per open. Past
-    // that window the refetch is cheap by construction: the gateway
+    // view that shares this key would otherwise pay two provider reads per
+    // open. Past that window the refetch is cheap by construction: the gateway
     // revalidates with conditional GETs, so an unchanged pull request costs no
     // provider fanout and no rate limit. Returns 'always' rather than true:
     // with `staleTime: Infinity` a plain true would still defer to staleness
@@ -1228,8 +1227,8 @@ export default function PullRequestPanel({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* The source strip only earns its row when there is a choice to make, or
-          a tab to close. A single-source host with no close (the Code Review Sage
-          detail pane, where the left rail already picked the pull request) would
+          a tab to close. A single-source host with no close (an app's detail
+          pane, where the app's own list already picked the pull request) would
           otherwise get a tab bar holding exactly one tab that does nothing. */}
       {(cappedSources.length > 1 || onDismiss) && (
       <div role="tablist" aria-label={i18nT('components.pullRequestPanel.pull_requests')} className="shrink-0 border-b border-border px-2 py-2 flex items-center gap-1 overflow-x-auto">

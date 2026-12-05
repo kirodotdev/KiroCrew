@@ -56,6 +56,9 @@ export function createFoldWatch(queryClient: QueryClient, send: (payload: object
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (!helloed) return
+    // Only these two key roots can change `watchedBoards`.
+    const root = event.query.queryKey[0]
+    if (root !== 'command-center' && root !== SESSION_DASHBOARD_QUERY_PREFIX) return
     if (event.type === 'observerAdded' || event.type === 'observerRemoved' || event.type === 'removed') sync()
   })
 
