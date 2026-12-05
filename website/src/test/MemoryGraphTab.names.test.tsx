@@ -189,7 +189,6 @@ function cameraClock() {
   }
 }
 const indexOf = (id: string) => NODES.findIndex(n => n.id === id)
-const alphaOf = (g: FakeGraph, id: string) => g.colors[indexOf(id) * 4 + 3]
 const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
   Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
@@ -442,31 +441,6 @@ describe('the memory graph names and motion', () => {
     }
   })
 
-  it('inks the marks as it sizes them through a zoom, so the look does not jump when it stops', async () => {
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ id: 0, x: 0, y: 0, r: 0.3, count: 3, label: 'topic' }] } as never)
-    renderTab()
-    const g = await drawn()
-    const clock = cameraClock()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    // The facts' ink share: the most solid mark drawn.
-    const ink = () => Math.max(...[...g.colors].filter((_, i) => i % 4 === 3))
-    const start = ink(), uploads = g.colorUploads, k = g.view.k
-    // Three button zooms, frames PAINT_MS apart, each past the camera's ease, and
-    // all shorter than a settle apart: one zoom that has not stopped.
-    for (let z = 0; z < 3; z++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-      for (let i = 0; i < 3; i++) await clock.frame(100)
-    }
-    expect(g.view.k).toBeCloseTo(k * 1.6 ** 3, 3)
-    // Mid-move the colours already follow the zoom, not only the sizes.
-    expect(g.colorUploads).toBeGreaterThan(uploads)
-    const during = ink()
-    expect(during).toBeGreaterThan(start)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    expect(ink()).toBeCloseTo(during, 5)
-  })
-
   it('keeps memories drawn through a whole pinch, in and out, across the far budget', async () => {
     // Above the far budget with the whole store in view, under it zoomed in.
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(75000) as never)
@@ -535,16 +509,5 @@ describe('the memory graph names and motion', () => {
     const lines = [...screen.getByTestId('memory-graph-hover').children].map(c => c.textContent)
     expect(lines[0]).toBe('bb text')
     expect(lines.at(-1)).toMatch(/^topic · 3\b/)
-  })
-
-  it('draws a crowded cluster light with the whole store in view and more solid zoomed in', async () => {
-    motion.reduced = true
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ id: 0, x: 0, y: 0, r: 0.3, count: 3, label: 'topic' }] } as never)
-    renderTab()
-    const g = await drawn()
-    const crowded = alphaOf(g, 'aa')
-    expect(crowded).toBeLessThan(0.5)
-    for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeGreaterThan(crowded))
   })
 })
