@@ -65,9 +65,10 @@ def migrate_legacy_store(store_dir: Path) -> None:
                 has_legacy
                 and not marked
                 and not os.path.lexists(target)
-                and _adopt_legacy(legacy, target, store_dir)
+                and _adopt_legacy(legacy, target, store_dir, marker)
             ):
                 logger.info("Moved the cron store to %s", target)
+                return
             elif has_legacy:
                 kept = _retired_name(store_dir)
                 replace_with_retry(legacy, kept)
@@ -79,8 +80,9 @@ def migrate_legacy_store(store_dir: Path) -> None:
             if not marked:
                 atomic_write(marker, "1\n")
     except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
-        log = logger.warning if os.path.lexists(legacy) else logger.debug
-        log("Could not move the cron store to its new location", exc_info=True)
+        # Writers find out through ``writable_store_path``, which refuses while the old
+        # store is unmoved or the layout is not recorded.
+        logger.warning("Could not move the cron store to its new location", exc_info=True)
 
 
 def _retired_name(store_dir: Path) -> Path:
@@ -100,16 +102,26 @@ def _retired_name(store_dir: Path) -> Path:
     return kept
 
 
-def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
-    """Make *legacy* the store at *target*; False when it must not be adopted.
+def _adopt_legacy(legacy: Path, target: Path, store_dir: Path, marker: Path) -> bool:
+    """Make *legacy* the store at *target* and record the layout; False when refused.
 
     A regular file is renamed. A link, or anything else that is not a regular file, is
     never moved as a link, because a relative target would then resolve from the new
     directory and point at nothing. Its contents are written as a regular file and the
     link is retired. A link that leaves the data home is refused.
+
+    The adoption counts only once *marker* is published: if that write fails the store
+    goes back to the old location (a renamed file is renamed back, a copied link's copy
+    is removed and the link kept) and the error propagates, so nothing reports a move
+    that left no recorded layout.
     """
     if not legacy.is_symlink() and legacy.is_file():
         replace_with_retry(legacy, target)
+        try:
+            atomic_write(marker, "1\n")
+        except BaseException:
+            replace_with_retry(target, legacy)
+            raise
         return True
     # A target that cannot be resolved or read RAISES: the caller's handler then leaves the
     # link and the layout as they were, so the jobs come back once the target is readable.
@@ -120,27 +132,31 @@ def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
         return False
     text = resolved.read_text(encoding="utf-8")
     atomic_write(target, text, fsync=True)
+    try:
+        atomic_write(marker, "1\n")
+    except BaseException:
+        target.unlink()
+        raise
     legacy.unlink()
     return True
 
 
 def settle_layout(store_dir: Path) -> None:
-    """Record the new layout on a home that has no old-location store. Never raises.
+    """Record the new layout on a home that has no old-location store.
 
     Run from the trusted side when the sandbox's store directory is made, so the layout is
     decided before any sandboxed process runs. From then on an old-location file is set
     aside by the move and never taken as the store. A home that still holds an old-location
     store is left alone: its move adopts it.
+
+    Raises :class:`OSError` when the marker cannot be written on a home with no old store:
+    the caller refuses the launch rather than run a sandbox with the layout undecided.
     """
-    marker = store_dir / _CRONS_FILE
-    marker = marker.parent / MARKER
-    try:
-        if os.path.lexists(store_dir / LEGACY_CRONS_FILE) or marker.exists():
-            return
-        if marker.parent.is_dir():
-            atomic_write(marker, "1\n")
-    except Exception:  # noqa: BLE001 -- a spawn must not fail on this
-        logger.debug("Could not record the cron store layout", exc_info=True)
+    marker = (store_dir / _CRONS_FILE).parent / MARKER
+    if os.path.lexists(store_dir / LEGACY_CRONS_FILE) or marker.exists():
+        return
+    if marker.parent.is_dir():
+        atomic_write(marker, "1\n")
 
 
 def sandbox_store_refusal(command: str, remedy: str) -> str | None:
@@ -227,5 +243,10 @@ def writable_store_path(store_dir: Path) -> Path:
         raise CronStoreMigrationError(
             f"the cron store at {legacy} could not be moved to {store_dir / _CRONS_FILE} "
             "(see the log); nothing was written. Retry once the store is not in use."
+        )
+    if not (store_dir / _CRONS_FILE).parent.joinpath(MARKER).exists():
+        raise CronStoreMigrationError(
+            f"the cron store layout could not be recorded in {store_dir / _CRONS_FILE} "
+            "(see the log); nothing was written. Retry once the data home is writable."
         )
     return store_dir / _CRONS_FILE

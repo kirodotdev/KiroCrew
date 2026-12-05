@@ -383,3 +383,78 @@ def test_two_retirements_in_the_same_second_keep_both_copies(
     kept = sorted((tmp_path / "cron-history" / "migrated").iterdir())
     assert len(kept) == 2
     assert sorted(json.loads(p.read_text(encoding="utf-8"))["n"] for p in kept) == [1, 2]
+
+
+def _failing_marker_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every write of the layout marker fails with ENOSPC; other writes go through."""
+    from kiro_crew.cron_service import store_location
+
+    real = store_location.atomic_write
+
+    def failing(path: object, *args: object, **kwargs: object) -> None:
+        if Path(str(path)).name == MARKER:
+            raise OSError(28, "No space left on device", str(path))
+        real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store_location, "atomic_write", failing)
+
+
+def test_a_marker_that_cannot_be_written_on_a_fresh_home_refuses_the_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sandbox_seals
+
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _failing_marker_write(monkeypatch)
+
+    with pytest.raises(sandbox_seals.SandboxCeilingUnsealable, match="cron store layout"):
+        sandbox_seals._materialize_sealable_ceilings()
+    assert not (home / STORE_DIR / MARKER).exists()
+
+
+def test_a_move_whose_marker_cannot_be_written_adopts_nothing_and_writers_refuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
+
+    legacy = _legacy_store(tmp_path, "kept")
+    before = legacy.read_bytes()
+    _failing_marker_write(monkeypatch)
+
+    migrate_legacy_store(tmp_path)
+
+    assert legacy.read_bytes() == before
+    assert not (tmp_path / _CRONS_FILE).exists()
+    assert not (tmp_path / STORE_DIR / MARKER).exists()
+    with pytest.raises(CronStoreMigrationError):
+        writable_store_path(tmp_path)
+    assert _job_names(tmp_path) == ["kept"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink fixture")
+def test_a_linked_move_whose_marker_cannot_be_written_keeps_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy = _symlinked_legacy(
+        tmp_path, "kept", tmp_path / "elsewhere" / "jobs.json", "elsewhere/jobs.json"
+    )
+    _failing_marker_write(monkeypatch)
+
+    migrate_legacy_store(tmp_path)
+
+    assert legacy.is_symlink()
+    assert not (tmp_path / _CRONS_FILE).exists()
+
+
+def test_a_fresh_home_whose_marker_cannot_be_written_refuses_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
+
+    _failing_marker_write(monkeypatch)
+
+    with pytest.raises(CronStoreMigrationError, match="layout"):
+        writable_store_path(tmp_path)

@@ -1092,12 +1092,17 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
 
     # The cron store's layout is decided here, on the trusted side, once its directory
     # exists, before any sandboxed process runs.
-    try:
-        from kiro_crew.cron_service.store_location import settle_layout
+    # A home with no old store whose layout cannot be recorded refuses the launch: a
+    # sandbox must not run while the move could still take an old-location file as the store.
+    from kiro_crew.cron_service.store_location import settle_layout
 
+    try:
         settle_layout(Path(str(config_dir())))
-    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
-        logger.debug("could not settle the cron store layout", exc_info=True)
+    except OSError as exc:
+        _warn_unsealed_ceiling(str(Path(str(config_dir())) / "cron-store" / ".layout"), exc)
+        raise SandboxCeilingUnsealable(
+            f"cannot record the cron store layout in {config_dir()}: {exc}"
+        ) from exc
     return created
 
 
