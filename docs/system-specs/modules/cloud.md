@@ -298,6 +298,15 @@ it allows. `aws.checked`, `find_stack` and the boundary read put their remedy
 ahead of the raw error the same way. The CLI's stderr is kept whole, so the stack
 name in its `describe-stack-events` command is not cut.
 
+An error with a plain cause also carries it alone as `AWSError.summary`, and
+AWS's own text (the stderr, plus the stack events for a deploy) as
+`AWSError.detail`: `deploy_error`, `aws.checked` on a denial, and a denied
+permissions-boundary create set both. A launch job that fails on one saves the
+summary as `error` (and the failed step's detail) and the raw text, whole, as
+`error_detail`, so the dashboard shows one sentence with no account id or
+assumed-role ARN and folds AWS's text under "Show the AWS error". Any other
+error keeps its first 400 characters as `error`, as before.
+
 With no denied action named, a failed stack event that carries an EC2 account
 refusal puts its plain cause and next step in the same place: a vCPU quota with
 no room for the size (EC2's "current vCPU limit" message) names the size's vCPU

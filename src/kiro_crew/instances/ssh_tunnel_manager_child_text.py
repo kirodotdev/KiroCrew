@@ -228,9 +228,11 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 _BANNER_DETAIL_MAX_CHARS = 200
 #: An IAM denial is one AWS sentence that names the action, the resource to grant
-#: and the policy gap, about 330 characters with the CLI's own prefix; cut at 200
-#: it loses the resource. Still a fixed bound on proxy-controlled text.
-_SSM_DENIAL_DETAIL_MAX_CHARS = 400
+#: and the policy gap, about 330 characters with the CLI's own prefix, longer with
+#: a long role, session or resource name. The dashboard folds it under a plain
+#: sentence, so it is kept whole: the bound is the stderr buffer's own
+#: (``_MAX_STDERR_CHARS`` in ``ssh_tunnel_manager_child``), still a fixed bound.
+_SSM_DENIAL_DETAIL_MAX_CHARS = 2000
 
 
 def _sanitize_banner(
