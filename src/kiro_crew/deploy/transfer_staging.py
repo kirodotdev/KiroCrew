@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import logging
 import os
 import secrets
 import shutil
@@ -38,6 +39,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from kiro_crew import platform_compat
+
+logger = logging.getLogger(__name__)
 
 #: The data-home leaf every staging directory is cut under. Top level rather than under
 #: an app's own directory: a mask covers the leaf, not its ancestors, and an
@@ -158,10 +161,29 @@ def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
             _restrict_to_owner(child)
             yield path, child.fileno()
         finally:
-            child.close()
-            shutil.rmtree(path, ignore_errors=True)
+            try:
+                _release(child)
+            finally:
+                shutil.rmtree(path, ignore_errors=True)
     finally:
-        root.close()
+        _release(root)
+
+
+def _release(pinned: platform_compat.PinnedDirectory) -> None:
+    """Close *pinned*, where a descriptor already gone is the closed state it asks for.
+
+    Once the scope's work is done, ``EBADF`` means the pin was released by something
+    else in the process (a stale owner closing a reused descriptor number), which
+    must not fail a call that has already succeeded nor skip the removal after it.
+    It is logged with the path, so the stale owner can be traced. Any other error
+    propagates.
+    """
+    try:
+        pinned.close()
+    except OSError as exc:
+        if exc.errno != errno.EBADF:
+            raise
+        logger.warning("staging pin for %s was already closed on exit", pinned.path)
 
 
 def cli_window_dirs(path: str | os.PathLike[str]) -> tuple[str, ...]:

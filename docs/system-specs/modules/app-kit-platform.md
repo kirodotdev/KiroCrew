@@ -14571,7 +14571,10 @@ redactor unchanged.
 **Local files only inside the call's own staging directory.** `staging(prefix)` is a `with`
 block around `deploy/transfer_staging.pinned_staging`: a private directory under the
 `transfer-staging` leaf of the data home, which every agent sandbox masks, cut owner-only
-under a pinned root and itself pinned, and removed on exit. Each component is created and
+under a pinned root and itself pinned, and removed on exit. On exit a pin found already
+closed (`EBADF`) is logged and taken as released, any other close error propagates, and the
+directory is removed either way
+(`test_a_pin_closed_elsewhere_still_exits_and_removes_the_directory`). Each component is created and
 then opened through the pin of the one above it (the data home, by its resolved path, then
 the leaf, then the call's directory), and that open refuses a link or reparse point at the
 name, so no name is checked for a link and then resolved again
