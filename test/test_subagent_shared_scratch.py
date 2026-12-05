@@ -1215,6 +1215,9 @@ class TestEveryProcessSpawnSeamIsAccountedFor:
     # session's behalf, so there is no parent directory to share.
     _STANDALONE = {
         "knowledge/llm_pool.py": "knowledge-indexing helper process; no session parent",
+        "agent_sdk/kas_workflows_driver.py": (
+            "session-less Kiro Agent process for workflow catalog and history reads"
+        ),
     }
 
     @classmethod
