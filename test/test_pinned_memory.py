@@ -1349,6 +1349,29 @@ class TestLifeIds:
         (pin,) = pm.load(_KEY).pins
         assert pin.incarnation and pin.incarnation == incarnation_of(store.db, "key:user.target")
 
+    def test_a_record_written_again_after_the_read_is_not_given_a_life_id(self, world):
+        """A key deleted and written again after the read carries the new record's life."""
+        store = world.store("")
+        _fact(store)
+        store.db.execute("DELETE FROM memory_record_incarnation")
+        store.db.commit()
+        assert pm.read_record(store, "fact", "user.target").incarnation == ""
+        # The re-write between the read and the pin gives the key a new life id.
+        store.db.execute(
+            "INSERT INTO memory_record_incarnation (record_id, token) VALUES (?, ?)",
+            ("key:user.target", "a-later-life"),
+        )
+        store.db.commit()
+        assert pm.life_for_pin(store, "fact", "user.target") == ""
+
+    def test_a_deleted_record_is_not_given_a_life_id(self, world):
+        store = world.store("")
+        _fact(store)
+        store.db.execute("DELETE FROM memory_record_incarnation")
+        store.db.execute("UPDATE semantic_memory SET is_deleted = 1 WHERE key = 'user.target'")
+        store.db.commit()
+        assert pm.life_for_pin(store, "fact", "user.target") == ""
+
     def test_a_store_without_life_ids_refuses_pins(self, world, monkeypatch):
         store = world.store("")
         _fact(store)
