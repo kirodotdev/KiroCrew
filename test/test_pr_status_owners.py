@@ -688,6 +688,7 @@ def test_the_readiness_sweeps_sparse_checkout_holds_every_file_the_facade_loads(
         *CONTRACT_OWNERS,
         "green_age.py",
         "_tool_argv.py",
+        "_bounded_run.py",
         *(f"{stem}.py" for stem in OWNERS),
     ]
     assert {prefix + name for name in loaded} <= set(paths), paths
