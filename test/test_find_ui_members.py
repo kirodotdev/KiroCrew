@@ -164,6 +164,28 @@ def test_crewmate_controls_are_found_with_their_path_and_state(
     assert not _has_preview_flag(placement)
 
 
+# A Bot's own chat draws no model control in its message box (CrewComposer), so
+# a question about one leads to where the Bot's model is set.
+@pytest.mark.parametrize("query", ["model picker in a bot chat", "model chip bot thread"])
+def test_a_model_control_asked_for_in_a_bot_chat_leads_to_the_bots_settings(query: str) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == "members.settings"
+    assert top["match"] == "search_term"
+    (placement,) = top["placements"]
+    assert _path(placement) == ["Bots", "Settings"]
+    assert _conditions(placement) == ["crewmate_selected"]
+
+
+def test_the_model_picker_asked_for_with_no_bot_named_stays_the_message_boxs() -> None:
+    d = ui_index.find_ui("model picker", "en")
+    assert d["status"] == "ok", d
+    ids = [r["id"] for r in d["results"]]
+    assert ids[0] == "chat.model-picker"
+    assert "members.settings" not in ids
+
+
 def test_creating_a_crewmate_names_every_host_and_the_state_that_draws_it() -> None:
     d = ui_index.find_ui("create a crewmate", "en")
     assert d["status"] == "ok"
