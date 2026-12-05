@@ -1643,7 +1643,7 @@ class KiroCrewConfig:
             # cli.json overlay is written from it at spawn — without this, a
             # kiro cold start (or the handler's reset-then-respawn) would only
             # pick up effort already recovered from a pre-existing overlay,
-            # never the freshly-set slot value. Mirrors the _claude_code path.
+            # never the freshly-set slot value.
             _eff_per_model: dict[str, str] = {}
             # Everything below an explicit override — the crew's pin, then the
             # role-aware default — resolves in resolve_session_effort, which the

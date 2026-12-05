@@ -224,8 +224,9 @@ def test_a_warm_read_after_one_append_reads_only_the_tail(monkeypatch):
 def test_a_repeated_slot_projection_read_of_the_work_fold_reads_no_unit_again(monkeypatch):
     """The work fold had no cache of its own and folded cold on every read.
 
-    It gains one through ``read_slot_projection``'s shared fold. The ``_work_units``
-    discovery scan is counted separately, so the assertion is that the fold reads nothing.
+    It gains one through ``read_slot_projection``'s shared fold. The unit discovery scan
+    (``_slot_units_for_fold``) is counted separately, so the assertion is that the fold
+    reads nothing.
     """
     _unit(FIRST)
     _work(FIRST, item_id="it_00000001", event="first item")

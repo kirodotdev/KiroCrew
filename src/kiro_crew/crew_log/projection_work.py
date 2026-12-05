@@ -515,7 +515,7 @@ def _work_apply_header(state: dict[str, Any], data: Mapping[str, Any]) -> None:
     regressed header is not a transient glitch: it re-derives identically on every later
     rebuild and the wrong goal is what a resume reads.
 
-    Hence ``_from_baseline``: a baseline supplies header fields only while the record holds
+    Hence ``baseline_may_set``: a baseline supplies header fields only while the record holds
     no goal write for this board at all (``goal_version`` still 0). That is what "no newer
     conductor goal has been folded" means here, and it keeps the baseline doing the one job
     it exists for -- describing a board whose header was never recorded -- without letting

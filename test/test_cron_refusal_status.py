@@ -235,7 +235,7 @@ def test_a_blocked_run_counts_once_even_when_delivery_fails() -> None:
 def test_clearing_an_auto_pause_re_enables_the_job() -> None:
     """``enabled`` is not independent state, so it must move with the pause.
 
-    ``_job_enabled`` reconstructs it on load as ``not user_paused and not
+    ``_record_is_enabled`` reconstructs it on load as ``not user_paused and not
     auto_paused``. A job left disabled-but-not-auto-paused is paused in memory
     and enabled on disk, so it stays stopped until a restart silently resumes
     it — the surprise a manual run on an auto-paused job can create.
