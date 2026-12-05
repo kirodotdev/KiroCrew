@@ -640,6 +640,57 @@ def test_a_spec_hook_whose_command_a_stored_hook_injected_is_skipped(
     assert ran == expected
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows spec form of a spaced path")
+@pytest.mark.parametrize(
+    "case, origin, skipped",
+    [
+        ("spec-copy", "user", True),
+        ("project-spec-copy", "project", True),
+        ("stored-cmd-form", "user", False),
+        ("hook-file-cmd-form", "user_file", False),
+    ],
+    ids=["spec-copy", "project-spec-copy", "stored-cmd-form", "hook-file-cmd-form"],
+)
+def test_a_spec_hook_for_a_spaced_script_a_stored_hook_injected_is_skipped(
+    tmp_path, monkeypatch, case, origin, skipped
+):
+    """The spec writes a script whose path has a space as ``cmd.exe /d /c "<path>"``; a
+    stored hook whose command is exactly that path is that script, so its output goes in
+    once. Only an agent spec's own hook is read back: a stored hook spelled in the
+    ``cmd.exe`` form, or a ``~/.kiro/hooks`` file hook spelled so, is another string."""
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    spaced = str(tmp_path / "Jane Doe" / "guide.sh")
+    (tmp_path / "Jane Doe").mkdir()
+    Path(spaced).write_text("echo guide\n", encoding="utf-8")
+    if case == "stored-cmd-form":
+        stored_command, written = f'{kiro_hooks._windows_cmd_prefix()}{spaced}"', spaced
+    else:
+        stored_command, written = spaced, kiro_hooks._spec_hook_command(spaced)
+    store = ScriptHookStore(tmp_path)
+    store.create({"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": stored_command})
+    ran: list = []
+
+    async def fake_run(hook, context="", hook_event=None, **kwargs):
+        ran.append(hook.name or hook.id)
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            stdout="guide",
+            exit_code=0,
+            command=hook.command,
+        )
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
+    assert written != stored_command
+    spec = ScriptHook(
+        id="spec:a1:x", event=HOOK_EVENT_AGENT_SPAWN, command=written, spec_origin=origin
+    )
+    asyncio.run(store.fire(HOOK_EVENT_AGENT_SPAWN, extra_hooks=[spec]))
+    assert ran == (["stored"] if skipped else ["stored", "spec:a1:x"])
+
+
 def _passthrough_sandbox(monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))

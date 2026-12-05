@@ -1086,12 +1086,16 @@ def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> lis
     A user-file hook whose ``(event, command, matcher)`` already appears in
     *base_hooks* is dropped -- the spec / Hooks-page hook wins -- so a JSON file
     whose command is a ``*.sh`` script the autoimport already folded into the spec
-    is not fired twice.
+    is not fired twice, in either form the spec writes it (``_spec_hook_script``).
     """
     # A capability, false by default, so a harness added later does not inherit
     # the fold by an inequality (harness gate H5).
     if capabilities_of(provider).crew_merges_user_hook_files:
+        # circular import: agent imports hooks, which this module imports at load time.
+        from kiro_crew.agent import _spec_hook_script
+
         seen = {(h.event, h.command, h.matcher) for h in base_hooks}
+        seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
         merged = list(base_hooks)
         for hook in user_hook_files():
             key = (hook.event, hook.command, hook.matcher)
