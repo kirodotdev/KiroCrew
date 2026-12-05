@@ -126,6 +126,7 @@ _CONTEXT_SEAMS = {
     "host_exports": 41,
     "slack": 50,
     "sealed_record": 54,
+    "checkout_start_reservation": 57,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an

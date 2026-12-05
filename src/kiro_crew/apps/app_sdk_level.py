@@ -334,6 +334,11 @@ Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and
 reclaimed only when its env file pins that checkout, read fail-closed under the pod's
 lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
 that cannot be read refuses with a denial row and stops nothing.
+
+Level 57 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
 """
 
-APP_SDK_LEVEL = 56
+APP_SDK_LEVEL = 57

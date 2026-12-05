@@ -204,5 +204,8 @@
  *
  * Level 56 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
  * pinned to the named checkout; the dashboard gains nothing at that level.
+ *
+ * Level 57 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
+ * against removal leases; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 56
+export const APP_SDK_LEVEL = 57
