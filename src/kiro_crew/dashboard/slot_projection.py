@@ -433,6 +433,8 @@ class SlotProjection:
         # rows are a boot's (Trust picked before its first message) is ordered by
         # its creation: an empty value would send the dashboard on to ``last_ts``,
         # which is that row. A chat with no row at all stays empty here, as before.
+        # A reopen's session recap is skipped the same way: the resume prefetch
+        # writes that row, not a turn (``slot_row_memo.summarize_rows``).
         last_turn_ts = summary.last_written_ts or (slot.created_at if last_ts else "")
         if in_flight:
             prompt_ts = next(
