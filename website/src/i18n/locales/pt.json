@@ -9487,6 +9487,7 @@
       "memory_new": "Novo",
       "memory_last_ticked": "Recuse o cartão para manter também esta lembrança.",
       "primary_memory_send": "Enviar",
+      "note_memory_send": "Depois de enviar, Desfazer neste cartão os retira.",
       "title_memory_send_one": "Enviar {{formatted}} memória para {{name}}",
       "title_memory_send_many": "Enviar {{formatted}} memórias para {{name}}",
       "title_memory_send_other": "Enviar {{formatted}} memórias para {{name}}",

@@ -9103,6 +9103,7 @@
       "memory_new": "変更後",
       "memory_last_ticked": "このメモリも残すには、カードを断ってください。",
       "primary_memory_send": "送信",
+      "note_memory_send": "送信後、このカードの「元に戻す」で取り消せます。",
       "title_memory_send_other": "{{formatted}} 件の記憶を {{name}} に送る",
       "memory_send_fact": "事実",
       "memory_send_episode": "経験",

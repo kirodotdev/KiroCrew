@@ -29,9 +29,14 @@ for (const lang of ['en', 'zh-CN']) {
       const page = await ctx.newPage()
       const errors = []
       page.on('pageerror', e => errors.push(String(e)))
-      for (const scene of ['all', 'unticked', 'notice']) {
+      for (const scene of ['all', 'unticked', 'applied', 'refused', 'notice']) {
         await page.goto(`${BASE}/capture/memory-send-card.html?scene=${scene}&theme=${theme}&width=${width}&lang=${lang}`, { waitUntil: 'networkidle' })
         await page.waitForSelector('[data-capture-root] > *', { timeout: 60000 })
+        if (scene === 'refused') {
+          // The press itself: its Start answers with the refusal a real stale Send got.
+          await page.locator('[data-capture-root] button').last().click()
+          await page.waitForSelector('[data-testid="change-card-error"]', { timeout: 30000 })
+        }
         await page.waitForTimeout(400)
         const file = `${OUT}/${scene}-${device}-${theme}-${lang}.png`
         await page.locator('[data-capture-root]').screenshot({ path: file })

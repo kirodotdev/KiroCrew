@@ -9295,6 +9295,7 @@
       "memory_new": "নতুন",
       "memory_last_ticked": "এটিও রাখতে কার্ডটি প্রত্যাখ্যান করো।",
       "primary_memory_send": "পাঠাও",
+      "note_memory_send": "পাঠানোর পরে, এই কার্ডে “ফিরিয়ে নাও” দিয়ে সেগুলো ফিরিয়ে নেওয়া যায়।",
       "title_memory_send_one": "{{formatted}}টি স্মৃতি {{name}}-কে পাঠাও",
       "title_memory_send_other": "{{formatted}}টি স্মৃতি {{name}}-কে পাঠাও",
       "memory_send_fact": "তথ্য",

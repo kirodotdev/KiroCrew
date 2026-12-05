@@ -123,6 +123,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'memory.send': {
     icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
     primary: () => i18nT('components.changeCards.primary_memory_send'),
+    pressNote: () => i18nT('components.changeCards.note_memory_send'),
     Body: MemoryChangesBody,
   },
   'template.update': {

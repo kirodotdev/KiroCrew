@@ -4717,6 +4717,7 @@
       "memory_new": "New",
       "memory_last_ticked": "Decline the card to keep this one too.",
       "primary_memory_send": "Send",
+      "note_memory_send": "After Send, Undo on this card takes them back.",
       "title_memory_send_one": "Send {{formatted}} memory to {{name}}",
       "title_memory_send_other": "Send {{formatted}} memories to {{name}}",
       "memory_send_fact": "Fact",

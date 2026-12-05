@@ -303,5 +303,31 @@
         "failed": 0
       }
     }
+  },
+  "applied": {
+    "status": "applied",
+    "undo_label": "undo",
+    "undo_unavailable_reason": null,
+    "progress": null,
+    "error": null,
+    "undo_plan": [
+      {
+        "method": "POST",
+        "path": "/api/memory/copy-jobs/undo",
+        "body": {
+          "store": "member-alice",
+          "job_id": "88e471e74fe54d0ca4b61980664f1b0d",
+          "run": 1,
+          "epoch": "2431b55178df4b32b87efd8956ce26ae"
+        }
+      }
+    ]
+  },
+  "refusal": {
+    "status": 409,
+    "body": {
+      "error": "this changed since the card was shown; preview it again",
+      "code": "changed_since_preview"
+    }
   }
 }

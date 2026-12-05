@@ -9295,6 +9295,7 @@
       "memory_new": "नया",
       "memory_last_ticked": "इसे भी रखने के लिए कार्ड ठुकराओ।",
       "primary_memory_send": "भेजें",
+      "note_memory_send": "भेजने के बाद, इस कार्ड पर “वापस लो” से उन्हें वापस लिया जा सकता है।",
       "title_memory_send_one": "{{formatted}} याद {{name}} को भेजो",
       "title_memory_send_other": "{{formatted}} यादें {{name}} को भेजो",
       "memory_send_fact": "तथ्य",

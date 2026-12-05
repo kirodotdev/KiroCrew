@@ -8,7 +8,7 @@
  * and i18n catalog. The card records in `memory-send-card.json` were built by the
  * gateway's own catalog and card store from a synthetic bot's memory.
  *
- * Scene from the query string: ?scene=all|unticked|notice&theme=dark|light&width=720|360&lang=en|zh-CN
+ * Scene from the query string: ?scene=all|unticked|applied|refused|notice&theme=dark|light&width=720|360&lang=en|zh-CN
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -40,12 +40,26 @@ const all = records.all as unknown as Card
 // card's rows with each skipped index unticked, as the gateway's preview builds them.
 const unticked = records.unticked as unknown as Card
 const skip = new Set<number>(((unticked.params as { skip?: number[] }).skip) ?? [])
+// After Send: the status fields and the Undo plan a real Send through the start
+// route left on its card (`records.applied`), and the summary the catalog writes,
+// "Done: <title>".
+const { undo_plan: undoPlan, ...appliedFields } = records.applied as Partial<Card> & { undo_plan: Card['plan']['undo'] }
+const applied: Card = {
+  ...all, ...appliedFields, plan: { ...all.plan, undo: undoPlan }, result: { summary: `Done: ${all.title}` },
+}
 const card: Card = {
   ...(scene === 'unticked'
     ? { ...unticked, changes: all.changes.map(row => ({ ...row, included: !skip.has(row.index ?? -1) })) }
-    : all),
+    : scene === 'applied' ? applied : all),
   created_at: now - 60_000,
   expires_at: now + 22 * 3600_000 + 30 * 60_000,
+}
+// A row edited after the card was shown: Start answers with the refusal a real
+// stale Send got from the route (`records.refusal`).
+if (scene === 'refused') {
+  window.fetch = async () => new Response(JSON.stringify(records.refusal.body), {
+    status: records.refusal.status, headers: { 'Content-Type': 'application/json' },
+  })
 }
 const notices = [records.notice, records.notice_global] as unknown as ChatMessage[]
 
