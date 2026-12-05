@@ -18,7 +18,6 @@
 2 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_recipe.py
 2 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py
 6 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
-3 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_composition_contract.py
 1 test/crew_packaging/test_pipeline_composition.py
 2 test/metrics/test_metrics_schema.py
 8 test/metrics/test_session_duration.py

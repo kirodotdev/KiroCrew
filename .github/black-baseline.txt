@@ -35,14 +35,6 @@ src/kiro_crew/apps/builtins/issue_radar/tests/test_pulls_first_page.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_store_settings.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_watch.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_write_and_ai.py
-src/kiro_crew/apps/builtins/ops_mission_control/backend/ledger_sync.py
-src/kiro_crew/apps/builtins/ops_mission_control/backend/notify_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_notify_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_providers_datadog_cov80.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_slack_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_webhook.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py

@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 157,
     "native-only": 11,
-    "needs-secret": 24,
+    "needs-secret": 23,
     "excluded": 23,
-    "total": 257
+    "total": 256
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 152,
-    "P3": 58
+    "P3": 57
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 4,
+      "needs-secret": 3,
       "excluded": 1
     },
     "task-runner": {
@@ -3572,34 +3572,6 @@
         "app-issue-radar-connect-triage"
       ],
       "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
-    },
-    {
-      "id": "app-ops-mission-control-board",
-      "feature": "apps",
-      "title": "Ops Mission Control: configure a provider and work an incident on the board",
-      "user_story": "As an on-call engineer, I want alarms claimed and investigated automatically, so that the second occurrence resolves faster than the first.",
-      "start_url": "/ops-mission-control",
-      "entry_path": "Enable Ops Mission Control > Rail > Mission Control > Settings tab > add provider > Board tab > open incident chat",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Providers are AWS CloudWatch, PagerDuty, Datadog, GitHub Issues, or a signed-webhook POST. App ships crons (dispatch, reconcile, rotation-check, ledger-hygiene). Slack output reuses an existing Slack connection."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider.",
-      "source": [
-        "src/kiro_crew/apps/builtins/ops_mission_control/app.json",
-        "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx",
-        "website/src/apps/ops-mission-control/SettingsPanel.tsx",
-        "website/src/apps/ops-mission-control/SignalsPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-ops-mission-control-board"
-      ],
-      "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
     },
     {
       "id": "apps-migration",

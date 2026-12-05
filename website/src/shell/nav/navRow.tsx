@@ -317,8 +317,8 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active, 
           a translation longer than the rail is silently cut off with no way to read it. Surfaced by
           the render gate under the en-XA pseudolocale at 2.2x once a new app entry narrowed the
           row (`layout/clipped-without-title`), which accepts `title` OR `aria-label`. Deliberately
-          `aria-label`, NOT `title`: a page-wide `getByTitle('Settings'/'Board'/…)` in another app's
-          Playwright specs (ops-mission-control) matches on `title`, and a sidebar nav item titled
+          `aria-label`, NOT `title`: a page-wide `getByTitle('Settings'/'Board'/…)` in an app's
+          Playwright specs matches on `title`, and a sidebar nav item titled
           the same as one of those segment names would be clicked instead of the segment. `label`
           is already the resolved, translated string. */}
       {!collapsed && (
