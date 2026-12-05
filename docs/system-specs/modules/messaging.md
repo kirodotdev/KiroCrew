@@ -7187,7 +7187,10 @@ operator's phone number rather than for looks: edits are coalesced to at most on
 per `_EDIT_INTERVAL_S`, single-flight, keeping only the newest pending text (each
 edit is a full end-to-end encrypted send to every device of every participant, and
 neonize's own example edits once per character); and past the window the server
-refuses, so the bubble seals instead of silently dropping progress. An unprompted
+refuses, so the bubble seals instead of silently dropping progress. A turn that
+ends while that flush is inside a send waits for the send rather than cancelling
+it: a cancelled await cannot recall a message the platform already holds, and the
+final pass would then open the reply a second time. An unprompted
 group turn never streams, because it may still choose silence and a streamed
 prefix cannot be unsent.
 
