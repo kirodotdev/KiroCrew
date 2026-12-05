@@ -11,7 +11,6 @@ import sys
 
 from conftest_guards import per_test_guard
 
-
 #: The argument-less resolvers in ``sandbox_tiers`` that cache a value read from
 #: ``HOME``, the data home or the interpreter's site directories.
 _HOST_RESOLVER_CACHES = (
