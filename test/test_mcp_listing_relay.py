@@ -444,7 +444,7 @@ def test_each_attempt_is_logged_once_and_a_timeout_as_a_warning(
     assert record.levelname == level and "mcp-core" in record.getMessage()
 
 
-@pytest.mark.parametrize(("command", "detached"), [("mcp-core", True), ("mcp-panel", False)])
+@pytest.mark.parametrize(("command", "detached"), [("mcp-core", True), ("mcp-crew-log", False)])
 def test_the_entry_does_not_ask_for_a_detached_server_or_one_with_no_early_answers(
     command: str, detached: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1202,6 +1202,8 @@ _POLICIES: dict[str, Any] = {
             "search_docs",
             "set_goal",
             "work_ledger_rebuild",
+            "dashboard_rollback",
+            "chat_tag_list",
         ]
     },
     "including": {
@@ -1212,6 +1214,8 @@ _POLICIES: dict[str, Any] = {
             "kirocrew-guide": [],
             "kirocrew-mate": ["goal_read", "set_goal"],
             "kirocrew-work": ["work_brief", "work_report"],
+            "kirocrew-panel": ["panel_publish", "dashboard_save"],
+            "kirocrew-dashboard": ["chat_folder_tree", "session_status"],
         },
     },
     "unregistered": None,
