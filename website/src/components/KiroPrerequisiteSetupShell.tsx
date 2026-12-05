@@ -13,6 +13,7 @@ import { CopyCommand } from './agentHarness'
 import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { signInSentence } from '../api/signInCommand'
+import { useNotSignedIn } from '../api/signInState'
 
 // Shared full-screen chrome for every gate state. This is the SAME container the
 // first-run onboarding chapters use (Import setup / Customize): the identical
@@ -227,6 +228,8 @@ export function LtsSignInRequired({
  * not succeed before that.
  */
 export function SessionSignInRequired() {
+  // A browser that never signed in is told so, not that its sign-in lapsed.
+  const notSignedIn = useNotSignedIn()
   return (
     <SetupShell>
       <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
@@ -236,11 +239,15 @@ export function SessionSignInRequired() {
         {i18nT('components.kiroPrerequisiteGate.sign_in_required')}
       </p>
       <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
-        {i18nT('components.kiroPrerequisiteGate.sign_in_again_to_continue')}
+        {notSignedIn
+          ? i18nT('components.kiroPrerequisiteGate.sign_in_to_continue')
+          : i18nT('components.kiroPrerequisiteGate.sign_in_again_to_continue')}
       </h1>
       <ErrorNotice
         className="mt-3 max-w-lg text-left"
-        message={signInSentence(i18nT('api.client.session_expired_sign_in_again'))}
+        message={signInSentence(notSignedIn
+          ? i18nT('api.client.browser_not_signed_in_sign_in')
+          : i18nT('api.client.session_expired_sign_in_again'))}
         testId="kiro-gate-session-sign-in"
         noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the dashboard sign-in that chat needs is the credential the gateway just refused"
       />

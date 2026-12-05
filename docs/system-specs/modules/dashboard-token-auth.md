@@ -2043,7 +2043,15 @@ body `{"error": {"type", "code", "message", "param", "request_id"}}` with
 an app token refused on `/v1/crew/owner/*`, which is a 403 `owner_only`. On either status `website/src/api/client.ts` tries one silent refresh and
 raises the re-auth banner only when that refresh is terminal; an embedded pane
 tries the same refresh and, when it fails, hands recovery to its hub instead of
-raising the banner. A 401 or 403 without the header whose
+raising the banner. A terminal refresh answering `no_refresh_cookie` means this
+browser holds no session at all (a first visit, or cookies gone), so nothing
+expired: `website/src/api/refreshOnce.ts` records that in
+`website/src/api/signInState.ts`, and the banner lead, the sign-in sentence an
+auth-refused request's `ApiError` carries (built only after the shared refresh
+settles, so the classification is known), the prerequisite gate's sign-in screen
+and the gateway status capsule say "not signed in" and point at the Dashboard
+link or `kirocrew token`. Any other terminal answer keeps the expiry wording, and
+the first 2xx clears the flag. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also
