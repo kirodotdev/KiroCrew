@@ -17,6 +17,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../compo
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field'
 import { Form, FormControl, FormField, FormItem, FormLabel } from '../../components/ui/form'
 import InfoTip from '../../components/InfoTip'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import {
   api,
   isAuthExpiredError,
@@ -1068,6 +1070,27 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   const handleAddDraft = useCallback((hasDraft: boolean) => setAddDraft(hasDraft), [])
   const hasAnyDraft = addDraft || managedDraftNames.size > 0
 
+  // A typed name, value or login is only kept by an explicit Save or Add, so a
+  // Settings tab switch or sidebar jump would drop it. The themed dialog cannot
+  // answer synchronously (plain confirm() is lint-banned), so the guard refuses
+  // the exit while it asks; Discard clears the drafts, which lets the next
+  // click through. Remounting the panes empties the fields they hold.
+  const { confirm, confirmDialog } = useConfirm()
+  const [paneEpoch, setPaneEpoch] = useState(0)
+  useSidePanelLeaveGuard(() => {
+    if (!hasAnyDraft) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard) return
+      setAddDraft(false)
+      setManagedDraftNames(new Set())
+      setPaneEpoch(epoch => epoch + 1)
+    })
+    return false
+  }, hasAnyDraft)
+
   const rows: SubNavItem<string>[] = [
     {
       key: ADD_KEY,
@@ -1131,7 +1154,9 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   }
 
   return (
+    <>
     <SettingsSubNav
+      key={paneEpoch}
       items={rows}
       railWidth={272}
       listLabel={i18nT('settings.tabs.secrets.label')}
@@ -1191,5 +1216,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
         )
       }}
     </SettingsSubNav>
+    {confirmDialog}
+    </>
   )
 }

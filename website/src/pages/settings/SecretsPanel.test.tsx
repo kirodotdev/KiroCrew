@@ -17,6 +17,18 @@ import enManual from '../../i18n/locales/en.manual.json'
 vi.mock('../../hooks/useContainerWidth', () => ({
   useContainerWidth: () => [{ current: null }, 1200],
 }))
+// Spy on the leave guard the panel registers with its SidePanelLayout host.
+const guardSpy = vi.hoisted(() => vi.fn())
+vi.mock('../../components/SidePanelLayout', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../components/SidePanelLayout')>()
+  return {
+    ...actual,
+    useSidePanelLeaveGuard: (guard: () => boolean, atStake?: boolean, shell?: boolean) => {
+      guardSpy(guard, atStake)
+      return actual.useSidePanelLeaveGuard(guard, atStake, shell)
+    },
+  }
+})
 vi.mock('../../hooks/useIsMobile', () => ({ useIsMobile: () => false, useIsNarrowViewport: () => false }))
 
 /**
@@ -932,5 +944,51 @@ describe('SecretsPanel — a teammate', () => {
     expect(await screen.findByTestId('secrets-owner-only')).toHaveTextContent("Only the Crew's owner can see or change secrets.")
     expect(screen.queryByText('GITHUB_TOKEN')).toBeNull()
     expect(screen.queryByText(/Add secret/)).toBeNull()
+  })
+})
+
+describe('SecretsPanel leave guard', () => {
+  const lastGuard = () => guardSpy.mock.calls.at(-1) as [() => boolean, boolean | undefined]
+
+  beforeEach(() => guardSpy.mockClear())
+
+  it('stakes nothing while the panel is untouched', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAdd(user)
+    expect(lastGuard()[1]).toBe(false)
+    expect(lastGuard()[0]()).toBe(true)
+  })
+
+  it('stakes the typed draft, and releases it after a successful save', async () => {
+    const user = userEvent.setup()
+    // The refetch after the save lists the new name, so the panel opens it.
+    stubFetch((input, init) => {
+      const { url, method } = recordCall(input, init)
+      if (method === 'GET' && url === '/api/secrets') return okJson(listBody())
+      if (method === 'POST') listNames.push('MY_KEY')
+      return okJson({ ok: true })
+    })
+    mount()
+    await openAdd(user)
+    await user.type(screen.getByLabelText('Secret name'), 'MY_KEY')
+    expect(lastGuard()[1]).toBe(true)
+    await user.type(screen.getByLabelText('Secret value'), 'sk-abc')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(calls.some(c => c.method === 'POST')).toBe(true))
+    await waitFor(() => expect(lastGuard()[1]).toBe(false))
+  })
+
+  it('refuses the exit while it asks, and Discard clears the draft', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAdd(user)
+    await user.type(screen.getByLabelText('Secret name'), 'MY_KEY')
+    let allowed = true
+    act(() => { allowed = lastGuard()[0]() })
+    expect(allowed).toBe(false)
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(lastGuard()[1]).toBe(false))
+    expect(screen.getByLabelText('Secret name')).toHaveValue('')
   })
 })
