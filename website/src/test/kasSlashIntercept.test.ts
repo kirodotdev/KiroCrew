@@ -13,7 +13,7 @@ import { launchKasWorkflow } from '../components/workflows/kas/launchKasWorkflow
 import { KAS_ENGINE_KEY, kasWorkflowsOnNow } from '../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../i18n/t'
 import { interceptSlashCommand, isInterceptedSlashCommand } from '../pages/chat/ChatInput'
-import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/page/turnActions'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
 import { createTestStore } from './helpers'
 
 // The launch itself (a chat folder, a new chat, the launch route) is the

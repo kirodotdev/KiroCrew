@@ -20,7 +20,7 @@ import { PANE_DICTATION_SCOPE, clearDictated, markDictated, takeDictated, wantsD
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
-import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/page/turnActions'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'

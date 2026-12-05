@@ -73,12 +73,7 @@ describe('pages/chat/page owners', () => {
       .some(m => resolve(dirname(file), m[1]).startsWith(OWNER_DIR + '/'))
     const importers = walk(SRC).filter(p => !p.startsWith(OWNER_DIR + '/') && importsOwner(p))
     // components/ChatPaneCrewModeChip.tsx: a pane's chip shares the main chat's crewModeSwitch hook.
-    // components/useChatPaneSend.ts: a pane's send titles a refused /workflow-* command as the main chat does (turnActions).
-    expect(importers.map(p => relative(SRC, p)).sort()).toEqual([
-      'components/ChatPaneCrewModeChip.tsx',
-      'components/useChatPaneSend.ts',
-      'pages/ChatPage.tsx',
-    ])
+    expect(importers.map(p => relative(SRC, p)).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'pages/ChatPage.tsx'])
   })
 
   it('never switch slots themselves', () => {

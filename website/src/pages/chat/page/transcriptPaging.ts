@@ -10,7 +10,7 @@ import {
 import { inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { type SelectionEndpoints, restoreEndpointToTranscript, rowEndpoints, nextRetainedRange } from '../../../utils/selectionRetention'
 import { useVirtualChat } from '../../../hooks/virtualizer/useVirtualChat'
-import { slashRefusal, type RefusedPressAction } from './turnActions'
+import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
 import type { SlashStage } from '../ChatInput'
 
 // The walk's gates and tunings live in pagination.ts so the pane transcript's
