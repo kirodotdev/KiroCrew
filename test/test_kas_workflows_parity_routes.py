@@ -193,6 +193,13 @@ def test_launch_options_are_shape_checked():
         assert isinstance(kas_handlers._launch_options(bad), web.Response)
 
 
+def test_a_launch_option_ending_in_a_newline_is_refused():
+    # Given: a model id and an effort level that each end in a newline
+    for bad in ({"model": "some-model\n"}, {"effort": "high\n"}):
+        # When / Then: the body is refused instead of reaching the launch with the newline
+        assert isinstance(kas_handlers._launch_options(bad), web.Response)
+
+
 async def test_run_start_passes_model_and_effort_to_the_launch(kas, tmp_path, monkeypatch):
     slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
     started: list[str] = []

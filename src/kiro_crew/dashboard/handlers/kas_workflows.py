@@ -308,7 +308,7 @@ def _launch_options(body: dict[str, Any]) -> dict[str, str] | web.Response:
         raw = body.get(key)
         if raw is None or raw == "" or raw == "auto":
             continue
-        if not isinstance(raw, str) or not _OPTION_RE.match(raw):
+        if not isinstance(raw, str) or not _OPTION_RE.fullmatch(raw):
             return _error(f"{key} must be a model or effort id", f"invalid_{key}", 400)
         out[key] = raw
     return out
@@ -359,7 +359,7 @@ def _recipe_name(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     name = raw.strip()
-    return name if _RECIPE_NAME_RE.match(name) else None
+    return name if _RECIPE_NAME_RE.fullmatch(name) else None
 
 
 def _workflows_dir(scope: Any, cwd: str) -> str | None:
