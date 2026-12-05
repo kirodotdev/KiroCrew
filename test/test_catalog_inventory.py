@@ -137,6 +137,25 @@ class TestInventory:
         (row,) = oc.inventory([catalog_git(stargazersCount=bad)])
         assert "stargazersCount" not in row
 
+    def test_a_git_entrys_updated_at_is_carried(self):
+        """The publisher bakes ``updatedAt`` into git entries; the store's
+        "Recently updated" sort reads it. Dropping it here disables the sort."""
+        (row,) = oc.inventory([catalog_git(updatedAt="2026-10-27T21:33:03Z")])
+        assert row["updatedAt"] == "2026-10-27T21:33:03Z"
+
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "", "yesterday", "2026-10-27", "2026-10-27T21:33:03+00:00", "2026-13-45T00:00:00Z",
+         "2026-10-27T21:33:03Z\n", 20261027, True, ["2026-10-27T21:33:03Z"]],
+    )
+    def test_a_malformed_updated_at_is_dropped_not_coerced(self, bad):
+        (row,) = oc.inventory([catalog_git(updatedAt=bad)])
+        assert "updatedAt" not in row
+
+    def test_an_entry_without_updated_at_publishes_no_field(self):
+        (row,) = oc.inventory([catalog_git()])
+        assert "updatedAt" not in row
+
     def test_a_builtin_entry_never_carries_a_star_count(self):
         """Stars are a git-repo fact; a builtin has no repository of its own,
         so even a document that claims one publishes no field."""

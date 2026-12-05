@@ -10345,6 +10345,7 @@
       "no_matching_apps": "일치하는 앱이 없습니다",
       "not_installed_from_apps_your_local_source_code_w": "앱에서 설치되지 않았습니다 — 로컬 소스 코드는 영향을 받지 않습니다.",
       "removing": "제거 중…",
+      "recently_updated": "최근 업데이트",
       "search_apps": "앱 검색",
       "search_library": "라이브러리 검색",
       "skill_other": "스킬 {{count}}개",
