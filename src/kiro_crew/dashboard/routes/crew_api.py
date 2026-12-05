@@ -46,6 +46,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
+    crew_api_grant_changes,
     crew_api_grant_requests,
     crew_api_idempotency,
     handlers,
@@ -104,6 +105,14 @@ def register(app: web.Application) -> None:
     app.router.add_delete(
         "/v1/crew/owner/grants/{grant_id}",
         owner_route(crew_api_grant_requests.revoke_grant, "crew_api.grants.revoke"),
+    )
+    app.router.add_patch(
+        "/v1/crew/owner/grants/{grant_id}",
+        owner_route(crew_api_grant_changes.update_grant, crew_api_grant_changes.UPDATE_OPERATION),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/grants/{grant_id}/resume",
+        owner_route(crew_api_grant_changes.resume_grant, crew_api_grant_changes.RESUME_OPERATION),
     )
     app.router.add_post(
         "/v1/crew/owner/grant-requests/{request_id}/decision",

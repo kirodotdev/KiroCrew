@@ -139,6 +139,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),
+    # Owner gate, then the machine owner alone (crew_api_grant_changes): pause a grant or
+    # remove its Bots, and resume it. Contract test: test_crew_api_grant_pause_routes.py.
+    ("PATCH", "/v1/crew/owner/grants/{grant_id}"): RouteAccess("crew_api.grants.update", PREVIEW),
+    ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): RouteAccess(
+        "crew_api.grants.resume", PREVIEW
+    ),
     # Managed-environment lane (managed_env/routes.py): owner dashboard, 403 for a
     # teammate (teammate_access), 404 while the crew_client preview is off. The list
     # calls the service's List on every read, so it is not a `.read`.
