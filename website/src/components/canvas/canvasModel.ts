@@ -91,6 +91,8 @@ export interface Shape {
   file?: string
   /** An image only: its text description. */
   alt?: string
+  /** A rectangle, ellipse or diamond only: `top` sits the text at the top of the shape; unset, centred. */
+  valign?: 'top'
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */
@@ -99,6 +101,11 @@ export const defaultAlign = (kind: ShapeKind): TextAlign => (kind === 'rect' || 
 /** A stored alignment, kept only when it differs from the kind's default. */
 export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
   return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' && kind !== 'image' ? { align: v } : {}
+}
+
+/** A stored top text position, kept only on the shape kinds whose text is centred by default. */
+export function valignOf(kind: ShapeKind, v: unknown): { valign?: 'top' } {
+  return v === 'top' && (kind === 'rect' || kind === 'ellipse' || kind === 'diamond') ? { valign: 'top' } : {}
 }
 
 /** A text box's colour fields to spread onto a shape: only those valid and not the default. */

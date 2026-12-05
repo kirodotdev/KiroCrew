@@ -4893,6 +4893,7 @@
       "size_xlarge": "Extra large",
       "text_colour": "Text colour",
       "text_size": "Text size",
+      "text_top": "Text at top",
       "text_size_custom": "Custom text size",
       "edge_white": "White (default)",
       "empty_title": "A blank canvas",
