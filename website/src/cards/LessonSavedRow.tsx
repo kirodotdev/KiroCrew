@@ -33,8 +33,7 @@ import { BookOpen, ChevronRight, Pin } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { InstantTip, useInstantTip } from '../components/InstantTip'
 import { i18nT } from '../i18n/t'
-import { useAppDispatch, useAppSelector } from '../store'
-import { findPinnedMemory, openPinnedMemory, useChatPinnedMemory } from '../pages/chat/PinnedMemoryTab'
+import { findPinnedMemory, useChatPinnedMemory, usePinnedMemoryReveal } from '../pages/chat/PinnedMemoryTab'
 
 export interface LessonSavedRef {
   surface: 'lesson'
@@ -112,9 +111,8 @@ export function pinnedMemoryText(entry: Pick<PinnedMemoryRef, 'status' | 'text'>
 
 export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?: string | null }) {
   const text = pinnedMemoryText(entry)
-  const dispatch = useAppDispatch()
-  const activeSlot = useAppSelector(s => s.chat.activeSlot)
-  const pins = useChatPinnedMemory(entry.status === 'pinned' ? slot : null)
+  const reveal = usePinnedMemoryReveal()
+  const pins = useChatPinnedMemory(entry.status === 'pinned' && reveal ? slot : null)
   // A pin the chat still holds opens the side panel at it; any other row has
   // nowhere to go (an unpinned or deleted memory is not in the list).
   const pin = pins ? findPinnedMemory(entry, pins) : null
@@ -126,10 +124,10 @@ export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?
   )
   return (
     <div className="flex justify-center px-3 py-1.5" data-testid="pinned-memory-row" data-pinned-status={entry.status}>
-      {pin && slot ? (
+      {pin && slot && reveal ? (
         <button
           type="button"
-          onClick={() => openPinnedMemory(dispatch, slot, activeSlot ?? null, pin)}
+          onClick={() => reveal(slot, pin)}
           // A touch screen reaches the short line through a taller hit area, the look unchanged.
           className="relative inline-flex max-w-full cursor-pointer items-start gap-2.5 rounded-md border-none bg-transparent px-1.5 py-0.5 text-left text-[12px] text-muted transition-colors hover:bg-bg-hover hover:text-text focus-ring-accent [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-3 [@media(pointer:coarse)]:after:content-['']"
           data-testid="pinned-memory-open"

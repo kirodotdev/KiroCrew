@@ -14,7 +14,7 @@ import { api } from '../api/client'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
 import { panelStripOf } from '../hooks/usePanelTabs'
-import { PINNED_MEMORY_VIEW } from '../pages/chat/PinnedMemoryTab'
+import { openPinnedMemory, PINNED_MEMORY_VIEW, PinnedMemoryRevealContext } from '../pages/chat/PinnedMemoryTab'
 import ConversationCard, { readLessonSavedRef, readPinnedMemoryRef } from './ConversationCard'
 import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
 import { LESSONS_ROUTE, lessonsRoute } from './LessonSavedRow'
@@ -32,13 +32,17 @@ function row(card: Record<string, unknown>): ChatMessage {
   }
 }
 
-function renderRow(message: ChatMessage) {
+const chatPageReveal = (slot: string, pin: { kind: string; id: string }) => openPinnedMemory(reduxStore.dispatch, slot, null, pin)
+
+function renderRow(message: ChatMessage, { host = true } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <Provider store={reduxStore}>
       <QueryClientProvider client={qc}>
         <MemoryRouter>
-          <ConversationCard message={message} slot={SLOT} />
+          <PinnedMemoryRevealContext.Provider value={host ? chatPageReveal : null}>
+            <ConversationCard message={message} slot={SLOT} />
+          </PinnedMemoryRevealContext.Provider>
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>,
@@ -212,6 +216,14 @@ describe('a pin the chat still holds opens the side panel at it', () => {
     fireEvent.click(open)
     expect(panelStripOf(SLOT).activeId).toBe(PINNED_MEMORY_VIEW)
     expect(reduxStore.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('stays a plain line where the host has no panel to open (a bot chat on the Members page)', async () => {
+    const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: true, pins: [{ kind: 'lesson', id: 'lesson.1', pinned_at: 1, text: whole }] })
+    renderRow(pinnedRow({ text: quoted, memory: { kind: 'lesson', id: 'lesson.1' } }), { host: false })
+    await act(async () => {})
+    expect(screen.queryByTestId('pinned-memory-open')).toBeNull()
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('stays a plain line once the chat no longer pins it, or for an unpin', async () => {
