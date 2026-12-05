@@ -1100,6 +1100,10 @@ class CodexHarness(MembershipHarness):
     #: The title a helper session is given before its first turn.
     HELPER_SESSION_TITLE = "Kiro Crew helper"
 
+    #: The title any other session is given, so Codex's own history lists it as a
+    #: Crew chat rather than by the ``[AGENT SYSTEM PROMPT]`` its first prompt opens with.
+    CHAT_SESSION_TITLE = "Kiro Crew chat"
+
     #: The first codex-acp with the title generator and its ``/rename`` command;
     #: both arrive in 1.8.0.
     TITLE_GENERATOR_SINCE = (1, 8, 0)
@@ -1114,7 +1118,7 @@ class CodexHarness(MembershipHarness):
         close_session: Callable[[], Awaitable[None]],
         agent_version: str = "",
     ) -> None:
-        """Title a helper session, so codex-acp never generates one for it.
+        """Title every session, so codex-acp never generates one for it.
 
         After a session's first turn, codex-acp's title generator starts an
         ephemeral ``thread/start`` that carries only ``cwd``, not the session's
@@ -1123,25 +1127,33 @@ class CodexHarness(MembershipHarness):
         the user's ``config.toml`` for that title thread. The generator skips a
         session whose title is explicit, and codex-acp's ``/rename`` command,
         handled without a Codex turn, sets one. A Bot's own chat and a conductor's
-        are helpers here too; any other chat keeps its generated title.
+        are helpers here too. Any other chat is titled :data:`CHAT_SESSION_TITLE`:
+        its generated title would open with the ``[AGENT SYSTEM PROMPT]`` block
+        and list it in the user's Codex history as one. A restored session is
+        renamed again, which retitles a thread an earlier version left untitled.
 
         codex-acp below :data:`TITLE_GENERATOR_SINCE` has no title generator, and
         would run ``/rename`` as a model turn, so it is sent nothing. An adapter
-        whose version does not parse is renamed. A rename that fails raises, so
-        the runtime closes the session rather than run a helper that can leak.
+        whose version does not parse is renamed. A helper's rename that fails
+        raises, so the runtime closes the session rather than run a helper that
+        can leak; a chat's is logged, and the chat goes on with its generated title.
         """
-        if self._helper_spawn is None:
-            return
         version = re.match(r"(\d+)\.(\d+)\.(\d+)", agent_version or "")
         if version and tuple(map(int, version.groups())) < self.TITLE_GENERATOR_SINCE:
             return
-        await send_request(
+        helper = self._helper_spawn is not None
+        title = self.HELPER_SESSION_TITLE if helper else self.CHAT_SESSION_TITLE
+        rename = send_request(
             METHOD_PROMPT,
-            {
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": f"/rename {self.HELPER_SESSION_TITLE}"}],
-            },
+            {"sessionId": session_id, "prompt": [{"type": "text", "text": f"/rename {title}"}]},
         )
+        if helper:
+            await rename
+            return
+        try:
+            await rename
+        except Exception as exc:
+            logger.warning("codex: could not title chat session %s: %s", session_id, exc)
 
     @property
     def wants_session_file_on_load(self) -> bool:

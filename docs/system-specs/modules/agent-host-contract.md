@@ -201,8 +201,11 @@ codex-acp 1.8.0 the adapter titles a session after its first turn on its own
 `config.toml` servers even for a helper session. Crew therefore names each
 helper session (a background agent, a tool-less spec or a worker) with codex-acp's
 `/rename` before its first turn, and the title generator skips a session with an
-explicit title; a chat keeps its generated title, and a refused rename closes the
-session (`CodexHarness.after_session_start`). On claude,
+explicit title; a refused rename closes the session. Every other chat is named
+`Kiro Crew chat` the same way, created or restored, because its generated title
+opens with the `[AGENT SYSTEM PROMPT]` block and lists it so in the user's own
+Codex history; a refused chat rename is logged and the chat goes on
+(`CodexHarness.after_session_start`). On claude,
 codex and pi the worker's
 prompt reaches the agent in the `[AGENT SYSTEM PROMPT]` block, which reads the same seam
 by the session key (`context_assembly.agent_spec._crewmate_worker_prompt`), so the
