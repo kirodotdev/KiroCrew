@@ -1073,7 +1073,8 @@ channel-first ladder above and keep Slack as the fallback:
   in `slack/gateway_runtime/cron_dispatch.py` whether the failure is retried or
   deferred instead: `_cron_turn_closing_defers` (the gateway stopped admitting
   turns before the prompt went out), `_cron_turn_reloads` (one re-run on a fresh
-  runtime after a process death or a lost session) and `_cron_turn_backs_off` (a
+  runtime after a process death or a lost session; an error frame or an error its
+  raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
   A single-agent run re-enters the whole callback; a sequence re-runs only the
   step that failed, since the steps before it may have used tools, and its
