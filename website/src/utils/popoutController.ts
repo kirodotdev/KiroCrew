@@ -66,7 +66,7 @@ export type NavIntent = {
   /**
    * The Redux `pendingInput` hand-off the forwarding window staged before it
    * navigated: the prompt a page puts in the store for ChatPage's launch intake
-   * to pick up (the Projects page's "optimize this plan", the Dev Fleet page's
+   * to pick up (a project's "Edit in Chat", the Dev Fleet page's
    * "open a session on this worktree"). Store state is per window, so it rides
    * the message and the main window re-dispatches it before navigating.
    */
