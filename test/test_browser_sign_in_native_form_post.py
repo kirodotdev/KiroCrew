@@ -2,8 +2,9 @@
 ends with the sign-in host's own hand-off page.
 
 A SAML service provider's page posts the sign-in request to the sign-in host; the
-background signer cannot replay a post, so it refuses, and the tab's next post goes
-on with the browser's own session. The sign-in host then answers with a page of its
+background signer is given only a URL and could never send that post, so it is not
+asked and the post goes on with the browser's own session, the first time (a click
+that submits it has no re-run). The sign-in host then answers with a page of its
 own (not a redirect) whose form posts the answer to the service's callback on a third
 host. That page is the path's next step, not its end: it goes on, and no failure page
 replaces it. Faked as in ``test_browser_sign_in_guard``: no browser, no network, no
@@ -42,11 +43,10 @@ async def test_a_sign_in_hosts_hand_off_page_after_a_refused_form_post_goes_on()
     guard.begin(TAB, SP_PAGE)
     page = {"responseStatusCode": 200, "responseHeaders": []}
     await guard.on_event(TAB, SID, _paused("A1", SP_PAGE, **page))
-    # The page's form posts the sign-in request: the signer refuses it.
+    # The page's form posts the sign-in request: it goes on, and the signer is not asked.
     await guard.on_event(TAB, SID, _paused("B1", f"https://{IDP}/saml", method="POST"))
-    assert len(provider.asked) == 1
-    # The re-run posts again, and the sign-in host's whole path goes on as it is.
-    await guard.on_event(TAB, SID, _paused("B2", f"https://{IDP}/saml", method="POST"))
+    assert provider.asked == []
+    # The sign-in host's whole path then goes on as it is.
     hop = {
         "responseStatusCode": 302,
         "responseHeaders": [{"name": "Location", "value": f"https://{IDP}/handoff"}],
@@ -56,13 +56,13 @@ async def test_a_sign_in_hosts_hand_off_page_after_a_refused_form_post_goes_on()
     # Its own page, whose form posts the answer to the service's callback host.
     await guard.on_event(TAB, SID, _paused("B5", f"https://{IDP}/handoff", **page))
     await guard.on_event(TAB, SID, _paused("B6", "https://acs.example.org/acs", method="POST"))
-    assert [p["requestId"] for p in relay.methods("Fetch.failRequest")] == ["B1"]
+    assert relay.methods("Fetch.failRequest") == []
     assert [p["requestId"] for p in relay.methods("Fetch.continueRequest")] == [
         "A1",
-        "B2",
+        "B1",
         "B3",
         "B4",
         "B5",
         "B6",
     ]
-    assert relay.methods("Page.setDocumentContent") == [] and len(provider.asked) == 1
+    assert relay.methods("Page.setDocumentContent") == [] and provider.asked == []
