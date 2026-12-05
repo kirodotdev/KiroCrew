@@ -10151,6 +10151,12 @@
       "sign_in_save_failed": "Não foi possível concluir a configuração. Toque em “{{button}}” para tentar de novo.",
       "continue_with_kiro": "Continuar com o Kiro",
       "continue_with_kiro_cli": "Continuar com o Kiro CLI"
+    },
+    "guideLinkNotice": {
+      "unknown": "Este lugar não existe nesta versão.",
+      "check_updates": "Verificar atualizações",
+      "refused": "Este link não pode abrir esse lugar.",
+      "open_settings": "Abrir Configurações"
     }
   },
   "hooks": {

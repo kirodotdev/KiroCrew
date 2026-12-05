@@ -5154,6 +5154,12 @@
         "shortcuts_help_body": "Press **⌘/** (**Ctrl+/**) for the full shortcut list, searchable by name or by chord. **⌥K** (**Alt+K**) opens it too, and keeps working when shortcuts are switched off — so there is always a keyboard route back. Rebind anything in **Settings › Shortcuts**.",
         "shortcuts_help_action": "Open Shortcuts settings"
       }
+    },
+    "guideLinkNotice": {
+      "unknown": "This place isn’t in this version.",
+      "check_updates": "Check for updates",
+      "refused": "This link can’t open that place.",
+      "open_settings": "Open Settings"
     }
   },
   "hooks": {

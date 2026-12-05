@@ -22,6 +22,7 @@ import { useFeedFocusOnDetailClose } from '../../components/notifications/feedFo
 import NotificationFeed from '../../components/notifications/NotificationFeed'
 import NotificationBanner from '../../components/notifications/NotificationBanner'
 import FileMenuResultToast from '../../components/notifications/FileMenuResultToast'
+import GuideLinkNotice from '../../guide/guideLinkNotice'
 import MilestoneNoticeToast from '../../components/milestones/MilestoneNoticeToast'
 import { recordEvent } from '../../rum'
 import { i18nT } from '../../i18n/t'
@@ -559,7 +560,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
         bellRef={bellRef}
         popoverOpen={phase !== 'closed'}
         onOpenNote={openPanelOn}
-        after={<><FileMenuResultToast />{explore && <MilestoneNoticeToast />}</>}
+        after={<><FileMenuResultToast /><GuideLinkNotice />{explore && <MilestoneNoticeToast />}</>}
       />,
       document.body
     )}

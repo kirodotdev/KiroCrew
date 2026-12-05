@@ -9944,6 +9944,12 @@
       "sign_in_save_failed": "सेटअप पूरा नहीं हो सका। फिर से कोशिश करने के लिए \"{{button}}\" दबाओ।",
       "continue_with_kiro": "Kiro के साथ जारी रखो",
       "continue_with_kiro_cli": "Kiro CLI के साथ जारी रखो"
+    },
+    "guideLinkNotice": {
+      "unknown": "इस वर्ज़न में यह जगह नहीं है।",
+      "check_updates": "अपडेट देखो",
+      "refused": "यह लिंक उस जगह को नहीं खोल सकता।",
+      "open_settings": "सेटिंग्स खोलो"
     }
   },
   "hooks": {

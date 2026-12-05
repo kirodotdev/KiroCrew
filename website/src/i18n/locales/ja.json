@@ -9737,6 +9737,12 @@
       "sign_in_save_failed": "セットアップを完了できませんでした。「{{button}}」を押してもう一度お試しください。",
       "continue_with_kiro": "Kiro で続ける",
       "continue_with_kiro_cli": "Kiro CLI で続ける"
+    },
+    "guideLinkNotice": {
+      "unknown": "このバージョンにはこの場所がありません。",
+      "check_updates": "アップデートを確認",
+      "refused": "このリンクではその場所を開けません。",
+      "open_settings": "設定を開く"
     }
   },
   "hooks": {

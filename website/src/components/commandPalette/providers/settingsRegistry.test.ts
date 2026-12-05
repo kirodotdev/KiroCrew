@@ -161,7 +161,9 @@ describe('settings-registry.generated.json — bundled agent registry', () => {
   it('exposes no field the frontend needs and the agent does not', () => {
     // A `labelKey` or `params` here invites a reader to rebuild the route itself
     // — the mistake the prebuilt `route` exists to remove.
-    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey'])
+    // `guidable`: whether a guide link may open it, which the gateway pins
+    // against its own rule (`test_guide_link_routes.py`).
+    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey', 'guidable'])
     for (const entry of agentEntries()) {
       expect(Object.keys(entry).filter(k => !allowed.has(k))).toEqual([])
     }

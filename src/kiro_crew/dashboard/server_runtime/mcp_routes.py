@@ -356,8 +356,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/guide/refuse", "api_guide_refuse"),
         ("POST", "/api/guide/replan", "api_guide_replan"),
         ("POST", "/api/guide/observe", "api_guide_observe"),
+        ("POST", "/api/guide/open", "api_guide_open"),
     ):
         app.router.add_route(_method, _path, _deferred("guide", _name))
+    # A guide link opened as an address (``guide_link.go_page``): the shell for
+    # the person's own navigation, a plain redirect for any other load.
+    app.router.add_get("/go/{kind}/{target}", _deferred("guide_link", "go_page"))
     # A crewmate's own record (``kirocrew-mate``). Same split again: the agent
     # half (update_self, the card-backed asks) is MCP-only under the strict
     # "/api/member/self" prefix; the undo is the user's click, owner-only cookie
