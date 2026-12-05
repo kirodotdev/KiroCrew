@@ -155,7 +155,7 @@ export default function PinnedMemoryTab({ slot }: { slot: string | null }) {
               data-testid="pinned-memory-entry"
               data-revealed={lit ? 'true' : undefined}
               tabIndex={-1}
-              className={`mb-1 whitespace-pre-wrap break-words rounded-md px-3 py-2.5 text-sm leading-snug text-text outline-none transition-colors duration-500 motion-reduce:transition-none focus-ring-accent ${lit ? 'bg-accent-subtle' : ''}`}
+              className={`mb-2 whitespace-pre-wrap break-words rounded-md border border-border px-3 py-2.5 text-sm leading-snug text-text outline-none transition-colors duration-500 motion-reduce:transition-none focus-ring-accent ${lit ? 'bg-accent-subtle' : 'bg-bg-elevated'}`}
             >
               {pin.text}
             </li>
