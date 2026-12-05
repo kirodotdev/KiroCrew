@@ -67,6 +67,21 @@ describe('the memory graph node cache across a store change', () => {
     expect(cache.fresh('a')).toBe(true)
   })
 
+  it('keeps a newer read of a row that moved tiles when an older read of its old tile lands after it', () => {
+    const cache = new NodeCache()
+    cache.add('a', rows('n', 2))
+    const startedAt = cache.epoch
+    cache.markStale()
+    // The read of the new tile started after the store change and lands first.
+    const moved = { ...rows('n', 1, 1)[0], x: 99 }
+    cache.add('b', [moved])
+    // A read of the old tile that started before the change lands later, still with n1.
+    cache.add('a', rows('n', 2), startedAt)
+    expect(cache.get('n1')?.x).toBe(99)
+    // That old read keeps its tile stale, so the tile is read again.
+    expect(cache.fresh('a')).toBe(false)
+  })
+
   it('keeps a row that moved tiles drawn when its old tile is read again before its new one', () => {
     const cache = new NodeCache()
     cache.add('a', rows('n', 2))
