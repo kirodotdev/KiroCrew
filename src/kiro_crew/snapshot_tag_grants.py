@@ -22,14 +22,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import sandbox_launch_mark
-from kiro_crew.snapshot_components import _CARRIED_DOCUMENT_COMPONENTS
+from kiro_crew.snapshot_components import _CARRIED_DOCUMENT_COMPONENTS, _MAX_CARRIED_BYTES
 
 #: The bundle-root file the component carries. Never a data-home path: a restore
 #: never installs it, it reads it.
 CARRIED_TAG_GRANTS = _CARRIED_DOCUMENT_COMPONENTS["tag-grants"]
-
-#: Bounds the read of a bundle's copy, like the grant store's own reader.
-_MAX_CARRIED_BYTES = 2 * 1024 * 1024
 
 
 def stage_carried_grants(mc: Path, stage: Path, record_skip: Callable[[str, str], None]) -> None:

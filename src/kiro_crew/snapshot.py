@@ -140,6 +140,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _JSON_OBJECT_LISTS,
     _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
+    _MAX_CARRIED_BYTES,
     _MERGE_NEVER_INSTALLS_FILES,
     _NAMED_WORKSPACE_PREFIX,
     _NAMED_WORKSPACE_TREES,
@@ -250,7 +251,6 @@ if TYPE_CHECKING:
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
 from kiro_crew.snapshot_tag_grants import (  # noqa: F401 - facade re-exports
-    _MAX_CARRIED_BYTES,
     CARRIED_TAG_GRANTS,
     read_carried_grants,
     restore_pending_grants,

@@ -597,6 +597,9 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
 #: document and a restore reads it (`snapshot_tag_grants`).
 _CARRIED_DOCUMENT_COMPONENTS: dict[str, str] = {"tag-grants": "tag-grants-carried.json"}
 
+#: Bounds every read of a carried document, like the grant store's own reader.
+_MAX_CARRIED_BYTES = 2 * 1024 * 1024
+
 
 #: Component trees whose ROOT may be a link this product follows on purpose.
 #: `member_folder._open_folder` supports a ``members`` that is a link
