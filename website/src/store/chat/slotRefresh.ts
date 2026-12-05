@@ -22,6 +22,7 @@ import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { walkWindowBackTo } from './windowWalk'
 import { recordSlotRead } from '../../dev/slotReadCounts'
+import { settleToolLogFromRows } from './activity'
 
 /** The two row kinds a person decides on and the client stamps locally: a tool
  *  permission and an MCP server's elicitation. Both are held out of a refreshed
@@ -792,6 +793,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       }
       setPagingCursor(state, keptCursor.hasMore, keptCursor.nextBefore)
       seedContextUsage(state, key, action.payload.context)
+      settleToolLogFromRows(state.toolLog, messages, action.payload.readStartedAt)
     })
     .addCase(warmSlotCache.fulfilled, (state, action) => {
       if (!action.payload) return
@@ -1094,5 +1096,8 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         }
       }
       seedContextUsage(state, key, action.payload.context)
+      // A mounted background pane's tool log misses a `tool_result` sent while
+      // the socket was down, as the active one does.
+      settleToolLogFromRows(state.slotActivity[key]?.toolLog, fetchedMessages, action.payload.readStartedAt)
     })
 }
