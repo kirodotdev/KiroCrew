@@ -629,9 +629,29 @@ export function stepAwaitsReply(
   if (node.actions) return node.actions.includes('reply')
   if (FINISHED_STEP.has(node.status) || node.status === 'running') return false
   if (node.status === 'paused') return true
-  const sessionId = node.sessionId
+  return sessionAwaitsMessage(row, node.sessionId)
+}
+
+/** KAS lists a `question` with no `toolCallId` from this session: it waits for
+ *  the person's next message there. */
+function sessionAwaitsMessage(row: Pick<KasRunRow, 'attention'>, sessionId: string | null | undefined): boolean {
   if (!sessionId) return false
   return row.attention.some(a => a.kind === 'question' && a.toolCallId == null && a.sessionId === sessionId)
+}
+
+/**
+ * Whether the step instance waits on the person, so its row and its chat read
+ * "Needs you": KAS lists a question for it, by its node path (`waitingFor:
+ * 'input'`) or by its session. A step that is only paused (the person paused
+ * the run, or KAS parked it for another reason) does not, though it still
+ * takes a reply ({@link stepAwaitsReply}). Never for a terminal run.
+ */
+export function stepNeedsYou(
+  row: Pick<KasRunRow, 'attention' | 'status'>,
+  node: Pick<KasRunNode, 'waitingFor' | 'sessionId'> | null | undefined,
+): boolean {
+  if (!node || isTerminalRun(row)) return false
+  return node.waitingFor === 'input' || sessionAwaitsMessage(row, node.sessionId)
 }
 
 // ── Parity controls: run / node capabilities, pause reasons, includes, dock ──
@@ -764,7 +784,7 @@ export function pauseLine(row: Pick<KasRunRow, 'pause' | 'nodes' | 'status'>): K
     case 'awaiting_input':
       return {
         reason: pause.reason,
-        text: step ? i18nT('apps.workflows.kas.pause_awaiting_step', { step }) : i18nT('apps.workflows.kas.waiting_reply'),
+        text: step ? i18nT('apps.workflows.kas.pause_awaiting_step', { step }) : i18nT('apps.workflows.kas.state_needs_you'),
         detail,
       }
     case 'plan_approval':
@@ -1025,10 +1045,10 @@ export function watchOutcomeLabel(node: Pick<KasRunNode, 'type' | 'watchOutcome'
   }
 }
 
-/** A step row's "Needs approval" / "Waiting for you" tag from `waitingFor` (gap 23). */
+/** A step row's "Needs approval" / "Needs you" tag from `waitingFor` (gap 23). */
 export function nodeWaitLabel(node: Pick<KasRunNode, 'waitingFor'>): string | null {
   if (node.waitingFor === 'approval') return i18nT('apps.workflows.kas.needs_approval')
-  if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.waiting_for_you')
+  if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.state_needs_you')
   return null
 }
 

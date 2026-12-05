@@ -149,7 +149,8 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       run: () => slotKey && reconnect.mutate(slotKey),
       title: i18nT('apps.workflows.kas.reconnect_hint'),
     },
-    stop: { label: i18nT('apps.workflows.kas.stop'), Icon: Square, run: () => void stop() },
+    // "Stop run" names what ends, and is the confirm's own button text too.
+    stop: { label: i18nT('apps.workflows.kas.stop_run'), Icon: Square, run: () => void stop() },
     retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => retry.mutate({ workflowId }) },
     restart: { label: i18nT('apps.workflows.kas.run_again'), Icon: RotateCw, run: () => void again() },
     'open-chat': {

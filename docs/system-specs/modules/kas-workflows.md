@@ -910,13 +910,35 @@ row; a Task Runner card keeps its Stop under its More menu, with the same
 confirm, since Open run takes one of the card line's two button places
 (`buttons` and `menuOnly` of `useKasRunControls`); no row of the steps tree has
 a Stop, whatever a step's `actions` list. Stop
-shows the word Stop even where the other controls are icons, as a plain button
+reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
+button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
 and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to; the hand-off to the agent is offered only where the surface
 holds no unsent draft (a launch form's inputs, a question's picked answers, a
 step's reply).
+
+A step that waits on the person has one name, Needs you, the word the run's own
+badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists
+a question for it, by its node path (`waitingFor: 'input'`) or as a `question`
+with no `toolCallId` from its session (`stepNeedsYou`). The run view's badge, the
+line under its header and the dock's line (`{{step}} · Needs you`), a run card's
+line (`Needs you: {{step}}`), the pause line of a run parked on that answer
+(`{{step}} needs you.`), the step's row and its tag, and the step chat's last line
+all use it. A step that is only paused, because the person paused the run or Kiro
+Agent parked it for another reason, reads Paused on its row and on that last line;
+its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
+
+The dock sits on the composer and opens and closes as one element. The card
+that holds its toggle (the stacked dock's front card with its "+2 more" pill,
+or the combined card's summary line) stays where it is in both states, and the
+runs it hides unfold above it on the composer's row spring, the one that needs
+the person most nearest to it; while the stack is closed, the card edges of
+the hidden runs peek out above the front card. The toggle therefore stays
+under the pointer that clicked it and keeps its width, so no row's Stop takes
+its spot. Under `prefers-reduced-motion` the dock reaches the same end state
+with no motion.
 
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed

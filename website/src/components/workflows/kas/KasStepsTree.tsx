@@ -12,8 +12,8 @@
  * switches which instance the chat below shows.
  *
  * Given the live run (`row`) a failed step's row offers Retry when KAS allows
- * it, and rows say which step waits for a reply. No row offers Stop: the run's
- * one Stop sits at the top right of its card or view.
+ * it, and rows say which step needs the person and which is only paused. No row
+ * offers Stop: the run's one Stop sits at the top right of its card or view.
  */
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Eye, GitBranch, RotateCw, Split, Workflow } from 'lucide-react'
@@ -24,13 +24,14 @@ import { i18nT } from '../../../i18n/t'
 import {
   includeMemberLabel,
   includeStepCount,
+  isTerminalRun,
   loopIterationCount,
   nodeDisplayStatus,
   nodeWaitLabel,
   retryWaitLine,
-  stepAwaitsReply,
   stepDurationMs,
   stepIterationInstances,
+  stepNeedsYou,
   watchOutcomeLabel,
 } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
@@ -46,7 +47,7 @@ function nodeDuration(node: KasRunNode): string | null {
 }
 
 /** The run a tree belongs to, so its rows can offer Retry and say which step
- *  waits for a reply. Null for a plan preview. */
+ *  needs the person. Null for a plan preview. */
 const TreeRunContext = createContext<KasRunRow | null>(null)
 
 /**
@@ -368,8 +369,10 @@ function TreeRow({
   const shown = selectedIdx >= 0 ? instances[selectedIdx] : node
   const pagerIndex = selectedIdx >= 0 ? selectedIdx : instances.length - 1
 
-  const waiting = run ? stepAwaitsReply(run, shown) : false
-  // A step row's second fact, in priority order (gap 1 / 23).
+  const needsYou = run ? stepNeedsYou(run, shown) : false
+  // A step row's second fact, in priority order (gap 1 / 23). A step that
+  // waits on the person reads "Needs you", the run's own word for it; one that
+  // is only paused reads "Paused", though it still takes a reply.
   const retry = retryWaitLine(shown)
   const waitTag = nodeWaitLabel(shown)
   const watchLine = isWatch ? watchOutcomeLabel(shown) : null
@@ -377,16 +380,18 @@ function TreeRow({
     ? { text: retry, warn: true, testid: 'kas-step-retry-wait' }
     : waitTag
       ? { text: waitTag, warn: true, testid: 'kas-step-wait' }
-      : waiting
-        ? { text: i18nT('apps.workflows.kas.waiting_reply'), warn: true, testid: 'kas-step-waiting' }
-        : watchLine
-          ? { text: watchLine, warn: false, testid: 'kas-watch-outcome' }
-          : shown.reason
-            ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
-            : null
+      : needsYou
+        ? { text: i18nT('apps.workflows.kas.state_needs_you'), warn: true, testid: 'kas-step-waiting' }
+        : run && !isTerminalRun(run) && shown.status === 'paused'
+          ? { text: stepStatusLabel(shown.status), warn: false, testid: 'kas-step-paused' }
+          : watchLine
+            ? { text: watchLine, warn: false, testid: 'kas-watch-outcome' }
+            : shown.reason
+              ? { text: shown.reason, warn: false, testid: 'kas-step-reason' }
+              : null
   const cells = (
     <>
-      <StatusCell status={nodeDisplayStatus(shown)} spoken={waiting ? i18nT('apps.workflows.kas.waiting_reply') : stepStatusLabel(nodeDisplayStatus(shown))} selected={selected} />
+      <StatusCell status={nodeDisplayStatus(shown)} spoken={needsYou ? i18nT('apps.workflows.kas.state_needs_you') : stepStatusLabel(nodeDisplayStatus(shown))} selected={selected} />
       <NameCell lanes={lanes}>
         <span className={`truncate min-w-0 ${shown.status === 'aborted' || shown.status === 'skipped' ? 'text-muted' : ''}`}>{label}</span>
       </NameCell>

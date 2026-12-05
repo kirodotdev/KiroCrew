@@ -164,7 +164,7 @@ describe('KasRunDetail', () => {
       }),
       { approvals: [kasApproval()] },
     )
-    expect(screen.getByTestId('kas-detail-blocking')).toHaveTextContent('Fix — Waiting for an answer')
+    expect(screen.getByTestId('kas-detail-blocking')).toHaveTextContent('Fix · Needs you')
     expect(screen.getByTestId('kas-approval')).toBeInTheDocument()
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'fix', 'loop/fix'))
   })
@@ -312,7 +312,7 @@ describe('KasRunDetail', () => {
     expect(meta.className).toMatch(/\bmin-w-0\b/)
     expect(meta.className).not.toMatch(/\bshrink-0\b/)
     expect(screen.getByTestId('kas-created-by').className).toMatch(/\bmin-w-0\b/)
-    expect(within(meta).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(within(meta).getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
   })
 
   it("has one Stop, at the header's right, and none on the running step's row", () => {
@@ -324,7 +324,7 @@ describe('KasRunDetail', () => {
     // Then: the view's only Stop is the run's, in the header's meta and controls group
     const stops = screen.getAllByRole('button', { name: /stop/i })
     expect(stops).toHaveLength(1)
-    expect(within(screen.getByTestId('kas-run-meta')).getByRole('button', { name: /^stop$/i })).toBe(stops[0])
+    expect(within(screen.getByTestId('kas-run-meta')).getByRole('button', { name: /^stop run$/i })).toBe(stops[0])
     expect(within(screen.getByTestId('kas-steps-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 

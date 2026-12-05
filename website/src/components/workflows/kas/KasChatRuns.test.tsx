@@ -81,7 +81,7 @@ describe('KasChatRuns — list', () => {
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
     expect(within(row).getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
-    expect(within(row).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByText('Other')).toBeNull()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-with-kas')
   })
@@ -118,7 +118,7 @@ describe('KasChatRuns — list', () => {
     const first = within(sections[0]).getByTestId('kas-panel-row')
     expect(first.querySelector('[data-icon="warning"]')).not.toBeNull()
     expect(first.querySelector('[data-icon="running"]')).toBeNull()
-    expect(within(within(completed).getAllByTestId('kas-panel-row')[0]).queryByRole('button', { name: /^stop$/i })).toBeNull()
+    expect(within(within(completed).getAllByTestId('kas-panel-row')[0]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
   })
 
   it('Show more lists every finished run and becomes a Show less pinned at the bottom, which folds them back', async () => {
