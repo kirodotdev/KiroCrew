@@ -3386,6 +3386,18 @@ skips what is already there. There is no "not running"
 state: a gateway that stopped or crashed resumes every `running` and
 `undoing` job at boot by itself.
 
+A page view shows a job only once it has seen it copying or undoing, or
+started it: a copy or undo still running is shown when the page opens, with
+its progress, and stays after it ends until the person closes it (the same ✕
+as a notice, at the row's top right, on a finished, undone or ended row only)
+or leaves. Leaving the Memory page, reloading, opening it elsewhere or
+switching the store starts a new view, which shows no ended copy; the Memories
+and Graph tabs of one store share one view (`MemoryCopyView`, keyed by the
+store in `MemoryTab.tsx`). Closing a row only hides it: the job record and its
+copies are untouched, and that copy's Undo is gone from the page with it. The
+list routes still return every kept job, ended ones too; the page filters.
+What a view saw and closed lives in memory only, never in storage.
+
 Both memory pages show the same row (`MemoryCopyTo.tsx`): a bot's page lists
 the copies into it (`GET /api/memory/copy-jobs?store=`), and every page lists
 the copies it sent (`GET /api/memory/copy-jobs/outgoing?store=`, which finds
@@ -3412,11 +3424,10 @@ copy has stopped reading, and the copies an ended undo could not check
 (`undo.unchecked`, not the ones kept because they changed), each counting only
 those rows and absent at zero; so is a pressed Undo that did not start. Every
 notice on the block has the shared `ErrorNotice` close control ("Dismiss").
-A closed job notice (a failure end, failed rows, unchecked copies) is kept in
-this browser's `localStorage` (`memoryCopyClosed.ts`, not backed up to the
-host) with the count it showed, so a reload keeps it closed; it shows again
-when its count grows, and a new copy (a new job) or a new Undo (a new run)
-brings its own. Closing a press's notice (no reply, a refused press, a busy
+A closed job notice (a failure end, failed rows, unchecked copies) stays
+closed for the page view with the count it showed; it shows again when its
+count grows, and a new copy (a new job) or a new Undo (a new run) brings its
+own. Closing a press's notice (no reply, a refused press, a busy
 pair, a stale Undo) drops it from this page only, and closing a failed read
 holds until a read of that list works again; the lists keep reading on their
 own. Closing never takes a way to retry: Undo and Copy to… stay where they

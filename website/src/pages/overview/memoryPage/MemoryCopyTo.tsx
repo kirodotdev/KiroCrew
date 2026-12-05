@@ -14,14 +14,16 @@
  *
  * Both memory pages show the same row: a bot's page lists the copies into it,
  * and every page lists the copies it sent (`/api/memory/copy-jobs/outgoing`).
+ * A page view shows only the jobs it saw copying or undoing, or started; an
+ * ended one stays until the person closes it or leaves (`MemoryCopyView`).
  * The lists are read again every two seconds only while a row is copying or
  * undoing and the tab is visible, and after every press; the row's counts and
  * bar move only when a read brings a new number.
  */
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, X } from 'lucide-react'
 import { api } from '../../../api/client'
 import { Btn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
@@ -34,7 +36,6 @@ import type { GraphBoxPick } from './memoryJump'
 import { MEMORY_QUERY_PREFIXES, MEMORY_STORES_KEY, MemoryStoreAvatar, useMemoryStores } from '../MemoryStoreCard'
 import { errorText } from '../memoryRecordParts'
 import type { SeedItem } from '../memorySeedBatches'
-import { useClosedNotices } from './memoryCopyClosed'
 import { crewDisplayName } from '../../../components/AgentSelector'
 
 /** The reasons a copy ended because something failed, as opposed to a person's
@@ -233,13 +234,43 @@ function keep(client: QueryClient, from: string, job: MemoryCopyJob) {
 const ownPress = (shown: MemoryCopyJob, reply: MemoryCopyJobReply) =>
   reply.stale && reply.job.run === shown.run + 1 && (reply.job.phase === 'undoing' || reply.job.phase === 'undone')
 
+/** What one view of a memory page remembers about its copies, in memory only:
+ *  the jobs it saw copying or undoing, or started (only those show once they end),
+ *  the ended rows the person closed, and the notices they closed with the count
+ *  each showed (a larger count shows it again). Leaving the Memory page, a reload
+ *  or another store starts a new view, so an ended copy is not shown again; the
+ *  Memories and Graph tabs of one store share one view. */
+type CopyView = { seen: Set<string>; closedRows: Set<string>; closedNotices: Map<string, number>; changed: () => void }
+
+function useCopyViewState(saw: Iterable<string> = []): CopyView {
+  const [kept] = useState(() => ({ seen: new Set<string>(saw), closedRows: new Set<string>(), closedNotices: new Map<string, number>() }))
+  const [tick, setTick] = useState(0)
+  const changed = useCallback(() => setTick(value => value + 1), [])
+  // A new object each change, so every row that reads it renders again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is the change
+  return useMemo(() => ({ ...kept, changed }), [kept, changed, tick])
+}
+
+const CopyViewContext = createContext<CopyView | null>(null)
+
+/** One view of a memory page for its copies: wrap a store's page in it, keyed by
+ *  the store, so its tabs share what they saw and another store starts afresh.
+ *  *saw* names jobs the view counts as already seen (tests start mid-view with it). */
+export function MemoryCopyView({ children, saw }: { children: ReactNode; saw?: Iterable<string> }) {
+  return <CopyViewContext.Provider value={useCopyViewState(saw)}>{children}</CopyViewContext.Provider>
+}
+
 /** One copy's row: who to whom and which copy, what is happening, and what can be done now. */
-function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCopyJob; from: string; readFailed: boolean; targetName?: string; onReply: (reply: MemoryCopyJobReply) => void }) {
+function JobRow({ job, from, readFailed, targetName, onReply, view }: { job: MemoryCopyJob; from: string; readFailed: boolean; targetName?: string; onReply: (reply: MemoryCopyJobReply) => void; view: CopyView }) {
   const { t } = useTranslation()
   const openStore = useContext(MemoryStoreOpenContext)
   const named = useNamed()
   const copyError = useCopyError()
-  const { isClosed, close } = useClosedNotices()
+  const isClosed = (key: string, count: number) => (view.closedNotices.get(key) ?? -1) >= count
+  const close = (key: string, count: number) => { view.closedNotices.set(key, count); view.changed() }
+  // An ended row can be closed; one still copying or undoing cannot.
+  const closable = job.state === 'done' || job.state === 'undone' || job.state === 'ended'
+  const closeName = t('components.errorNotice.dismiss')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   // How far the undo had got when this tab's Undo came back stale, or null.
@@ -302,7 +333,7 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
     ? t(REASON_KEYS[reason], { target, store: reason.startsWith('source_') ? source : target })
     : ''
   const why = job.state === 'ended' ? reasonLine(job.reason) : ''
-  // What a closed notice is remembered under (`memoryCopyClosed`): the job, the
+  // What a closed notice is remembered under in this page view: the job, the
   // run for an undo's notice (a new Undo is a new run), and which notice.
   const whyKey = `${job.job_id}:${job.run}:reason:${job.reason ?? ''}`
   const failedKey = `${job.job_id}:failed`
@@ -326,8 +357,13 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
   // Not a live region: the counts change at every poll and would be read out each
   // time. The progress bar carries the progress for assistive technology.
   return <div role="group" aria-label={title} data-copy-job={job.job_id} className="space-y-2 rounded-xl border border-border bg-card px-3 py-2 text-[13px]">
-    <p className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{title}</span>
-      {job.started_at && <span className="text-[12px] text-muted">{t('memoryPage.copy_started_at', { time: fmtDateTime(job.started_at) })}</span>}</p>
+    <div className="flex items-start gap-2">
+      <p className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2"><span className="font-medium">{title}</span>
+        {job.started_at && <span className="text-[12px] text-muted">{t('memoryPage.copy_started_at', { time: fmtDateTime(job.started_at) })}</span>}</p>
+      {/* The same close control as a notice: the row leaves this page view, the job is untouched. */}
+      {closable && <button type="button" className="-mr-1 -my-1.5 inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-md border-none bg-transparent p-0 text-muted transition-colors hover:text-text-strong"
+        aria-label={closeName} title={closeName} onClick={() => { view.closedRows.add(job.job_id); view.changed() }}><X size={14} aria-hidden="true" /></button>}
+    </div>
     {/* A failure (unreadable store, full disk, repeated errors) is a notice. The other
         ends are states the owner caused (a deleted bot, a restore, a provider): a line. */}
     {why && (FAILED_REASONS.has(job.reason ?? '')
@@ -370,6 +406,8 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
   const copyError = useCopyError()
   const named = useNamed()
   const [starting, setStarting] = useState<Starting | null>(null)
+  const ownView = useCopyViewState()
+  const view = useContext(CopyViewContext) ?? ownView
   const [unfinished, setUnfinished] = useState<string | null>(null)
   // A closed read failure stays closed until a read of that list works again:
   // it holds the time of the last read that worked when it was closed.
@@ -466,6 +504,7 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
       if (code === 'copy_job_unfinished' && job) {
         setStarting(null)
         setUnfinished(job.job_id)
+        view.seen.add(job.job_id)
         keep(client, from, job)
         reread()
         return
@@ -475,6 +514,7 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
       return
     }
     setStarting(null)
+    view.seen.add(reply.job.job_id)
     keep(client, from, reply.job)
     reread()
   }
@@ -493,7 +533,14 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
 
   // A press with no reply whose job a poll now lists did start: its row says so,
   // so the "may have started" line goes.
-  const landed = !!starting?.uncertain && rows.some(row => row.job.action_id === starting.actionId)
+  const landedRow = starting?.uncertain ? rows.find(row => row.job.action_id === starting.actionId) : undefined
+  const landed = !!landedRow
+  // This view shows a job it saw copying or undoing, or started; an ended job
+  // stays until the person closes it or leaves. Marking is idempotent, so a
+  // render that runs twice marks the same jobs.
+  if (landedRow) view.seen.add(landedRow.job.job_id)
+  for (const row of rows) if (ACTIVE.has(row.job.state)) view.seen.add(row.job.job_id)
+  const visible = rows.filter(row => view.seen.has(row.job.job_id) && !view.closedRows.has(row.job.job_id))
   let pressLine = null
   if (starting && !landed) {
     const name = storeName(starting.target)
@@ -520,12 +567,12 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
   }
   // The refusal's line holds only while that copy is still running, as the polls show it.
   const blocked = unfinished ? rows.find(row => row.job.job_id === unfinished && ACTIVE.has(row.job.state))?.job : undefined
-  const status = pressLine || readLines.length || rows.length ? <div className="space-y-2">
+  const status = pressLine || readLines.length || visible.length ? <div className="space-y-2">
     {readLines}
     {pressLine}
     {/* A press refused because a copy of the pair is running: a failed request, said once. */}
     {blocked && <ErrorNotice message={t('memoryPage.copy_busy', { store: named(blocked.target_store) })} askAgent onDismiss={() => setUnfinished(null)} />}
-    {rows.map(row => <JobRow key={row.job.job_id} job={row.job} from={from} readFailed={row.readFailed} targetName={row.targetName} onReply={onReply} />)}
+    {visible.map(row => <JobRow key={row.job.job_id} job={row.job} from={from} readFailed={row.readFailed} targetName={row.targetName} onReply={onReply} view={view} />)}
   </div> : null
   // A press whose Start has not answered holds Copy to…, so one press makes one job.
   return { start, running: !!starting && !starting.error, status }

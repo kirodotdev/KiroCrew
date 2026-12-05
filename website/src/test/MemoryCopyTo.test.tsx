@@ -25,7 +25,7 @@ const { api } = vi.hoisted(() => ({ api: {
 } }))
 vi.mock('../api/client', () => ({ api }))
 const { default: MemoryList } = await import('../pages/overview/memoryPage/MemoryList')
-const { MemoryStoreOpenContext, WATCH_MS, barValue, copyTargets, useMemoryCopy } = await import('../pages/overview/memoryPage/MemoryCopyTo')
+const { MemoryCopyView, MemoryStoreOpenContext, WATCH_MS, barValue, copyTargets, useMemoryCopy } = await import('../pages/overview/memoryPage/MemoryCopyTo')
 
 /** A line of the copy as the page renders it: its catalog key and values. */
 const tx = (key: string, params?: Record<string, unknown>) => i18next.t(key.includes('.') ? key : `memoryPage.${key}`, params) as string
@@ -72,7 +72,6 @@ const listed = (job: MemoryCopyJob) => { api.memoryCopyJobsOutgoing.mockResolved
 beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
-  localStorage.removeItem('kirocrew:memory-copy-closed')
   api.memoryRecords.mockResolvedValue({ entries: [LESSON], total: 1, has_more: false, facets: { kind: { directive: 1 } } })
   api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
   api.memoryRecordHistory.mockResolvedValue({ entries: [], has_more: false, current_revision: 1 })
@@ -87,10 +86,14 @@ function Copy({ source, onStart, onCopied }: { source: string; onStart?: (start:
   onStart?.(copy.start)
   return <>{copy.status}</>
 }
-function Harness({ source = STORE, onStart, open, onCopied }: { source?: string; onStart?: (start: Start) => void; open?: (store: string) => void; onCopied?: () => void }) {
-  return <MemoryStoreOpenContext.Provider value={open ?? null}><Copy source={source} onStart={onStart} onCopied={onCopied} /></MemoryStoreOpenContext.Provider>
+/** The job ids these tests use. Most tests start mid-view, as if the page had
+ *  watched each job run (`saw`); the page-view tests pass `saw={[]}`. */
+const SEEN = [ID, ...'abcde0123456789'.split('').map(c => c.repeat(32))]
+function Harness({ source = STORE, onStart, open, onCopied, saw = SEEN }: { source?: string; onStart?: (start: Start) => void; open?: (store: string) => void; onCopied?: () => void; saw?: string[] }) {
+  return <MemoryStoreOpenContext.Provider value={open ?? null}><MemoryCopyView saw={saw}><Copy source={source} onStart={onStart} onCopied={onCopied} /></MemoryCopyView></MemoryStoreOpenContext.Provider>
 }
-const buttons = (row: HTMLElement) => within(row).queryAllByRole('button').map(b => b.textContent)
+/** The row's buttons by their text, leaving out the close controls (named, no text). */
+const buttons = (row: HTMLElement) => within(row).queryAllByRole('button').filter(b => b.getAttribute('aria-label') !== tx('components.errorNotice.dismiss')).map(b => b.textContent)
 /** The row of the job *id* once a read has listed it. */
 const rowOf = async (id = ID) => {
   let row: HTMLElement | null = null
@@ -313,8 +316,7 @@ describe('each row says what is happening and offers only what can work now', ()
       // On the page it was copied from, Open goes to the target's memory page.
       // A copy that ended on a failure hands it to the agent too.
       const failed = ['repeated_error', 'source_gone'].includes((over as { reason?: string }).reason ?? '')
-      // The notice's close control has no text, only its name.
-      expect(buttons(row)).toEqual([...(failed ? [tx('components.askAgent.ask_the_agent'), ''] : []), ...(undo ? [UNDO()] : []), OPEN()])
+      expect(buttons(row)).toEqual([...(failed ? [tx('components.askAgent.ask_the_agent')] : []), ...(undo ? [UNDO()] : []), OPEN()])
     })
   }
 
@@ -700,51 +702,44 @@ describe('a person can close every notice on the copy block', () => {
     fireEvent.click(within(notice).getByRole('button', { name: CLOSE() }))
   }
 
-  it('failed rows: closing hides it, a reload keeps it closed, more failures bring it back, and Undo stays', async () => {
+  /** The lists are read again: the idle refresh. */
+  const reread = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(25_000) }) }
+
+  it('failed rows: closing hides it, more failures bring it back, and Undo stays', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ failed: 2 })))
-    const first = renderWithProviders(<Harness />)
+    renderWithProviders(<Harness />)
     closeIn(await rowOf(), failed(2))
     expect(screen.queryByText(failed(2))).toBeNull()
     expect(buttons(await rowOf())).toEqual([UNDO()])
-    first.unmount()
-    const again = renderWithProviders(<Harness />)
-    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
+    await reread()
     expect(screen.queryByText(failed(2))).toBeNull()
-    again.unmount()
-    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ failed: 3 })))
-    renderWithProviders(<Harness />)
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ failed: 3, revision: 9 })))
+    await reread()
     expect(await screen.findByText(failed(3))).toBeVisible()
   })
 
-  it('unchecked copies: closing hides it across a reload, and a new Undo run brings it back', async () => {
-    const undone = (run: number, count: number) => doneView({ phase: 'undone', state: 'undone', run, undo: { forgot: 2, kept: 0, absent: 0, unchecked: count, left: 0 } })
+  it('unchecked copies: closing hides it, and a new Undo run brings it back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const undone = (run: number, count: number) => doneView({ phase: 'undone', state: 'undone', run, revision: run, undo: { forgot: 2, kept: 0, absent: 0, unchecked: count, left: 0 } })
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(undone(2, 1)))
-    const first = renderWithProviders(<Harness />)
+    renderWithProviders(<Harness />)
     closeIn(await rowOf(), unchecked(1))
     expect(screen.queryByText(unchecked(1))).toBeNull()
     // Undo again is still offered for the copy it could not check.
     expect(buttons(await rowOf())).toEqual([UNDO()])
-    first.unmount()
-    const again = renderWithProviders(<Harness />)
-    expect(await screen.findByText(n('copy_undone', 2))).toBeVisible()
-    expect(screen.queryByText(unchecked(1))).toBeNull()
-    again.unmount()
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(undone(3, 1)))
-    renderWithProviders(<Harness />)
+    await reread()
     expect(await screen.findByText(unchecked(1))).toBeVisible()
   })
 
-  it('why a copy stopped: closing hides it across a reload, and Undo stays', async () => {
+  it('why a copy stopped: closing hides it, and Undo stays', async () => {
     const line = tx('copy_reason_disk_full')
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(view({ phase: 'ended', state: 'ended', reason: 'disk_full', actions: ['undo'] })))
-    const first = renderWithProviders(<Harness />)
+    renderWithProviders(<Harness />)
     closeIn(await rowOf(), line)
     expect(screen.queryByText(line)).toBeNull()
     expect(buttons(await rowOf())).toEqual([UNDO()])
-    first.unmount()
-    renderWithProviders(<Harness />)
-    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
-    expect(screen.queryByText(line)).toBeNull()
   })
 
   it('no reply to Copy: closing drops the press, and a new press can still be sent', async () => {
@@ -789,5 +784,73 @@ describe('a person can close every notice on the copy block', () => {
     const read = (await screen.findByText(tx('copy_err_try_later'))).closest('[role="status"]') as HTMLElement
     fireEvent.click(within(read).getByRole('button', { name: CLOSE() }))
     expect(screen.queryByText(tx('copy_err_try_later'))).toBeNull()
+  })
+})
+
+describe('a page view shows the copies it saw run, until they are closed or the page is left', () => {
+  const CLOSE = () => tx('components.errorNotice.dismiss')
+  /** The row's own close control, in its top line (a notice's is lower down). */
+  const rowClose = (row: HTMLElement) => within(row.firstElementChild as HTMLElement).queryByRole('button', { name: CLOSE() })
+  const reread = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(WATCH_MS + 50) }) }
+
+  it('a copy seen running stays once it ends, with a close control; reopening the page shows it no more', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(view()))
+    const first = renderWithProviders(<Harness saw={[]} />)
+    const running = await rowOf()
+    expect(rowClose(running)).toBeNull()
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ revision: 9 })))
+    await reread()
+    expect(await screen.findByText(n('copy_copied', 5))).toBeVisible()
+    expect(rowClose(await rowOf())).not.toBeNull()
+    first.unmount()
+    renderWithProviders(<Harness saw={[]} />)
+    await waitFor(() => expect(api.memoryCopyJobsOutgoing.mock.calls.length).toBeGreaterThan(2))
+    await reread()
+    expect(document.querySelector(`[data-copy-job="${ID}"]`)).toBeNull()
+  })
+
+  it('a copy or an undo still running is shown when the page opens, without a close control', async () => {
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(
+      view({ job_id: 'a'.repeat(32) }),
+      view({ job_id: 'b'.repeat(32), phase: 'undoing', state: 'undoing' }),
+      doneView({ job_id: 'c'.repeat(32) }),
+    ))
+    renderWithProviders(<Harness saw={[]} />)
+    for (const id of ['a', 'b']) expect(rowClose(await rowOf(id.repeat(32)))).toBeNull()
+    expect(document.querySelector(`[data-copy-job="${'c'.repeat(32)}"]`)).toBeNull()
+  })
+
+  it('a copy this page started stays once it ends, even if no read saw it running', async () => {
+    const done = doneView()
+    api.memoryCopyJobStart.mockImplementation(async () => listed(done))
+    let start: Start = async () => {}
+    renderWithProviders(<Harness saw={[]} onStart={s => { start = s }} />)
+    await act(async () => { await start(JUNIPER, { selection: SELECTION, count: 12 }) })
+    expect(rowClose(await rowOf())).not.toBeNull()
+  })
+
+  it('two finished copies in one view show two rows, and each closes on its own', async () => {
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ job_id: 'a'.repeat(32) }), doneView({ job_id: 'b'.repeat(32), started_at: '2026-12-02T11:00:00Z' })))
+    renderWithProviders(<Harness />)
+    fireEvent.click(rowClose(await rowOf('a'.repeat(32)))!)
+    expect(document.querySelector(`[data-copy-job="${'a'.repeat(32)}"]`)).toBeNull()
+    const other = await rowOf('b'.repeat(32))
+    fireEvent.click(rowClose(other)!)
+    expect(document.querySelector(`[data-copy-job="${'b'.repeat(32)}"]`)).toBeNull()
+    // Closing sends nothing: the job and its copies are untouched.
+    expect(api.memoryCopyJobUndo).not.toHaveBeenCalled()
+  })
+
+  it('the Memories and Graph tabs of one store share one view: a row closed in one stays closed in the other', async () => {
+    api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView()))
+    function Tabs({ tab }: { tab: 'list' | 'graph' }) {
+      return <MemoryCopyView saw={[ID]}>{tab === 'list' ? <Copy key="list" source={STORE} /> : <Copy key="graph" source={STORE} />}</MemoryCopyView>
+    }
+    const page = renderWithProviders(<Tabs tab="list" />)
+    fireEvent.click(rowClose(await rowOf())!)
+    page.rerender(<Tabs tab="graph" />)
+    await waitFor(() => expect(api.memoryCopyJobsOutgoing).toHaveBeenCalled())
+    expect(document.querySelector(`[data-copy-job="${ID}"]`)).toBeNull()
   })
 })
