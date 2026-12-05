@@ -925,6 +925,11 @@ describe('KasLoginGate', () => {
       'href',
       'https://app.kiro.dev/account/device?user_code=ABCD-EFGH',
     )
+    // The link itself is on screen too, as a link: a press that opens nothing
+    // (desktop hand-off failed, embedded web view) still leaves a way on.
+    const shown = screen.getByRole('link', { name: 'https://app.kiro.dev/account/device?user_code=ABCD-EFGH' })
+    expect(shown).toHaveAttribute('href', 'https://app.kiro.dev/account/device?user_code=ABCD-EFGH')
+    expect(shown).toHaveAttribute('target', '_blank')
     // With no host drawing them, the screen keeps its heading and hint.
     expect(screen.getByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(screen.getByTestId('kas-login-code-heading')).toHaveTextContent('Check the page shows this code')
@@ -976,6 +981,12 @@ describe('KasLoginGate', () => {
     // The explicit re-open button covers a blocked popup.
     fireEvent.click(screen.getByRole('button', { name: 'Open the sign-in page again' }))
     expect(openSpy).toHaveBeenCalledTimes(2)
+    // The address itself is on screen too, as a link: an open the blocker or
+    // the desktop hand-off swallowed still leaves a way on.
+    expect(screen.getByRole('link', { name: 'https://app.kiro.dev/signin?state=s1' })).toHaveAttribute(
+      'href',
+      'https://app.kiro.dev/signin?state=s1',
+    )
   })
 
   it('after 30 s the browser wait says the sign-in is not finished, and Start over begins it again', async () => {

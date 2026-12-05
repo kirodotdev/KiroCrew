@@ -10165,6 +10165,11 @@
       "check_updates": "Controlla gli aggiornamenti",
       "refused": "Questo link non può aprire quel posto.",
       "open_settings": "Apri Impostazioni"
+    },
+    "externalOpenFailed": {
+      "title": "Impossibile aprire il browser",
+      "copy": "Copia link",
+      "copied": "Copiato"
     }
   },
   "hooks": {

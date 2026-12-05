@@ -5168,6 +5168,11 @@
       "check_updates": "Check for updates",
       "refused": "This link can’t open that place.",
       "open_settings": "Open Settings"
+    },
+    "externalOpenFailed": {
+      "title": "Couldn't open your browser",
+      "copy": "Copy link",
+      "copied": "Copied"
     }
   },
   "hooks": {

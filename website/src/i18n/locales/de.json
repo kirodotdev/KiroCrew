@@ -9958,6 +9958,11 @@
       "check_updates": "Nach Updates suchen",
       "refused": "Dieser Link kann diesen Ort nicht öffnen.",
       "open_settings": "Einstellungen öffnen"
+    },
+    "externalOpenFailed": {
+      "title": "Browser konnte nicht geöffnet werden",
+      "copy": "Link kopieren",
+      "copied": "Kopiert"
     }
   },
   "hooks": {

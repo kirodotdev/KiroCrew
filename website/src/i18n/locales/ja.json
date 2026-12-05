@@ -9751,6 +9751,11 @@
       "check_updates": "アップデートを確認",
       "refused": "このリンクではその場所を開けません。",
       "open_settings": "設定を開く"
+    },
+    "externalOpenFailed": {
+      "title": "ブラウザーを開けませんでした",
+      "copy": "リンクをコピー",
+      "copied": "コピーしました"
     }
   },
   "hooks": {
