@@ -130,8 +130,6 @@ describe('Copy to… in the selection toolbar', () => {
     expect(within(menu).getByText(tx('copy_to_title', { count: 1, formatted: '1' }))).toBeVisible()
     expect(within(menu).queryByText(tx('global_memory'))).toBeNull()
     expect(within(menu).getByRole('menuitem', { name: /maple/ })).toHaveAttribute('aria-disabled', 'true')
-    // Each bot's count says what it counts: that bot's memories.
-    expect(within(within(menu).getByRole('menuitem', { name: /juniper/ })).getByText(tx('copy_target_size', { count: 4, formatted: '4' }))).toBeVisible()
     fireEvent.click(within(menu).getByRole('menuitem', { name: /juniper/ }))
     expect(onSelectingChange).toHaveBeenCalledWith(false)
     const row = await rowOf()
@@ -380,7 +378,7 @@ describe('each row says what is happening and offers only what can work now', ()
     const failed = (count: number) => tx('copy_failed_rows', { count, formatted: String(count) })
     const unchecked = (count: number) => tx('copy_unchecked_rows', { count, formatted: String(count) })
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(
-      // 3 forgotten at the source and 2 failed: "Deleted at source 3", and the notice says 2.
+      // 3 forgotten at the source and 2 failed: "Already deleted 3", and the notice says 2.
       doneView({ job_id: 'a'.repeat(32), deleted: 3, failed: 2 }),
       // An undo that kept 4 changed copies and could not check 1: the notice says 1.
       doneView({ job_id: 'b'.repeat(32), phase: 'undone', state: 'undone', undo: { forgot: 2, kept: 4, absent: 0, unchecked: 1, left: 0 } }),

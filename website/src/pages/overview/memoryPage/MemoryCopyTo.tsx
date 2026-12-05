@@ -156,18 +156,13 @@ export function CopyToMenu({ store, count, disabled, onPick, className = 'min-h-
     <DropdownMenuTrigger asChild disabled={disabled || !count}><Btn className={className} disabled={disabled || !count}>{t('memoryPage.copy_to')}<ChevronDown className="lucide-inline text-muted" aria-hidden="true" /></Btn></DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
       <DropdownMenuLabel>{t('memoryPage.copy_to_title', { count, formatted: fmtNumber(count) })}</DropdownMenuLabel>
-      {targets.map(target => {
-        const size = (target.semantic_count ?? 0) + (target.episodic_count ?? 0)
-        const known = target.semantic_count != null || target.episodic_count != null
-        return <DropdownMenuItem key={target.name} disabled={!!target.provider_replaces} onSelect={() => onPick(target)} className="items-start">
-          <MemoryStoreAvatar summary={target} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate">{storeName(target)}</span>
-            {target.provider_replaces && <span className="block text-[12px] text-muted">{t('memoryPage.copy_provider_busy')}</span>}
-          </span>
-          {known && <span className="shrink-0 text-[12px] tabular-nums text-muted">{t('memoryPage.copy_target_size', { count: size, formatted: fmtNumber(size) })}</span>}
-        </DropdownMenuItem>
-      })}
+      {targets.map(target => <DropdownMenuItem key={target.name} disabled={!!target.provider_replaces} onSelect={() => onPick(target)} className="items-start">
+        <MemoryStoreAvatar summary={target} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{storeName(target)}</span>
+          {target.provider_replaces && <span className="block text-[12px] text-muted">{t('memoryPage.copy_provider_busy')}</span>}
+        </span>
+      </DropdownMenuItem>)}
       {/* A failed stores read is not "no bots": it says so and offers to read again. */}
       {/* The hand-off is its own menu item, so the menu's keyboard focus reaches it. */}
       {/* The inline notice renders no actions: Retry is a menu item beside the hand-off. */}

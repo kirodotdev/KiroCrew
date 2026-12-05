@@ -3418,8 +3418,8 @@ already gone), then "Kept, changed in {bot} N" when not zero. The rows that
 failed and the copies an undo could not check are counted by their notices
 only, so no number is said twice. Once an Undo has begun, the row shows the
 undo only: the copy line, its notice and why the copy stopped go, and the
-title and start time stay. The Copy to… menu names each bot with its memory
-count ("80 memories"). How far a copy
+title and start time stay. The Copy to… menu names each bot by its name
+only, with no count beside it. How far a copy
 or an undo got is the bar's, not a word on the line. Failures are
 `ErrorNotice`s with the agent hand-off, under the line they belong to: the
 rows that failed (`failed`, not the ones forgotten at the source) once the
