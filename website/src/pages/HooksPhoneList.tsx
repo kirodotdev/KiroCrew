@@ -73,7 +73,9 @@ export function HooksPhoneSort({ sort, onChange }: { sort: SortState; onChange: 
         value={key}
         onChange={k => onChange({ key: k, dir: 'asc' })}
         aria-label={i18nT('pages.hooksPage.sort_by')}
-        className={`${PHONE_CONTROL} w-auto`}
+        // Height only: the select keeps its own 16px text and shape, which stop iOS
+        // zooming the page when it takes focus.
+        className="h-11 w-auto"
         style={{ minWidth: 0 }}
       />
       <Btn
@@ -116,9 +118,9 @@ export interface HooksPhoneListProps<H extends PhoneHook> {
   eventFor: (h: H) => ReactNode
   statusFor: (h: H) => ReactNode
   lastRunFor: (h: H) => ReactNode
-  /** What the event's wire name means, when it reads as its own opposite; the meta
-   *  line carries it, so it costs no line of its own under the chip. */
-  glossFor: (h: H) => string | undefined
+  /** When the hook runs, in words where the matcher has some (a lane hook reads
+   *  "Enters Done"); otherwise the matcher as written. */
+  matcherFor: (h: H) => string
   /** The hook's opened last error, or nothing. */
   errorFor: (h: H) => ReactNode
   onTest: (id: string) => void
@@ -139,7 +141,9 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
   return (
     <ul className="m-0 list-none divide-y divide-border p-0" data-testid="hooks-phone-list">
       {p.hooks.map(h => {
-        const armed = p.armedId === h.id
+        // "Delete?" stays while the delete runs: the press that started it keeps focus
+        // and the spinner shows (useArmedDelete disarms before the request).
+        const armed = p.armedId === h.id || p.isDeleting(h.id)
         return (
           <li key={h.id} className={`py-3 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
             <div className="flex flex-col gap-2">
@@ -164,8 +168,10 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                   onClick={() => p.onConfirmDelete(h.id)}
                 >{p.isDeleting(h.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={p.isDeleting(h.id) ? 'opacity-0' : undefined}>{i18nT('pages.hooksPage.confirm_delete_hook')}</span></Btn>
               )}
-              {/* A 44px hit area around the 36x20 switch. */}
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center">{p.toggleFor(h)}</span>
+              {/* A 44px hit area around the 36x20 switch. While "Delete?" shows it
+                  takes the switch's place, so the row keeps two controls; the armed
+                  state goes back to the switch on its own after a few seconds. */}
+              {!armed && <span className="flex h-11 w-11 shrink-0 items-center justify-center">{p.toggleFor(h)}</span>}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Btn
@@ -194,9 +200,9 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                     <Pencil size={13} className="shrink-0 text-muted" />
                     <span>{i18nT('pages.hooksPage.edit')}</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem className="min-h-11 text-danger" disabled={p.isDeleting(h.id)} onSelect={() => { arming.current = true; p.onArmDelete(h.id) }}>
-                    <Trash2 size={13} className="shrink-0" />
-                    <span>{i18nT('pages.hooksPage.delete')}</span>
+                  <DropdownMenuItem className="min-h-11" disabled={p.isDeleting(h.id)} onSelect={() => { arming.current = true; p.onArmDelete(h.id) }}>
+                    <Trash2 size={13} className="shrink-0 text-danger" />
+                    <span className="text-danger">{i18nT('pages.hooksPage.delete')}</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -208,8 +214,7 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                   empty fact drops out. */}
               <p className="m-0 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]" data-testid="hooks-phone-meta">
                 {[
-                  p.glossFor(h),
-                  h.matcher || null,
+                  p.matcherFor(h) || null,
                   <span key="runs">{i18nT('pages.hooksPage.runs')} <span className="font-mono">{h.run_count}</span></span>,
                   h.last_run > 0 ? <span key="last">{p.lastRunFor(h)}</span> : null,
                 ].filter(Boolean).flatMap((item, i) => i ? [<span key={`dot${i}`} aria-hidden="true"> · </span>, item] : [item])}

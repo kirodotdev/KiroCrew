@@ -79,6 +79,10 @@ describe('hooks page — failure notices close for this page view', () => {
     const notice = await screen.findByTestId('hooks-error')
     closeIn(notice)
     expect(screen.queryByTestId('hooks-error')).toBeNull()
+    // The list is still missing, so Retry keeps one line that says what failed.
+    expect(screen.getByTestId('read-failure-closed').textContent).toContain(i18nT('pages.hooksPage.failed_to_load', { section: i18nT('pages.hooksPage.hooks') }))
+    // It is a notice, not plain text, and the main read keeps its blocking weight.
+    expect(screen.getByTestId('read-failure-closed').closest('[role="alert"]')).toBeTruthy()
     const retry = screen.getByRole('button', { name: i18nT('pages.hooksPage.retry') })
     fireEvent.click(retry)
     expect(await screen.findByTestId('hooks-error')).toBeTruthy()
@@ -98,10 +102,11 @@ describe('hooks page — failure notices close for this page view', () => {
     const title = i18nT('pages.hooksPage.failed_to_load', { section: 'Provider hooks' })
     const notice = (await screen.findByText(title)).closest('[role="alert"], [data-testid]') as HTMLElement
     closeIn(notice.parentElement as HTMLElement)
-    await waitFor(() => expect(screen.queryByText(title)).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(screen.getByTestId('read-failure-closed').textContent).toContain(title)
     const retries = screen.getAllByRole('button', { name: i18nT('pages.hooksPage.retry') })
     fireEvent.click(retries[retries.length - 1])
-    expect(await screen.findByText(title)).toBeTruthy()
+    expect(await screen.findByRole('alert')).toBeTruthy()
   })
 
   it('the unsent hooks read failure closes, Retry stays, a new failure shows again', async () => {
@@ -112,9 +117,10 @@ describe('hooks page — failure notices close for this page view', () => {
     const title = i18nT('pages.hooksPage.failed_to_load_unsent')
     await within(box).findByText(title)
     closeIn(box)
-    await waitFor(() => expect(within(box).queryByText(title)).toBeNull())
+    await waitFor(() => expect(within(box).queryByRole('alert')).toBeNull())
+    expect(within(box).getByTestId('read-failure-closed').textContent).toContain(title)
     fireEvent.click(within(box).getByRole('button', { name: i18nT('pages.hooksPage.retry') }))
-    expect(await within(screen.getByTestId('unsent-hooks-error')).findByText(title)).toBeTruthy()
+    expect(await within(screen.getByTestId('unsent-hooks-error')).findByRole('alert')).toBeTruthy()
   })
 
   it.each([

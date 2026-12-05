@@ -3,6 +3,7 @@ import { Fragment, useCallback, useState, useMemo, useRef } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { AlertTriangle, Anchor, ChevronDown, Link2, Loader2, Lock, MoreHorizontal, Pencil, Play } from 'lucide-react'
 import { api } from '../api/client'
+import type { ChatTag } from '../types'
 import { useProvider } from '../providers'
 import SkillsMultiSelect from '../components/HookSkillsSelect'
 import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, SearchInput, EmptyState } from '../components/ui'
@@ -158,6 +159,21 @@ const eventGloss = (event: string): string | undefined =>
   event === 'SessionLaneChanged'
     ? `(${i18nT('pages.hooksPage.matcher_lane_pill_gloss')})`
     : undefined
+
+/** One lane, one direction (`*added:<id>;*`), the form's "Insert a lane" writes. */
+const LANE_MOVE = /^\*(added|removed):([a-z0-9_.-]+);\*$/
+
+/** A lane hook's matcher in words ("Enters Done"), or ``undefined`` when it is not one
+ *  lane in one direction, or that lane is no longer on the board. Only a glob matcher
+ *  reads that way: in `contains` or `regex` mode the stars are taken literally, so the
+ *  hook would not run on entering the lane. */
+function laneWords(h: Pick<Hook, 'event' | 'matcher' | 'matcher_mode'>, lanes: Map<string, string>): string | undefined {
+  if (h.event !== 'SessionLaneChanged' || h.matcher_mode === 'contains' || h.matcher_mode === 'regex') return undefined
+  const move = LANE_MOVE.exec(h.matcher || '')
+  const lane = move ? lanes.get(move[2]) : undefined
+  if (!move || !lane) return undefined
+  return i18nT(move[1] === 'added' ? 'pages.hooksPage.lane_enters' : 'pages.hooksPage.lane_leaves', { lane })
+}
 
 const normalizeEvent = (e: string) => e.charAt(0).toUpperCase() + e.slice(1)
 
@@ -394,6 +410,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // A read that failed before any list arrived leaves the list unknown, not empty: the
   // page then claims no count and no "No hooks yet", only the failure and Retry.
   const hooksUnknown = Boolean(hooksErr) && hooksData === undefined
+  // A phone row says a lane hook's lane by name, from the board's tag list the form's
+  // "Insert a lane" reads (the same query key); a failed read leaves the matcher as written.
+  const hasLaneHook = hooks.some(h => h.event === 'SessionLaneChanged')
+  const { data: chatTags, error: laneErr, errorUpdatedAt: laneErrAt, refetch: refetchLanes } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags(), enabled: phone && hasLaneHook })
+  const laneNames = useMemo(() => new Map((chatTags ?? []).filter(t => t.status).map(t => [t.id, t.name] as const)), [chatTags])
   const error = hooksErr ? i18nT('pages.hooksPage.failed_to_load_hooks', { error: hooksErr instanceof Error ? hooksErr.message : String(hooksErr) }) : null
   const { data: providerHooks = {}, error: providerHookErr, errorUpdatedAt: providerHookErrAt, refetch: refetchProviderHooks } = useQuery({
     queryKey: ['provider-hooks', provider.id],
@@ -423,6 +444,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const [closed, setClosed] = useState<Record<string, number>>({})
   const open = (key: string, stamp: number) => closed[key] !== stamp
   const closer = (key: string, stamp: number) => () => setClosed(c => ({ ...c, [key]: stamp }))
+  // A closed read failure still leaves its list missing, so Retry keeps a one-line
+  // notice that says what failed; only the closed notice's detail goes away. The
+  // hooks list is the page's main read (`blocking`); the provider and unsent reads
+  // are one part of it (`partial`).
+  const closedReason = (text: string, impact: 'blocking' | 'partial') => <ErrorNotice variant="inline" impact={impact} message={text} askAgent={handoffSafe} className="flex-1 self-center" testId="read-failure-closed" />
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   // A HookForm holds unsaved name/command/matcher text while open, and the
@@ -698,8 +724,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             {/* No hand-off while a HookForm is open (`creating` / `editing`) —
                 its fields are unsaved. With no form open the failures here are
                 the hooks read or an action on an already-saved hook. A failed
-                READ's notice closes for this page view and Retry stays beside
-                it; a failed action's notice closes and has no Retry — so the
+                READ's notice closes for this page view; Retry stays beside it
+                with one line that names what failed; a failed action's notice closes and has no Retry — so the
                 row never holds more than two controls (max-two-buttons-per-row). */}
             <ErrorNotice
               message={(error && open('hooks', hooksErrAt) ? error : null) || mutError}
@@ -708,7 +734,23 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               className="flex-1"
               testId="hooks-error"
             />
+            {error && !open('hooks', hooksErrAt) && !mutError && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: i18nT('pages.hooksPage.hooks') }), 'blocking')}
             {hooksErr && <Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>}
+          </div>
+        )}
+
+        {/* The board's lane names are only for the phone list's words; without them a
+            lane hook shows its matcher as written, and this says why. */}
+        {phone && hasLaneHook && laneErr && open('lanes', laneErrAt) && (
+          <div className="mb-4 flex items-start gap-2" data-testid="lane-names-error">
+            <ErrorNotice
+              title={i18nT('pages.hooksPage.lane_names_failed')}
+              message={laneErr instanceof Error ? laneErr.message : String(laneErr)}
+              askAgent={handoffSafe}
+              onDismiss={closer('lanes', laneErrAt)}
+              className="flex-1"
+            />
+            <Btn onClick={() => refetchLanes()} className={`shrink-0 ${PHONE_CONTROL}`}>{i18nT('pages.hooksPage.retry')}</Btn>
           </div>
         )}
 
@@ -744,7 +786,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                   hooks={sortedHooks}
                   toggleFor={toggleFor}
                   eventFor={h => eventFor(h, true)}
-                  glossFor={h => eventGloss(h.event)}
+                  matcherFor={h => laneWords(h, laneNames) ?? h.matcher}
                   // A hook with no run and no mark has no status to show.
                   statusFor={h => (h.last_status || dormantMark(h.event) ? statusFor(h, true) : null)}
                   lastRunFor={lastRunFor}
@@ -1003,6 +1045,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 onDismiss={closer('unsent', unsentHookErrAt)}
                 className="flex-1"
               />
+              {!open('unsent', unsentHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load_unsent'), 'partial')}
               <Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
           )}
@@ -1018,6 +1061,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 onDismiss={closer('provider', providerHookErrAt)}
                 className="flex-1"
               />
+              {!open('provider', providerHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection }), 'partial')}
               <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
@@ -1151,13 +1195,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             // A failed unsent read leaves the list unknown: its notice above says so,
             // and "none configured" would claim what nobody read.
             phone ? (
-              // On a phone the empty state is its two lines of text, not a tall card.
+              // On a phone the empty state is one line of text, not a tall card.
               <div className="text-[13px] text-muted" data-testid="empty-state">
                 <div className="font-medium">{i18nT('pages.hooksPage.none_configured', { section: provider.labels.hooksSection })}</div>
-                {provider.labels.configFile && <div>{i18nT('pages.hooksPage.configure_via', { path: provider.labels.configFile })}</div>}
               </div>
             ) : (
-            <EmptyState icon={<Link2 className="lucide-inline" />} title={i18nT('pages.hooksPage.none_configured', { section: provider.labels.hooksSection })} subtitle={provider.labels.configFile ? i18nT('pages.hooksPage.configure_via', { path: provider.labels.configFile }) : ''} />
+            <EmptyState icon={<Link2 className="lucide-inline" />} title={i18nT('pages.hooksPage.none_configured', { section: provider.labels.hooksSection })} />
             )
           )}
         </Card>
