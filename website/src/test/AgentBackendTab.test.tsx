@@ -1546,6 +1546,7 @@ describe('AgentBackendTab shared probe eligibility', () => {
   it.each([
     ['host', { installed: 'missing', missing_components: ['claude-agent-acp'] }, 'This host cannot provide that sandbox', "Host can't sandbox"],
     ['setting', {}, 'the sandbox is turned off', 'Sandbox turned off'],
+    ['platform', { installed: 'missing', missing_components: ['claude-agent-acp'] }, 'so Claude Code does not run here. Choose an agent here that runs on Windows', "Host can't sandbox"],
   ] as const)('a %s sandbox refusal names its cause on the row and in the detail', async (cause, over, why, badge) => {
     acpBackendsMock.mockResolvedValue({
       backends: [probeRow('kiro'), probeRow('claude', { ...over, sandbox_refusal: cause })],
