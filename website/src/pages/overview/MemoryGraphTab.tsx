@@ -122,11 +122,15 @@ function neededTiles(view: View, size: Size, kinds: string[] | undefined, bounds
   const kindKey = kinds?.join(',') || 'all'
   if (!bounds) return { kindKey, tiles: [] as Tile[] }
   if (total <= PAGE_ROWS) return { kindKey, tiles: [{ key: 'whole', box: bounds }] }
-  const seen = visibleBox(view, size, inView ? 0 : FETCH_MARGIN)
+  // The whole store is read from its bounds, wherever the camera is: a camera left
+  // outside bounds that shrank (memories forgotten elsewhere) still gets every tile
+  // read again, so no tile it held keeps a memory that is gone.
+  if (!inView) return { kindKey, tiles: tilesFor(bounds, gridStep(bounds)) }
+  const seen = visibleBox(view, size, 0)
   // Tiles outside the layout hold nothing and are never read.
   const clip: GraphBbox = [Math.max(seen[0], bounds[0]), Math.max(seen[1], bounds[1]), Math.min(seen[2], bounds[2]), Math.min(seen[3], bounds[3])]
   if (clip[0] > clip[2] || clip[1] > clip[3]) return { kindKey, tiles: [] as Tile[] }
-  return { kindKey, tiles: tilesFor(inView ? clip : bounds, gridStep(bounds)) }
+  return { kindKey, tiles: tilesFor(clip, gridStep(bounds)) }
 }
 
 /** The last store's tiles, kept while the tab is unmounted (the page left in the
