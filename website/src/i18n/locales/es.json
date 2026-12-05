@@ -19407,6 +19407,8 @@
         "task_runner_save_failed": "No se pudo guardar el ajuste de Task Runner. Inténtalo de nuevo.",
         "show_discover": "Mostrar Descubrir en la barra lateral",
         "show_discover_hint": "Desactivado, Descubrir sale de la barra lateral izquierda solo en este navegador. Ábrelo con Descubrir apps en la página Biblioteca o desde Buscar en todo. Mientras está desactivado, el número de actualizaciones de apps se muestra en Biblioteca.",
+        "keep_bots_roster_open": "Mantener abierta la lista de Bots en la página Bots",
+        "keep_bots_roster_open_hint": "Abre la página Bots con la lista de Bots junto al chat, en todas las pestañas y ventanas de este navegador. Si cierras la lista, sigue cerrada hasta que vuelvas a abrir la página Bots. En el móvil, este ajuste no se aplica.",
         "channels": "Mostrar Canales",
         "channels_hint": "Desactivado, Canales sale de la barra lateral izquierda y de Buscar en todo. No se borra ni se detiene nada: tus canales y los agentes que trabajan en ellos se conservan.",
         "channels_save_failed": "No se pudo guardar el ajuste de Canales. Inténtalo de nuevo.",

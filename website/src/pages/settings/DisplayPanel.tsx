@@ -48,6 +48,7 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
+import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -923,6 +924,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
+          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>

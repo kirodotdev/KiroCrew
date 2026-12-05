@@ -3222,6 +3222,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "display.keep-running-in-the-background-after-closing-the-window"
   },
   {
+    "id": "display.keep-the-roster-open-on-the-bots-page",
+    "label": "Keep the roster open on the Bots page",
+    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
+    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "view"
+    }
+  },
+  {
     "id": "display.language",
     "label": "Language",
     "labelKey": "settings.display.language.label",
