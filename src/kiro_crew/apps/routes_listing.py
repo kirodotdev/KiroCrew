@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import list_app_processes
 from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
 from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
@@ -107,6 +108,11 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
     installed = list_apps()
     for app in installed:
         _stamp_installed_trust_repository(app)
+        # For a script listing the apps, as `kirocrew app list` prints it; absent
+        # when its read raises. The dashboard's own marks read the grant rows.
+        waiting = permissions_waiting_note.has_permissions_waiting(app["name"])
+        if waiting is not None:
+            app["permissionsWaiting"] = waiting
     # Same ``update`` field the single-app route carries, and for a reason that
     # is not symmetry for its own sake: a side-panel tab reads its row from this
     # endpoint while a routed page reads the other, so an app's own
