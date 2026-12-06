@@ -466,7 +466,11 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         operation="chat.tag_adopt",
         outcome="allowed",
         source="dashboard",
-        resources=f"{tid} carried={mint_policy}" if confirm_carried else tid,
+        resources=(
+            f"{tid} carried={mint_policy}"
+            if confirm_carried
+            else f"{tid} declined={carried_policy}" if carried_policy is not None else tid
+        ),
     )
     return web.json_response(response_row)
 

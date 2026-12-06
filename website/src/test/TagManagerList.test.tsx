@@ -599,9 +599,13 @@ describe('TagManagerList — agent policy A1', () => {
     )
     try {
       renderList({ mode: 'manage' })
-      fireEvent.click(await screen.findByRole('button', { name: 'Keep human only' }))
+      const button = await screen.findByRole('button', { name: 'Keep human only' })
+      const listedBefore = vi.mocked(api.chatTags).mock.calls.length
+      fireEvent.click(button)
       await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, { decline_carried: 'add-remove' }))
       expect(await screen.findByText('Agent permissions could not be set up for this tag. Try again.')).toBeInTheDocument()
+      // The conflict refetches the list, so the row can show the settled grant.
+      await waitFor(() => expect(vi.mocked(api.chatTags).mock.calls.length).toBeGreaterThan(listedBefore))
       expect(screen.queryByText('The restored permission changed. Review the tag again.')).toBeNull()
     } finally {
       if (listed) vi.mocked(api.chatTags).mockImplementation(listed)

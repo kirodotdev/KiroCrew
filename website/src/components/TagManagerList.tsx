@@ -255,6 +255,9 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
         rowId: variables.id,
         message: policyErrorMessage(error, i18nT('components.tagManagerList.adoption_failed')),
       })
+      // A 409 means the tag changed since this tab listed it (for example,
+      // another tab confirmed the carried grant): refetch so the row shows it.
+      if ((error as { status?: unknown } | null)?.status === 409) void queryClient.invalidateQueries({ queryKey: ['chat-tags'] })
     },
   })
   const deleteTagMutation = useMutation({
