@@ -1209,7 +1209,7 @@ new ones.
 ### Memory dashboard surfaces
 
 The shared memory editor keeps the existing global V1 Key/Value/Set action
-inside the lazily loaded Overview memory drill-in. The shell shows the shared
+inside the lazily loaded Settings → Memory page. The shell shows the shared
 `ContentSkeleton` while that chunk loads; the member/store URL remains the
 navigation owner throughout loading. This keeps record editing and recovery
 tools out of the initial dashboard bundle. The create action remains
