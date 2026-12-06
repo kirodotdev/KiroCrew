@@ -675,7 +675,7 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     await waitFor(() => expect(reconciles()).toBe(before + 1))
   })
 
-  it('a memory a check names that the picture does not hold is kept out of every later picture', async () => {
+  it('a memory a check names that the picture does not hold is kept out of a read begun before the check', async () => {
     const C = gid(3)
     const { result } = await drawn()
     // A read begun before the check, whose answer holds C.
@@ -685,12 +685,54 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(ready({ gone: [C], gone_at: 'G2' }) as never)
     await act(async () => { await result.current.checkGone() })
-    const rows = { status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5), NODE(C, 0.7)], cursor: null }
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue(rows as never)
-    await act(async () => { land(rows) })
+    // The read started after the check is the server's answer, which no longer holds C.
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null } as never)
+    await act(async () => { land({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5), NODE(C, 0.7)], cursor: null }) })
     await waitFor(() => expect(result.current.swapStamp()).toBeGreaterThan(0))
     expect(result.current.picture?.ids).toEqual([A, B])
     expect(await loadPicture('s').then(p => p?.ids)).toEqual([A, B])
+  })
+
+  it('a memory written again under the key of one a check named is drawn by the next read', async () => {
+    const { result } = await drawn()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [B], gone_at: 'G2' }) as never)
+    await act(async () => { await result.current.checkGone() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A]))
+    // B is set again: same key, so the same graph id. A read started after the check returns it.
+    await waitFor(() => expect(result.current.refreshing).toBe(false))
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    // Forgotten again: hidden again, and the next read that still returns it
+    // (begun before this check) does not draw it.
+    let land: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
+    const asked = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(asked + 1))
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [B], gone_at: 'G3' }) as never)
+    holdTiles()
+    await act(async () => { await result.current.checkGone() })
+    expect(result.current.picture?.ids).toEqual([A])
+    await act(async () => { land({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+    expect(result.current.picture?.ids).toEqual([A])
+  })
+
+  it('takes a gone list of many memories out in one pass and one redraw', async () => {
+    const { result } = await drawn()
+    const before = result.current.forgets
+    // The two the picture holds, and a thousand more the store forgot.
+    const many = [A, B, ...Array.from({ length: 1000 }, (_v, i) => gid(100 + i))]
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: many, gone_at: 'G2' }) as never)
+    holdTiles()
+    const pictures = new Set<unknown>()
+    const seen = renderHook(() => { const p = useGraphPicture('s', { now: () => 5000 }); pictures.add(p.picture); return p }, { wrapper: wrapper() })
+    pictures.clear()
+    await act(async () => { await result.current.checkGone() })
+    expect(result.current.picture?.ids).toEqual([])
+    expect(result.current.forgets).toBe(before + 1)
+    // One new picture, not one per memory.
+    expect(pictures.size).toBe(1)
+    seen.unmount()
   })
 
   it('a stored copy is drawn but answers no input until its first check answers', async () => {

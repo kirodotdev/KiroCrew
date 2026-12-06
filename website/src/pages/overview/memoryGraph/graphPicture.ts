@@ -139,13 +139,25 @@ export function applyDetails(p: Picture, details: Iterable<GraphNodeRow>): boole
 
 /** The picture without one memory (forgotten on this page, or found gone). */
 export function withoutDot(p: Picture, id: string): Picture {
-  const at = p.ids.indexOf(id)
-  if (at < 0) return p
-  const keep = <T extends Uint8Array | Float64Array | Int32Array>(a: T) => a.filter((_v, i) => i !== at) as T
-  const kind = KINDS[p.kinds[at]]
-  const totals = { ...p.totals, [kind]: Math.max(0, (p.totals[kind] ?? 1) - 1) }
-  const topics = p.topics.map(t => (t.id === p.clusters[at] ? { ...t, count: Math.max(0, t.count - 1) } : t))
-  return { ...p, totals, topics, ids: p.ids.filter((_v, i) => i !== at), kinds: keep(p.kinds), xs: keep(p.xs), ys: keep(p.ys), clusters: keep(p.clusters), weights: keep(p.weights) }
+  return withoutDots(p, new Set([id]))
+}
+
+/** The picture without every memory in `ids`, in one pass (p itself when it holds none). */
+export function withoutDots(p: Picture, ids: ReadonlySet<string>): Picture {
+  if (!ids.size) return p
+  const keepAt = p.ids.map(id => !ids.has(id))
+  if (keepAt.every(Boolean)) return p
+  const keep = <T extends Uint8Array | Float64Array | Int32Array>(a: T) => a.filter((_v, i) => keepAt[i]) as T
+  const totals = { ...p.totals }
+  const left = new Map<number, number>()
+  keepAt.forEach((k, i) => {
+    if (k) return
+    const kind = KINDS[p.kinds[i]]
+    totals[kind] = Math.max(0, (totals[kind] ?? 1) - 1)
+    left.set(p.clusters[i], (left.get(p.clusters[i]) ?? 0) + 1)
+  })
+  const topics = p.topics.map(t => (left.has(t.id) ? { ...t, count: Math.max(0, t.count - left.get(t.id)!) } : t))
+  return { ...p, totals, topics, ids: p.ids.filter((_v, i) => keepAt[i]), kinds: keep(p.kinds), xs: keep(p.xs), ys: keep(p.ys), clusters: keep(p.clusters), weights: keep(p.weights) }
 }
 
 /** How far a read has come, for the one bar: `build` while the server builds the

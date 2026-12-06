@@ -97,11 +97,15 @@ export class NodeCache {
   /** A memory forgotten on this page: gone from every tile now, and left out of
    *  any read that started before the next store change (`markStale`), which
    *  the server answers without it. */
-  forget(id: string) {
-    this.forgotten.set(id, this.epoch + 1)
-    if (!this.nodes.has(id)) return
-    for (const [key, ids] of this.tiles) if (ids.includes(id)) this.tiles.set(key, ids.filter(i => i !== id))
-    this.nodes.delete(id); this.refs.delete(id); this.moving.delete(id)
+  forget(id: string) { this.forgetAll([id]) }
+
+  /** Memories forgotten on this page, as `forget`, in one pass over the tiles. */
+  forgetAll(ids: readonly string[]) {
+    for (const id of ids) this.forgotten.set(id, this.epoch + 1)
+    const held = new Set(ids.filter(id => this.nodes.has(id)))
+    if (!held.size) return
+    for (const [key, tile] of this.tiles) if (tile.some(i => held.has(i))) this.tiles.set(key, tile.filter(i => !held.has(i)))
+    for (const id of held) { this.nodes.delete(id); this.refs.delete(id); this.moving.delete(id) }
     this.version++
   }
 

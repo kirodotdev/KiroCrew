@@ -287,6 +287,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The kind counts of the last graph shown here: the controls keep them while a dropped picture is read again. */
   const shownTotals = useRef<typeof totals | null>(null)
   if (ready) shownTotals.current = totals
+  /** When the last drawn picture was read: its age keeps its place, unseen, through a re-read. */
+  const shownSavedAt = useRef<number | undefined>(undefined)
+  if (ready && pic.picture) shownSavedAt.current = pic.picture.savedAt
   const boundsRef = useRef(overview?.bounds)
   boundsRef.current = overview?.bounds
   const totalRef = useRef(selectedTotal)
@@ -1413,7 +1416,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const gone = useCallback((id: string) => { forgotten(id); picRef.current.forget(id) }, [forgotten])
   // A memory forgotten anywhere leaves at the next check; an opened detail of one closes.
   useEffect(() => { if (pic.answering) { const held = heldHoverRef.current; heldHoverRef.current = null; held?.() } }, [pic.answering])
-  useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { for (const id of ids) forgotten(id); setOpened(o => (o && ids.includes(o.id) ? null : o)) })
+  useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { if (ids.length) { cacheRef.current.forgetAll(ids); if (cosmosRef.current) liveFns.current.refreshShown('tiles') } setOpened(o => (o && ids.includes(o.id) ? null : o)) })
   /** The opened memory as the drawn picture names it: its id under the build it was
    *  opened at (`at`); after a rebuild named every memory anew, the row with its record
    *  (`ref`). Null: the picture holds no row of it with its record read. */
@@ -1500,10 +1503,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The title never breaks inside itself; on a narrow screen the age and Refresh
   // wrap below it as one group, and the bar sits under them.
   const name = <span className="inline-flex items-center gap-2 whitespace-nowrap"><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
+  // A dropped picture read again: the frame, the title row and the controls stay, off; only the canvas is cleared.
+  const rereading = !overview && pic.drops > 0 && pic.refreshing && shownTotals.current !== null
+  // One title row in every state, the Card's first child, so it is the same element
+  // (and a grouped frame lifts it out of the box alike) when a re-read starts and ends.
   const title = <CardTitle className="flex-wrap gap-y-1">
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
-    {overview && <span className={drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} /></span>}
+    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
   </CardTitle>
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
   if (failed) return <Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
@@ -1511,10 +1518,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
-  // A dropped picture read again: the frame and the controls stay, off; only the canvas is cleared.
-  if (!overview && pic.drops > 0 && pic.refreshing && shownTotals.current) {
-    const t = shownTotals.current
-    return <Card className="mb-0 max-w-none"><GraphRereading name={name} controls={controls({ fact: t.fact || 0, directive: t.lesson || 0, episode: t.episode || 0 }, { off: true })} height={height} bar={pic.bar} steps={pic.steps} /></Card>
+  if (rereading) {
+    const t = shownTotals.current!
+    return <Card className="mb-0 max-w-none">{title}<GraphRereading controls={controls({ fact: t.fact || 0, directive: t.lesson || 0, episode: t.episode || 0 }, { off: true })} height={height} bar={pic.bar} steps={pic.steps} /></Card>
   }
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
