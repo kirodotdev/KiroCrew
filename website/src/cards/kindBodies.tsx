@@ -240,6 +240,7 @@ export function HookRiskNote() {
   return (
     <Trans
       i18nKey="components.changeCards.risk_hook"
+      values={{ runs_before: i18nT('components.changeCards.field_hook_matcher') }}
       components={{ hooks: <Link to="/hooks" className="text-accent underline" data-testid="change-card-hooks-link" /> }}
     />
   )

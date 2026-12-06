@@ -477,17 +477,48 @@ describe('change card', () => {
   it.each([
     ['bot_deleted', 'refusal_hook_bot_deleted'],
     ['folder_moved', 'refusal_hook_folder_moved'],
-  ])('offers no Create after a %s refusal, closed or not: the card asks for a new one', async (code, key) => {
-    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'gone', code }, { status: 409 })))
+  ])('leaves one control after a %s refusal, and a way to ask for a new card', async (code, key) => {
+    server.use(
+      http.post('/api/hooks', () => HttpResponse.json({ error: 'gone', code }, { status: 409 })),
+      http.post('/api/cards/:id/cancel', () => HttpResponse.json({ card: { ...pending[0], status: 'cancelled' } })),
+      http.post('/api/cards/:id/dismiss', () => HttpResponse.json({ ok: true })),
+    )
     pending = [card({ kind: 'hook.create', plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null } })]
+    reduxStore.dispatch({ type: 'chat/stageToMainComposer', payload: null })
     renderCards()
     fireEvent.click(await screen.findByTestId('change-card-apply'))
-    const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
-    await waitFor(() => expect(error()).toContain(L(key)))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L(key)))
+    // No press, no Decline: the line's ✕ is the card's one control.
     expect(screen.queryByTestId('change-card-apply')).toBeNull()
-    fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
-    expect(error()).toBe('')
-    expect(screen.queryByTestId('change-card-apply')).toBeNull()
+    expect(screen.queryByTestId('change-card-cancel')).toBeNull()
+    expect(screen.queryByTestId('change-card-dismiss')).toBeNull()
+    expect(screen.queryByTestId('change-card-footer')).toBeNull()
+    // The way forward stages a request in this chat's box and sends nothing.
+    fireEvent.click(within(notice()).getByRole('button', { name: L('ask_new_card') }))
+    expect(reduxStore.getState().chat.mainComposerAppend).toEqual({ slot: SLOT, text: L('ask_new_card_prompt') })
+    fireEvent.click(within(notice()).getByRole('button', { name: L('dismiss_card') }))
+    await waitFor(() => expect(calls.map(c => c.url)).toContain('/api/cards/c1/dismiss'))
+  })
+
+  it('names the bot to ask, and the folder that moved, when the card knows them', async () => {
+    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'moved', code: 'folder_moved' }, { status: 409 })))
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: '', scope_folder: '/work/repo' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: '', folder: '/work/repo' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L('refusal_hook_folder_moved_named', { folder: '/work/repo' })))
+    expect(within(notice()).getByRole('button', { name: L('ask_bot_new_card', { name: 'Ray Bot' }) })).toBeTruthy()
+    // No tick can lead to a press any more.
+    for (const id of ['change-card-hook-scope-bot', 'change-card-hook-scope-folder', 'change-card-hook-scope-all']) {
+      expect((screen.getByTestId(id) as HTMLInputElement).disabled, id).toBe(true)
+    }
   })
 
   it('keeps Create after a refusal a retry can clear, and shows the next failure again', async () => {
@@ -514,6 +545,12 @@ describe('change card', () => {
     renderCards()
     fireEvent.click(await screen.findByTestId('change-card-apply'))
     await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain(i18nT('components.changeCards.refusal_hook_bot_deleted_named', { name: 'Release Helper' })))
+    // The deleted bot is never named as the one to ask.
+    const notice = screen.getByTestId('change-card-error')
+    expect(within(notice).getByRole('button', { name: L('ask_new_card') })).toBeTruthy()
+    expect(notice.textContent).not.toContain(L('ask_bot_new_card', { name: 'Release Helper' }))
+    // The card's one control says what it does where a pointer user reads it.
+    expect(within(notice).getByRole('button', { name: L('dismiss_card') }).textContent).toBe(L('dismiss_card'))
   })
 
   it('reads what a hook does above the warning, and keeps the other rows below it', async () => {
@@ -532,8 +569,13 @@ describe('change card', () => {
     const lead = await screen.findByTestId('change-card-lead')
     // The bot's words, then the system's: what happens when the hook matches.
     const said = lead.textContent ?? ''
-    expect(said.indexOf('Stops git checkout')).toBeLessThan(said.indexOf(L('hook_effect_can_stop')))
+    const effect = L('hook_effect_can_stop', { runs_before: L('field_hook_matcher') })
+    expect(said.indexOf('Stops git checkout')).toBeLessThan(said.indexOf(effect))
     expect(said).toContain(L('field_hook_effect'))
+    // It names the card's own Runs before row, never "the call" or "matches".
+    expect(effect).toContain(L('field_hook_matcher'))
+    expect(effect).not.toMatch(/\bcall\b|\bmatch/i)
+    expect(screen.getByTestId('change-card-risk').textContent).not.toMatch(/\bcall\b|\bmatch/i)
     const risk = screen.getByTestId('change-card-risk')
     const rows = screen.getByTestId('change-card-rows')
     expect(lead.textContent).toContain('Stops git checkout in /work/repo')
@@ -560,7 +602,7 @@ describe('change card', () => {
   })
 
   it('shows a refused tick again after the person closed the same refusal', async () => {
-    server.use(http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'the bot on the card was deleted', code: 'bot_deleted' }, { status: 400 })))
+    server.use(http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'busy', code: 'card_busy' }, { status: 409 })))
     pending = [card({
       kind: 'hook.create',
       editable: ['scope_bot', 'scope_folder'],
@@ -571,11 +613,34 @@ describe('change card', () => {
     renderCards()
     const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
     fireEvent.click(await screen.findByTestId('change-card-hook-scope-folder'))
-    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted_named', { name: 'Ray Bot' })))
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
     fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
     expect(error()).toBe('')
     fireEvent.click(screen.getByTestId('change-card-hook-scope-folder'))
-    await waitFor(() => expect(error()).toContain(L('refusal_hook_bot_deleted_named', { name: 'Ray Bot' })))
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
+  })
+
+  it('dismisses a card whose re-preview found the bot deleted, from its one control', async () => {
+    server.use(
+      http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'the bot on the card was deleted', code: 'bot_deleted' }, { status: 400 })),
+      http.post('/api/cards/:id/cancel', () => HttpResponse.json({ card: { ...pending[0], status: 'cancelled' } })),
+      http.post('/api/cards/:id/dismiss', () => HttpResponse.json({ ok: true })),
+    )
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: 'm-1', scope_folder: '' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: 'm-1', folder: '' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-hook-scope-folder'))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L('refusal_hook_bot_deleted_named', { name: 'Ray Bot' })))
+    expect(screen.queryByTestId('change-card-cancel')).toBeNull()
+    fireEvent.click(within(notice()).getByRole('button', { name: L('dismiss_card') }))
+    // A pending card is declined, then dismissed.
+    await waitFor(() => expect(calls.map(c => c.url)).toEqual(expect.arrayContaining(['/api/cards/c1/cancel', '/api/cards/c1/dismiss'])))
   })
 
   it('fills a later step from the earlier step response', async () => {

@@ -9457,15 +9457,21 @@ A `hook.create` card shows the agent's required `does` sentence as its Does row
 multi-sentence one, or one that only repeats the name; no word list decides "generic",
 and the name's length is not counted, so both may be in any language); the line is not part of the create body, so the hook does
 not store it. The Does row is labelled as the proposing bot's own words ("{bot} says",
-or "The bot says" when the card does not know the bot). Below it, a "When it matches"
+or "The bot says" when the card does not know the bot). Below it, a "What it does"
 row (`hook_effect`) is written by the system from the hook's event, never from agent
-text: the card only offers PreToolUse, whose command may stop the call and tell the agent
-why, so the row says the hook can stop the call and that the command decides each time.
-Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
+text: the card only offers PreToolUse, whose command may stop the step and tell the agent
+why, so the row says that before each step listed under the card's "Runs before" row the
+command checks the step and can stop it. The warning names the same row, never "the call"
+or "matches". Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
 warning, whose last sentence links to the Hooks page; a created card's result line
-carries the same link. A press refused because the card's bot was deleted (named when
-the card knows it) or its folder now resolves elsewhere is terminal: the card no longer
-renders Create, and the line asks for a new card; any other refusal keeps Create. The card's Why row is the agent's required `reason`. The tool
+carries the same link. A press or a tick refused because the card's bot was deleted
+(named when the card knows it) or its folder now resolves elsewhere (named, as the Runs
+in row shows it) is terminal: the card renders no Create, no Decline and no footer, its
+Runs in boxes are disabled, and its error line carries the way forward, a link "Ask {bot}
+for a new card" that stages a request in this chat's own message box without sending it
+(`stageToMainComposer`), and one ✕ named "Dismiss card" that dismisses the card (a
+pending card is declined first). Any other refusal keeps Create. `propose_change` for a
+`hook.create` kind is refused with `use_propose_hook`, naming the tool. The card's Why row is the agent's required `reason`. The tool
 asks for one full first-person sentence; `change_card_hook.reason_line` checks only its
 shape (one line, one sentence, ending punctuation, no hidden characters) and sends a
 reason that fails it back to the agent before a card is raised. No word list decides

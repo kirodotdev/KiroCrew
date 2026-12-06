@@ -29,6 +29,8 @@ import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
 import { MEMBER_GOALS_QUERY_PREFIX, MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
+import { useAppDispatch } from '../store'
+import { stageToMainComposer } from '../store/chatSlice'
 
 // The card can mount inside a dialog's zoom-in; a layout height ignores that scale.
 const layoutHeight = (node: HTMLElement) => node.offsetHeight
@@ -269,6 +271,18 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => report(problemFrom(e)))
   }, [card, remove, report])
 
+  // After a terminal refusal the card's one control: a refused press leaves the
+  // card failed, a refused re-preview leaves it pending, which is declined first.
+  const dismissCard = useCallback(() => {
+    const done = card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card)) : cardsApi.dismiss(card)
+    done.then(() => remove(card.id)).catch(e => report(problemFrom(e)))
+  }, [card, remove, report])
+
+  const dispatch = useAppDispatch()
+  const stageAsk = useCallback((text: string) => {
+    dispatch(stageToMainComposer({ slot: card.slot_key, text }))
+  }, [dispatch, card.slot_key])
+
   // A refusal a fresh read resolves: a pending card is previewed again at its
   // current revision; a finished one is simply re-read.
   const recover = useCallback(() => {
@@ -289,7 +303,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // A terminal refusal (the bot or folder is gone) leaves no press to make, even
   // once its line is closed; the line asks for a new card.
   const terminal = isTerminalProblem(failure)
-  const offeredBot = (card.changes ?? []).find(c => c.field === 'hook_scope_offer') as (CardChange & { bot_name?: string }) | undefined
+  const offeredBot = (card.changes ?? []).find(c => c.field === 'hook_scope_offer') as (CardChange & { bot_name?: string; folder?: string }) | undefined
+  const askBot = offeredBot?.bot_name || ''
 
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
@@ -451,16 +466,39 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               )}
             </div>
 
-            {spec?.Option && <spec.Option card={card} disabled={busy || expired} preview={preview} />}
+            {/* After a terminal refusal no tick can lead to a press. */}
+            {spec?.Option && <spec.Option card={card} disabled={busy || expired || terminal} preview={preview} />}
 
-            {/* No hand-off: a typed secret may be unsaved here. */}
-            <ErrorNotice
-              className="mt-3"
-              variant="inline"
-              testId="change-card-error"
-              message={shownProblem ? problemText(shownProblem, { botName: offeredBot?.bot_name || undefined }) : ''}
-              onDismiss={() => setClosedProblem(failureKey)}
-            />
+            {terminal ? (
+              // The hand-off stages a request in this chat's own box and navigates
+              // nowhere, so nothing typed on the card is lost. The ✕ is the card's
+              // one control: it dismisses the card.
+              <ErrorNotice
+                className="mt-3"
+                variant="inline"
+                testId="change-card-error"
+                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined, folder: offeredBot?.folder || undefined }) : ''}
+                onDismiss={dismissCard}
+                // It removes the whole card, so its name is shown, not only its tooltip.
+                dismissLabel={i18nT('components.changeCards.dismiss_card')}
+                dismissLabelVisible
+                askAgent
+                // A deleted bot is never the one to ask: the request goes to this chat.
+                askAgentLabel={askBot && failure?.code !== 'bot_deleted' ? i18nT('components.changeCards.ask_bot_new_card', { name: askBot }) : i18nT('components.changeCards.ask_new_card')}
+                askAgentPrompt={i18nT('components.changeCards.ask_new_card_prompt')}
+                onStage={stageAsk}
+                actionPlacement="below-on-phone"
+              />
+            ) : (
+              // No hand-off: a typed secret may be unsaved here.
+              <ErrorNotice
+                className="mt-3"
+                variant="inline"
+                testId="change-card-error"
+                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined }) : ''}
+                onDismiss={() => setClosedProblem(failureKey)}
+              />
+            )}
             {shownProblem && wantsRefresh(shownProblem.code) && (
               <Btn className="mt-2 min-h-11" onClick={recover} disabled={busy} data-testid="change-card-refresh">
                 {i18nT('components.changeCards.refresh_preview')}
@@ -479,7 +517,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
             )}
           </div>
 
-          <div ref={footerRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3" data-testid="change-card-footer">
+          {/* A terminal refusal leaves nothing to press: its line's ✕ dismisses the card. */}
+          {!terminal && <div ref={footerRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3" data-testid="change-card-footer">
             {card.status === 'pending' && !expired && (
               <Btn
                 className="min-h-11"
@@ -502,7 +541,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 {i18nT('components.changeCards.dismiss')}
               </Btn>
             )}
-            {!timePassed && !terminal && <Btn
+            {!timePassed && <Btn
               onFocus={() => { applyFocused.current = true }}
               onBlur={e => { if (e.relatedTarget) applyFocused.current = false }}
               // A label naming a long server wraps inside the card, like the value chips.
@@ -513,7 +552,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 : isToolAccessCard(card) ? i18nT('components.changeCards.tool_access_turn_on')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}
-          </div>
+          </div>}
         </div>
       )}
       </div>

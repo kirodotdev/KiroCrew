@@ -329,7 +329,8 @@ function toolNamesInWords(matcher: string): string {
 function changeValue(c: CardChange, v: unknown): string {
   if (c.field === 'cron_expr' && typeof v === 'string') return fmtCardCron(v)
   // What a hook does when it matches, from its event: the system's words, not the agent's.
-  if (c.field === 'hook_effect' && v === 'can_stop') return i18nT('components.changeCards.hook_effect_can_stop')
+  // It names the card's own "Runs before" row, the steps it checks, not "the call".
+  if (c.field === 'hook_effect' && v === 'can_stop') return i18nT('components.changeCards.hook_effect_can_stop', { runs_before: i18nT('components.changeCards.field_hook_matcher') })
   // A hook's empty matcher means it runs before every tool call.
   if (c.field === 'hook_matcher' && v === '') return i18nT('components.changeCards.hook_matcher_all')
   // Plain tool names read as the tools' own words, alternatives as "a or b", not as code.

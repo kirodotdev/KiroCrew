@@ -465,6 +465,11 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
         # A crewmate raises its own page offer through its kirocrew-mate tool, so the
         # asked-once record is kept; propose_change never raises it.
         return _refusal(CardError(403, "self_only", "only the Bot itself can offer this"))
+    if kind == catalog.KIND_HOOK_CREATE:
+        # The scope a hook card offers is the gateway's, from the asking chat; the
+        # agent asks through its own tool, so the refusal names it.
+        _audit(sk, "cards.propose", "denied", "gateway_resolved")
+        return _refusal(CardError(403, "use_propose_hook", "propose a hook with propose_hook"))
     if kind in catalog.GATEWAY_RESOLVED_KINDS:
         # The server entry on this card is one the gateway built; a caller-named
         # entry would be a launch line the agent wrote.
