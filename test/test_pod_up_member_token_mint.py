@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
