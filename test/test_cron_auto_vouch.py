@@ -393,31 +393,29 @@ def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
-def test_a_revocation_is_durable_even_when_the_final_narrowing_fails(tmp_path, _floor_monkeypatch):
-    """The revoked MAC goes before the save returns; only the cleanup pass fails."""
-    job_id = _owner_auto_job(tmp_path)
-    old_record = _store(tmp_path)["jobs"][0]
-    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
-    data = json.loads(vouch.read_text())
-    data["macs"].append("0" * 64)  # an older saved form the cleanup pass would drop
-    vouch.write_text(json.dumps(data))
+def test_a_revocation_covers_a_recorded_saved_form_in_one_write(tmp_path, _floor_monkeypatch):
+    """An older store's job is recorded in raw and saved (UTC) form; turning auto off
+    must drop both before the save returns, even if any later record write fails."""
+    job_id = _older_store_with_unzoned_auto_job(tmp_path)
+    raw_form = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    CronService(base_dir=tmp_path)  # host load: records the saved form too
+    _in_sandbox_add(tmp_path, _floor_monkeypatch)  # store now holds the saved form
     svc = CronService(base_dir=tmp_path)
     real = auto_vouch._write_vouched
     calls = []
 
     def flaky(store_dir, macs):
         calls.append(1)
-        if len(calls) == 2:  # the cleanup pass after the store write
+        if len(calls) >= 2:  # any write after the first one
             raise OSError("disk full")
         real(store_dir, macs)
 
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", flaky)
-    assert svc.update_job(job_id, approval_mode="") is not None  # no error: it landed
-    assert len(calls) == 2
+    assert svc.update_job(job_id, approval_mode="") is not None
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
     data = _store(tmp_path)
-    data["jobs"][0] = old_record  # the earlier granted version put back
-    _write_store(tmp_path, data)
+    data["jobs"] = [raw_form if r["id"] == job_id else r for r in data["jobs"]]
+    _write_store(tmp_path, data)  # the granted form not on disk at the revoke
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
