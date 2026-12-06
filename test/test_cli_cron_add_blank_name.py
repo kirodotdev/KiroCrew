@@ -10,6 +10,7 @@ import pytest
 
 from kiro_crew.cli_commands import _cron
 from kiro_crew.config.loader import config_dir
+from kiro_crew.cron_service.store_location import store_path
 
 
 @pytest.fixture()
@@ -49,7 +50,7 @@ def _add(**overrides) -> argparse.Namespace:
 
 
 def _stored_names() -> list[str]:
-    path = config_dir() / "crons.json"
+    path = store_path(config_dir())
     if not path.exists():
         return []
     return [row["name"] for row in json.loads(path.read_text(encoding="utf-8"))["jobs"]]
