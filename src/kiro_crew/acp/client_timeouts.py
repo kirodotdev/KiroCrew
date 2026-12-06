@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 
 from kiro_crew import constants
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY, backend_to_stored
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME as _L3_ACP_RUNTIME
 from kiro_crew.recovery.ladder import LADDER as _LADDER
 from kiro_crew.turn_limit import current_turn_limit_secs
@@ -213,6 +215,107 @@ _POST_COMPACTION_METADATA_GRACE_SECS = 5.0
 # treat the turn as done.  Handles kiro-cli silently finishing without
 # sending the JSON-RPC `result` response.
 _STALE_TURN_TIMEOUT = 90.0
+# Per-backend defaults for harnesses whose normal model wait legitimately
+# outlives the 90s default without emitting ACP frames. Antigravity streams no
+# ACP frames until a model step finishes, and on macOS the liveness oracle is
+# CPU-only (`platform_limited`), so waiting on a remote model response never
+# reads WORKING and the 90s cutoff prematurely ends live turns.
+_STALE_TURN_TIMEOUT_BY_BACKEND: dict[str, float] = {
+    ACP_BACKEND_ANTIGRAVITY: 600.0,
+}
+# Cap any user override below the resolved prompt timeout so a misconfigured
+# large value cannot disable stale-turn reaping for a truly hung backend.
+_STALE_TURN_TIMEOUT_MAX_FRACTION = 0.9
+
+
+def _configured_stale_turn_timeouts() -> dict[str, float]:
+    """Read per-backend stale-turn overrides from ``watchdog.client_stale_turn_timeouts``.
+
+    Memoized via ``config.load_memo`` so repeated turns skip full config
+    rebuilds while config files are unchanged, and degrades to ``{}`` when
+    config cannot be loaded.
+    """
+    try:
+        from kiro_crew.config import load_memo
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        def _read(cfg: KiroCrewConfig) -> tuple[tuple[str, float], ...]:
+            raw = getattr(cfg.watchdog, "client_stale_turn_timeouts", None)
+            if not isinstance(raw, dict):
+                return ()
+            items: list[tuple[str, float]] = []
+            for key, value in raw.items():
+                if not isinstance(key, str) or isinstance(value, bool):
+                    continue
+                try:
+                    secs = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(secs) and secs > 0:
+                    items.append((key.strip().lower(), secs))
+            return tuple(items)
+
+        return dict(
+            load_memo.memoized(
+                "acp.client_stale_turn_timeouts",
+                KiroCrewConfig.load,
+                _read,
+            )
+        )
+    except Exception:
+        logger.debug(
+            "stale-turn timeout config unavailable; keeping backend defaults",
+            exc_info=True,
+        )
+        return {}
+
+
+def resolve_stale_turn_timeout(backend: str) -> float:
+    """Resolve the ``AcpClient`` stale-turn silence window for ``backend``.
+
+    Lookup order:
+    1. User override in ``watchdog.client_stale_turn_timeouts`` (matched by
+       stored backend name, e.g. ``"antigravity"`` or ``"kiro"``, with raw
+       ``backend`` fallback so ``""`` also matches kiro), clamped to
+       ``_STALE_TURN_TIMEOUT_MAX_FRACTION`` of :func:`resolve_prompt_timeout`
+       so a hung turn still reaps before the outer prompt ceiling.
+    2. Backend default in :data:`_STALE_TURN_TIMEOUT_BY_BACKEND` (600s for
+       Antigravity).
+    3. Global default :data:`_STALE_TURN_TIMEOUT` (90s for all other backends).
+    """
+    overrides = _configured_stale_turn_timeouts()
+    if overrides:
+        stored = backend_to_stored(backend)
+        override = overrides.get(stored)
+        if override is None and backend != stored:
+            override = overrides.get(backend)
+        if override is not None:
+            ceiling = resolve_prompt_timeout()
+            max_window = ceiling * _STALE_TURN_TIMEOUT_MAX_FRACTION
+            if override > max_window:
+                logger.warning(
+                    "watchdog.client_stale_turn_timeouts[%r]=%.0fs exceeds %.0f%% of prompt "
+                    "timeout (%.0fs); clamping to %.0fs so hung turns still reap.",
+                    stored,
+                    override,
+                    _STALE_TURN_TIMEOUT_MAX_FRACTION * 100.0,
+                    ceiling,
+                    max_window,
+                )
+                return max_window
+            return override
+    return _STALE_TURN_TIMEOUT_BY_BACKEND.get(backend, _STALE_TURN_TIMEOUT)
+
+
+async def _resolve_stale_turn_timeout_async(backend: str) -> float:
+    """Async twin of :func:`resolve_stale_turn_timeout` for ``_prompt_loop``.
+
+    Offloads config reads to a thread so resolving overrides at turn start
+    cannot block the event loop.
+    """
+    return await asyncio.to_thread(resolve_stale_turn_timeout, backend)
+
+
 # After a tool is DISPATCHED, if no data of ANY kind (tool result, progress
 # update, permission request, completion) arrives for this many seconds, treat
 # the turn as a dead stall and exit.  Unlike _STALE_TURN_TIMEOUT this does NOT

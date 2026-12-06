@@ -250,6 +250,42 @@ def _build_power_config(power_data: dict) -> PowerConfig:
     return PowerConfig(on_battery=normalize_on_battery(section.get("on_battery")))
 
 
+def _coerce_client_stale_turn_timeouts(raw: object) -> dict[str, float]:
+    """Coerce ``watchdog.client_stale_turn_timeouts`` to ``{backend: positive_secs}``.
+
+    Keys are stripped and lowercased; non-string keys and values that are not
+    positive finite numbers (including booleans) are dropped with a warning so
+    those backends fall back to their built-in defaults.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        logger.warning(
+            "Config: watchdog.client_stale_turn_timeouts must be an object; ignoring %r",
+            raw,
+        )
+        return {}
+    out: dict[str, float] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            logger.warning(
+                "Config: watchdog.client_stale_turn_timeouts key %r must be a string; skipping",
+                key,
+            )
+            continue
+        secs = _safe_float(value, -1.0)
+        if secs <= 0:
+            logger.warning(
+                "Config: watchdog.client_stale_turn_timeouts[%r]=%r must be a positive "
+                "finite number; skipping",
+                key,
+                value,
+            )
+            continue
+        out[key.strip().lower()] = secs
+    return out
+
+
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
     section = SectionReader(WatchdogConfig, watchdog_data)
     return WatchdogConfig(
@@ -264,6 +300,9 @@ def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
         mcp_stdio_silence_secs=section.read("mcp_stdio_silence_secs", _safe_float),
         subagent_silence_secs=section.read("subagent_silence_secs", _safe_float),
         wellness_sample_secs=section.read("wellness_sample_secs", _safe_float),
+        client_stale_turn_timeouts=_coerce_client_stale_turn_timeouts(
+            section.get("client_stale_turn_timeouts")
+        ),
     )
 
 

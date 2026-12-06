@@ -59,9 +59,9 @@ from kiro_crew.acp.client_timeouts import (
     _MAX_CONSECUTIVE_EMPTY,
     _MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT,
     _READ_TIMEOUT,
-    _STALE_TURN_TIMEOUT,
     _TOOL_STALL_TIMEOUT,
     _effective_prompt_timeout_async,
+    _resolve_stale_turn_timeout_async,
 )
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
@@ -411,6 +411,7 @@ async def _prompt_loop(
         # clear the active turn's tracked consult and so allow a second walk
         # while the first is still pending.
         self._retire_liveness_state()
+        stale_turn_timeout = await _resolve_stale_turn_timeout_async(self.backend)
         # A goose run id and the steers awaiting their echo belong to one
         # turn: the new prompt's run id is announced by a frame this loop
         # has not read yet, and a steer the last turn never echoed was
@@ -549,7 +550,7 @@ async def _prompt_loop(
                     # and reap a turn that was streaming a moment earlier.
                     _idle_secs = time.monotonic() - last_seen
                     verdict, evidence = await self._consult_liveness_model_wait()
-                    if _idle_secs > _STALE_TURN_TIMEOUT:
+                    if _idle_secs > stale_turn_timeout:
                         # Past the cutoff: a backend still doing work (CPU/IO
                         # movement in its subtree — a long model generation or
                         # a spawned build) reads WORKING and we keep waiting.
@@ -634,10 +635,12 @@ async def _prompt_loop(
                                 )
                             logger.warning(
                                 "Stale turn detected for req %d on session %s — no data for %.0fs "
-                                "after text was streamed (liveness=%s: %s). Treating as complete.",
+                                "(window=%.0fs) after text was streamed (liveness=%s: %s). "
+                                "Treating as complete.",
                                 req_id,
                                 self._session_key,
                                 _idle_secs,
+                                stale_turn_timeout,
                                 verdict,
                                 evidence,
                             )
