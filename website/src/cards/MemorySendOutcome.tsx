@@ -12,6 +12,7 @@
  * rows were copied, already there or failed, not which; a per-row record in
  * `memory_copy_job` is what would let it name them.
  */
+import { useEffect, useReducer } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
@@ -23,6 +24,39 @@ import { useCardAuthor } from './cardAuthor'
 
 /** Read again this often while the copy runs (the Memory page's own watch). */
 const WATCH_MS = 2000
+
+/** Closed notices, by key, with the count each was closed at; the Memory page's
+ *  copy row keeps the same map. Kept outside the component so closing Details,
+ *  which unmounts it and reads the job again on the next open, keeps them closed.
+ *  shortcut: kept for this page load only and for the newest CLOSED_MAX keys; a
+ *  reload shows a closed notice again. Persist it if people ask. */
+const closedNotices = new Map<string, number>()
+const CLOSED_MAX = 200
+
+/** Forget every closed notice (tests). */
+export function resetClosedSendNotices(): void {
+  closedNotices.clear()
+}
+
+function useClosedNotices() {
+  const [, changed] = useReducer((n: number) => n + 1, 0)
+  return {
+    /** Closed at *count* or more: shown again only when the count grows. */
+    isClosed: (key: string, count: number) => (closedNotices.get(key) ?? -1) >= count,
+    close: (key: string, count: number) => {
+      closedNotices.delete(key)
+      closedNotices.set(key, count)
+      for (const old of closedNotices.keys()) {
+        if (closedNotices.size <= CLOSED_MAX) break
+        closedNotices.delete(old)
+      }
+      changed()
+    },
+    reopen: (key: string) => {
+      if (closedNotices.delete(key)) changed()
+    },
+  }
+}
 
 /** The `{store, job_id}` the card's undo step names, else `null`. */
 export function sendJob(card: Pick<Card, 'kind' | 'plan'>): { store: string; job_id: string } | null {
@@ -44,10 +78,18 @@ export function MemorySendOutcome({ card }: { card: Card }) {
     refetchInterval: query => (query.state.data?.jobs.find(j => j.job_id === ref?.job_id)?.state === 'copying' ? WATCH_MS : false),
   })
   const job = jobs.data?.jobs.find(j => j.job_id === ref?.job_id)
+  const notices = useClosedNotices()
+  const readKey = `${card.id}:read`
+  // A closed read notice comes back only after a read has worked and a later one failed.
+  const readOk = jobs.isSuccess && !jobs.isError
+  useEffect(() => {
+    if (readOk) notices.reopen(readKey)
+  })
   // No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave.
   const readError = (
     <ErrorNotice variant="inline" className="mt-2" testId="change-card-send-read-error"
-      message={jobs.isError ? i18nT('memoryPage.copy_err_try_later') : ''} />
+      message={jobs.isError && !notices.isClosed(readKey, 1) ? i18nT('memoryPage.copy_err_try_later') : ''}
+      onDismiss={() => notices.close(readKey, 1)} />
   )
   if (!job) return readError
   const n = (value: number) => ({ n: fmtNumber(value) })
@@ -62,15 +104,23 @@ export function MemorySendOutcome({ card }: { card: Card }) {
   const why = job.state === 'ended' && job.reason
     ? i18nT(REASON_KEYS[job.reason], { target, store: job.reason.startsWith('source_') ? source : target })
     : ''
-  const failed = job.failed > 0 && job.state !== 'copying'
+  const failedKey = `${card.id}:${job.job_id}:${job.run}:failed`
+  const whyKey = `${card.id}:${job.job_id}:${job.run}:reason:${job.reason ?? ''}`
+  const shownWhy = why && !notices.isClosed(whyKey, 1) ? why : ''
+  // More failed rows than when it was closed is a new failure: shown again.
+  const failed = job.failed > 0 && job.state !== 'copying' && !notices.isClosed(failedKey, job.failed)
     ? i18nT('memoryPage.copy_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })
     : ''
   return (
     <div className="pt-2 text-[12px] text-muted" data-testid="change-card-send-outcome">
       <p className="m-0" role="status">{line}</p>
       {readError}
-      <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-failed" message={failed} />
-      <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-stopped" message={why} />
+      {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
+      <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-failed" message={failed}
+        onDismiss={() => notices.close(failedKey, job.failed)} />
+      {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
+      <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-stopped" message={shownWhy}
+        onDismiss={() => notices.close(whyKey, 1)} />
     </div>
   )
 }
