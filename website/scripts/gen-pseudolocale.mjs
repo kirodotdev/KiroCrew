@@ -256,8 +256,8 @@ if (CHECK) {
     process.exit(1)
   }
   console.log(`OK: en-XA.json matches ${Object.keys(flatSource).length} English keys.`)
-  process.exit(0)
+  // Not `process.exit()`: it can hang Node's exit while V8 still compiles in the background.
+} else {
+  fs.writeFileSync(OUT, serialized)
+  console.log(`wrote src/i18n/locales/en-XA.json (${Object.keys(flatSource).length} keys)`)
 }
-
-fs.writeFileSync(OUT, serialized)
-console.log(`wrote src/i18n/locales/en-XA.json (${Object.keys(flatSource).length} keys)`)
