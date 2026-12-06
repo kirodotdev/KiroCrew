@@ -64,6 +64,7 @@ import collections
 import errno
 import importlib.machinery
 import importlib.util
+import json  # noqa: F401 - read by functions rebound from push_guard_record.py
 import os
 import posixpath  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import re
@@ -159,6 +160,14 @@ _TOP_LITERAL = ":(top,literal)"
 _STAGED_LIST_PREFIX = "push_guard-staged-"
 _UNRECORDED_LIST_PREFIX = "push_guard-unrecorded-"
 _STAGED_LIST_MAX_AGE_S = 24 * 3600
+# The SAFE record: one file per commit a push check passed (named by its sha, in
+# the common git dir), so a push wrapper can require the guard's verdict for the
+# exact commit it pushes instead of trusting the caller to have read it.
+_SAFE_DIR = "push_guard-safe"
+# How long a SAFE record vouches for its commit, and how far ahead of this clock
+# its time may sit.
+_SAFE_MAX_AGE_S = 30 * 60
+_SAFE_CLOCK_SKEW_S = 60
 
 # Variables that relocate the repository, index or history git reads.  A hook
 # or ``git rebase --exec`` exports some of them; the guard always means the
@@ -1027,6 +1036,14 @@ def _parse_args(argv=None):
     )
     mode.add_argument("--commit", action="store_true", help="Commit the named paths.")
     mode.add_argument("--amend", action="store_true", help="Amend HEAD with the named paths.")
+    mode.add_argument(
+        "--verify-safe",
+        default=None,
+        metavar="BRANCH",
+        help="Exit 0 only when a push check passed the exact commit BRANCH names, on "
+        "that branch, within the last {} minutes. A push wrapper runs it before "
+        "git push.".format(_SAFE_MAX_AGE_S // 60),
+    )
     message = parser.add_mutually_exclusive_group()
     message.add_argument("-m", "--message", default=None, help="Message for --commit/--amend.")
     message.add_argument(
@@ -1070,6 +1087,8 @@ def _parse_args(argv=None):
         parser.error("-m and -F are only for --commit/--amend")
     if args.paths and args.check_index:
         parser.error("--check-index takes no paths")
+    if args.verify_safe is not None and (args.paths or not args.verify_safe.strip()):
+        parser.error("--verify-safe takes one branch name and no paths")
     if args.squash == "-" or args.message_file == "-":
         parser.error(
             "{} reads a message FILE; stdin (-) is not accepted".format(
@@ -1096,6 +1115,8 @@ def _main(args):
 
     if args.check_index:
         return _check_index(git_dir, report=True)
+    if args.verify_safe is not None:
+        return _verify_safe(git_dir, args.verify_safe)
     if args.commit or args.amend:
         # The -m text as bytes, exactly as the shell passed them (any encoding).
         message = None if args.message is None else os.fsencode(args.message)
@@ -1110,6 +1131,7 @@ def _main(args):
     rc = _check_index(git_dir)
     if rc:
         return rc
+    checked = _safe_context()
     ref = message = message_path = None
     vouched = _named_paths(args.paths, os.path.realpath(_top())) if args.paths else {}
     if args.squash is not None:
@@ -1134,6 +1156,7 @@ def _main(args):
         if _sweep_check(base, git_dir):
             return EXIT_REFUSED
         print("STATUS: SAFE TO PUSH (single commit on base)")
+        record_safe(git_dir, checked)
         return 0
     head, pinned, ahead = _check_pre_squash(base, args.max_ahead)
     if args.squash is None:
@@ -1143,6 +1166,7 @@ def _main(args):
         if unknown:
             _refuse_unrecorded(unknown, "HEAD", git_dir, base, "check", args.max_ahead)
         print("STATUS: SAFE TO PUSH")
+        record_safe(git_dir, checked)
         return 0
     _squash(base, ref, head, pinned, ahead, git_dir, message, vouched)
     if not args.squash and message_path:
@@ -1324,7 +1348,7 @@ if TYPE_CHECKING:
     from push_guard_commit import _commit_by_name, _named_paths
     from push_guard_history import _check_pre_squash, _check_single_on_base
     from push_guard_index import _check_index
-    from push_guard_record import _unrecorded
+    from push_guard_record import _safe_context, _unrecorded, _verify_safe, record_safe
     from push_guard_squash import _branch_ref, _read_message, _squash, squash_message_path
 _OWNERS = _bind_owners(
     (
