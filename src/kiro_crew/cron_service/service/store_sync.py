@@ -32,6 +32,7 @@ from kiro_crew.cron_service.auto_vouch import (
     baseline_missing,
     ensure_baseline,
     publish_store,
+    retry_pending_drop,
     strip_unvouched_jobs,
     vouch_loaded_jobs,
 )
@@ -299,10 +300,11 @@ def _sync(self: CronService) -> None:
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     self._refresh_read_path()
+    retry_pending_drop(self._dir)
     if not self._path.exists():
-        if baseline_missing(self._path.parent):
+        if baseline_missing(self._dir):
             # The start-up baseline was skipped (its lock was busy): retry it.
-            ensure_baseline(self._path.parent)
+            ensure_baseline(self._dir)
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
         # Not a call to _load(): it empties _jobs, losing a reaper update made
@@ -392,7 +394,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._jobs = []
         self._reset_fingerprint()
         # A store written later starts from a recorded empty vouch (auto_vouch).
-        ensure_baseline(self._path.parent)
+        ensure_baseline(self._dir)
         return
     try:
         st = self._path.stat()
@@ -432,8 +434,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         # save that persists it must see the edge. Only a SAVE announces.
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
         # A grant only a sandboxed writer could have put there is not honoured.
-        stripped = strip_unvouched_jobs(self._path.parent, raw, document.jobs)
-        vouch_loaded_jobs(self._path.parent, raw, document.jobs, stripped, document.unknown_fields)
+        stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
+        vouch_loaded_jobs(self._dir, raw, document.jobs, stripped, document.unknown_fields)
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs

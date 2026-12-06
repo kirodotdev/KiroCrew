@@ -75,6 +75,15 @@ _LOCK_POLL_SECS = 0.01
 #: with auto approval or a Bot owner grant; the stored fields are left as they are,
 #: so a save never turns the owner's auto off. Cleared by the next readable load.
 _auto_withheld = False
+
+#: Per store directory, the ids of granted jobs loaded while the record could not be
+#: checked. A later save does not sign them unless their record was already vouched
+#: or the owner set their approval since, so a grant never checked is never signed.
+_unchecked: dict[str, set[str]] = {}
+
+#: Per store directory, MACs a failed narrowing should have dropped. The next store
+#: sync (under the store lock) drops them, so a revoked grant does not stay vouched.
+_pending_drop: dict[str, set[str]] = {}
 _MAC_LABEL = b"kirocrew-cron-auto-vouch-v1"
 
 #: The note a stripped job carries on the Schedule page until its next run.
@@ -122,14 +131,15 @@ def _inside_sandbox() -> bool:
     return sandbox_launch_mark.launched_in_sandbox() or agent_confinement_evidence() is not None
 
 
-def _mac_key() -> bytes | None:
+def _mac_key() -> bytes:
+    """The record MAC key. Raises :class:`_CannotJudge` with no persisted signing key:
+    a temporary key matches no recorded MAC, so it must not strip or vouch."""
     try:
         from kiro_crew.dashboard.token_secret import get_persisted_secret
 
         return hmac.new(get_persisted_secret(), _MAC_LABEL, hashlib.sha256).digest()
-    except Exception:  # noqa: BLE001 - no persisted key: fall back below
-        logger.debug("cron auto vouch: no persisted signing key", exc_info=True)
-        return None
+    except Exception as exc:  # noqa: BLE001 - any failure reads as "cannot judge"
+        raise _CannotJudge(f"no persisted signing key: {exc}") from exc
 
 
 def _granted(record: Any) -> bool:
@@ -143,13 +153,8 @@ def _granted(record: Any) -> bool:
     )
 
 
-def _mac(key: bytes | None, record: dict[str, Any]) -> str:
+def _mac(key: bytes, record: dict[str, Any]) -> str:
     text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    # shortcut: with no persisted signing key the digest is unkeyed. The file is
-    # still masked from every sandbox; only a file planted before the mask existed
-    # could then vouch. Upgrade if hosts without a persisted key become common.
-    if key is None:
-        return hashlib.sha256(text).hexdigest()
     return hmac.new(key, text, hashlib.sha256).hexdigest()
 
 
@@ -268,7 +273,7 @@ def _records_of(document: str | bytes) -> list[Any]:
     return records if isinstance(records, list) else []
 
 
-def _granted_macs(key: bytes | None, records: Iterable[Any]) -> set[str]:
+def _granted_macs(key: bytes, records: Iterable[Any]) -> set[str]:
     return {_mac(key, r) for r in records if _granted(r)}
 
 
@@ -334,6 +339,12 @@ def _log_stripped(ids: Iterable[str]) -> None:
 def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[str]:
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     ids = unvouched_ids(store_dir, _records_of(raw))
+    if _auto_withheld:
+        _unchecked[str(store_dir)] = {
+            j.id for j in jobs if j.approval_mode == "auto" or j.owner_member_id
+        }
+    else:
+        _unchecked.pop(str(store_dir), None)
     stripped = []
     for job in jobs:
         if job.id in ids:
@@ -418,18 +429,27 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
     Inside a sandbox, or where the vouch is unreadable, only the store is written.
     A vouch write that fails before the store write raises :class:`VouchWriteFailed`
     (a retryable ``CronStoreBusy``) and nothing changed. A failed narrowing after it
-    is logged and the save succeeds: the store and the wider record agree, and the
-    next save that changes a grant narrows it.
+    is logged and the save succeeds (a retried add would duplicate the job); the
+    next store sync drops the MACs it left (:func:`retry_pending_drop`). A grant
+    loaded while the record could not be checked is signed only when its record was
+    already vouched or the owner set its approval since (:func:`mark_checked`).
     """
     from kiro_crew.atomic_write import atomic_write
 
     if _inside_sandbox():
         atomic_write(path, document, fsync=True)
         return
-    new = _granted_macs(_mac_key(), _records_of(document))
+    unchecked = _unchecked.get(str(store_dir), set())
     try:
+        key = _mac_key()
+        macs = {str(r.get("id")): _mac(key, r) for r in _records_of(document) if _granted(r)}
         with _vouch_lock(store_dir):
             old = _read_vouched(store_dir)
+            new = {
+                mac
+                for jid, mac in macs.items()
+                if jid not in unchecked or (old is not None and mac in old)
+            }
             union = new | (old or set())
             # Most saves change no grant, so they write nothing here.
             if old is None or union != old:
@@ -442,13 +462,44 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
         raise VouchWriteFailed() from exc
     atomic_write(path, document, fsync=True)
     if union == new:
+        _pending_drop.pop(str(store_dir), None)
         return
     try:
         with _vouch_lock(store_dir):
             _write_vouched(store_dir, new)
-    except Exception:  # noqa: BLE001 - the save landed; the record is only wider
-        # shortcut: an older record stays vouched until a later save narrows it.
-        logger.warning("cron auto vouch: could not narrow the record", exc_info=True)
+        _pending_drop.pop(str(store_dir), None)
+    except Exception:  # noqa: BLE001 - the save landed; the drop is retried
+        # shortcut: a revoked grant stays vouched until the next store sync drops it
+        # (seconds), or until a later save if this process exits first.
+        _pending_drop.setdefault(str(store_dir), set()).update(union - new)
+        logger.error("cron auto vouch: could not narrow the record; retrying", exc_info=True)
+
+
+def mark_checked(job_id: str) -> None:
+    """The owner set *job_id*'s approval through Kiro Crew: its grant may be signed."""
+    for ids in _unchecked.values():
+        ids.discard(job_id)
+
+
+def retry_pending_drop(store_dir: Path) -> None:
+    """Drop the MACs a failed narrowing left vouched. Never raises.
+
+    Caller holds the store lock, so no save sits between its two record writes;
+    tries the vouch lock once.
+    """
+    drop = _pending_drop.get(str(store_dir))
+    if not drop or _inside_sandbox():
+        return
+    try:
+        with _vouch_lock(store_dir, wait=False) as held:
+            if not held:
+                return
+            vouched = _read_vouched(store_dir)
+            if vouched is not None and vouched & drop:
+                _write_vouched(store_dir, vouched - drop)
+        _pending_drop.pop(str(store_dir), None)
+    except Exception:  # noqa: BLE001 - the next sync tries again
+        logger.error("cron auto vouch: could not narrow the record; retrying", exc_info=True)
 
 
 class VouchWriteFailed(CronStoreBusy):

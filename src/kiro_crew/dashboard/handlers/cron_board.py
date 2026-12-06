@@ -200,6 +200,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
 
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
+
         data = [
             {
                 "id": j.id,

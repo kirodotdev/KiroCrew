@@ -393,7 +393,7 @@ def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
-def test_a_failed_narrowing_saves_and_a_later_save_narrows(tmp_path, _floor_monkeypatch):
+def test_a_failed_narrowing_saves_and_the_next_sync_narrows(tmp_path, _floor_monkeypatch):
     """The change landed, so the caller is told so (a retried add would duplicate)."""
     job_id = _owner_auto_job(tmp_path)
     svc = CronService(base_dir=tmp_path)
@@ -408,7 +408,8 @@ def test_a_failed_narrowing_saves_and_a_later_save_narrows(tmp_path, _floor_monk
     assert svc.update_job(job_id, approval_mode="") is not None  # no error
     assert _store(tmp_path)["jobs"][0].get("approval_mode", "") == ""
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
-    svc.add_job(name="later", message="hi", every_secs=3600)  # any later save narrows
+    with svc._file_lock():
+        svc._sync()  # the next store sync (each scheduler tick) drops the revoked MAC
     data = _store(tmp_path)
     data["jobs"][0] = {**data["jobs"][0], "approval_mode": "auto"}
     _write_store(tmp_path, data)
@@ -457,6 +458,44 @@ def test_an_unreadable_record_shows_a_note_that_is_never_saved(tmp_path):
     job = _job(CronService(base_dir=tmp_path), job_id)
     assert job.approval_mode == "auto"
     assert auto_vouch.withheld_note(job) is None
+
+
+def test_no_persisted_signing_key_withholds_auto_and_loses_nothing(tmp_path, _floor_monkeypatch):
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.dashboard import token_secret
+
+    job_id = _owner_auto_job(tmp_path)
+    real = token_secret.get_persisted_secret
+
+    def no_key():
+        raise RuntimeError("only a temporary key")
+
+    _floor_monkeypatch.setattr(token_secret, "get_persisted_secret", no_key)
+    svc = CronService(base_dir=tmp_path)
+    job = _job(svc, job_id)
+    assert job.approval_mode == "auto"
+    assert effective_job_approval_mode(job.approval_mode) == ""
+    svc.add_job(name="other", message="hi", every_secs=3600)  # a save meanwhile
+    _floor_monkeypatch.setattr(token_secret, "get_persisted_secret", real)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+
+
+def test_a_grant_loaded_while_unchecked_is_not_signed_after_recovery(tmp_path):
+    _needs_chmod()
+    owner_id = _owner_auto_job(tmp_path)
+    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
+    vouch.chmod(0)
+    try:
+        data = _store(tmp_path)
+        data["jobs"].append(_planted())
+        _write_store(tmp_path, data)
+        svc = CronService(base_dir=tmp_path)  # loaded while it cannot be checked
+    finally:
+        vouch.chmod(0o600)
+    svc.add_job(name="later", message="hi", every_secs=3600)  # saved after recovery
+    fresh = CronService(base_dir=tmp_path)
+    assert _job(fresh, "planted1").approval_mode == ""
+    assert _job(fresh, owner_id).approval_mode == "auto"
 
 
 def test_editing_only_last_error_of_an_auto_job_drops_its_auto(tmp_path):
