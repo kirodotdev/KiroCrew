@@ -645,7 +645,10 @@ async def _let_the_cancel_unwind() -> None:
 
 
 async def _settle_paused_delete(
-    task: asyncio.Future, release: threading.Event, finished: threading.Event
+    task: asyncio.Future,
+    entered: threading.Event,
+    release: threading.Event,
+    finished: threading.Event,
 ) -> BaseException | object:
     """Release the paused worker and settle the handler, within the shared timeout.
 
@@ -655,6 +658,12 @@ async def _settle_paused_delete(
     the error the run reports, not a cleanup timeout that replaced it.
     """
     release.set()
+    if not entered.is_set():
+        # The worker was never reached, so nothing is paused: fail fast with the
+        # test's own message instead of waiting out the timeout on a worker that
+        # never started.
+        task.cancel()
+        return AssertionError("the paused worker was never reached")
     worker_lost: BaseException | None = None
     try:
         await async_wait_until(
@@ -709,7 +718,7 @@ async def test_a_cancelled_delete_finishes_putting_the_pending_grant_back(tmp_pa
         await _let_the_cancel_unwind()
         assert not task.done(), "the handler let go while its pending restore was still running"
     finally:
-        outcome = await _settle_paused_delete(task, release, finished)
+        outcome = await _settle_paused_delete(task, entered, release, finished)
     assert isinstance(outcome, asyncio.CancelledError), outcome
     assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
 
@@ -749,7 +758,7 @@ async def test_a_cancelled_delete_finishes_re_minting_the_grant(tmp_path, monkey
         await _let_the_cancel_unwind()
         assert not task.done(), "the handler let go while its grant re-mint was still running"
     finally:
-        outcome = await _settle_paused_delete(task, release, finished)
+        outcome = await _settle_paused_delete(task, entered, release, finished)
     assert isinstance(outcome, asyncio.CancelledError), outcome
     chat_tag_grants.refresh_cache()
     assert chat_tag_grants.resolve_grant(ADD_REMOVE) == ("add-remove", False)
