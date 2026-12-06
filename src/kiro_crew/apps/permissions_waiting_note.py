@@ -1,0 +1,193 @@
+"""One bell note when an update leaves an enabled app with permissions waiting.
+
+An update that declares new permissions holds them back until the owner
+approves them on the app's page (``update_app``'s ``widened_grants``). The app's
+page, its Library tile and its sidebar row say so; this adds a note to the bell
+for an owner who is not looking at any of them. The note opens the app's page
+and approves nothing: approving stays there, where each entry is shown with what
+it lets the app do.
+
+An update reads :func:`snapshot` before it writes the app and passes it to
+:func:`publish` after: the update route (``POST /api/apps/{name}/update``), both
+store install routes over an installed app, and a self-managed app's
+re-registration (``POST /api/apps/register``, sent on every launch). Only an
+entry waiting after the write that the snapshot lacks rings, so an update that
+adds nothing, and what an install or a first registration left waiting, ring
+nothing. A ring first removes a stored note, so the new one rings instead of
+replacing it quietly (``mcp_share_paused_note`` does the same). The snapshot is
+``None`` when the app had no installed manifest, and a call with none never rings.
+
+The other callers pass no snapshot, so their call never rings: it removes the
+stored note once nothing waits (the app not installed, disabled, or nothing left
+to approve) and otherwise keeps it as it is. They are the enable route's approval
+(``grantsConsent``, an approval whose ``setup.onEnable`` rolls the app back
+included), the disable and uninstall routes, and the owner's site change on the
+app's page (``POST /api/apps/{name}/browser-sites``). An app disabled another way
+keeps its note until the next call for it.
+
+Which entries wait is the backend's own held-back computation, the one an update
+uses to decide whether it widened the app (``_widening_entries``), read against
+the stored approved set, less what the page does not offer in its approval: a
+watch recipe's separate yes (``browser_recipes.WATCH_FAMILY``), a site its grant
+row does not stage (one the owner removed, turned off or added there), and a
+framed-origin or link declaration that fails validation, which its row offers
+none of (a re-registration is not validated).
+
+Total: a note or snapshot that cannot be worked out or stored is logged, never
+raised, so the update or approval it rides on never fails over it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from kiro_crew.apps import (
+    browser_recipes,
+    browser_sites,
+    frame_sources,
+    link_open_grants,
+    link_preview_grants,
+)
+from kiro_crew.apps.manager import (
+    _effective_approved_grants,
+    _read_installed,
+    _widening_entries,
+    app_enabled_state,
+    get_app_manifest,
+)
+from kiro_crew.apps.point_grants import grant_source
+from kiro_crew.apps.update_notify import NOTE_CHANNEL
+
+logger = logging.getLogger(__name__)
+
+I18N_ID = "app_permissions_waiting"
+
+
+def _key(name: str) -> str:
+    """One keyed note per app, so the bell holds one for it."""
+    return f"app-permissions-waiting:{name}"
+
+
+def waiting_permissions(name: str) -> dict[str, list[str]] | None:
+    """Family -> entries waiting for the owner on *name*'s page.
+
+    ``None`` when *name* is not installed (no record, or no manifest), ``{}`` when
+    it is disabled. BLOCKING: reads the app's record, manifest and approved set.
+    """
+    record = _read_installed(name)
+    manifest = get_app_manifest(name) if record is not None else None
+    if manifest is None:
+        return None
+    if app_enabled_state(name) is not True:
+        return {}
+    held = _widening_entries(name, _effective_approved_grants(name, record), grant_source(manifest))
+    # Only what the page's approval offers: it gives the watch yes on its own, and its
+    # sites row stages no site the owner ruled on.
+    held.pop(browser_recipes.WATCH_FAMILY, None)
+    if sites := held.get(browser_sites.GRANT_FAMILY):
+        row = browser_sites.browser_sites_grant_row(name, manifest).get("browserSitesGrant", {})
+        held[browser_sites.GRANT_FAMILY] = [s for s in sites if s in row.get("staged", ())]
+    # A declaration that fails validation gets a row that stages none of it, or no row.
+    for families, offers in (
+        (
+            (frame_sources.GRANT_FAMILY,),
+            lambda: frame_sources.frame_sources_grant_row(name, manifest)
+            .get("frameSourcesGrant", {})
+            .get("staged"),
+        ),
+        (
+            link_open_grants.LINK_OPEN_GRANT_FAMILIES,
+            lambda: link_open_grants.link_open_grant_row(name, manifest),
+        ),
+        (
+            link_preview_grants.LINK_PREVIEW_GRANT_FAMILIES,
+            lambda: link_preview_grants.link_preview_grant_row(name, manifest),
+        ),
+    ):
+        if any(held.get(family) for family in families) and not offers():
+            for family in families:
+                held.pop(family, None)
+    return {family: sorted(entries) for family, entries in sorted(held.items()) if entries}
+
+
+async def snapshot(name: str) -> dict[str, list[str]] | None:
+    """What waits on *name* before an update writes it. ON the loop; total.
+
+    ``None`` when *name* is not installed, so the write is an install or a first
+    registration, or when it cannot be read (an unsafe name included).
+    """
+    try:
+        return await asyncio.to_thread(waiting_permissions, name)
+    except Exception:
+        logger.warning("could not read what waits on app %r", name, exc_info=True)
+        return None
+
+
+def _stored(state: Any, name: str) -> list[dict[str, Any]]:
+    return [
+        n
+        for n in getattr(state, "_notification_log", ())
+        if n.get("source") == "system" and n.get("key") == _key(name)
+    ]
+
+
+async def publish(state: Any, name: str, before: dict[str, list[str]] | None = None) -> bool:
+    """Bring *name*'s note in line with what waits. ON the loop; True when a note was pushed.
+
+    *before* is :func:`snapshot`'s answer, read before an update wrote the app.
+    """
+    try:
+        return await _publish(state, name, before)
+    except Exception:
+        logger.warning(
+            "could not update the permissions-waiting note of app %r", name, exc_info=True
+        )
+        return False
+
+
+async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -> bool:
+    from kiro_crew.notifications.bus import NotificationPayload  # noqa: PLC0415
+
+    waiting = await asyncio.to_thread(waiting_permissions, name)
+    stored = _stored(state, name)
+    if not waiting:
+        if stored:
+            _removed, persisted = await state.dismiss_notification(source="system", key=_key(name))
+            if not persisted:
+                logger.warning("permissions-waiting note: could not remove the resolved note")
+        return False
+    if before is None or all(
+        set(entries) <= set(before.get(family) or ()) for family, entries in waiting.items()
+    ):
+        # No update, or nothing waits that did not wait before it: no new ring.
+        return False
+    if stored:
+        # A same-key push at the same priority replaces the old note quietly, so a
+        # new request would ring nothing. Remove the old note first.
+        _removed, persisted = await state.dismiss_notification(source="system", key=_key(name))
+        if not persisted:
+            logger.warning("permissions-waiting note: could not remove the earlier note")
+            return False
+    # Named by the app's NAME, the trust-keyed identifier its link resolves, never
+    # a display name an outside author controls (``update_notify._note``).
+    state.notification_bus.push(
+        NotificationPayload(
+            source="system",
+            channel=NOTE_CHANNEL,
+            title=f"{name} has new permissions waiting",
+            body=(
+                "An update asks for new permissions. They stay off until you "
+                "review and approve them on the app's page."
+            ),
+            url=f"/apps/detail/{name}",
+            key=_key(name),
+            i18n={"id": I18N_ID, "params": {"name": name}},
+        )
+    )
+    persisted = getattr(state, "last_notification_persist", None)
+    if persisted is not None and not await persisted:
+        logger.warning("permissions-waiting note: the note was not stored")
+        return False
+    return True

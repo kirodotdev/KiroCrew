@@ -3589,6 +3589,20 @@ the one-time import first, so the import's lock is the only lock needed.
   sidebar row of an enabled app, read from the `list_apps` rows. The mark
   approves nothing, is not a count and stays out of the tab title; leaving the
   request unapproved keeps it, as it keeps the banner.
+  An update that leaves an enabled app with an entry waiting that did not wait
+  before it (the update route, a store install over an installed app, and a
+  self-managed app's re-registration, each reading what waits before it writes)
+  puts one `system.apps` note in the bell that opens this page
+  (`apps/permissions_waiting_note.py`, read from `_widening_entries`, the set the
+  update itself tests, less what this page's approval does not offer: the
+  separate watch yes of a `browserRecipes` entry, a `browserSites` entry its grant
+  row does not stage, one the owner ruled on, and a `frameSources` or link
+  declaration that fails validation, which its row offers none of; a
+  re-registration is not validated). What an install or a first
+  registration leaves waiting rings nothing. The approval on this page, a site
+  change on it, the disable route and the uninstall route remove the note once
+  nothing waits, and a disabled app gets none
+  ([app-notifications](app-notifications.md)).
 - **Failure direction is closed.** An install without the file whose old
   manifest is unreadable gives an empty previous set on update; a stored set
   that cannot be read, or holds anything but a mapping

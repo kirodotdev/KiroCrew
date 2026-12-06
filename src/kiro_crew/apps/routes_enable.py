@@ -24,6 +24,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
@@ -458,6 +459,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                     resources=name,
                     error="onEnable script failed" if disabled.ok else error,
                 )
+                # Rolled back to off, the app asks for nothing (``permissions_waiting_note``).
+                await permissions_waiting_note.publish(request.app.get("state"), name)
                 return web.json_response(
                     {
                         "ok": False,
@@ -568,6 +571,9 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             logger.warning("Open chats did not get %s's MCP change", name, exc_info=True)
     # A Bot chat the owner turned this app's server on for reconnects (``bot_chat_app_tools``).
     await bot_chat_app_tools.after_app_change(request.app.get("state"))
+    if grants_consent is not None:
+        # The approval: a note asking for what is now approved stops asking.
+        await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response(resp)
 
 
@@ -744,6 +750,8 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # Bot chat stop and after_app_change are handled inside teardown_app_runtime
     # (called with state= above) so session_consent.py and other non-handler paths
     # are covered too.  No separate calls here.
+    # Off, the app asks for nothing, so a permissions-waiting note for it goes.
+    await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response(resp)
 
 
