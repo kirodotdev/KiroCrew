@@ -241,6 +241,9 @@ async def step_gate(event: Any, session_key: str, *, fire_hooks: bool = True) ->
             mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
             harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
             session_key=session_key or None,
+            # The payload's ``tool_input`` is built from these, as on a chat turn:
+            # an edit's ``tool_input`` is the diff shown to the person, not JSON.
+            raw_tool_params=getattr(event, "raw_tool_params", None),
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
