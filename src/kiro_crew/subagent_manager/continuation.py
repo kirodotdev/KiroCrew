@@ -25,6 +25,23 @@ def _run_silent(original, recorded) -> bool:
     return isinstance(recorded, dict) and recorded.get("silent") is True
 
 
+def _run_require(original, recorded) -> tuple[str, ...]:
+    """The harness guarantees the run requires, live else recorded; ``()`` for none.
+
+    The live record wins whole, as for ``backend``. A recorded value that is not a
+    list of strings is kept as written, so the cold-start check refuses it
+    (``unknown_requirement``) rather than continuing the run unchecked.
+    """
+    if original is not None:
+        return tuple(getattr(original, "require", ()) or ())
+    raw = recorded.get("require") if isinstance(recorded, dict) else None
+    if raw is None:
+        return ()
+    if isinstance(raw, list):
+        return tuple(r if isinstance(r, str) else repr(r) for r in raw)
+    return (repr(raw),)
+
+
 def _not_running(agent_id: str) -> str:
     """The refusal of a steer or follow-up on a finished run, naming the call that works.
 
@@ -922,6 +939,10 @@ class ContinuationCoordinator(ManagerComponent):
         backend = original.backend if original is not None else recorded_row.get("backend")
         if not isinstance(backend, str):
             backend = None
+        # A required run's guarantees go with its conversation: the cold start
+        # re-checks that harness against them (``required_harness``) and never
+        # moves the conversation. A row with no field is not required.
+        run_require = _run_require(original, recorded_row)
         # Another turn of the same run sits at the same place in its tree.
         # Admission keeps the deeper of this and what the parent proves now,
         # so a run whose parent's record is gone cannot restart the count.
@@ -961,6 +982,7 @@ class ContinuationCoordinator(ManagerComponent):
             conversation_key=conv_key,
             delegation=dict(delegation or {}),
             backend=backend,
+            **({"require": run_require} if run_require else {}),
             silent=run_silent,
             include_memory=inc_memory,
             include_lessons=inc_lessons,

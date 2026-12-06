@@ -9066,7 +9066,9 @@ level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 (§40, §51, §55);
 level 62 adds the backend SDK's `copy_file_nofollow` (§40);
 level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
-through the Bot editor's Add abilities (§54).
+through the Bot editor's Add abilities (§54);
+level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run started only on
+a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one

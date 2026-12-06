@@ -869,6 +869,12 @@ class Permissions:
     hostData: list[str] = field(default_factory=list)  # noqa: N815
     #: ``hostData`` present but not a list of strings. Not serialized.
     bad_host_data: bool = False
+    #: The harness guarantees the app's runs may require (``ctx.spawn.run(require=)``,
+    #: ``apps/harness_requirements.py``). An explicit-only staged family, shown at the
+    #: trust prompt; an unknown name is kept here and grants nothing.
+    harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``harnessRequirements`` present but not a list of strings. Not serialized.
+    bad_harness_requirements: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -944,6 +950,8 @@ class Permissions:
             d["slack"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
+        if self.harnessRequirements:
+            d["harnessRequirements"] = list(self.harnessRequirements)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -987,6 +995,8 @@ class Permissions:
         aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
         raw_host = data.get("hostData", [])
         host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
+        raw_reqs = data.get("harnessRequirements", [])
+        reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -1029,6 +1039,8 @@ class Permissions:
             slack=data.get("slack") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
+            harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
+            bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

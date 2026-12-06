@@ -973,6 +973,20 @@ class KasHarness(MembershipHarness):
         # Under the settings this process was started with, not the configured ones,
         # which may have changed since without a restart.
         vault_identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self)
+        # A run that requires a harness guarantee (``required_harness``): the session's
+        # own route and engine version are checked before anything is projected.
+        from kiro_crew import required_harness
+
+        required = required_harness.session_pick(session_key)
+        if required is not None:
+            try:
+                required_harness.check_session_engine(
+                    required,
+                    bundle=bool(getattr(self.spawn_route, "bundle", False)),
+                    engine_version=self.bundle_engine_version,
+                )
+            except required_harness.RequiredHarnessUnavailable as exc:
+                raise AcpRuntimeError(str(exc)) from None
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
             if session_key.startswith("subagent:") and await asyncio.to_thread(
@@ -1205,6 +1219,13 @@ class KasHarness(MembershipHarness):
             scope_rules, skill_copies = _skill_scope(
                 agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
             )
+            if required is not None:
+                # The spec rules again, on the spec object this session projects: an
+                # edit to the agent file since the spawn check cannot widen the run.
+                try:
+                    required_harness.check_session_spec(spec)
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             projected = spec
             if skill_copies:
                 # Crew's own copies of the spec's skills, not a widening of the
@@ -1344,6 +1365,9 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                # A required run gets no engine-mounted tool on its own entry,
+                # whatever the preview and ``engine_subagents_on`` say.
+                mount_nothing=required is not None,
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
@@ -1394,6 +1418,18 @@ class KasHarness(MembershipHarness):
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
             # Last, over the finished batch: a grant's session asks for every call.
             custom_agents = kas_grant_batch.batch_for_session(custom_agents, agent, session_key)
+            if required is not None:
+                # The sent-entry check: the session agent's finished entry holds only
+                # what ``_project_tools`` returned for the spec. Any tool added after
+                # the projection closes the start.
+                # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
+                # at wire time is not seen here; move this check there if it must be.
+                try:
+                    required_harness.check_sent_entry(
+                        custom_agents, agent, kas_agents_mod._project_tools(projected, agent)
+                    )
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             return (
                 custom_agents,
                 snapshot,
