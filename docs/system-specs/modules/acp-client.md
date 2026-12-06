@@ -1505,7 +1505,13 @@ read the script as several actions (two `sed` reads joined by `;`;
 the script), and the script must equal the approval's command or its one shell word.
 Codex's shlex 1.3.0 writes a script with an apostrophe and a `$` as adjacent quoted
 chunks (`"awk '{print "'$1}'"' f"`), which `stripShellPrefix` returns still quoted, so
-both sides are read by the same split (#46883). Not caught: arguments sharing no key with the cache, and a non-string
+both sides are read by the same split (#46883). On the Claude backend a request whose only differing
+string argument is `command` is not flagged either: a `PreToolUse` hook's
+`updatedInput.command` is the command that runs, so the request names it and the
+cached frame the model's own (#48191). The event is still built from its own
+arguments with every cache a miss, so the gate judges the command that runs and
+inherits no trust from the frame; any other differing key, and every other backend,
+is refused as above. Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
 Both transports use `_dispatch.select_tool_title`; the direct client imports
