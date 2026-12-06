@@ -1726,6 +1726,25 @@ class TestAutoPin:
         assert again.outcome.value == "unchanged" and again.key is None
         assert again.match_key == first.key
 
+    @pytest.mark.parametrize(
+        "stored_text, matches",
+        [
+            ("Reply in English", False),
+            ("Reply in Chinese — NOT: English", True),
+            ("REPLY IN CHINESE", True),
+        ],
+    )
+    def test_a_legacy_repeat_names_only_a_row_with_the_same_rule(self, world, stored_text, matches):
+        store = world.store("")
+        rule = "Reply in Chinese"
+        key = store.write_lesson(rule, "knowledge", None, "user_explicit").key
+        assert key and store.set_semantic(key, stored_text, 1.0, "user_explicit") is None
+
+        repeat = store.write_lesson(rule, "knowledge", None, "user_explicit")
+        assert (repeat.outcome.value, repeat.reason) == ("unchanged", "kept_stored_clause")
+        assert repeat.key is None
+        assert repeat.match_key == (key if matches else None)
+
     def test_a_lesson_a_stored_one_contains_names_no_row(self, world):
         store = world.store("")
         assert store.algorithm_version != "v2"

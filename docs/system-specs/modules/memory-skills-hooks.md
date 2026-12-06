@@ -6303,6 +6303,8 @@ where it is off is not told to pin anything.
   `applies` unstated or `always`; an `on_topic` finding is not pinned). A lesson a
   stored one contains or resembles (`DEDUPED`) carries no `match_key` and pins
   nothing: that row can say the opposite ("Never use tabs" contains "use tabs").
+  A legacy lesson edited under its original key only pins on repeat if its stored
+  text still matches the rule, with or without its NOT-clause.
   `remember_and_pin` (`pin_follows`) pins on its own and is not asked. A new pin draws
   the one "Pinned: ..." row and the lessons route draws no "Lesson saved" row; the
   route answers `pin` with the outcome and `learn_add` says it. A pin whose lesson was
