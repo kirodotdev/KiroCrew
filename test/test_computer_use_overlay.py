@@ -92,9 +92,7 @@ _SCREEN_W = 3008.0
 _SCREEN_H = 1692.0
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fakes
-# ──────────────────────────────────────────────────────────────────────────
 class _FakeStdin:
     """An ``asyncio`` StreamWriter stand-in that records what was written."""
 
@@ -273,9 +271,7 @@ def spawned(monkeypatch):
     return {"procs": created, "kwargs": kwargs_log, "argv": argv_log, "configure": _factory}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Enable gate
-# ──────────────────────────────────────────────────────────────────────────
 class TestEnableGate:
     def test_disabled_off_macos_even_when_config_says_yes(self, monkeypatch):
         """No cross-platform equivalent exists, so the answer is no, not a try."""
@@ -326,9 +322,7 @@ class TestEnableGate:
         assert cursor_motion_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: the no-op contract
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoOpWhenDisabled:
     @pytest.mark.asyncio
     async def test_nothing_is_spawned_off_macos(self, monkeypatch):
@@ -370,9 +364,7 @@ class TestNoOpWhenDisabled:
         await overlay.stop()  # idempotent
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: spawn / write / reap
-# ──────────────────────────────────────────────────────────────────────────
 class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_first_move_spawns_once_and_ships_the_sampled_path(self, enabled, spawned):
@@ -753,9 +745,7 @@ class TestShowPointerMotion:
             overlay_mod.reset_shared_overlay()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: window construction against a fake ObjC runtime
-# ──────────────────────────────────────────────────────────────────────────
 class TestWindowConstruction:
     def test_the_load_bearing_selectors_are_all_sent(self):
         runtime = _FakeRuntime()
@@ -1032,9 +1022,7 @@ class TestAnimation:
         assert slept == [0.01]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: the stdin command protocol
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandParsing:
     @pytest.mark.parametrize(
         "line",
