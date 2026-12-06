@@ -2020,7 +2020,14 @@ that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too.
+as its `str()` form, in a `text` block too. The message also lists the files the
+result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
+whose folder names may hold a space between words, parentheses or `~`. The first
+complete file ends that path, so a later relative path in the prose is not joined to
+it; a file name with a space is not listed, since it cannot be told from prose that
+names a file further on. On Windows a POSIX path right after a drive colon is not
+listed either, so a drive path or URL the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by

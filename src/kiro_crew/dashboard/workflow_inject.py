@@ -18,6 +18,7 @@ import logging
 import re
 from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
@@ -59,14 +60,29 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 # have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
 # a temp dir or a `C++` folder holds it.
 _PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b")
+# The Windows spelling, read on a Windows gateway only: a drive-letter path
+# (`C:\work\Q3 plans\report.md`, `C:/Program Files (x86)/app/r.md`). Folder names
+# may hold a space between words and parentheses; `~` is a short name (`RUNNER~1`).
+# The folder loop is lazy, so the first complete file ends the path and a later
+# `docs\x.md` in the prose is not glued onto it. A file name with a space is not
+# read: it cannot be told from prose that names a file further on. The POSIX branch
+# never starts right after a drive colon, so a drive path this grammar rejects (or
+# `https://host/C:/x/y.md`) is not listed as the `/x/y.md` that opens nothing.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?<![\w./\\])([A-Za-z]:[\\/](?:[\w.+\-~()]+(?: [\w.+\-~()]+)*[\\/])*?"
+    r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w\\/])"
+    r"|(?<![A-Za-z]:)" + _PATH_RE.pattern
+)
 
 
 def _collect_artifact_paths(value: object, out: list[str]) -> None:
     """Walk a JSON-able result collecting file-path-like strings (artifacts)."""
     if isinstance(value, str):
-        for m in _PATH_RE.findall(value):
-            if m not in out:
-                out.append(m)
+        pattern = _WINDOWS_PATH_RE if platform_compat.IS_WINDOWS else _PATH_RE
+        for m in pattern.finditer(value):
+            path = m.group(1) or m.group(2)
+            if path not in out:
+                out.append(path)
     elif isinstance(value, dict):
         for v in value.values():
             _collect_artifact_paths(v, out)
