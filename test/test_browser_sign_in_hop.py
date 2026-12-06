@@ -415,9 +415,11 @@ async def test_the_chain_a_callback_may_return_to_ends_with_the_page_shown() -> 
     relay = Relay()
     guard = _guard(relay, HopProvider())
     await guard.on_event(TAB, SID, _response(SITE, SITE_STEP, "S1"))
-    assert "app.example.com" in guard._callback_hosts(TAB)
+    before = set(guard._callback_hosts(TAB))
+    assert {"app.example.com"} <= before
     shown = _step("https://next.example.org/", request_id="S9")
     shown["params"]["responseStatusCode"] = 200
     await guard.on_event(TAB, SID, shown)
-    assert "app.example.com" not in guard._callback_hosts(TAB)
-    assert "next.example.org" in guard._callback_hosts(TAB)
+    after = set(guard._callback_hosts(TAB))
+    assert not after & {"app.example.com"}
+    assert {"next.example.org"} <= after
