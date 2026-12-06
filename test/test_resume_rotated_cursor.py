@@ -119,6 +119,55 @@ async def test_resume_of_an_open_rotated_chat_carries_the_same_cursor(
 
 
 @pytest.mark.asyncio
+async def test_an_open_chat_that_rotated_after_it_opened_repeats_no_row(tmp_path, monkeypatch):
+    state = await _chat(tmp_path, monkeypatch)
+    log = state.conversation_log
+    async with TestClient(TestServer(_make_app(state))) as client:
+        assert (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).status == 200
+        # The open slot keeps the row count it loaded with while a rotation
+        # moves more of the live file to archive/.
+        monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 1)
+        monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", _RESUME_PAGE // 2)
+        with log._lock:
+            log._maybe_rotate(log._path(_KEY), _KEY)
+        assert len(log.read_messages_chained(_KEY)) <= _RESUME_PAGE // 2, "fixture must rotate"
+        again = await (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).json()
+        walked = await _walk_back(client, again)
+
+    assert walked == list(range(_ROWS)), (
+        "paging back from the open chat's resume skipped or repeated rows: "
+        f"{walked[:3]}..{walked[-3:]} ({len(walked)} rows)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_archived_rows_still_at_the_live_head_are_not_counted_twice(tmp_path, monkeypatch):
+    state = await _chat(tmp_path, monkeypatch)
+    log = state.conversation_log
+    # A rotation interrupted after it wrote its segment and before it rewrote
+    # the live file leaves the segment's rows at the head of the live file too.
+    newest = history_archive_text.rotated_segment_paths(log._dir, _KEY)[-1]
+    archived_rows = newest.read_text(encoding="utf-8").splitlines(keepends=True)[1:]
+    live = log._path(_KEY)
+    meta, *rows = live.read_text(encoding="utf-8").splitlines(keepends=True)
+    live.write_text(meta + "".join(archived_rows + rows), encoding="utf-8")
+    assert archived_prefix.count(log, _KEY) is None, "fixture: the count must be unknown"
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        first = await resp.json()
+        walked = await _walk_back(client, first)
+
+    assert walked == list(range(_ROWS)), (
+        "paging back from the resume page skipped or repeated rows: "
+        f"{walked[:3]}..{walked[-3:]} ({len(walked)} rows)"
+    )
+
+
+@pytest.mark.asyncio
 async def test_rotated_chat_whose_live_file_fits_one_page_still_offers_the_archive(
     tmp_path, monkeypatch
 ):

@@ -3047,9 +3047,11 @@ archived instead of being permanently deleted:
   `has_more=true` / `next_before=<collapsed rotated-row count>` instead of
   retiring the affordance. The resume route's first page, and its answer for an
   already-open chat, carry the same cursor: `next_before` and `total` count the
-  rotated rows ahead of the live window (`archived_prefix.count`, or the
-  no-limit branch's collapsed rotated-row count when the record does not vouch
-  for it), so the next older page is the one slot detail serves. Plain `read_messages_chained` keeps its
+  rotated rows ahead of the live window, so the next older page is the one slot
+  detail serves. The count is `archived_prefix.count` while its record vouches
+  and the window loaded after the newest rotation; an open slot's window, or an
+  unvouched count, is placed in the full reader's deduplicated corpus instead
+  (`archived_prefix.live_offset`). Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'

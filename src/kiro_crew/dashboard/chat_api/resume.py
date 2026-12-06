@@ -564,7 +564,13 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     # The client sends this cursor back to slot detail, which pages the corpus.
     from kiro_crew.dashboard.archived_prefix import live_offset
 
-    archived = await live_offset(state.conversation_log, slot_history_key(slot))
+    archived = await live_offset(
+        state.conversation_log,
+        slot,
+        slot_history_key(slot),
+        total,
+        window_may_predate_rotation=False,
+    )
     next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
 
