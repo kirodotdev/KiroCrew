@@ -465,6 +465,14 @@ memory, and the crew manager says so on the field when that is the case.
 holds, what is injected at the start of a conversation, and how backup and
 restore treat it.
 
+To give another Bot some of what one Bot remembers, select memories in its
+memory list or graph and press **Copy to…**, then pick the Bot. The gateway
+copies them a group at a time with no page open, and picks up again after a
+restart. The copy's row counts what was copied, what was already there and
+what the other Bot kept as its own. **Undo** removes only the copies that are
+still unchanged. A copy stops if the other Bot's memory is restored from a
+backup or the Bot is deleted.
+
 ## Three things called "crew"
 
 | | What it is |

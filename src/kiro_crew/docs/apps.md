@@ -140,7 +140,9 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   your Kiro sign-in. The app runs without it until you approve it there, while the app
   is enabled, with **Approve these Kiro operations**, **Approve these permissions**
   (when only permissions an install leaves off wait and none of them is approved yet, as
-  after an install) or **Approve new permissions**.
+  after an install) or **Approve new permissions**. When an update leaves new
+  permissions waiting on an enabled app, the bell gets one note naming the app; it
+  opens that page and approves nothing.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
