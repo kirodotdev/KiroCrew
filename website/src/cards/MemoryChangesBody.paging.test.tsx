@@ -24,6 +24,7 @@ import ChangeCard from './ChangeCard'
 import CardResultLine from './CardResultLine'
 import { MemoryChangesBody, MEMORY_PAGE_SIZE } from './MemoryChangesBody'
 import { CARD_REGISTRY, cardTitle } from './cardRegistry'
+import { resizedInPlaceBelow } from '../hooks/virtualizer/inPlaceResize'
 
 const row = (index: number, over: Partial<CardChange> = {}): CardChange => ({
   field: 'memory_change', index, memory_kind: 'fact', action: 'send', label: '', before: `memory ${index}`, included: true, ...over,
@@ -95,6 +96,21 @@ describe('a memory card’s rows, five at a time', () => {
     expect(screen.getByTestId('change-card-memory-range').textContent).toBe('6–10 of 12')
     // Scrolled by the 80 px it moved, so it is back at 300 on screen.
     expect(chat.scrollTop).toBe(980)
+    vi.restoreAllMocks()
+  })
+
+  it('tells the chat’s virtualizer a page change is an on-screen resize, so it does not scroll as well', () => {
+    const { container } = render(<div data-testid="row"><MemoryChangesBody card={sendCard(12)} disabled={false} preview={vi.fn()} /></div>)
+    const rowEl = screen.getByTestId('row')
+    const pager = () => container.querySelector('[data-testid="change-card-memory-pager"]') as HTMLElement
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this === pager() ? 300 : 0 } as DOMRect
+    })
+    expect(resizedInPlaceBelow(rowEl, 0)).toBe(false)
+    next()
+    // The row straddles the fold at 0; the change sits at 300, on screen.
+    expect(resizedInPlaceBelow(rowEl, 0)).toBe(true)
+    expect(resizedInPlaceBelow(rowEl, 400)).toBe(false)
     vi.restoreAllMocks()
   })
 

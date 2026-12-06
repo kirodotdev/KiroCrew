@@ -17,7 +17,6 @@ const SYSTEM_NOTICE_KINDS: ReadonlySet<string> = new Set([
   'session_reload',
   'session_switch',
   'memory_change',
-  'memory_received',
   'taskrunner_notice',
 ])
 

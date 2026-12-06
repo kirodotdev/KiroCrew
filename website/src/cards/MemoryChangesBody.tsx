@@ -16,6 +16,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Btn, Checkbox } from '../components/ui'
 import { usePagerFocus } from '../hooks/usePagerFocus'
+import { noteInPlaceResize } from '../hooks/virtualizer/inPlaceResize'
 import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { Card, CardChange } from '../api/cards'
@@ -89,7 +90,12 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
   const pagerRef = useRef<HTMLDivElement | null>(null)
   const pressedAt = useRef<number | null>(null)
   const turn = (to: number) => {
-    pressedAt.current = pagerRef.current?.getBoundingClientRect().top ?? null
+    const at = pagerRef.current
+    pressedAt.current = at?.getBoundingClientRect().top ?? null
+    // The page's new height lands below the pager, on screen: tell the chat's
+    // virtualizer, or it reads the card as a row straddling the top and scrolls
+    // by the change after this card has already put the pager back.
+    if (at && pressedAt.current !== null) noteInPlaceResize(at, pressedAt.current)
     setPage(to)
   }
   const pages = Math.max(1, Math.ceil(rows.length / MEMORY_PAGE_SIZE))
