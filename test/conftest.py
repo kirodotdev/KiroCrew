@@ -490,6 +490,7 @@ from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
+    _no_background_launcher_check,
 )
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
