@@ -2043,7 +2043,16 @@ body `{"error": {"type", "code", "message", "param", "request_id"}}` with
 an app token refused on `/v1/crew/owner/*`, which is a 403 `owner_only`. On either status `website/src/api/client.ts` tries one silent refresh and
 raises the re-auth banner only when that refresh is terminal; an embedded pane
 tries the same refresh and, when it fails, hands recovery to its hub instead of
-raising the banner. A 401 or 403 without the header whose
+raising the banner. In the desktop app's main window on the gateway it runs,
+`website/src/api/desktopSignIn.ts` first asks the app once per lapse, through
+`window.desktopSignInAPI.signInAgain()`, to mint a token with its local-secret
+mint and exchange it on `GET /api/auth/me?token=` in the window's own session
+(`website/electron/sign-in-again.js`, behind the shell's local-dashboard gate);
+the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banner
+shows only if that answer is not `tokenAccepted`. The try is spent until a request
+proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
+the banner, so an exchange that is accepted without restoring requests, or a
+refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also

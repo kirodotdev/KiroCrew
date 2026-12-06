@@ -1989,6 +1989,7 @@ function createIpcRegistrar({
 
   return Object.freeze({
     registerShell,
+    assertLocalDashboard,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

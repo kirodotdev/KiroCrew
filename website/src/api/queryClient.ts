@@ -193,6 +193,28 @@ export function invalidateAcrossQueryClients(
   for (const client of recoverableQueryClients()) void client.invalidateQueries(filters)
 }
 
+/**
+ * After a sign-in recovers the session, refetch only the queries that failed and
+ * never held data: the ones the lapse broke.
+ *
+ * `status === 'error'` alone is not enough. React Query KEEPS the last
+ * successful `data` when a later refetch fails: measured against
+ * `@tanstack/query-core`, a query that succeeds and then fails a refetch reports
+ * `status: 'error'` with its `data` still defined and unchanged. Refetching one
+ * of those re-delivers data to whatever watches it, and `McpCustomServerModal`'s
+ * effect runs `setText(JSON.stringify(specQuery.data.spec, ...))` on every change
+ * of `specQuery.data` -- so an unsaved spec draft would be silently overwritten by
+ * the server's copy. A no-argument `invalidateQueries()` does that to every panel
+ * at once, which is the wider version of the same bug. `data === undefined`
+ * narrows it to queries that never carried a successful value, the only ones
+ * with nothing to overwrite a draft with.
+ */
+export function refetchQueriesThatNeverLoaded(): void {
+  invalidateAcrossQueryClients({
+    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+  })
+}
+
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'
 type DashboardConfigMemoryMode = { default_memory_mode?: unknown }
 

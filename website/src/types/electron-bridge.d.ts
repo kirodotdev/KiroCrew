@@ -189,6 +189,15 @@ declare global {
     restart: () => Promise<'restarting' | 'unavailable'>
   }
 
+  /** Signs the page back in before the session banner shows
+   *  (electron/sign-in-again.js): the app mints a token for the gateway it runs
+   *  and exchanges it in this window's own session. Resolves two facts about
+   *  that exchange, never the token. Absent in plain browsers and in windows on
+   *  another machine's gateway. */
+  interface DesktopSignInAPI {
+    signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
+  }
+
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
    *  client-only mode. `forwardPorts` names the ports this window's panes load
    *  and resolves once each has been tried: `up` or `down` per port, or null
@@ -444,6 +453,7 @@ declare global {
     minimizeToTrayAPI?: MinimizeToTrayAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
+    desktopSignInAPI?: DesktopSignInAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI
