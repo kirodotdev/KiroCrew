@@ -292,6 +292,54 @@ def test_turning_auto_back_on_clears_the_note_and_holds(tmp_path):
     assert (job.approval_mode, job.last_error) == ("auto", None)
 
 
+def _older_store_with_unzoned_auto_job(tmp_path: Path) -> str:
+    """A store an older build last saved (version 2) holding the owner's auto
+    cron-expression job with no zone, and no vouch yet (the upgrade's first start)."""
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="owner", message="hi", cron_expr="0 9 * * *", approval_mode="auto")
+    data = _store(tmp_path)
+    data["version"] = 2
+    data["jobs"][0]["timezone"] = ""
+    _write_store(tmp_path, data)
+    (tmp_path / auto_vouch.VOUCH_LEAF / "auto.json").unlink()
+    return job.id
+
+
+def _in_sandbox_add(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", True)
+    CronService(base_dir=tmp_path).add_job(name="agent-job", message="hi", every_secs=3600)
+    monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", False)
+
+
+def test_an_older_stores_unzoned_auto_job_keeps_auto_after_an_in_sandbox_save(
+    tmp_path, monkeypatch
+):
+    job_id = _older_store_with_unzoned_auto_job(tmp_path)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"  # host load
+
+    _in_sandbox_add(tmp_path, monkeypatch)  # before any host save
+    record = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    assert record.get("timezone") == "UTC"  # the sandbox save wrote the settled form
+
+    job = _job(CronService(base_dir=tmp_path), job_id)
+    assert job.approval_mode == "auto"
+    assert job.last_error != auto_vouch.STRIPPED_NOTE
+
+
+def test_an_unrecorded_auto_job_in_an_older_store_gains_nothing_from_the_settle(
+    tmp_path, monkeypatch
+):
+    _older_store_with_unzoned_auto_job(tmp_path)
+    CronService(base_dir=tmp_path)  # first host load records the owner's job
+    data = _store(tmp_path)
+    data["jobs"].append(_planted(schedule={"kind": "cron", "cron_expr": "0 8 * * *"}, timezone=""))
+    _write_store(tmp_path, data)
+
+    assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
+    _in_sandbox_add(tmp_path, monkeypatch)
+    assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
+
+
 def test_the_stripped_note_names_the_one_step_re_enable():
     assert "Approval field" in auto_vouch.STRIPPED_NOTE
     assert "--approval-mode auto" in auto_vouch.STRIPPED_NOTE

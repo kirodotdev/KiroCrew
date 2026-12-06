@@ -28,7 +28,11 @@ from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
-from kiro_crew.cron_service.auto_vouch import publish_store, strip_unvouched_jobs
+from kiro_crew.cron_service.auto_vouch import (
+    publish_store,
+    strip_unvouched_jobs,
+    vouch_loaded_jobs,
+)
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.readers import enabled_count_from_disk
 from kiro_crew.cron_service.store import (
@@ -421,7 +425,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         # save that persists it must see the edge. Only a SAVE announces.
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
         # A grant only a sandboxed writer could have put there is not honoured.
-        strip_unvouched_jobs(self._path.parent, raw, document.jobs)
+        stripped = strip_unvouched_jobs(self._path.parent, raw, document.jobs)
+        vouch_loaded_jobs(self._path.parent, document.jobs, stripped, document.unknown_fields)
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs

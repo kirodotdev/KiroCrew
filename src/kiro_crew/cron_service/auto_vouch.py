@@ -218,6 +218,37 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
     return stripped
 
 
+def vouch_loaded_jobs(
+    store_dir: Path, jobs: list[Any], stripped: Iterable[str], unknown_fields: Any
+) -> None:
+    """Also vouch the form a save would write for each granted job that passed the check.
+
+    A load can change a record in memory before any save (an older store's unzoned
+    job is pinned to UTC, ``zone_default_migration``). The next writer may be
+    in-sandbox, which cannot vouch, so its save of the same job must already match.
+    Only jobs whose on-disk record was vouched are covered, so nothing gains a grant.
+    Never raises; does nothing inside a sandbox or where the vouch is unreadable.
+    """
+    if _inside_sandbox():
+        return
+    skip = set(stripped)
+    kept = [j for j in jobs if j.id not in skip]
+    try:
+        from kiro_crew.cron_service.store import encode_store
+
+        vouched = _read_vouched(store_dir)
+        if vouched is None or not kept:
+            return
+        records = _records_of(encode_store(kept, unknown_fields=unknown_fields))
+        new = _granted_macs(_mac_key(), records) - vouched
+        if new:
+            _write_vouched(store_dir, vouched | new)
+    except (_CannotJudge, OSError):
+        logger.info("cron auto vouch: cannot record the loaded form here")
+    except Exception:  # noqa: BLE001 - a missing vouch only costs a re-enable
+        logger.warning("cron auto vouch: could not record the loaded form", exc_info=True)
+
+
 def strip_unvouched_records(store_dir: Path, records: list[Any]) -> list[str]:
     """:func:`strip_unvouched_jobs` for a writer that edits the raw records."""
     ids = unvouched_ids(store_dir, records)
