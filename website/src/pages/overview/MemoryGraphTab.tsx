@@ -1387,8 +1387,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!ready) return
     if (!search) { setLit(null); return }
     let live = true
+    const epoch = cacheRef.current.epoch
     void api.memoryGraphSearch(store, search, { kinds }).then(r => {
       if (!live) return
+      // Asked before a forget, the answer may still light the forgotten memory and
+      // fit the camera to its place: ask again, as a tile read is left without it.
+      if (r.matches.some(m => cacheRef.current.forgottenSince(m.id, epoch))) { setReloads(n => n + 1); return }
       if (!sameBuild(r.layout, layoutRef.current)) { liveFns.current.relayout(); return }
       // A memory placed since the overview was read: read it again, so the tiles that
       // hold the hits are read again too and every hit has a dot to open.
