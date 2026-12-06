@@ -47,9 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.testing.wait import LoopHop, await_until, until_parked
 
-# ---------------------------------------------------------------------------
 # Cancellation settles the copy without recording a partial run
-# ---------------------------------------------------------------------------
 
 
 class TestCopyCancellation:
@@ -283,9 +281,7 @@ class TestScratchDirCancellation:
                     os.rmdir(path)
 
 
-# ---------------------------------------------------------------------------
 # The two call sites
-# ---------------------------------------------------------------------------
 
 
 class TestCallSites:
@@ -486,9 +482,7 @@ class TestCallSites:
             assert rows is rows_by_name[name], "each prewarm gets its own fresh rows"
 
 
-# ---------------------------------------------------------------------------
 # The prewarm batch is bounded in rows, tasks, and retained payload
-# ---------------------------------------------------------------------------
 
 
 class TestPrewarmBatchBounds:
@@ -681,9 +675,7 @@ class TestPrewarmRowFieldCap:
         assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # One row cannot fill the blob cache with screenshots
-# ---------------------------------------------------------------------------
 
 
 class TestPerRowScreenshotCap:
@@ -758,9 +750,7 @@ class TestPerRowScreenshotCap:
         assert len([d for d in declared if d.startswith("ui/shot-")]) == 30
 
 
-# ---------------------------------------------------------------------------
 # The post-budget cleanup is bounded, and an over-budget cleanup is detached
-# ---------------------------------------------------------------------------
 
 
 class TestBoundedPostBudgetCleanup:
@@ -955,9 +945,7 @@ class TestBoundedPostBudgetCleanup:
         assert reg_mod._PREWARM_CLEANUP_BUDGET >= reg_mod._KILL_GRACE_PERIOD
 
 
-# ---------------------------------------------------------------------------
 # An OUTER cancellation (gateway shutdown) settles the batch, not leaks it
-# ---------------------------------------------------------------------------
 
 
 class TestOuterCancellationSettlesTheBatch:
@@ -1180,9 +1168,7 @@ class TestCancelledBatchLeavesNoUnretrievedException:
         assert await self._handler_reports(_run) == []
 
 
-# ---------------------------------------------------------------------------
 # The row cap bounds preprocessing, not just task creation
-# ---------------------------------------------------------------------------
 
 
 class TestRowCapBoundsPreprocessing:
@@ -1255,9 +1241,7 @@ class TestRowCapBoundsPreprocessing:
         assert len(reads) == 15, "with the cap lifted every row is read"
 
 
-# ---------------------------------------------------------------------------
 # Persist before publish, and the row cap counts rows EXAMINED
-# ---------------------------------------------------------------------------
 
 
 class TestPersistBeforePublish:
@@ -1336,9 +1320,7 @@ class TestTheRowCapCountsExaminedRows:
         assert len(looked) == 6
 
 
-# ---------------------------------------------------------------------------
 # An index longer than the cap is examined as a moving window
-# ---------------------------------------------------------------------------
 
 
 class TestThePrewarmWindowMoves:
