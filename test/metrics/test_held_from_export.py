@@ -91,9 +91,9 @@ class _Cfg:
 
 
 @pytest.fixture(autouse=True)
-def _hold(monkeypatch: pytest.MonkeyPatch) -> None:
+def _hold(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Hold ``HELD`` for this test, as a reviewed change would hold a real name."""
-    monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", frozenset({HELD}))
+    _floor_monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", frozenset({HELD}))
 
 
 @pytest.fixture
