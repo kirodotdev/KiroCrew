@@ -109,9 +109,21 @@ describe('runKasWorkflowCommand (gap 15)', () => {
     const r = recipe({ source: 'bundled://code-review', inputs: [{ name: 'pr', type: 'string' }] })
     const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => ({ recipe: r }), launch, openWorkflows }
     expect(await runKasWorkflowCommand({ verb: 'run', recipe: 'code-review', inputs: { pr: '123' } }, ctx, reasons)).toEqual({})
-    expect(launch).toHaveBeenCalledWith(r, { pr: '123' })
-    expect(launch.mock.calls[0][0].source).toBe('bundled://code-review')
+    expect(launch).toHaveBeenCalledWith('s1', r, { pr: '123' })
+    expect(launch.mock.calls[0][1].source).toBe('bundled://code-review')
     expect(openWorkflows).not.toHaveBeenCalled()
+  })
+
+  it('run typed with no chat open is refused with the no-chat reason and launches nothing', async () => {
+    // Given: a launchable recipe, and a composer with no chat
+    const launch = vi.fn().mockResolvedValue(undefined)
+    const resolveRecipe = vi.fn(async () => ({ recipe: recipe({ inputs: [] }) }))
+    const ctx = { slot: null, listRuns: async () => [], control: vi.fn(), resolveRecipe, launch, openWorkflows: vi.fn() }
+    // When: the person sends /workflow-run code-review
+    const result = await runKasWorkflowCommand({ verb: 'run', recipe: 'code-review', inputs: {} }, ctx, reasons)
+    // Then: it is refused with the no-chat reason, and no run starts
+    expect(result).toEqual({ failed: true, error: 'NO_SLOT' })
+    expect(launch).not.toHaveBeenCalled()
   })
 
   it('run with no declared inputs launches straight away', async () => {

@@ -206,7 +206,8 @@ export async function interceptSlashCommand(
             if (matches.length === 1) return { recipe: matches[0] }
             return { problem: matches.length === 0 ? 'none' : 'several' }
           },
-          launch: (recipe, inputs) => launchKasWorkflow(kasLaunchSteps(dispatch), { recipe, project, inputs }),
+          // The run starts in this chat, on its own session: no new chat.
+          launch: (chat, recipe, inputs) => launchKasWorkflow(kasLaunchSteps(dispatch), { slot: chat, recipe, project, inputs }),
           openWorkflows: () => dispatch(openActivityToTab('workflows')),
         },
         {

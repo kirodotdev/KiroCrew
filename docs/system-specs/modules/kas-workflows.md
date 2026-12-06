@@ -763,7 +763,10 @@ Stop only.
   (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`).
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
   Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
-  (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
+  (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). A launch from
+  either form creates a chat in the Workflows folder, starts the run in it and
+  opens that chat (`useOpenChat`); a refused launch keeps the form, its inputs and
+  the reason under "Couldn't start the run". Customize also
   holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
   carries (`DURABLE_PREF_KEYS`).
@@ -814,11 +817,15 @@ Stop only.
   slash menu. The intercept reads the engine probe's last answer
   (`kasWorkflowsOnNow`); off, or before the probe has answered, a typed command
   goes to the model as it does without the feature. `/workflow-run <name>
-  key=value…` launches the one workflow of the chat's project whose name or
-  source is `<name>`; when it cannot launch as typed (no name, no project, no
+  key=value…` starts the one workflow of the chat's project whose name or
+  source is `<name>` in the chat it is typed in, on that chat's own session,
+  and makes no new chat; the chat then shows the run's card and the
+  "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
-  "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`).
+  "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`);
+  in a chat Pause all holds the reason is "This crew is paused. Resume it from
+  the Board.".
   When several share the name, the reason asks for the workflow's full path,
   the source Kiro Agent lists for a user workflow, which launches that one. A
   name or path with spaces goes in double quotes (`/workflow-run "<name>"

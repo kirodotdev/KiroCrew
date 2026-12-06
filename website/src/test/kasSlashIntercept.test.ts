@@ -16,8 +16,8 @@ import { interceptSlashCommand, isInterceptedSlashCommand } from '../pages/chat/
 import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
 import { createTestStore } from './helpers'
 
-// The launch itself (a chat folder, a new chat, the launch route) is the
-// launcher's own tests; here only which workflow the command hands it matters.
+// The launch itself (the launch route) is the launcher's own tests; here only
+// which workflow and which chat the command hands it matter.
 vi.mock('../components/workflows/kas/launchKasWorkflow', async importOriginal => ({
   ...(await importOriginal<typeof import('../components/workflows/kas/launchKasWorkflow')>()),
   launchKasWorkflow: vi.fn(),
@@ -117,14 +117,26 @@ describe('a /workflow-run that cannot launch as typed', () => {
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({
       recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json'), global],
     } as never)
-    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-new', queued: false })
+    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-1', workflowId: 'wf_1' })
     const store = storeIn('/work')
     // When: the person types the global one's full path in place of the name
     const result = await interceptSlashCommand('/workflow-run /global/.kiro/workflows/review.workflow.json pr=1', 'chat-1', store.dispatch)
     // Then: that workflow launches in the chat's project with the typed input, and the command is done
     expect(result).toEqual({ intercepted: true })
     expect(vi.mocked(launchKasWorkflow)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ recipe: global, project: '/work', inputs: { pr: '1' } })
+    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ slot: 'chat-1', recipe: global, project: '/work', inputs: { pr: '1' } })
+  })
+
+  it('starts the run in the chat the command is typed in', async () => {
+    // Given: Kiro Workflows on, and chat-1 in /work with one workflow named review
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json')] } as never)
+    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-1', workflowId: 'wf_1' })
+    const store = storeIn('/work')
+    // When: the person sends /workflow-run review pr=1 in chat-1
+    await interceptSlashCommand('/workflow-run review pr=1', 'chat-1', store.dispatch)
+    // Then: the launch names chat-1, so the run starts there and no new chat is made
+    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1].slot).toBe('chat-1')
   })
 
   it('launches the workflow whose quoted full path has spaces in it', async () => {
@@ -134,14 +146,14 @@ describe('a /workflow-run that cannot launch as typed', () => {
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({
       recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json'), spaced],
     } as never)
-    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-new', queued: false })
+    vi.mocked(launchKasWorkflow).mockResolvedValue({ slot: 'chat-1', workflowId: 'wf_1' })
     const store = storeIn('/work')
     // When: the person types that workflow's full path in double quotes, then its input
     const result = await interceptSlashCommand('/workflow-run "/work/my flows/review.workflow.json" pr=1', 'chat-1', store.dispatch)
     // Then: that workflow launches with the typed input, and the command is done
     expect(result).toEqual({ intercepted: true })
     expect(vi.mocked(launchKasWorkflow)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ recipe: spaced, project: '/work', inputs: { pr: '1' } })
+    expect(vi.mocked(launchKasWorkflow).mock.calls[0][1]).toEqual({ slot: 'chat-1', recipe: spaced, project: '/work', inputs: { pr: '1' } })
   })
 })
 

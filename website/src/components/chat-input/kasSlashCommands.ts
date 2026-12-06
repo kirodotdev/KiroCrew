@@ -12,6 +12,9 @@
  * one. The commands are only offered while the KAS preview is on (see
  * `SlashCommandMenu`), so a non-KAS chat shows none of them.
  *
+ * `/workflow-run` starts the run in the chat it is typed in, on that chat's own
+ * session, so a command typed with no chat open is refused like the others.
+ *
  * The parser is pure; the executor takes injected effects so both are tested
  * without a store or a network.
  */
@@ -102,8 +105,9 @@ export interface KasWorkflowCommandCtx {
   /** Resolve the recipe the user named (by display name or opaque source) for
    *  this chat's project. */
   resolveRecipe: (nameOrSource: string) => Promise<KasRecipeLookup>
-  /** Launch a resolved recipe with its inputs (the `launchKasWorkflow` flow). */
-  launch: (recipe: KasRecipe, inputs: Record<string, string>) => Promise<unknown>
+  /** Start a resolved recipe with its inputs in this chat, `slot` (the
+   *  `launchKasWorkflow` flow, given the chat, so no new chat is made). */
+  launch: (slot: string, recipe: KasRecipe, inputs: Record<string, string>) => Promise<unknown>
   /** Bring the Workflows view on screen, for `/workflow-status`. */
   openWorkflows: () => void
 }
@@ -148,7 +152,9 @@ export async function runKasWorkflowCommand(
     // Launch the named recipe with the typed inputs, or say why it cannot
     // launch as typed, so the composer keeps the command for another try. The
     // IDE treats every declared input as required, so a blank one refuses the
-    // command rather than starting an under-specified run.
+    // command rather than starting an under-specified run. The run starts in
+    // this chat, so with no chat there is nowhere to start it.
+    if (!ctx.slot) return { failed: true, error: reasons.noSlot }
     if (!cmd.recipe) return { failed: true, error: reasons.noName }
     const found = await ctx.resolveRecipe(cmd.recipe)
     if ('problem' in found) {
@@ -167,7 +173,7 @@ export async function runKasWorkflowCommand(
       return value === undefined || value.trim() === ''
     })
     if (missing) return { failed: true, error: reasons.inputsRequired }
-    await ctx.launch(recipe, cmd.inputs)
+    await ctx.launch(ctx.slot, recipe, cmd.inputs)
     return {}
   }
   if (!ctx.slot) return { failed: true, error: reasons.noSlot }
