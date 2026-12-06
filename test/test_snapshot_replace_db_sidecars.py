@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
+from kiro_crew import platform_compat
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_restore as snap_restore
 
@@ -43,6 +44,14 @@ for i in range(int(sys.argv[2])):
 c.commit()
 os._exit(0)
 """
+
+
+def _is(path, target: Path) -> bool:
+    """Does the path a remover was handed name *target*?
+
+    On Windows the remover is handed the ``\\\\?\\`` spelling of the path.
+    """
+    return platform_compat.strip_extended_length_prefix(Path(path)) == target
 
 
 def _rows(db: Path) -> list[str]:
@@ -150,7 +159,7 @@ def test_a_failed_replace_puts_the_live_database_back_with_its_wal(
     real_rmtree = snap.shutil.rmtree
 
     def boom(path, *a, **k):
-        if Path(path) == md:
+        if _is(path, md):
             raise OSError("disk full partway through the replace")
         return real_rmtree(path, *a, **k)
 
@@ -196,7 +205,7 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
     real_copy = snap_restore.pinned_fs.copy_file_pinned
 
     def boom(path, *a, **k):
-        if Path(path) == md:
+        if _is(path, md):
             raise OSError("disk full partway through the replace")
         return real_rmtree(path, *a, **k)
 
