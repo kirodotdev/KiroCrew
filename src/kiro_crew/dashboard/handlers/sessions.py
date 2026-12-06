@@ -187,6 +187,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
         _reset_all_sessions,
+        _restart_mcp_broker,
         api_sessions_restart,
         reset_sessions,
     )
@@ -257,7 +258,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
-    from kiro_crew.history import _SEARCH_SCAN_WINDOW  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401
     from kiro_crew.history import HistoryLockTimeout  # noqa: F401
     from kiro_crew.history import SEARCH_MIN_CHARS  # noqa: F401

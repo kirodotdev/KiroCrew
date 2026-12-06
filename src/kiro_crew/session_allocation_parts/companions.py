@@ -505,6 +505,21 @@ def is_session_sharing_eligible(self: SessionAllocationService, parent_session_k
     return getattr(session.provider, "is_session_sharing_eligible", False)
 
 
+def session_sharing_refusal(self: SessionAllocationService, parent_session_key: str) -> str:
+    """Why :func:`is_session_sharing_eligible` answers no for the exact parent, in a few words.
+
+    ``""`` when it would not, or when the provider cannot say. Read only for a
+    sub-agent's placement log line.
+    """
+    session = self._sessions.get(parent_session_key)
+    if session is None:
+        return "the parent session is not open"
+    if session.loaded_capabilities is not None:
+        return "the parent session loaded member capabilities"
+    refusal = getattr(session.provider, "session_sharing_refusal", "")
+    return refusal if isinstance(refusal, str) else ""
+
+
 def _parent_aws_profile(self: SessionAllocationService, parent_session_key: str) -> str | None:
     """The profile ``aws.project_profiles`` set on the parent's process, if any."""
     session = self._sessions.get(parent_session_key)

@@ -1171,9 +1171,11 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "system libraries and break the OS."
         ),
     ),
+    # ``\b`` ends the shell's name, so ``| sh`` and ``| bash`` match with any argument,
+    # separator or end of input after them, and ``| sha256sum`` or ``| shellcheck`` does not.
     DeniedCommandRule(
         id="pipe-to-shell-curl-bash",
-        pattern="curl .* \\| bash",
+        pattern="curl .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into bash, which executes arbitrary remote "
@@ -1182,7 +1184,7 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
     ),
     DeniedCommandRule(
         id="pipe-to-shell-curl-sh",
-        pattern="curl .* \\| sh",
+        pattern="curl .* \\| sh\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into sh, which executes arbitrary remote "
@@ -1419,9 +1421,10 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "with the file-editing tool and passed by path."
         ),
     ),
+    # ``\b`` after the shell's name: see the ``pipe-to-shell-curl-*`` rows.
     DeniedCommandRule(
         id="pipe-to-shell-wget-bash",
-        pattern="wget .* \\| bash",
+        pattern="wget .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a wget download directly into bash, which executes arbitrary remote "

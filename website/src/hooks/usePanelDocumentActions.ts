@@ -4,7 +4,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { api, type MemberRosterRow } from '../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
-import { clearInlineDraft, getInlineDraft, type usePanelTabs } from './usePanelTabs'
+import { clearInlineDraft, fileTabId, getInlineDraft, type usePanelTabs } from './usePanelTabs'
 import { i18nT } from '../i18n/t'
 import type { Artifact } from '../types'
 import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../utils/fileReadQuery'
@@ -248,7 +248,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     // buffer for a path — the coexisting `wtdiff:` tab (#9695) is a read-only
     // working-tree diff, so there is no second editor to reconcile and no
     // sibling save to race. Best-effort: a tab not open right now is not found.
-    tabsCtl.patchTab(`file:${filePath}`, { savedContent: content })
+    tabsCtl.patchTab(fileTabId(filePath), { savedContent: content })
     // Reconcile the inline-preview draft for the SAVING slot (drafts are
     // slot+path keyed). Clear it ONLY if it still equals what we just saved -
     // if the user typed more while the write was in flight, the draft now holds

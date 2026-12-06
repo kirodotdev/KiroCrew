@@ -1,6 +1,6 @@
 """How the sign-in guard reads URLs and paused requests: hosts, origins, a
-browser's own spelling of a URL, a paused response's headers, and which sign-in a
-URL starts. ``sign_in_guard`` stays the import path for every name.
+browser's own spelling of a URL and a paused response's headers.
+``sign_in_guard`` stays the import path for every name.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from typing import Any
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 
 def patterns(hosts: Sequence[str]) -> list[dict[str, str]]:
@@ -136,24 +136,6 @@ def _set_cookie_pairs(event: Mapping[str, Any]) -> list[dict[str, str]]:
                 if name.strip():
                     out.append({"name": name.strip(), "value": value.strip()})
     return out
-
-
-def _sign_in_kind(url: str) -> str:
-    """Which sign-in *url* starts: its host, path, ``client_id`` and ``redirect_uri``
-    (two sign-ins of one site may share a client and differ only in where the answer
-    goes), never a value that changes per attempt (``state``, ``nonce``). ``""``
-    when it names none. Held in memory only, as a fixed-size digest (:func:`digest`),
-    to tell a second sign-in of a host from the same one again."""
-    try:
-        parts = urlsplit(url)
-        query = parse_qs(parts.query)
-    except ValueError:
-        return ""
-    if not parts.hostname:
-        return ""
-    client = (query.get("client_id") or [""])[0]
-    redirect = (query.get("redirect_uri") or [""])[0]
-    return digest(f"{parts.hostname.lower()}{parts.path}?{client} {redirect}")
 
 
 def digest(text: str) -> str:

@@ -74,7 +74,7 @@ Example: [{"text": "Continue refactoring auth module", "kind": "code"}, \
 # Filled into the ``{language}`` slot when the workspace has an explicit UI
 # language. The cards sit under a heading and a refresh link rendered in the UI
 # language, so the cards are UI chrome too: they follow the configured tag, not
-# the conversation, exactly as chat titles do (``chat_title._TITLE_LANGUAGE_TEMPLATE``).
+# the conversation, exactly as chat titles do (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``).
 # The raw BCP-47 tag is injected for the reason ``context._build_ui_language_section``
 # gives: the frontend's SUPPORTED_LANGUAGES registry is the one list of languages.
 _LANGUAGE_TEMPLATE = (

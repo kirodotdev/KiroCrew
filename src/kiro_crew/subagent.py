@@ -395,6 +395,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _STEER_STARTUP_WAIT_SECS,
     _SUPPRESS_CEILING,
     _SYSTEM_PREFIX,
+    _TEARDOWN_KILL_TIMEOUT,
     _TEARDOWN_REPORT_GRACE,
     _TIMEOUT_SECS,
     _TRANSIENT_CONTINUE_MSG,

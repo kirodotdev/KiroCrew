@@ -1073,6 +1073,8 @@ class RunEventCoordinator(ManagerComponent):
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
+                    # The run's own key, as its other hooks get (scoped hooks).
+                    session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
             grants=(

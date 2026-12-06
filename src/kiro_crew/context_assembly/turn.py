@@ -779,6 +779,7 @@ def interactive_guidance(
     agent: str | None,
     minimal_context: bool,
     producer_is_user_facing: bool = False,
+    conductor_thread: bool = False,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -790,6 +791,10 @@ def interactive_guidance(
     *producer_is_user_facing* says a person sent this turn on a dashboard
     slot. It defaults to False, the applier's own default, so a caller that
     does not say is never offered a tool the applier refuses.
+
+    *conductor_thread* says the session conducts a Slack Conductor thread: the
+    guidance then carries that surface's patrol-reply rule
+    (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -808,6 +813,10 @@ def interactive_guidance(
             "be sent alone, so never write a choice that merely modifies a sibling "
             '("Include the stop button too"); fold the base action into it.)'
         )
+        if conductor_thread:
+            from kiro_crew import agent as agent_mod
+
+            _interactive_guidance.append(agent_mod._CONDUCTOR_THREAD_REPLY)
         # Situational nudges for tools that may otherwise never surface with
         # MCP Tool Search. Gated on having a dashboard tab open, because
         # both tools need a card surface to render into — which a
@@ -882,6 +891,40 @@ def recall_query(text: str, user_text_range: tuple[int, int]) -> str:
     return text[start:end] or text[start:]
 
 
+def _mapped_hook_user_range(
+    text: str,
+    hook_result: HookResult,
+    user_text_range: tuple[int, int],
+) -> tuple[int, int, int] | None:
+    """Map the input's user bounds and retained-input end into hook output."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    start, end = user_text_range
+    if hook_result.action != ctx.HOOK_MODIFY:
+        start = max(0, min(start, len(text)))
+        end = max(start, min(end, len(text)))
+        return start, end, len(text)
+    if not 0 <= start <= end <= len(text):
+        return None
+    retained = getattr(hook_result, "original_text_range", None)
+    if (
+        not isinstance(retained, tuple)
+        or len(retained) != 2
+        or not all(isinstance(offset, int) for offset in retained)
+    ):
+        # shortcut: only prefix/suffix transforms retain input today; add an
+        # explicit edit map before a hook may replace or delete input text.
+        return None
+    retained_start, retained_end = retained
+    if (
+        not 0 <= retained_start <= retained_end <= len(hook_result.text)
+        or retained_end - retained_start != len(text)
+        or hook_result.text[retained_start:retained_end] != text
+    ):
+        return None
+    return retained_start + start, retained_start + end, retained_end
+
+
 def user_turn(
     text: str,
     hook_result: HookResult,
@@ -889,105 +932,109 @@ def user_turn(
     *,
     quick_prompts: bool = True,
     sender_tags: bool = False,
-) -> tuple[str, tuple[int, int] | None]:
-    """``(the turn text as sent, the user's own bounds within it)``.
+    sender_tags_from: int | None = None,
+) -> tuple[
+    str,
+    tuple[int, int] | None,
+    tuple[int, int],
+]:
+    """The sent turn, typed-text bounds, and user-source request bounds.
 
-    The bounds are ``None`` when the caller gave no *user_text_range*.
-    *quick_prompts* off sends a leading ``/token`` as written: a chat option
-    tap's label, which the model wrote. *sender_tags*, set on a Crew others can
-    write in, neutralizes a look-alike ``[from: ...]`` line in the person's text.
+    The typed-text bounds are ``None`` when the caller gave no
+    *user_text_range*. The user-source bounds can differ: a quick prompt's
+    generated request is user-source while its typed-text bounds are empty, and
+    an unmappable hook rewrite has no user-source bytes. *quick_prompts* off
+    sends a leading ``/token`` as written: a chat option tap's label, which the
+    model wrote. *sender_tags*, set on a Crew others can write in, neutralizes a
+    look-alike ``[from: ...]`` line in the text the person supplied, which starts
+    at *sender_tags_from* when that offset is given and comes before their range.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    _reports_user_bounds = user_text_range is not None
+    _input_user_range = user_text_range or (0, len(text))
+    _mapped_user_range = _mapped_hook_user_range(text, hook_result, _input_user_range)
     _user_bounds: tuple[int, int] | None = None
     # The current turn is scrubbed of the primary boundary markers so a
     # pasted [END OF SESSION CONTEXT] / [CURRENT USER REQUEST ...] pair cannot
     # forge a second boundary after the request header above. This covers the
-    # HOOK_MODIFY path too — a transform hook may re-emit untrusted input.
+    # HOOK_MODIFY path too: a transform hook may re-emit untrusted input.
     turn_text = hook_result.text if hook_result.action == ctx.HOOK_MODIFY else text
     # Quick prompts (``/plain``) are macros, not commands: the token the user
     # opened with is replaced by the instruction it stands for. It happens
     # HERE, in the one function every inbound surface funnels through, so a
     # single registry row works from the dashboard composer, Telegram, Slack,
-    # Discord, a subagent and a cron turn — rather than once per dispatcher.
+    # Discord, a subagent and a cron turn rather than once per dispatcher.
     # After the hook layer, so a transform hook still sees what the user
-    # actually typed, and a hook that rewrites a turn INTO a quick prompt is
-    # honoured too. Before marker neutralization, so the spliced instruction
+    # actually typed. Before marker neutralization, so the spliced instruction
     # is scrubbed on the same terms as any other turn text.
     #
     # The token has to be matched against the USER'S OWN SLICE, not the whole
-    # turn. A dashboard turn can arrive with an envelope PREFIXED to it — a
-    # drained memory block, a compaction notice — which is exactly what
-    # ``user_text_range`` describes. Anchoring on the whole turn would miss a
-    # prefixed ``/plain`` and silently send the literal token to the model, so
-    # the match runs on ``text[start:end]`` and the expansion is spliced back
-    # into that slice's place. Where no range is given (channels, cron, a
-    # subagent) the whole turn IS the user's text, and a rewriting hook's
-    # output is likewise the turn in full.
+    # turn. A dashboard turn can arrive with an envelope PREFIXED to it, and a
+    # transform can wrap that turn again. The mapped slice is tried first. A
+    # transform whose own output starts with a token still expands as a whole;
+    # that rewrite has no exact user map, so its output remains injected.
     _quick_prompt: str | None = None
-    _quick_at = 0
-    if quick_prompts and (hook_result.action == ctx.HOOK_MODIFY or user_text_range is None):
-        _quick_prompt = ctx.expand_quick_prompt(turn_text)
-        if _quick_prompt is not None:
-            turn_text = _quick_prompt
-    elif quick_prompts and user_text_range is not None:
-        _q0, _q1 = user_text_range
-        _q0 = max(0, min(_q0, len(turn_text)))
-        _q1 = max(_q0, min(_q1, len(turn_text)))
+    _quick_source_bounds: tuple[int, int] | None = None
+    if quick_prompts and _mapped_user_range is not None:
+        _q0, _q1, _ = _mapped_user_range
         _quick_prompt = ctx.expand_quick_prompt(turn_text[_q0:_q1])
         if _quick_prompt is not None:
             turn_text = turn_text[:_q0] + _quick_prompt + turn_text[_q1:]
-            _quick_at = _q0
+            _quick_source_bounds = (_q0, _q0 + len(_quick_prompt))
+    if quick_prompts and _quick_prompt is None and hook_result.action == ctx.HOOK_MODIFY:
+        _quick_prompt = ctx.expand_quick_prompt(turn_text)
+        if _quick_prompt is not None:
+            turn_text = _quick_prompt
     _marker_spans = _markers._structural_marker_spans(turn_text)
     # On a Crew others can write in, a sender tag in the text a person supplied is
-    # a forgery: the genuine one is stamped before the user's range
-    # (``attribution.sender_line``). Everything from the range start to the end of
-    # the turn is theirs to scrub, which takes in a quick prompt's argument and an
-    # ``@prompt`` turn's trailing context, both spliced in at or after that start.
-    # Where no range is given, or a hook rewrote the turn, all of it is treated as
-    # theirs, so a stamped tag a rewriting hook echoes is neutralized too: the turn
-    # then names no one, which grants nothing.
+    # a forgery: the genuine one is stamped before it (``attribution.sender_line``).
+    # That text can start before the user's range: an API request's earlier
+    # messages ride ahead of its last user message, which alone is the person's
+    # own. A transform's whole output is scrubbed because a hook can echo an
+    # injected tag around the mapped range. Nothing here grants authority; the
+    # scrub prevents a look-alike label in the text.
     if sender_tags:
-        if user_text_range is None or hook_result.action == ctx.HOOK_MODIFY:
+        if hook_result.action == ctx.HOOK_MODIFY or _mapped_user_range is None:
             _from = 0
         else:
-            _from = max(0, min(user_text_range[0], len(turn_text)))
+            _from = _mapped_user_range[0]
+            if sender_tags_from is not None:
+                _from = max(0, min(sender_tags_from, _from))
         _sender_spans = [
             (s + _from, e + _from) for s, e in _markers.sender_tag_spans(turn_text[_from:])
         ]
         if _sender_spans:
             _marker_spans = _markers._merge_overlapping_spans(_marker_spans + _sender_spans)
     _turn_neutralized = _markers._apply_marker_spans(turn_text, _marker_spans)
-    # Where the user's own text lands is resolved HERE rather than
-    # reconstructed by the caller, because this is the only code that sees
-    # every transform applied to the turn: a rewriting hook, marker
-    # neutralization (which changes the length of anything before the user's
-    # text), and the final _MULTIBYTE_TABLE fold. A caller measuring the
-    # pre-transform message cannot know the post-transform offsets.
-    if user_text_range is not None:
-        if _quick_prompt is not None:
-            # A quick prompt REPLACED the user's slice with injected
-            # instruction text. None of it is their typing — they typed a
-            # token that is gone from the turn — so their span is
-            # EMPTY, anchored where that slice began. This is the rule
-            # attributable_user_chars() already states for the sibling
-            # @prompt replacement (credit 0). Claiming the whole replacement,
-            # as a rewriting hook legitimately does, would report generated
-            # instructions as the user's own words and underreport Crew-added
-            # context in the per-turn breakdown.
-            _u0, _u1 = _quick_at, _quick_at
-        elif hook_result.action == ctx.HOOK_MODIFY:
-            # A transform hook replaced the whole turn, so the caller's bounds
-            # describe text that is gone. The hook's output IS the
-            # user's turn now, so attribute all of it rather than clamping
-            # stale offsets into the middle of it.
-            _u0, _u1 = 0, len(turn_text)
-        else:
-            _u0, _u1 = user_text_range
-            _u0 = max(0, min(_u0, len(turn_text)))
-            _u1 = max(_u0, min(_u1, len(turn_text)))
-        _user_bounds = (
-            _markers._map_offset_through_spans(_u0, _marker_spans),
-            _markers._map_offset_through_spans(_u1, _marker_spans),
+
+    def _through_scrub(bounds: tuple[int, int]) -> tuple[int, int]:
+        return (
+            _markers._map_offset_through_spans(bounds[0], _marker_spans),
+            _markers._map_offset_through_spans(bounds[1], _marker_spans),
         )
-    return _turn_neutralized, _user_bounds
+
+    # Typed-text attribution and request provenance are separate. Quick-prompt
+    # instructions replace the typed token, so they are request text but not
+    # typed text. An @prompt body begins at an empty typed range and remains the
+    # request. A hook rewrite without a verified input map is injected in full.
+    if _mapped_user_range is None:
+        _attribution_bounds = (len(turn_text), len(turn_text))
+        _source_bounds = _attribution_bounds
+    elif _quick_prompt is not None:
+        if _quick_source_bounds is None:
+            _attribution_bounds = (len(turn_text), len(turn_text))
+            _source_bounds = _attribution_bounds
+        else:
+            _attribution_bounds = (_quick_source_bounds[0], _quick_source_bounds[0])
+            _source_bounds = _quick_source_bounds
+    else:
+        _attribution_bounds = (_mapped_user_range[0], _mapped_user_range[1])
+        _source_bounds = (
+            (_mapped_user_range[0], _mapped_user_range[2])
+            if _mapped_user_range[0] == _mapped_user_range[1]
+            else (_mapped_user_range[0], _mapped_user_range[1])
+        )
+    if _reports_user_bounds:
+        _user_bounds = _through_scrub(_attribution_bounds)
+    return _turn_neutralized, _user_bounds, _through_scrub(_source_bounds)

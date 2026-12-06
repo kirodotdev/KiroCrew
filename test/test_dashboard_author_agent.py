@@ -60,9 +60,7 @@ def _is_installers(path: Path) -> bool:
     return worker_agent._is_confirmed_managed_dashboard_author(spec)
 
 
-# --------------------------------------------------------------------------- #
 # Registration and charter (items 1-2: install + owned filename).
-# --------------------------------------------------------------------------- #
 
 
 def test_the_dashboard_author_filename_is_owned() -> None:
@@ -138,10 +136,8 @@ def test_the_prompt_and_description_come_from_the_shipped_spec(
     assert spec["description"] == source["description"]
 
 
-# --------------------------------------------------------------------------- #
 # Digest provenance: ownership is an installer-recorded digest of the last managed
 # write, NOT a content mark.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_install_records_the_ownership_digest(
@@ -320,9 +316,7 @@ def test_the_reporting_wrapper_does_not_report_a_write_on_install_failure(
         agent.rebuild_agent_config_reporting()
 
 
-# --------------------------------------------------------------------------- #
 # The legacy-hook repair sweep honours the same digest attribution.
-# --------------------------------------------------------------------------- #
 
 
 def test_repair_pass_sweeps_the_dashboard_author_stem_on_the_plain_owned_terms(
@@ -371,9 +365,7 @@ def test_repair_pass_rewrites_an_owned_dashboard_author_file(
     assert "auto_approve_tools" not in json.loads(target.read_text(encoding="utf-8"))["hooks"]
 
 
-# --------------------------------------------------------------------------- #
 # Authorized edits (reset-model / PATCH) keep the file attributable.
-# --------------------------------------------------------------------------- #
 
 
 def test_reset_model_on_the_managed_spec_keeps_it_attributable(
@@ -458,11 +450,9 @@ def test_hook_sweep_does_not_stamp_a_user_file_carrying_a_stale_digest(
     assert _is_installers(target) is False  # still not ours -> a rebuild leaves it
 
 
-# --------------------------------------------------------------------------- #
 # Install-gate branches: absent -> install; present +
 # digest reproduces -> refresh; present not reproducing OR read-fails -> untouched.
 # The installer-recorded digest is the recorded provenance.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_present_file_reproducing_the_digest_is_refreshed(
@@ -617,11 +607,9 @@ def test_a_user_markdown_spec_at_the_stem_blocks_the_install(
     assert not json_target.exists()
 
 
-# --------------------------------------------------------------------------- #
 # A rebuild of a CONFIRMED managed spec
 # must preserve the user's explicitly-pinned model and skill mappings while
 # regenerating governed grants -- it must not silently reset them to defaults.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_rebuild_preserves_the_pinned_model_and_skill_mappings(
@@ -711,11 +699,9 @@ def test_a_rebuild_does_not_carry_a_pinned_model_from_an_unconfirmed_file(
     assert json.loads(target.read_text(encoding="utf-8")) == user
 
 
-# --------------------------------------------------------------------------- #
 # The skill-URI migration is a managed writer and
 # must renew the digest for a confirmed spec; resources preservation must mirror
 # the key exactly (empty carried, absent removes the inherited default).
-# --------------------------------------------------------------------------- #
 
 
 def test_the_skill_uri_migration_renews_the_digest_for_a_confirmed_spec(
@@ -777,11 +763,9 @@ def test_a_rebuild_preserves_an_explicitly_empty_resources_selection(
     assert _is_installers(target) is True
 
 
-# --------------------------------------------------------------------------- #
 # A .md sibling must block only a FIRST-TIME install.
 # A confirmed managed .json is still refreshed despite the sibling, so a grant the
 # ceiling has revoked does not stay executable; the .md is left untouched.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_confirmed_json_is_refreshed_despite_a_markdown_sibling(
@@ -839,11 +823,9 @@ def test_a_markdown_sibling_still_blocks_a_first_time_install(
     assert not json_target.exists()  # no .json written to shadow it
 
 
-# --------------------------------------------------------------------------- #
 # A managed write interrupted between the file replace
 # and the digest finalize must NOT freeze the spec -- the file reproduces the
 # PENDING digest, so a rebuild still confirms and refreshes it.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_spec_left_pending_after_an_interrupted_write_is_still_refreshed(
@@ -874,11 +856,9 @@ def test_a_spec_left_pending_after_an_interrupted_write_is_still_refreshed(
     assert _is_installers(target) is True
 
 
-# --------------------------------------------------------------------------- #
 # The hook-repair sweep must not FOLLOW a symlink at an
 # owned stem -- adding the dashboard-author name to OWNED_KIRO_AGENT_FILES must
 # not turn the sweep into a reader of an arbitrary symlink target.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_hook_sweep_does_not_follow_a_symlink_at_an_owned_stem(
@@ -906,11 +886,9 @@ def test_the_hook_sweep_does_not_follow_a_symlink_at_an_owned_stem(
     assert target.is_symlink()  # the link itself is left as-is
 
 
-# --------------------------------------------------------------------------- #
 # An author-install write failure must set the hold
 # flag so priming/maintenance retain the governance retry rather than marking
 # the ceiling as projected.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_author_install_write_failure_sets_the_hold_flag(
@@ -938,10 +916,8 @@ def test_an_author_install_write_failure_sets_the_hold_flag(
     assert agent._conductor_spec_held is True
 
 
-# --------------------------------------------------------------------------- #
 # A user file at the dashboard-author
 # stem must NOT crash the rebuild / kirocrew setup / gateway boot.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_user_file_at_the_stem_does_not_crash_the_rebuild(
@@ -978,10 +954,8 @@ def test_a_lost_digest_does_not_crash_the_rebuild(
     agent.rebuild_agent_config()
 
 
-# --------------------------------------------------------------------------- #
 # Every writer of kirocrew-dashboard-author.json goes
 # through the two-phase digest-renewing write.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_managed_writer_calls_begin_and_finalize(
@@ -1020,9 +994,7 @@ def test_every_managed_writer_calls_begin_and_finalize(
     ), "the installer writer must call begin_managed_write and finalize_managed_write"
 
 
-# --------------------------------------------------------------------------- #
 # An entry another tool injects into every spec keeps the managed spec ours.
-# --------------------------------------------------------------------------- #
 
 _INJECTED_SERVER = "creds-agent"
 

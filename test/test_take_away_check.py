@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -253,6 +255,68 @@ class TestWiring:
         check = next(i for i, s in enumerate(steps) if "take_away_check.py" in s.get("run", ""))
         assert base < check
         assert "steps.diffbase.outputs.sha" in str(steps[check])
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("bash") is None,
+        reason="runs the pr-hygiene step's shell, which needs a POSIX bash",
+    )
+    @pytest.mark.parametrize("attributes", ("", "src/kiro_crew/api.py -diff\n", "*.py binary\n"))
+    def test_the_step_sees_a_removal_whatever_the_pr_attributes_say(
+        self, tmp_path: Path, attributes: str
+    ) -> None:
+        repo = tmp_path / "repo"
+        (repo / ".github" / "scripts").mkdir(parents=True)
+        shutil.copy(SCRIPT, repo / ".github" / "scripts" / "take_away_check.py")
+        api = repo / "src" / "kiro_crew" / "api.py"
+        api.parent.mkdir(parents=True)
+        api.write_text("def load():\n    return 1\n", encoding="utf-8")
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+
+        def commit(message: str) -> str:
+            subprocess.run([*git, "add", "-A"], check=True)
+            subprocess.run([*git, "commit", "-qm", message], check=True)
+            return subprocess.run(
+                [*git, "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout.strip()
+
+        subprocess.run([*git, "init", "-q"], check=True)
+        base = commit("base")
+        api.write_text("def _load():\n    return 1\n", encoding="utf-8")
+        if attributes:
+            (repo / ".gitattributes").write_text(attributes, encoding="utf-8")
+        head = commit("head")
+        # The step calls `python3`; point it at this interpreter.
+        shim = tmp_path / "bin"
+        shim.mkdir()
+        (shim / "python3").write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8"
+        )
+        (shim / "python3").chmod(0o755)
+        (step,) = [s for s in self._steps() if "take_away_check.py" in s.get("run", "")]
+        env = {
+            **os.environ,
+            "PATH": os.pathsep.join([str(shim), os.environ.get("PATH", "")]),
+            "MERGE_BASE": base,
+            "HEAD_SHA": head,
+            "PR_BODY": _body("x"),
+            # The step's `mktemp` diff file lands in this test's own folder.
+            "TMPDIR": str(tmp_path),
+        }
+        r = subprocess.run(
+            ["bash", "-c", step["run"]],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "removes public def load()" in r.stdout, r.stdout
 
     def test_template_documents_the_exact_line_formats(self) -> None:
         text = TEMPLATE.read_text(encoding="utf-8")

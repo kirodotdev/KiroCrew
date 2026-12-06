@@ -225,6 +225,7 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
@@ -446,6 +447,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None

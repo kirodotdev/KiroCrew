@@ -23,7 +23,10 @@ route so a writer on one route cannot reach the other:
     only from inside the engine bundle directory (:data:`_CONFINE_BOOTSTRAP`) as
     a second layer, so a module an agent planted in a parent ``node_modules``
     cannot run in it. Sandboxed engines only read the cache; Node ignores a write
-    that fails.
+    that fails. Node keeps one tag directory per Node version in it; at every
+    bundle spawn the gateway removes, off the spawn path, every tag directory of
+    a Node version other than the engine's (a Node child the engine started where
+    it could write, or an earlier engine pin), never following a link.
 
 ``<data home>/engines/node-compile/kiro-cli``
     kiro-cli's own engine. Its binary and bundle sit in the user's home, which
@@ -50,6 +53,8 @@ import tempfile
 import threading
 from collections.abc import MutableMapping
 from pathlib import Path
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +124,9 @@ _CONFINE_BOOTSTRAP_NAME = "confine.cjs"
 PREWARM_THREAD_NAME = "node-compile-prewarm"
 _prewarm_lock = threading.Lock()
 _prewarm_started: set[str] = set()
+#: True while a prune thread runs; at most one at a time per process.
+_prune_running = False
+_linked_cache_logged = False
 
 
 def node_compile_cache_dir(route: str) -> str:
@@ -252,11 +260,12 @@ def _relocate_prewarm_cache(cache_build: str, cache: str) -> bool:
     Returns True when at least one cache file is in *cache* afterward. Validation
     refuses the whole batch on any doubt. Files are merged at the FILE level, not
     by moving the tag directory whole: a bundle update keeps the same Node runtime
-    tag directory but produces new content-hashed entry files, so moving only when
-    the tag dir is absent would discard the updated build's cache. An entry whose
-    name is already present is identical (Node names each by content hash), so it
-    is left as is. ``os.rename`` is atomic and same-filesystem (scratch and cache
-    both sit under the data home).
+    tag directory but produces new entry files, so moving only when the tag dir is
+    absent would discard the updated build's cache. Node keys an entry by the
+    compiled file's path and validates it against the content; each engine version
+    installs to its own directory, so an entry whose name is already present holds
+    the same content and is left as is. ``os.rename`` is atomic and same-filesystem
+    (scratch and cache both sit under the data home).
     """
     names = _validated_cache_entry(cache_build)
     if not names:
@@ -273,7 +282,7 @@ def _relocate_prewarm_cache(cache_build: str, cache: str) -> bool:
                     dest_file = os.path.join(dest_root, fname)
                     if os.path.exists(dest_file):
                         present = True
-                        continue  # identical: Node names each entry by content hash
+                        continue  # same engine path, so the same content
                     os.makedirs(dest_root, mode=0o700, exist_ok=True)
                     os.rename(os.path.join(root, fname), dest_file)
                     present = True
@@ -282,7 +291,9 @@ def _relocate_prewarm_cache(cache_build: str, cache: str) -> bool:
     return present
 
 
-def prewarm_engine_bundle_cache(argv: list[str], cache: str | None = None) -> bool:
+def prewarm_engine_bundle_cache(
+    argv: list[str], cache: str | None = None, node_version: str = ""
+) -> bool:
     """Run the sealed engine once, inside the OS sandbox, so Node writes its compile cache.
 
     The engine NEVER runs outside the OS sandbox. The gateway wraps the spawn
@@ -301,7 +312,11 @@ def prewarm_engine_bundle_cache(argv: list[str], cache: str | None = None) -> bo
     second layer, but the sandbox is the primary boundary.
 
     *cache* is the directory to fill. The background prewarm passes the one its
-    caller resolved, so the worker thread never reads the data home itself.
+    caller resolved, so the worker thread never reads the data home itself. With
+    a *node_version* (the engine's, without the ``v``), the run counts only when a
+    tag of that version is in *cache* afterwards. One that succeeds takes its
+    build out of the per-process "started" set, so a later loss of its tags
+    prewarms it again in the same process.
     """
     from kiro_crew.config.paths import data_home
     from kiro_crew.sandbox import run_limited
@@ -312,7 +327,9 @@ def prewarm_engine_bundle_cache(argv: list[str], cache: str | None = None) -> bo
     stamp = _stamp_name(argv)
     if not _writable_dir(cache):
         return False
-    if os.path.exists(os.path.join(cache, stamp)):
+    if os.path.exists(os.path.join(cache, stamp)):  # another process filled it meanwhile
+        with _prewarm_lock:
+            _prewarm_started.discard(stamp)
         return True
     # The prewarm's one writable path. It sits under <data home>/run, the runtime
     # parent the sandbox lets a child's own scratch be carved writable; the engines
@@ -381,21 +398,143 @@ def prewarm_engine_bundle_cache(argv: list[str], cache: str | None = None) -> bo
             except OSError:
                 pass
         shutil.rmtree(scratch, ignore_errors=True)
-    if not any(entry.is_dir() for entry in Path(cache).iterdir()):
+    if node_version:
+        if not _has_own_tag(_tag_dirs(cache), node_version):
+            return False
+    elif not any(entry.is_dir() for entry in Path(cache).iterdir()):
         return False
     try:
         Path(cache, stamp).touch(mode=0o600)
     except OSError:
         return False
+    with _prewarm_lock:
+        _prewarm_started.discard(stamp)
     return True
 
 
-def ensure_engine_bundle_cache(argv: list[str]) -> None:
-    """Start one background prewarm per engine build per gateway process. Never raises.
+def _tag_dirs(cache: str) -> list[str] | None:
+    """The top-level Node version-tag directories in *cache*; None when it cannot be listed.
 
-    The session that triggers it starts without a cache; later ones read it. The
-    home and the cache directory are resolved here, on the caller's thread, and the
-    worker runs through ``config.paths.run_with_data_home`` with that home.
+    A name counts only when it matches :data:`_CACHE_TAG_RE` and is a real
+    directory by ``lstat``, never a symlink or a junction.
+    """
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        return None
+    return [name for name in names if _CACHE_TAG_RE.fullmatch(name) and _is_real_dir(cache, name)]
+
+
+def _is_real_dir(cache: str, name: str) -> bool:
+    path = os.path.join(cache, name)
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode) and not platform_compat.is_link_or_junction(
+            path
+        )
+    except OSError:
+        return False
+
+
+def _has_own_tag(tags: list[str] | None, node_version: str) -> bool:
+    return any(tag.startswith(f"v{node_version}-") for tag in tags or ())
+
+
+def _unlink_regular(path: str) -> None:
+    """Remove *path* when it is a regular file by ``lstat``. Never raises."""
+    try:
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            os.unlink(path)
+    except OSError:
+        logger.debug("node compile cache: could not remove %s", path, exc_info=True)
+
+
+def _listed_cache_tags(cache: str) -> list[str] | None:
+    """:func:`_tag_dirs` of *cache* when *cache* itself is a real directory, else None.
+
+    A cache directory that is a link is never pruned (logged once per process).
+    """
+    global _linked_cache_logged
+    try:
+        if platform_compat.is_link_or_junction(cache):
+            if not _linked_cache_logged:
+                _linked_cache_logged = True
+                logger.info("node compile cache: %s is a link, not pruning it", cache)
+            return None
+        if not stat.S_ISDIR(os.lstat(cache).st_mode):
+            return None
+    except OSError:
+        return None
+    return _tag_dirs(cache)
+
+
+def _prune_cache(cache: str, names: tuple[str, ...], stamp: str) -> None:
+    """Remove the tag directories *names* from *cache* and, first, the other builds' stamps.
+
+    Runs on its own thread with every input by value. Each name is checked as a
+    real directory (not a link or junction) right before it is removed. The other
+    stamps go first, so a thread stopped mid-delete never leaves an old stamp
+    beside a half-deleted tag. Every error is logged and skipped. Never raises.
+    """
+    global _prune_running
+    try:
+        doomed = [name for name in names if _is_real_dir(cache, name)]
+        if not doomed:
+            return
+        try:
+            listed = os.listdir(cache)
+        except OSError:
+            listed = []
+        for name in listed:
+            if name.startswith(_STAMP_PREFIX) and name != stamp:
+                _unlink_regular(os.path.join(cache, name))
+        for name in doomed:
+            if not _is_real_dir(cache, name):
+                continue
+            try:
+                shutil.rmtree(os.path.join(cache, name))
+            except OSError:  # a child re-created it mid-delete, or a file is held open
+                logger.info("node compile cache: could not remove %s", name, exc_info=True)
+            else:
+                logger.info("node compile cache: removed the tag %s of another Node", name)
+    except Exception:
+        logger.debug("node compile cache: prune failed", exc_info=True)
+    finally:
+        with _prewarm_lock:
+            _prune_running = False
+
+
+def _start_prune(cache: str, names: list[str], stamp: str) -> None:
+    """Start :func:`_prune_cache` on a daemon thread, at most one at a time. Never raises."""
+    global _prune_running
+    with _prewarm_lock:
+        if _prune_running:
+            return
+        _prune_running = True
+    try:
+        threading.Thread(
+            target=_prune_cache,
+            args=(cache, tuple(names), stamp),
+            name=PREWARM_THREAD_NAME,
+            daemon=True,
+        ).start()
+    except Exception:  # a thread that cannot start must not fail the spawn
+        logger.debug("node compile cache: prune thread did not start", exc_info=True)
+        with _prewarm_lock:
+            _prune_running = False
+
+
+def ensure_engine_bundle_cache(argv: list[str], *, node_version: str = "") -> None:
+    """Prune other Node versions' tags and prewarm the engine build in the background.
+
+    *node_version* is the engine's Node version without the ``v`` (``""`` when
+    unknown). With it, every tag directory of another Node version is removed on
+    a background thread, and the build counts as prewarmed only when its stamp
+    and a tag of that version are both there; a stamp without one is removed so
+    the build is prewarmed again. A prewarm starts at most once per build per
+    gateway process until one succeeds. The session that triggers it starts
+    without a cache; later ones read it. The home and the cache directory are
+    resolved here, on the caller's thread, and the worker runs through
+    ``config.paths.run_with_data_home`` with that home. Never raises.
     """
     try:
         from kiro_crew.config.paths import data_home, run_with_data_home
@@ -403,7 +542,15 @@ def ensure_engine_bundle_cache(argv: list[str]) -> None:
         stamp = _stamp_name(argv)
         home = data_home()
         cache = node_compile_cache_dir(ROUTE_ENGINE_BUNDLE)
-        if os.path.exists(os.path.join(cache, stamp)):
+        stamp_path = os.path.join(cache, stamp)
+        tags = _listed_cache_tags(cache) if node_version else None
+        if tags is not None:
+            stale = [tag for tag in tags if not tag.startswith(f"v{node_version}-")]
+            if stale:
+                _start_prune(cache, stale, stamp)
+            if not _has_own_tag(tags, node_version):
+                _unlink_regular(stamp_path)
+        if os.path.exists(stamp_path):
             return
     except Exception:
         logger.debug("node compile cache: prewarm check failed", exc_info=True)
@@ -415,7 +562,7 @@ def ensure_engine_bundle_cache(argv: list[str]) -> None:
     try:
         threading.Thread(
             target=run_with_data_home,
-            args=(home, prewarm_engine_bundle_cache, list(argv), cache),
+            args=(home, prewarm_engine_bundle_cache, list(argv), cache, node_version),
             name=PREWARM_THREAD_NAME,
             daemon=True,
         ).start()

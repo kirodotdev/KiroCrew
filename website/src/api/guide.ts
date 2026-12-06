@@ -197,6 +197,16 @@ export const guideApi = {
     const { post, j } = apiTransport
     return post('/api/guide/replay', { guide_id: g.guide_id, revision: g.revision }).then(j).then(unwrap)
   },
+  /** A guide link's press: open its one action as a guide this tab already
+   *  owns (no offer, no Start). `placements` as for `claim`. */
+  open: (action: Pick<GuideAction, 'id' | 'params'>, placements: readonly (string | null)[]): Promise<Guide | null> => {
+    const { post, j } = apiTransport
+    return post('/api/guide/open', {
+      tab_id: TAB_ID,
+      actions: [{ id: action.id, params: action.params }],
+      placements,
+    }).then(j).then(unwrap)
+  },
 }
 
 /**

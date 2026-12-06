@@ -74,6 +74,7 @@ from kiro_crew.config.sections import (
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
@@ -393,6 +394,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "min": 0,
         "max": TITLE_REFRESH_EVERY_TURNS_MAX,
     },
+    # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
+    # keeps the built-in style. The gate refuses what the loader would cut.
+    "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -651,6 +655,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The extraction pool's own harness, in ``agent.acp_backend``'s stored vocabulary
+    # and allowlist; the pool judges a pick as it judges that key, and the schema
+    # endpoint offers only the harnesses it can run now (``extraction_backend.choices``).
+    "knowledge.extraction_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
     "knowledge.extraction_pool_size": {
         "type": "int",
         "min": EXTRACTION_POOL_SIZE_MIN,

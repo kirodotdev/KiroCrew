@@ -43,8 +43,10 @@ import ChatEmbed, {
   EMBED_PUSH_BACKSTOP_RUNNING_MS,
   EMBED_PUSH_MIN_GAP_MS,
   EMBED_STALL_MS,
+  EMBED_STALL_POLL_MAX_MS,
   embedPollInterval,
 } from '../app-sdk/ChatEmbed'
+import { ApiError } from '../api/apiError'
 
 const IDLE_PAGE = { messages: [{ role: 'user', content: 'hi', ts: 1 }], running: false, title: 'Demo', has_more: false }
 
@@ -352,6 +354,29 @@ describe('ChatEmbed push reads', () => {
     // On the 15s backstop the second failure would not come before 15s.
     await advance(EMBED_STALL_MS + 500)
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+  })
+
+  it('stops polling a slot that answers 404, and brings it back on a push re-read that succeeds', async () => {
+    const notFound = new ApiError(404, 'API 404: {"error":"slot not found","code":"slot_not_found"}')
+    mockGet.mockResolvedValueOnce(IDLE_PAGE).mockRejectedValue(notFound)
+    const host = fakePush(true)
+    await mount(host.push)
+    host.signal()
+    await advance(EMBED_STALL_MS + 6000)
+    expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+    const stopped = mockGet.mock.calls.length
+    await advance(EMBED_STALL_POLL_MAX_MS * 5)
+    expect(mockGet.mock.calls.length).toBe(stopped)
+    // The gateway restarts with the slot: the channel reconnects and re-reads.
+    mockGet.mockResolvedValue(IDLE_PAGE)
+    act(() => { host.setUp(false); host.setUp(true) })
+    await advance(EMBED_PUSH_MIN_GAP_MS + 50)
+    expect(mockGet.mock.calls.length).toBe(stopped + 1)
+    expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
+    expect(screen.getByTestId('chat-message-list').dataset.rows).toBe('hi')
+    // ...and the timed poll is back, on the backstop while the channel is up.
+    await advance(EMBED_PUSH_BACKSTOP_IDLE_MS + 100)
+    expect(mockGet.mock.calls.length).toBe(stopped + 2)
   })
 
   it('sends no push read while the read is failing, and resumes once it recovers', async () => {

@@ -632,8 +632,7 @@ def work_event_id(ts: str, item_id: str, kind: str, text: str, *, status: str | 
     undetected. The fold may not import the store (it has a fixed importer list),
     hence this leaf.
 
-    Pipe-separated, as in Issue Radar's ``_event_id``, so two different tuples
-    cannot concatenate to one string.
+    Pipe-separated, so two different tuples cannot concatenate to one string.
 
     ``status`` is part of the identity: timestamps are seconds-precision, so a
     ``progress`` and a ``blocked`` report with the same summary in one second would

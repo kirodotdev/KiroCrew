@@ -168,6 +168,8 @@ export interface Connector {
   arrows?: ConnectorArrows
   /** An elbow's corners once someone has dragged its segments; unset, it routes itself. */
   route?: Pt[]
+  /** Text drawn on the middle of the line, as JSON Canvas's edge label. */
+  label?: string
 }
 
 export type Obj = Readonly<Record<string, unknown>>

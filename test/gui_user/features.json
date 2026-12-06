@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 157,
     "native-only": 11,
-    "needs-secret": 24,
+    "needs-secret": 23,
     "excluded": 23,
-    "total": 257
+    "total": 256
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 152,
-    "P3": 58
+    "P3": 57
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 4,
+      "needs-secret": 3,
       "excluded": 1
     },
     "task-runner": {
@@ -2660,7 +2660,7 @@
       "title": "WakaTime coding activity and export",
       "user_story": "As a freelancer, I want coding stats and project-grouped hours exported as CSV/JSON, so that I can invoice billable time.",
       "start_url": "/settings/overview",
-      "entry_path": "Settings → Overview → WakaTime drill-in (?view=wakatime)",
+      "entry_path": "Settings → Secrets → WAKATIME_API_KEY → Open WakaTime report (?view=wakatime)",
       "preconditions": {
         "seed": "rich",
         "members": [],
@@ -3544,34 +3544,6 @@
         "app-aws-control-drive"
       ],
       "component": "website/src/apps/aws-control/AwsControlPage.tsx"
-    },
-    {
-      "id": "app-issue-radar-connect-triage",
-      "feature": "apps",
-      "title": "Issue Radar: connect a repository and triage issues",
-      "user_story": "As a maintainer, I want to connect a GitHub/GitLab/Azure repo and triage issues with AI-suggested labels, so that nothing is re-investigated.",
-      "start_url": "/issue-radar",
-      "entry_path": "Enable Issue Radar > Rail > Issue Radar > Welcome carousel > Connect repository > pick issue > investigate",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs an authenticated provider CLI (gh, glab, or az) on the gateway host and a real repository. WelcomeCarousel renders with no repos connected."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them.",
-      "source": [
-        "src/kiro_crew/apps/builtins/issue_radar/app.json",
-        "website/src/apps/issue-radar/IssueRadarPage.tsx",
-        "website/src/apps/issue-radar/WelcomeCarousel.tsx",
-        "website/src/apps/issue-radar/ConnectRepoModal.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-issue-radar-connect-triage"
-      ],
-      "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
     },
     {
       "id": "app-ops-mission-control-board",

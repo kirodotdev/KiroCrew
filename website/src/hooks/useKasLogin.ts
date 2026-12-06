@@ -125,6 +125,53 @@ export function useKasLoginStatus({ enabled = true, poll }: { enabled?: boolean;
 }
 
 /**
+ * Drops what the dashboard cached for the account that was signed in, once a
+ * sign-in or a profile change has landed.
+ */
+export function useSignInCacheReset() {
+  const queryClient = useQueryClient()
+  // The model list belongs to the account: on the KAS bundle route the gateway
+  // forgets the previous account's catalog the moment a sign-in lands, and
+  // `['available-models']` is refetched only on a session spawn (global
+  // `staleTime: Infinity`), so without this the picker keeps showing the
+  // previous account's models and prices. Drop localStorage first, then reset,
+  // the same pair the Agent Harness switch uses.
+  return useCallback(() => {
+    clearCachedModels()
+    void queryClient.resetQueries({ queryKey: ['available-models'] })
+    // The usage reading names the previous account too (the Kiro sign-in card
+    // shows its e-mail): drop it rather than show that name, then ask the gateway
+    // for a fresh one. A plain re-read is not enough: the GET serves its cached
+    // "sign in" marker while it refreshes in the background, and the top bar's
+    // next poll is 30 s away, so the bar kept saying "no active Kiro sign-in".
+    // A refresh already running (409) or refused falls back to the re-read.
+    // The top bar polls this key: a GET in flight when the sign-in lands read
+    // the previous account, and one sent during the refresh read the gateway
+    // before it settled. Cancel any such GET before each write, or its answer
+    // arrives after ours and puts the old reading back until the next poll.
+    void (async () => {
+      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
+      queryClient.setQueryData(['kiro-usage'], null)
+      let res: Awaited<ReturnType<typeof api.sessionsUsageRefresh>>
+      try {
+        res = await api.sessionsUsageRefresh()
+      } catch {
+        void queryClient.invalidateQueries({ queryKey: ['kiro-usage'] })
+        return
+      }
+      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
+      queryClient.setQueryData(['kiro-usage'], parseKiroUsagePayload(res))
+    })()
+    // A switch can keep every status field unchanged while replacing the account.
+    void queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
+    // A hosted voice provider reports "needs a sign-in" through this query.
+    void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
+    // Team Crews are listed for the account: the new one's list, not the old one's.
+    void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
+  }, [queryClient])
+}
+
+/**
  * The Kiro sign-in flow's state and actions, with no rendering: read the
  * stored sign-in, start a browser (loopback) or device-code sign-in, poll it,
  * fall back from loopback to the device code, cancel it, and land the result.
@@ -263,49 +310,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Success is observed, not returned: the poll answering 'authorized' means
   // the gateway now holds a token, so re-read status (the single authority on
-  // `authenticated`) and drop the session.
-  // The model list belongs to the account: on the KAS bundle route the gateway
-  // forgets the previous account's catalog the moment a sign-in lands, and
-  // `['available-models']` is refetched only on a session spawn (global
-  // `staleTime: Infinity`), so without this the picker keeps showing the
-  // previous account's models and prices. Drop localStorage first, then reset,
-  // the same pair the Agent Harness switch uses. Called from BOTH places a
-  // sign-in is confirmed: the poll answering 'authorized', and a cancel whose
-  // fresh status read finds the credential already stored (the poll is detached
-  // by then and never reports 'authorized' for it).
-  const invalidateSignInCaches = useCallback(() => {
-    clearCachedModels()
-    void queryClient.resetQueries({ queryKey: ['available-models'] })
-    // The usage reading names the previous account too (the Kiro sign-in card
-    // shows its e-mail): drop it rather than show that name, then ask the gateway
-    // for a fresh one. A plain re-read is not enough: the GET serves its cached
-    // "sign in" marker while it refreshes in the background, and the top bar's
-    // next poll is 30 s away, so the bar kept saying "no active Kiro sign-in".
-    // A refresh already running (409) or refused falls back to the re-read.
-    // The top bar polls this key: a GET in flight when the sign-in lands read
-    // the previous account, and one sent during the refresh read the gateway
-    // before it settled. Cancel any such GET before each write, or its answer
-    // arrives after ours and puts the old reading back until the next poll.
-    void (async () => {
-      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
-      queryClient.setQueryData(['kiro-usage'], null)
-      let res: Awaited<ReturnType<typeof api.sessionsUsageRefresh>>
-      try {
-        res = await api.sessionsUsageRefresh()
-      } catch {
-        void queryClient.invalidateQueries({ queryKey: ['kiro-usage'] })
-        return
-      }
-      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
-      queryClient.setQueryData(['kiro-usage'], parseKiroUsagePayload(res))
-    })()
-    // A switch can keep every status field unchanged while replacing the account.
-    void queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
-    // A hosted voice provider reports "needs a sign-in" through this query.
-    void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
-    // Team Crews are listed for the account: the new one's list, not the old one's.
-    void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
-  }, [queryClient])
+  // `authenticated`) and drop the session. The caches are dropped from BOTH
+  // places a sign-in is confirmed: the poll answering 'authorized', and a cancel
+  // whose fresh status read finds the credential already stored (the poll is
+  // detached by then and never reports 'authorized' for it).
+  const invalidateSignInCaches = useSignInCacheReset()
 
   // Read by the authorized effect: the session is dropped in that same effect.
   const sessionRef = useRef(session)

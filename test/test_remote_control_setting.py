@@ -113,9 +113,12 @@ class TestTheSetting:
 
 
 class _FakeProvider:
-    def __init__(self, running: bool = True, state: str = "connected") -> None:
+    def __init__(
+        self, running: bool = True, state: str = "connected", *, personal_default: bool = False
+    ) -> None:
         self.is_running = running
         self.state = state
+        self.settings = SimpleNamespace(personal_default=personal_default)
 
     async def ensure_available(self, *, install: bool = True) -> str:
         return self.state if self.is_running else "disabled"
@@ -124,7 +127,10 @@ class _FakeProvider:
         """The client's own state; ``starting`` maps to ``reconnecting`` unless named."""
         if not self.is_running:
             return None
-        return {"state": getattr(self, "client_state", self.state)}
+        return {
+            "state": getattr(self, "client_state", self.state),
+            "cannot_host_yet": getattr(self, "cannot_host_yet", False),
+        }
 
 
 class _FakeManager:
@@ -715,6 +721,60 @@ class TestTheRoute:
         body = await (await client.get("/api/remote-control")).json()
         assert body["running"] is False and body["connecting"] is False
         assert body["restart_needed"] is needed
+
+    @pytest.mark.parametrize(
+        ("tunnel", "held", "client_state", "personal_default", "marked"),
+        [
+            # Nobody chose, and the relay waits on this Crew's own sign-in.
+            ({}, True, "reconnecting", True, True),
+            # Nobody chose, and the wait is a fault on the way.
+            ({}, False, "reconnecting", True, False),
+            # Nobody chose, and the bind is one the relay cannot reach: no sign-in helps.
+            ({}, True, "stopped", True, False),
+            # Current config asks for explicit on or a team key: no personal-default hint.
+            ({"relay_enabled": True}, True, "reconnecting", True, False),
+            (
+                {"relay_lease_credential": "/k", "relay_lease_token_type": "API_KEY"},
+                True,
+                "reconnecting",
+                True,
+                False,
+            ),
+            # Config asks for personal sign-in, but the running relay still uses a team key.
+            ({}, True, "reconnecting", False, False),
+        ],
+        ids=[
+            "default-held",
+            "default-fault",
+            "default-bind",
+            "turned-on",
+            "team-key",
+            "running-team-config-personal",
+        ],
+    )
+    async def test_get_marks_only_a_default_personal_crew_that_cannot_host_yet(
+        self,
+        client,
+        config_file,
+        monkeypatch,
+        tunnel: dict,
+        held: bool,
+        client_state,
+        personal_default: bool,
+        marked,
+    ) -> None:
+        # The card shows one plain line for it instead of "on but not connected".
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        provider = _FakeProvider(state="starting", personal_default=personal_default)
+        provider.client_state = client_state
+        provider.cannot_host_yet = held
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["requested"] is True and body["running"] is False
+        assert body.get("cannot_host_yet", False) is marked
 
     async def test_put_off_writes_false_and_stops_the_relay(
         self, client, config_file, monkeypatch

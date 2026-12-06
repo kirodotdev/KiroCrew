@@ -845,7 +845,7 @@ method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
 `jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
-`jKasLoginRead` and `jCrewPeerFolders`)
+`jKasLoginRead`, `jCrewPeerFolders` and `jInstanceChatSlots`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
@@ -854,8 +854,10 @@ the slot-environment, Shared Crew preview, members roster, config-pending and Ki
 for a caller that is not the dashboard owner, the app list's 403
 `relay_apps_teammate` for a teammate reaching the Crew through the relay, the
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
-`proxy_peer_not_connected` the sidebar's folder poll of a remote crew
-(`crewPeerFolders`) gets while the hub still calls an offline crew connected),
+`proxy_peer_not_connected` and `proxy_peer_restarting` returned to the sidebar's
+folder and chat-slots polls of a remote crew (`crewPeerFolders`,
+`instanceChatSlots`) while the hub still calls an offline crew connected, or
+while the hub itself restarts it),
 which is not an edition's decision to make. The reads a person starts on a remote
 crew (`crewPeerGet`) keep `j`. None of them imports a
 runtime value

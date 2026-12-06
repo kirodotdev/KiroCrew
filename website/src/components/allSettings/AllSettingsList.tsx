@@ -25,6 +25,7 @@ import { useConfigSchemaQuery } from '../settingRef/useConfigSchema'
 import type { AllSettingsRecord, SchemaEntry } from '../settingRef/resolveSettingRef'
 import { SETTINGS_REGISTRY } from '../commandPalette/settingsRegistry.gen'
 import { settingsTabLabel } from '../commandPalette/settingsTabLabel'
+import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
 
 type Row = SchemaEntry & { allSettings: AllSettingsRecord }
@@ -84,6 +85,7 @@ function errorText(e: unknown): string {
 
 /** A text or number field that saves on Enter or when it loses focus. */
 function DraftInput({ value, numeric, label, onSave, disabled, invalid }: { value: unknown; numeric: boolean; label: string; onSave: (v: unknown) => void; disabled: boolean; invalid: boolean }) {
+  const ime = useImeGuard()
   const initial = value === undefined || value === null ? '' : String(value)
   const [draft, setDraft] = useState(initial)
   const [seen, setSeen] = useState(initial)
@@ -104,8 +106,13 @@ function DraftInput({ value, numeric, label, onSave, disabled, invalid }: { valu
       value={draft}
       disabled={disabled}
       onChange={e => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={e => { if (e.key === 'Enter') commit() }}
+      {...ime.bindComposition<HTMLInputElement>({ onBlur: commit })}
+      onKeyDown={e => {
+        if (e.key !== 'Enter') return
+        // Single-line input: declining is enough, nothing would be inserted.
+        if (ime.isComposing(e)) return
+        commit()
+      }}
     />
   )
 }

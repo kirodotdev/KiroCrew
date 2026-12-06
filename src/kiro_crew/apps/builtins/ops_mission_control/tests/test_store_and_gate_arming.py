@@ -634,7 +634,8 @@ class TestArmingOnAnAlreadyUnreadableStore(unittest.IsolatedAsyncioTestCase):
         WITHOUT raising, and the probe still refuses.
         """
         with tempfile.TemporaryDirectory() as tmp:
-            store = Path(tmp) / "crons.json"
+            store = Path(tmp) / "cron-store" / "crons.json"
+            store.parent.mkdir()
             store.write_bytes(b"{not json at all")
             svc = CronService(base_dir=Path(tmp))
 

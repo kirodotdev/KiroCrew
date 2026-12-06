@@ -367,8 +367,10 @@ async def test_a_run_of_a_job_an_app_session_made_is_held_to_the_rule(
 ) -> None:
     """The run carries no app claim and its job no ``app:`` tag; its record names the app."""
     run = "cron:a1b2c3d4"
-    bind_session_execution(
-        run, ExecutionContext(None, MemoryStoreRef("default"), "template", OWN_AGENT, app=APP)
+    await asyncio.to_thread(
+        bind_session_execution,
+        run,
+        ExecutionContext(None, MemoryStoreRef("default"), "template", OWN_AGENT, app=APP),
     )
 
     status, payload = await _tool("", run, "cron_add", {**_ADD, "agent": "kirocrew"})

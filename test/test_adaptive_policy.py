@@ -147,7 +147,9 @@ def _work(t: float, **over: object) -> Sample:
     """Corroborated WORK pressure -- attributable timeouts on two distinct MCP
     servers -- with nothing assumed healthy: the evidence that cuts the exec
     track (and, being two signals, the spawn gate too)."""
-    base: dict[str, object] = dict(attributable_timeout_rate=0.5, slow_or_failing_keys=2)
+    base: dict[str, object] = dict(
+        attributable_timeout_rate=0.5, attributable_timeouts=2, slow_or_failing_keys=2
+    )
     base.update(over)
     return _sample(t, **base)
 
@@ -161,6 +163,7 @@ def _timeouts(t: float, *, running: int, timed_out: int, completions: int = 0) -
         queued=20,
         healthy_in_flight=running - timed_out,
         attributable_timeout_rate=timed_out / max(1, running),
+        attributable_timeouts=timed_out,
         slow_or_failing_keys=2,
         completions=completions,
     )
@@ -279,7 +282,7 @@ class TestDescent:
 class TestCorroboration:
     def test_a_single_soft_signal_never_decreases(self) -> None:
         pol = AdaptivePolicy(_params())
-        d = pol.observe(_sample(0.0, attributable_timeout_rate=0.5))
+        d = pol.observe(_sample(0.0, attributable_timeout_rate=0.5, attributable_timeouts=2))
         assert d.action == ACTION_HOLD
         assert d.effective_exec_cap == 10
         d = pol.observe(_sample(31.0, slow_or_failing_keys=3))
@@ -290,9 +293,10 @@ class TestCorroboration:
         """One PoolKey failing plus a high timeout rate is that server's fault
         until a second key corroborates it."""
         pol = AdaptivePolicy(_params())
-        d = pol.observe(_sample(0.0, attributable_timeout_rate=0.9, slow_or_failing_keys=1))
+        high = dict(attributable_timeout_rate=0.9, attributable_timeouts=9)
+        d = pol.observe(_sample(0.0, slow_or_failing_keys=1, **high))
         assert d.action == ACTION_HOLD
-        d = pol.observe(_sample(31.0, attributable_timeout_rate=0.9, slow_or_failing_keys=2))
+        d = pol.observe(_sample(31.0, slow_or_failing_keys=2, **high))
         assert d.action == ACTION_DECREASE
 
     def test_memory_cuts_the_spawn_gate_alone_and_never_the_exec_cap(self) -> None:
@@ -360,11 +364,23 @@ class TestCorroboration:
         d = pol.observe(_sample(0.0, spawn_gate=one))
         assert d.spawn_gate_capacity == 4 and SIGNAL_GATE_SLOW_INITS not in d.signals
 
+    def test_one_attributable_timeout_is_not_evidence(self) -> None:
+        """A rate of 1.0 from a single timed-out start is that start or its
+        server, not the host; a second one in the window is."""
+        for timed_out, fired in ((1, frozenset()), (2, {SIGNAL_TIMEOUTS})):
+            sample = _sample(  # flake-ok: a timeout rate and count, not a wait bound
+                0.0, attributable_timeout_rate=1.0, attributable_timeouts=timed_out
+            )
+            assert classify(sample, TH).signals == fired, timed_out
+
     def test_nothing_is_sufficient_alone_for_the_exec_cap(self) -> None:
         report = classify(_sample(0.0, loop_lag_ms=3000.0, free_mem_mb=500.0), TH)
         assert report.corroborated and report.severe  # the gate's verdict
         assert report.exec_signals == frozenset() and not report.exec_corroborated
-        report = classify(_sample(0.0, attributable_timeout_rate=0.5, loop_lag_ms=400.0), TH)
+        report = classify(
+            _sample(0.0, attributable_timeout_rate=0.5, attributable_timeouts=2, loop_lag_ms=400.0),
+            TH,
+        )
         assert report.exec_signals == {SIGNAL_TIMEOUTS} and not report.exec_corroborated
 
     def test_single_provider_429_does_not_lower_the_cap(self) -> None:
@@ -722,7 +738,16 @@ class TestSlowStart:
         d = pol.observe(self._busy(5.0, 4, 10))
         assert d.effective_exec_cap == 8 and pol.slow_start is True
         # Corroborated work pressure: halve, and leave slow start.
-        pol.observe(self._busy(10.0, 8, 10, attributable_timeout_rate=0.5, slow_or_failing_keys=2))
+        pol.observe(
+            self._busy(
+                10.0,
+                8,
+                10,
+                attributable_timeout_rate=0.5,
+                attributable_timeouts=4,
+                slow_or_failing_keys=2,
+            )
+        )
         assert pol.exec_cap == 4 and pol.slow_start is False
         # From here the climb is +1 per 30 s window, never x2 again.
         caps = []

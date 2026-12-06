@@ -116,7 +116,9 @@ def build_message(
     include_channel_history: bool = True,
     quick_prompts: bool = True,
     shared_crew: bool = False,
+    conductor_thread: bool = False,
     sender_tags: bool = False,
+    sender_tags_from: int | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -140,11 +142,16 @@ def build_message(
     *user_display_name* is passed), that a stored fact about a person may be
     about someone else (``shared_crew.speaker.TURN_NOTE``).
 
+    Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
+    guidance then carries that surface's patrol-reply rule.
+
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
     start of *user_text_range* to the end of *text*, or all of *text* with no
-    range) is neutralized, so only the tag the caller stamps before that range
-    reads as one (``markers.neutralize_sender_tag``).
+    range) is neutralized, so only the tag the caller stamps before that text
+    reads as one (``markers.neutralize_sender_tag``). Pass *sender_tags_from*
+    when that text starts before *user_text_range*, as an API request's earlier
+    messages do ahead of its last user message: the scrub then starts there.
 
     Pass *user_text_range* — the ``(start, end)`` bounds of the user's own
     typed text within *text* — to have the EXACT bounds of that text in the
@@ -245,6 +252,8 @@ def build_message(
             skill_trigger_text = text
         text = _notices + text
         user_text_range = (user_text_range[0] + len(_notices), user_text_range[1] + len(_notices))
+        if sender_tags_from is not None:
+            sender_tags_from += len(_notices)
     delivery = None
     blocks_reads = blocks_reads or self._session_memory_modes.get(session_key or "") == "temporary"
     # The steering files this chat switched off, read here so every caller of this
@@ -397,6 +406,7 @@ def build_message(
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
             briefing_out=_briefing,
+            loads_project_memory=loads_project_memory,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -1218,6 +1228,7 @@ def build_message(
         agent=agent,
         minimal_context=minimal_context,
         producer_is_user_facing=directive_user_origin,
+        conductor_thread=conductor_thread,
     )
 
     # A warm session (or a cold ``session/load`` resume) carries prior context
@@ -1272,12 +1283,13 @@ def build_message(
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
     # lands is resolved there too, because only that step sees every transform.
-    _turn_neutralized, _user_bounds = _turn.user_turn(
+    _turn_neutralized, _user_bounds, _user_source_bounds = _turn.user_turn(
         text,
         hook_result,
         user_text_range,
         quick_prompts=quick_prompts,
         sender_tags=sender_tags,
+        sender_tags_from=sender_tags_from,
     )
     _turn_part_index = len(parts)
     if _user_bounds is not None:
@@ -1305,23 +1317,21 @@ def build_message(
         measured_span = (start, end)
         if report_user_span and user_span_out is not None:
             user_span_out.extend(measured_span)
-    # Provenance for the prompt builder: only the user's own text may be upgraded
-    # into extra content blocks (kiro_crew.prompt_segments). Without measured
-    # bounds the whole turn part is the user's, as a channel's turn is.
+    # Provenance for the prompt builder: only the user's own request may be
+    # upgraded into extra content blocks (kiro_crew.prompt_segments). The
+    # request bounds can differ from typed-text attribution after a quick-prompt
+    # replacement, and can be empty for an unmappable hook rewrite.
     _turn_start = len(_folded_prefix)
-    _turn_end = _turn_start + len(parts[_turn_part_index].translate(ctx._MULTIBYTE_TABLE))
-    if _user_bounds is not None and _user_part_index is not None:
-        _seg_start, _seg_end = measured_span
-        if _seg_start == _seg_end:
-            # Nothing attributable was typed: an @prompt body or a quick-prompt
-            # expansion stands where the typed text was, and is the request. The
-            # envelope the caller prefixed to the turn stays injected.
-            _seg_end = _turn_end
-    else:
-        _seg_start, _seg_end = _turn_start, _turn_end
+    _turn_part = parts[_turn_part_index]
+    _source_start = _turn_start + len(
+        _turn_part[: _user_source_bounds[0]].translate(ctx._MULTIBYTE_TABLE)
+    )
+    _source_end = _turn_start + len(
+        _turn_part[: _user_source_bounds[1]].translate(ctx._MULTIBYTE_TABLE)
+    )
     from kiro_crew import prompt_segments as _prompt_segments
 
-    final = _prompt_segments.around(final, _seg_start, _seg_end)
+    final = _prompt_segments.around(final, _source_start, _source_end)
     try:
         if minimal_context:
             meter_lifecycle = "minimal"

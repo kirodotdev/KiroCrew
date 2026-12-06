@@ -448,7 +448,7 @@ catalog is a session-level element carrying `_meta.kiro.type: "registry"`, and
 for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
-From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
+From engine **0.66.117** Kiro Crew marks its
 own session-level elements that way, and only where registry mode is declared:
 `kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
 flag is read when the gateway starts). A host that does not declare it sends them

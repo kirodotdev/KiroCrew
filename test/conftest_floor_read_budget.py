@@ -75,9 +75,6 @@ KNOWN_OVER_BUDGET_SITES: dict[str, str] = {
         "no bound: _listed_row walks a unit with any skipped line whole on every "
         f"listing; {_GAP}"
     ),
-    "apps/builtins/issue_radar/backend/crew_store_log.py _landed_since": (
-        f"no bound: iter_from with no mark re-reads the unit below after_seq; {_GAP}"
-    ),
     "crew_log/slot_prime.py _read_backfilled": (
         "no bound: with the backfill child off or failed, the slot folds cold on the "
         f"gateway thread; {_GAP}"
