@@ -57,6 +57,7 @@ from kiro_crew.messaging.commands import (
     recycle_backend,
     recycle_warning_should_send,
     run_yolo_command,
+    start_compaction,
     stop_running_turn,
 )
 from kiro_crew.messaging.conversation import (
@@ -1923,7 +1924,7 @@ class TeamsDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(email)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -1981,7 +1982,7 @@ class TeamsDispatcher:
             if unsupported:
                 await self._reply(inbound, compact_unsupported_reply(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

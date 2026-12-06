@@ -34,6 +34,7 @@ from kiro_crew.messaging.commands import (
     context_recycle_warning,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import (
     ConversationState,
@@ -393,7 +394,7 @@ class WhatsAppDispatcher:
                 logger.debug("whatsapp: manual /compact declined — %s compacts itself", unsupported)
                 await self._say(scope, compact_refusal_plain_text(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(
@@ -774,7 +775,7 @@ class WhatsAppDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(scope)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 result = await provider.wait_for_compaction(
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
