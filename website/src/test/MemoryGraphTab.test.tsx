@@ -135,7 +135,7 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
-import { resetApiMocks } from './resetApiMocks'
+import { captureMockDefaults } from './mockDefaults'
 import { i18nT } from '../i18n/t'
 
 // The picture's dots pages answer as these tests' node pages do.
