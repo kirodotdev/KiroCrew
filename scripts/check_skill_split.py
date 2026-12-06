@@ -7,7 +7,7 @@ stays in ``SKILL.md`` and detail moves, verbatim, to files under the skill's
 script maps every non-blank line of each ``SKILL.md`` at a base ref to where it
 lives now: the core, a reference file of the same skill, or nowhere.
 
-    python3 scripts/check_skill_split.py [--base origin/main] [--all]
+    python3 scripts/check_skill_split.py [--base refs/remotes/origin/main] [--all]
 
 By default only skills whose ``SKILL.md`` changed since the base are listed; ``--all``
 lists every built-in skill. Lines compare after stripping surrounding whitespace,
@@ -93,7 +93,8 @@ def _skill_refs(skill_dir: Path) -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--base", default="origin/main")
+    # In full: git reads a short origin/main as a local branch or tag of that name first.
+    parser.add_argument("--base", default="refs/remotes/origin/main")
     parser.add_argument("--all", action="store_true", help="list unchanged skills too")
     args = parser.parse_args(argv)
     try:

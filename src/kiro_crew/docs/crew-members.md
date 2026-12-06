@@ -145,7 +145,13 @@ Tapping it opens a page with two cards:
   current pause began (a Resume that could not hand the Bot's own turn back
   starts it again). A turn the pause stops records its usage as it stops, so
   Last used can fall just after Paused since, and what the card does not count
-  can run without moving Last used.
+  can run without moving Last used. **By model** lists every model the counted
+  turns ran on, with its credits and, on an agent that bills in dollars, its
+  dollar cost (both when a model has both); a turn that recorded no model reads
+  **Model not reported**. Models with credits come first, most credits first,
+  then the ones billed only in dollars. One model can show under two names when
+  its turns were recorded by different agents. The list is left out while the
+  figures read **At least**.
 
 The sessions a Bot opens are listed in its **Sessions** tab. To see them on
 the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the

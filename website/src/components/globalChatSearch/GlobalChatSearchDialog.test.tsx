@@ -8,7 +8,10 @@ import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '.
 const mocks = vi.hoisted(() => ({
   sessionsSearchMessages: vi.fn(),
   resumeChatSlot: vi.fn(),
+  copyToClipboard: vi.fn(),
 }))
+
+vi.mock('../../utils/clipboard', () => ({ copyToClipboard: mocks.copyToClipboard }))
 
 vi.mock('../../api/client', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../api/client')>()
@@ -29,6 +32,7 @@ import { closeGlobalChatSearch, openGlobalChatSearch } from './globalChatSearchS
 import { matchRanges } from './highlight'
 import { markCrewWindowShown } from '../../pages/chat/crew-window/crewWindowStore'
 import { clearMessageJump, usePendingMessageJump } from '../../lib/pendingMessageJump'
+import { resolveMsgIndex } from '../../utils/shareUrl'
 
 const RESPONSE = {
   results: [
@@ -54,6 +58,7 @@ function JumpProbe() {
 beforeEach(() => {
   mocks.sessionsSearchMessages.mockResolvedValue(RESPONSE)
   mocks.resumeChatSlot.mockResolvedValue({ ok: true, key: 'chat-1-abc', messages: [], next_before: 0, total: 0 })
+  mocks.copyToClipboard.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -195,6 +200,94 @@ describe('GlobalChatSearchDialog', () => {
     } finally {
       unmark()
     }
+  })
+
+  it('copies the message link of a hit without opening the chat', async () => {
+    // Ranked rows carry the transcript stem; the link must name the slot key.
+    mocks.sessionsSearchMessages.mockResolvedValue({ results: [{ ...RESPONSE.results[0]!, key: 'dashboard_chat-1-abc' }] })
+    await openAndType('retry budget')
+    const buttons = await screen.findAllByRole('button', { name: 'Copy link to message' })
+    expect(buttons).toHaveLength(2)
+
+    // A press on the button must not take focus from the search field.
+    expect(fireEvent.mouseDown(buttons[1]!)).toBe(false)
+    fireEvent.mouseUp(buttons[1]!)
+    await act(async () => { fireEvent.click(buttons[1]!) })
+
+    expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1)
+    const url = new URL(mocks.copyToClipboard.mock.calls[0]![0] as string)
+    expect(url.pathname).toBe('/chat/retry-budget')
+    expect(url.searchParams.get('sid')).toBe('chat-1-abc')
+    expect(url.searchParams.get('msg')).toBe('2026-11-01T10:00:05Z')
+    expect(url.searchParams.get('mid')).toBe('m-5')
+    // The same link the chat's own jump resolves: by mid first, then by ts.
+    const messages = [{ ts: '2026-11-01T10:00:00Z', meta: { mid: 'm-4' } }, { ts: '2026-11-01T10:00:05Z', meta: { mid: 'm-5' } }]
+    expect(resolveMsgIndex(messages, url.searchParams.get('msg')!, url.searchParams.get('mid'))).toBe(1)
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(mocks.resumeChatSlot).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Search all chats' })).toBeInTheDocument()
+  })
+
+  it('names a persistent cron chat by its tab, as the chat\'s own Copy link to message does', async () => {
+    mocks.sessionsSearchMessages.mockResolvedValue({ results: [{ ...RESPONSE.results[0]!, key: 'cron_0a1b2c3d' }] })
+    await openAndType('retry budget')
+    const [first] = await screen.findAllByRole('button', { name: 'Copy link to message' })
+
+    await act(async () => { fireEvent.click(first!) })
+
+    const url = new URL(mocks.copyToClipboard.mock.calls[0]![0] as string)
+    expect(url.searchParams.get('sid')).toBe('cron-0a1b2c3d')
+  })
+
+  it('offers no link for a hit without a timestamp', async () => {
+    mocks.sessionsSearchMessages.mockResolvedValue({
+      results: [{
+        ...RESPONSE.results[0]!,
+        hits: [
+          { index: 1, role: 'user', snippet: 'no timestamp here retry' },
+          { index: 2, role: 'user', ts: '2026-11-01T10:00:00Z', snippet: 'has one retry' },
+        ],
+      }],
+    })
+    await openAndType('retry')
+
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Copy link to message' })).toHaveLength(1)
+  })
+
+  it('tells the person when the clipboard refuses the link', async () => {
+    mocks.copyToClipboard.mockResolvedValue(false)
+    await openAndType('retry budget')
+    const [first] = await screen.findAllByRole('button', { name: 'Copy link to message' })
+
+    await act(async () => { fireEvent.click(first!) })
+
+    expect(await screen.findByTestId('global-chat-search-copy-error')).toBeInTheDocument()
+    expect(screen.queryByText('Copied')).not.toBeInTheDocument()
+  })
+
+  it('tells a refused copy on a hit far down the list outside the scrolling list, with no check on the row', async () => {
+    mocks.copyToClipboard.mockResolvedValue(false)
+    const hits = Array.from({ length: 12 }, (_, i) => ({
+      index: i, role: 'user', ts: `2026-11-01T10:00:${String(i).padStart(2, '0')}Z`, mid: `m-${i}`, snippet: `retry budget hit ${i}`,
+    }))
+    mocks.sessionsSearchMessages.mockResolvedValue({ results: [{ ...RESPONSE.results[0]!, hit_count: 12, hits }] })
+    await openAndType('retry budget')
+    const buttons = await screen.findAllByRole('button', { name: 'Copy link to message' })
+    expect(buttons).toHaveLength(12)
+    const last = buttons[11]!
+
+    await act(async () => { fireEvent.click(last) })
+
+    const notice = await screen.findByTestId('global-chat-search-copy-error')
+    const list = screen.getByRole('listbox', { name: 'Search results' })
+    // The notice is not a child of the list that scrolls, so it cannot be scrolled out of view.
+    expect(list).not.toContainElement(notice)
+    expect(notice.closest('[aria-live="polite"]')).not.toBeNull()
+    // The row shows no check and says nothing was copied.
+    expect(last.querySelector('.lucide-check')).toBeNull()
+    expect(last).toHaveAttribute('title', 'Copy link to message')
+    expect(screen.queryByText('Copied')).not.toBeInTheDocument()
   })
 
   it('says so when nothing matches', async () => {

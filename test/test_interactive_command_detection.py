@@ -428,15 +428,18 @@ def test_tool_result_clears_the_classification():
 
 
 class _SilentQueue:
-    """Always empty. With a ``clock`` installed on the dispatch module, each poll
-    advances it by ``tick`` instead of sleeping, so the turn's ceiling counts
-    polls rather than the runner's wall time."""
+    """Empty but for the answer to a cancel. With a ``clock`` installed on the
+    dispatch module, each poll advances it by ``tick`` instead of sleeping, so
+    the turn's ceiling counts polls rather than the runner's wall time."""
 
     def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
         self._clock = clock
+        self._items: list[JsonRpcMessage] = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         if self._clock is None:
             await asyncio.sleep(self._tick)
         else:
@@ -444,8 +447,15 @@ class _SilentQueue:
             await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item: JsonRpcMessage) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
+
+
+#: The engine's answer to the stalled prompt (request 1) once it took the cancel.
+_CANCELLED_ANSWER = JsonRpcMessage(id=1, result={"stopReason": "cancelled"})
 
 
 def _stalling(
@@ -461,6 +471,12 @@ def _stalling(
     handle._handle_update(_tool_call_msg(command))  # real dispatch path → classification
     handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
     handle._oracle.check_tool = lambda pid, tool: (verdict, evidence)  # type: ignore[method-assign]
+
+    async def _answer(method: str, *args: object, **kwargs: object) -> None:
+        if method == "session/cancel":
+            handle._queue.put_nowait(_CANCELLED_ANSWER)
+
+    handle._runtime.send_notification.side_effect = _answer
     return handle
 
 
@@ -614,7 +630,9 @@ async def test_no_auto_answer_on_the_cancel_policy_either():
     """The only backend traffic on a classified stall is the session/cancel."""
     wd = WatchdogSettings(tool_stall_suspect_secs=999.0, stale_window_secs=999.0, **_FAST)
     handle = _stalling(wd, "apt-get install jq", VERDICT_STUCK_INPUT, _STUCK)
-    handle.cancel = AsyncMock()  # type: ignore[method-assign]
+    handle.cancel = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda: handle._queue.put_nowait(_CANCELLED_ANSWER)
+    )
     await _drain(handle, timeout=5.0)
     handle.cancel.assert_awaited_once()
     handle._runtime.send_notification.assert_not_called()

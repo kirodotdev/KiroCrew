@@ -109,6 +109,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_flush_dirty_slots": ("function", False, False, "(self) -> 'None'"),
     "_flush_loop": ("function", True, False, "(self) -> 'None'"),
     "_has_generic_slots_audience": ("function", False, False, "(self) -> 'bool'"),
+    "alink_slack": (
+        "function",
+        True,
+        False,
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', *, app: 'str') -> 'None'",
+    ),
     "answer_slots_resync": (
         "function",
         False,

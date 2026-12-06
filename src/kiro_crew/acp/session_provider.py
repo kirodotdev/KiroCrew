@@ -33,6 +33,7 @@ from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
 from kiro_crew.acp import session_provider_permissions as _sp_permissions
 from kiro_crew.acp import session_provider_shared as _sp_shared
+from kiro_crew.acp import session_provider_untracked as _sp_untracked
 from kiro_crew.acp import stale_compaction
 from kiro_crew.acp.client import (
     AcpAuthRequired,
@@ -510,6 +511,7 @@ class AcpSessionProvider(LLMProvider):
     kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
     kas_relay_engine_version = _handle_str("kas_relay_engine_version")
     kas_untested_version_notice = _handle_str("kas_untested_version_notice")
+    kas_client_origin_notice = _handle_str("kas_client_origin_notice")
     kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
@@ -1229,7 +1231,7 @@ class AcpSessionProvider(LLMProvider):
     async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
         """Cancel the current turn."""
         if not self._handle.is_turn_active:
-            return "no_turn"
+            return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         if not capabilities_for(self.backend).keeps_history_on_cancel:
             self.essential_delivery.invalidate()
         try:
@@ -1587,6 +1589,10 @@ class AcpSessionProvider(LLMProvider):
         exclusion that ``is_turn_active`` applies).
         """
         return self._handle.has_unfinished_turn
+
+    # A turn the handle does not track: ``kiro_crew.acp.session_provider_untracked``.
+    native_turn_running = _sp_untracked.native_turn_running
+    cancel_untracked_turn = _sp_untracked.cancel_untracked_turn
 
     async def wait_turn_done(self, timeout: float = 30.0) -> str:
         """Wait for the current turn to finish; return its stop_reason (str) or

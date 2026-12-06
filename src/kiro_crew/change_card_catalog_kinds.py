@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
@@ -61,6 +62,9 @@ KIND_MCP_TOGGLE = "mcp.toggle"
 #: Add, change or remove one server on the MCP page (:mod:`kiro_crew.change_card_mcp_server`),
 #: raised only by ``request_server``.
 KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
+#: Create one PreToolUse hook the agent proposed (:mod:`kiro_crew.change_card_hook`),
+#: raised only by ``propose_hook``.
+KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
 #: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
 KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
 KIND_CONNECTION_CONNECT = "connection.connect"
@@ -97,7 +101,14 @@ SELF_ONLY_KINDS = frozenset({KIND_CREWMATE_DASHBOARD_PAGE, KIND_CREWMATE_MEMORY}
 #: raised still render and apply.
 #: ``mcp.project_server`` is raised by the chat at session start, never by an agent.
 GATEWAY_RESOLVED_KINDS = frozenset(
-    {KIND_TEMPLATE_MCP_SERVER, KIND_MCP_SERVER, KIND_MCP_ADD_CUSTOM, KIND_PROJECT_MCP_SERVER}
+    {
+        KIND_TEMPLATE_MCP_SERVER,
+        KIND_MCP_SERVER,
+        KIND_MCP_ADD_CUSTOM,
+        KIND_PROJECT_MCP_SERVER,
+        # The scope it offers is the gateway's, from the asking chat.
+        KIND_HOOK_CREATE,
+    }
 )
 #: Where a ``template.mcp_server`` entry came from (``mate_capability_catalog``'s sources).
 TEMPLATE_SERVER_SOURCES = ("gateway", "registry")
@@ -337,6 +348,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # by the gateway's launch grant, ever starts it. No value lets an agent launch anything.
         "dashboard.terminal.external_app",
         "dashboard.terminal.reuse_current",
+        # Text for the tool-free title turn only: it shapes a session's name and
+        # reaches no other prompt.
+        "dashboard.title_instructions",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",
@@ -760,6 +774,12 @@ KINDS: dict[str, KindDef] = {
             "request_server.",
             _mcp_server_kind.params_schema(),
             _mcp_server_kind.EDITABLE,
+        ),
+        KindDef(
+            KIND_HOOK_CREATE,
+            "Create one PreToolUse hook. Raised only by propose_hook.",
+            _hook_kind.params_schema(),
+            _hook_kind.EDITABLE,
         ),
         KindDef(
             KIND_PROJECT_MCP_SERVER,
@@ -1756,6 +1776,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return {"servers": clean, "enable": enable}
     if kind == KIND_MCP_SERVER:
         return _mcp_server_kind.clean_params(p)
+    if kind == KIND_HOOK_CREATE:
+        return _hook_kind.clean_params(p)
     if kind == KIND_PROJECT_MCP_SERVER:
         return _project_mcp_kind.clean_params(p)
     if kind == KIND_CREWMATE_MEMORY:

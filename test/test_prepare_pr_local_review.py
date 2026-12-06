@@ -1122,7 +1122,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
     the wrong shape must not escape as a bare TypeError."""
     class Stub:
         @staticmethod
-        def resolve(worktree):
+        def resolve(worktree, base_ref=None, rerun=None):
             raise TypeError("'str' object has no attribute 'get'")
 
     monkeypatch.setattr(local_review, "_load_sibling", lambda *a, **k: Stub())
@@ -1131,7 +1131,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
             str(parity_repo), "main", str(tmp_path / "out"), str(tmp_path / "stage")
         )
     assert "cannot read the kirocrew-prepare-pr profile" in str(exc.value)
-    assert "TypeError" in str(exc.value)
+    assert "TypeError: 'str' object has no attribute 'get'" in str(exc.value)
 
 
 def test_staged_dest_cannot_escape_the_stage_dir(tmp_path):

@@ -342,6 +342,8 @@ async def _fire_slack_inner_nudge(
             async def _capture_completion(completion: Any) -> None:
                 _raw_dispositions.append(completion.disposition)
 
+            from kiro_crew.wrapper_chain import effective_agent
+
             approval = self._interactive_approval("autonudge", nudge_key=key)
             sessions = self.sessions
             assert sessions is not None
@@ -355,6 +357,8 @@ async def _fire_slack_inner_nudge(
                     session_key=key,
                     agent=_get_agent_for_session(key) or "",
                     unattended=True,
+                    # The agent that serves the thread, so a bound grant's launch is checked.
+                    served_agent=effective_agent(client),
                 ),
                 directive_consumer=build_directive_consumer(
                     session_key=key,

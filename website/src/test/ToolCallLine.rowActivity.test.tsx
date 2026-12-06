@@ -44,7 +44,7 @@ function probe() {
 function renderPill(chat: Partial<ChatState>, p = probe()) {
   const store = createTestStore({ chat: { activeSlot: 'A', ...chat } as unknown as ChatState })
   renderWithProviders(
-    <RowActivityContext.Provider value={p.report}><ToolCallLine message={toolMsg()} running={!!chat.slotRunning} /></RowActivityContext.Provider>,
+    <RowActivityContext.Provider value={p.report}><ToolCallLine message={toolMsg()} /></RowActivityContext.Provider>,
     { store },
   )
   return p
@@ -102,7 +102,7 @@ describe('an approval auto-open is not a choice', () => {
     const host: Record<string, boolean> = {}
     const ui = () => (
       <RowActivityContext.Provider value={p.report}>
-        <ToolCallLine message={toolMsg()} running disclosure={host.k} disclosureKey="k" onDisclosureChange={(k, v) => { host[k] = v }} />
+        <ToolCallLine message={toolMsg()} disclosure={host.k} disclosureKey="k" onDisclosureChange={(k, v) => { host[k] = v }} />
       </RowActivityContext.Provider>
     )
     return { host, ...renderWithProviders(ui(), { store }), ui }
@@ -140,7 +140,7 @@ describe('TurnBlock + ToolCallLine: a pending pill is never folded', () => {
     const items: TurnItem[] = msgs.map((msg, i) => ({ kind: 'single', msg, idx: i }))
     const turn: Extract<DisplayItem, { kind: 'turn' }> = { kind: 'turn', items, complete: false }
     const renderItem = (it: TurnItem) => it.kind === 'single'
-      ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} running /></div>
+      ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} /></div>
       : null
     renderWithProviders(<TurnBlock turn={turn} renderItem={renderItem} />, { store })
     expect(screen.getByTestId('tc_0').closest('[data-fold-row]')).not.toHaveAttribute('data-collapsed')

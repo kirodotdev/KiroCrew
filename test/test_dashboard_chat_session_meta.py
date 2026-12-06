@@ -464,7 +464,7 @@ class TestSessionColor:
         slot.append("user", "hello")
         slot.drain()
 
-        _save_slot_to_history(state, slot, closed=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=True)
 
         meta = state.conversation_log._read_metadata("dashboard:s1")
         assert meta.get("color_hex") == "#0a0b0c"

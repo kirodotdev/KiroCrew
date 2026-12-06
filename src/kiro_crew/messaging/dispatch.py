@@ -127,7 +127,7 @@ from kiro_crew.messaging.renderer import (
     SilentRenderer,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.turn_bracket import consume_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
@@ -731,6 +731,7 @@ class ChannelTurns:
         if asker.start_priority is StartPriority.FOREGROUND:
             Stats().inc_message_admitted()
         agent = asker.agent or self._agent()
+        bot_start: dict[str, str] = {}
         if asker.resumed:
             # A resumed session must run as ITSELF: on a cold start ``get_or_create``
             # applies the agent it is handed, so the dispatcher's own agent would load
@@ -743,10 +744,18 @@ class ChannelTurns:
             )
             if persisted:
                 agent = persisted
+                # A chat that runs a Crew Bot starts on the Bot's template under the
+                # Bot's key, as the dashboard starts it; ``agent`` stays its name.
+                bot_start = await asyncio.to_thread(
+                    resumed_bot_allocation, self._conv_log, session_key, persisted
+                )
         # A sender the channel does not trust talks to a tool-less agent, not to the
         # operator's. Decided here, on the shared seam, so no adopter can set the
         # flag and forget the agent that gives it teeth.
-        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
+        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else bot_start.get("agent", agent)
+        crew: dict[str, str] = (
+            {} if deny_all_tools or not bot_start else {"crew_agent": bot_start["crew_agent"]}
+        )
         # The tool-less spec's pre-spawn read, before any ``get_or_create`` below can
         # cold-start the harness on it; ``_refuse_unless_toolless`` reads it again
         # after the start, and both must find it mounts nothing. A read that refuses
@@ -815,6 +824,7 @@ class ChannelTurns:
                     channel_id=asker.conversation_id,
                     start_priority=asker.start_priority,
                     wait_if_busy=False,
+                    **crew,
                 )
             except SessionBusyError:
                 return self._outcome(Verdict.BUSY, monitor)
@@ -914,6 +924,7 @@ class ChannelTurns:
             # does not offer a model command calls this with exactly the arguments it
             # always did.
             extra: dict[str, Any] = {"model": asker.model} if asker.model else {}
+            extra.update(crew)
             if deny_all_tools:
                 # ``crew_agent=""`` is the explicit "no crew" answer
                 # (``config.loader.resolve_crew_identity``): without it a crew
@@ -1053,7 +1064,9 @@ class ChannelTurns:
                     )
 
                     _claim_kwargs: dict[str, Any] = (
-                        {"wait_if_busy": False} if monitor is not None and not replaying else extra
+                        {"wait_if_busy": False, **crew}
+                        if monitor is not None and not replaying
+                        else extra
                     )
 
                     async def _reclaim() -> tuple[tuple[Any, bool, bool], Any]:
@@ -1105,6 +1118,14 @@ class ChannelTurns:
                     # bound or built for: a message with nothing left to send ends
                     # here, having changed nothing about the conversation.
                     prompt = await prepare(provider, text)
+                    if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
+                        # A Stop while ``prepare`` awaited (a download can take a
+                        # minute) has no provider turn to cancel yet.
+                        await renderer.dispatch(
+                            OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                        )
+                        verdict = Verdict.ABANDONED
+                        return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
@@ -1743,6 +1764,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         minimal_context=turn.minimal_context,
         deny_all_tools=turn.deny_all_tools,
         directive_consumer=turn.directive_consumer,
+        prepare=turn.prepare,
         bind=turn.bind_provider,
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,

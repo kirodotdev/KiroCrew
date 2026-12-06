@@ -12,8 +12,8 @@ Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
 ``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
 
-Instance fields read: ``_runtime``, ``_session_id``, ``_tool_output_seen``,
-``_turn_done``, ``last_prompt_stats``.
+Instance fields read: ``_cancel_grace_secs``, ``_queue``, ``_runtime``, ``_session_id``,
+``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.client import prompt_timeout_for_ceiling
+from kiro_crew.acp.client import (
+    AcpError,
+    AcpProcessDied,
+    AcpTimeoutError,
+    prompt_timeout_for_ceiling,
+)
+from kiro_crew.acp.client_transport import _starts_agent_turn
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_MCP_SUBTREE_ACTIVE,
@@ -43,15 +49,19 @@ from kiro_crew.acp.liveness import (
     _consume_future_exception,
     consult_offloaded,
 )
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.tool_silence import EVIDENCE_SILENCE_TIMER
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     PROGRESS_SOURCE_PROCESS_EVIDENCE,
     STATUS_ORIGIN_LIVENESS_ORACLE,
     STATUS_PHASE_WAITING,
+    STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     WAIT_REASON_INPUT,
     AcpEvent,
+    JsonRpcMessage,
     StructuredStatus,
 )
 from kiro_crew.executors import subprocess_executor
@@ -101,7 +111,8 @@ class WatchdogSettings:
     agent_override: bool = False
     # What the tool branch does when a stall is classified ``waiting_input``
     # (RFC §14.6): ``"cancel"`` — today's non-lethal ``session/cancel`` +
-    # ``STOP_REASON_TOOL_STALL``, preceded by a ``waiting_input``
+    # ``STOP_REASON_TOOL_STALL`` (``STOP_REASON_STALE_RECOVER`` when the
+    # cancel goes unanswered), preceded by a ``waiting_input``
     # ``StructuredStatus`` so a scheduler can release the lane slot; ``"wait"``
     # — emit that status once and keep the turn open for real input, bounded by
     # the turn's own ceiling (the hard cap does NOT cancel a declared input
@@ -633,12 +644,36 @@ def _terminate_stalled_shell_tree(oracle: LivenessOracle, runtime_pid: int) -> i
     return platform_compat.terminate_pids_pinned(targets, protected_pids=(runtime_pid,))
 
 
+def _drop_stalled_activity(
+    queue: asyncio.Queue[JsonRpcMessage | None], read: list[JsonRpcMessage], backend: str
+) -> None:
+    """Take off *queue* each notification in *read* that reads as agent activity.
+
+    *read* is what the stall's wait put back, all of it read while the stalled
+    prompt was still open, so it is that turn's own tail; once the turn ends,
+    ``_rearm_agent_turn`` would mark it as a turn the agent began. Every other
+    frame stays in its order, and putting it back while the turn reads marks nothing.
+    """
+    tail = {id(frame) for frame in read if frame.id is None and _starts_agent_turn(frame, backend)}
+    kept: list[JsonRpcMessage | None] = []
+    while True:
+        try:
+            frame = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        if id(frame) not in tail:
+            kept.append(frame)
+    for frame in kept:
+        queue.put_nowait(frame)
+
+
 async def _end_stalled_tool(
     self: AcpSessionHandle,
     verdict: str,
     evidence: str,
     idle: float,
     *,
+    req_id: int,
     status: StructuredStatus | None = None,
     stalled: ToolCallState | None = None,
 ) -> AsyncIterator[AcpEvent]:
@@ -648,12 +683,18 @@ async def _end_stalled_tool(
     ``session/cancel`` remains session-scoped; after it returns, a shell tool's
     identity-bound child tree is terminated off-loop with a bounded grace. An
     MCP stall has no process attribution and therefore sends no signal. The
-    terminal event carries the cleanup count with the tool title / redacted
-    command / evidence so recovery can say whether the old command is still
-    running. ``status`` is the typed ``waiting_input`` classification when the
-    stall was one (RFC §14.6). ``stalled`` is the call that ran out when it is
-    not the judged one (a per-call silence timer names its own call); the event
-    then names it, and a shell tree is cleaned only when that call is a shell.
+    turn then waits the cancel grace for the engine's answer to ``req_id``, the
+    stalled ``session/prompt``, as a Stop and a stale probe do; a turn the agent
+    started sent no prompt, so nothing is waited for. The terminal event carries
+    the cleanup count with the tool title / redacted command / evidence so
+    recovery can say whether the old command is still running. Its stop reason
+    is ``STOP_REASON_TOOL_STALL``, or ``STOP_REASON_STALE_RECOVER`` when the
+    answer never came: the engine still holds that turn open, so the end takes
+    the stale-recover route rather than the tool-stall recovery. ``status`` is
+    the typed ``waiting_input`` classification when the stall was one (RFC
+    §14.6). ``stalled`` is the call that ran out when it is not the judged one
+    (a per-call silence timer names its own call); the event then names it,
+    and a shell tree is cleaned only when that call is a shell.
     """
     tool = stalled if stalled is not None else self._inflight_tool
     logger.warning(
@@ -702,10 +743,34 @@ async def _end_stalled_tool(
             runtime_pid,
         )
 
+    stop_reason = STOP_REASON_TOOL_STALL
+    if req_id != AGENT_STARTED_REQUEST_ID:
+        read: list[JsonRpcMessage] = []
+        try:
+            await self._wait_for_response(
+                req_id, timeout=self._cancel_grace_secs, observe=read.append
+            )
+        except AcpTimeoutError:
+            logger.warning(
+                "Tool stall on session %s: cancel unanswered after %.1fs — signalling "
+                "auto-recovery",
+                self._session_id,
+                self._cancel_grace_secs,
+            )
+            stop_reason = STOP_REASON_STALE_RECOVER
+        except AcpProcessDied:
+            raise
+        except AcpError:
+            pass  # an error answer ends the stalled prompt too
+        finally:
+            if host_checks_sessions(self._runtime):
+                backend = str(getattr(self._runtime, "acp_backend", "") or "")
+                _drop_stalled_activity(self._queue, read, backend)
+
     self._turn_done.set()
     yield AcpEvent(
         kind=EVENT_COMPLETE,
-        stop_reason=STOP_REASON_TOOL_STALL,
+        stop_reason=stop_reason,
         title=(tool.title if tool else ""),
         tool_input=(tool.command if tool else ""),
         text=(

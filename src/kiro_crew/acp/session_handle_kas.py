@@ -233,8 +233,12 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
         task.add_done_callback(lambda _task: self._sync_silence_hold())
         return
     if msg.method == kas_wire.METHOD_HOOKS_LIST:
-        result = kas_wire.hooks_list_response(
-            params, session_key=self._session_key, listed=self._listed_hooks
+        # Off the loop: a scoped hook names the session's bot from the config.
+        result = await asyncio.to_thread(
+            kas_wire.hooks_list_response,
+            params,
+            session_key=self._session_key,
+            listed=self._listed_hooks,
         )
     else:
         result = kas_wire.hooks_session_start_response(params)

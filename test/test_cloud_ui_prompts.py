@@ -343,6 +343,29 @@ class TestSpinner:
         assert s._thread is None
         assert capsys.readouterr().out == "  → Deploying\n  → Waiting for the stack\n"
 
+    def test_off_a_tty_a_status_line_prints_at_most_once_a_minute(
+        self, monkeypatch, capsys
+    ) -> None:
+        clock = iter([0.0, 30.0, 60.0, 90.0, 125.0])
+        monkeypatch.setattr(ui, "_now", lambda: next(clock))
+        with ui.Spinner("Waiting") as s:
+            for left in ("4:00", "3:30", "3:00", "2:30", "1:55"):
+                s.status(f"{left} left")
+        assert s.msg == "1:55 left"
+        assert capsys.readouterr().out == "  → Waiting\n  → 3:00 left\n  → 1:55 left\n"
+
+    def test_on_a_tty_a_status_line_only_replaces_the_spinning_text(
+        self, monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
+        monkeypatch.setenv("COLUMNS", "80")
+        s = ui.Spinner("Waiting")
+        assert s._line(45.0) == "Waiting 0:45 elapsed"
+        s.status("2:00 left")
+        assert s.msg == "2:00 left"
+        assert s._line(45.0) == "2:00 left"  # a countdown carries its own clock
+        assert capsys.readouterr().out == ""
+
     def test_on_a_tty_it_spins_on_a_thread_that_stops_on_exit(self, monkeypatch, capsys) -> None:
         monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
         buf = io.StringIO()

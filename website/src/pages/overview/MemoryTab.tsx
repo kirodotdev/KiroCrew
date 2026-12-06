@@ -30,6 +30,7 @@ import MemoryFailuresCard from './MemoryFailuresCard'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
+import { MemoryCopyView, MemoryStoreOpenContext } from './memoryPage/MemoryCopyTo'
 import { MEMORY_PAGE_POLL_MS, useReturnCount } from './memoryPage/useReturnCount'
 import MemoryDocCard from './MemoryDocCard'
 import Modal from '../../components/Modal'
@@ -270,7 +271,8 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   const switcher = <MemoryStoreSwitcher store={store} onStoreChange={choose} />
   const notices = <MemoryStoreNotices store={store} />
   const switcherLine = <MemoryStoreUsersRow store={store} />
-  return <>
+  // One view of this store's copies for both its tabs; another store starts a new one.
+  return <MemoryStoreOpenContext.Provider value={choose}><MemoryCopyView key={store}>
     {store ? identityReady ? <MemberMemoryPanel key={store} store={store} summary={selected!} switcher={switcher} switcherLine={switcherLine} notices={notices} onDirtyChange={setDirty} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusLessonKey={store === landingStore.current && focus === MEMORY_FOCUS_LESSONS ? focusLessonKey ?? undefined : undefined} /> : <div className="space-y-4">{/* No switcher until the owner loads: it would name the store by its directory. */}<Card>
       {stores.isPending && !queryReadFailed(stores) ? <div role="status" aria-busy="true" className="flex min-w-0 items-center gap-3">
         <Skeleton className="h-12 w-12 shrink-0 motion-reduce:animate-none" />
@@ -300,7 +302,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
         <Btn danger onClick={() => { applyStore(pendingStore); setPendingStore(null); setDirty(false) }}>{i18nT('memoryV2.discard_title')}</Btn>
       </div>
     </div></Modal>}
-  </>
+  </MemoryCopyView></MemoryStoreOpenContext.Provider>
 }
 
 function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean }) {

@@ -20,6 +20,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     crew_fired_spec_hooks,
     kas_hook_checkout,
     kas_project_hooks_state,
+    kas_session_folder,
     merge_user_hook_files,
     observer_spec_hooks,
     overlong_spec_hook_commands,
@@ -279,6 +280,7 @@ async def _prepare_spec_hooks(
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
                 kas_checkout=kas_hook_checkout(client),
+                kas_folder=kas_session_folder(client),
                 **by_session,
             )
         )
@@ -338,9 +340,10 @@ async def _prepare_spec_hooks(
             agent,
             spec_project_dir(client),
             by_session.get("session_key", ""),
-            # The same folder agent's hooks the firing path reads, so a too-long
-            # one the session drops is named here too.
+            # The same KAS spec the firing path reads, so a too-long hook the
+            # session drops is named here too.
             kas_checkout=kas_hook_checkout(client),
+            kas_folder=kas_session_folder(client),
         )
     if is_new:
         # A withheld project spec yields the user-level spec in its place, so
@@ -655,11 +658,13 @@ async def _surface_overlong_hook_commands(
     session_key: str,
     *,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> None:
     """One notice row naming the spec hooks dropped for a command over the length limit.
 
-    *kas_checkout* is a KAS session's folder (``spec_hooks.kas_hook_checkout``), so a
-    folder agent's own too-long hook is named as its firing path drops it.
+    *kas_checkout* and *kas_folder* are a KAS session's ``spec_hooks.kas_hook_checkout``
+    and ``spec_hooks.kas_session_folder``, so a too-long hook in the crewmate file or
+    folder agent the session runs is named as its firing path drops it.
     Best-effort: a spec that cannot be read renders no row rather than failing the turn.
     """
     by_session = {"session_key": session_key} if session_key else {}
@@ -670,6 +675,7 @@ async def _surface_overlong_hook_commands(
                 agent,
                 project_dir,
                 kas_checkout=kas_checkout,
+                kas_folder=kas_folder,
                 **by_session,
             )
         )
@@ -877,7 +883,8 @@ async def _notice_unread_steering(
 
 def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:
     """One notice row on a new session whose adapter is too old to take a mid-turn
-    message, one whose KAS drops its agent's prompt, and one whose goose, codex, claude,
+    message, one whose KAS drops its agent's prompt, one whose relay KAS does not name
+    Kiro Crew as its client, and one whose goose, codex, claude,
     pi or deepseek adapter is outside its tested range: the chat runs, and each row names the installed version, the
     tested one and the command that installs it. One more on a session whose MCP
     servers start without part of their env or headers, naming each server and the
@@ -894,6 +901,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
     for name in (
         "steer_upgrade_notice",
         "agent_prompt_upgrade_notice",
+        "client_origin_notice",
         "tested_version_notice",
         "known_limitation_notice",
         "withheld_credentials_notice",

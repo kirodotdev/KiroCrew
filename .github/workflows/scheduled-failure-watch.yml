@@ -105,6 +105,7 @@ on:
       - "PR Merge-Conflict Label"
       - "PR Readiness Self-Heal Sweep"
       - "Production Dependency Vulnerability Gate"
+      - "Shard Pin Refresh"
       - "Ship Report"
       - "Test Map"
       - "Test Selection Ledger"

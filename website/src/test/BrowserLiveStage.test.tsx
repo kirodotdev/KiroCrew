@@ -249,6 +249,52 @@ describe('full screen', () => {
   })
 })
 
+describe('the hand-back note survives Expand and Bring back', () => {
+  it('typed in the card, shown in the stage, back in the card', async () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(ev({ state: 'in_control' })); browserLiveStore.applyFrame(frame(1)) })
+    render(wrap(<>{card()}<PreviewTabBody sessionKey={S} active /></>))
+    fireEvent.change(screen.getByTestId('browser-live-handback-note'), { target: { value: 'half done' } })
+    openMenuAndExpand()
+    const stageNote = await screen.findByTestId('browser-live-handback-note', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(stageNote).toHaveValue('half done')
+    fireEvent.change(stageNote, { target: { value: 'half done, password box next' } })
+    fireEvent.click(screen.getByTestId('browser-live-bring-back'))
+    expect(browserStageStore.get(S)).toBeNull()
+    expect(screen.getByTestId('browser-live-live')).toBeInTheDocument()
+    expect(screen.getByTestId('browser-live-handback-note')).toHaveValue('half done, password box next')
+  })
+})
+
+describe('Open real window in the stage header', () => {
+  const openReal = () => i18next.t('pages.chat.browserLiveStage.open_real_window')
+  let originalLocation: Location
+  beforeEach(() => { originalLocation = window.location })
+  afterEach(() => { Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true }) })
+  function dashboardOn(hostname: string) {
+    // happy-dom's location getters do not survive a spread, so each field is named.
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'http:', hostname, host: `${hostname}:6776`, origin: `http://${hostname}:6776`, pathname: '/chat', search: '', hash: '', href: `http://${hostname}:6776/chat` },
+      writable: true,
+      configurable: true,
+    })
+  }
+
+  it('shows on the gateway host and not from another device, like the card', async () => {
+    dashboardOn('127.0.0.1')
+    act(() => { browserLiveStore.applyEvent(ev()); browserLiveStore.applyFrame(frame(1)) })
+    const stage = browserStageStore.open(S, { turnId: null, mode: 'live' })
+    const first = render(wrap(<BrowserLiveStage sessionKey={S} stage={stage} active />))
+    await screen.findByTestId('browser-live-stage-fullscreen', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(screen.getByText(openReal())).toBeInTheDocument()
+    first.unmount()
+    dashboardOn('crew.tailnet.example')
+    render(wrap(<BrowserLiveStage sessionKey={S} stage={stage} active />))
+    await screen.findByTestId('browser-live-stage-fullscreen', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(screen.queryByText(openReal())).toBeNull()
+  })
+})
+
 describe('the replay timeline', () => {
   async function doneCardReplay() {
     browserStageStore.registerHost(() => {})

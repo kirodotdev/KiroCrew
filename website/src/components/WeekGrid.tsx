@@ -27,13 +27,58 @@ function parseEveryFromSchedule(s: string): number | null {
   return n * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1)
 }
 
+/** Monday-to-Sunday calendar dates of the week holding `now` in `tz`, each a
+ *  Date whose UTC fields are that date. */
+function weekDatesInTz(tz: string, now: Date): Date[] {
+  const todayDow = todayCronDowInTz(tz, now) // 0=Sun..6=Sat
+  const mondayOffset = todayDow === 0 ? -6 : 1 - todayDow
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now)
+  const y = parseInt(parts.find(p => p.type === 'year')?.value || '2026')
+  const m = parseInt(parts.find(p => p.type === 'month')?.value || '1')
+  const d = parseInt(parts.find(p => p.type === 'day')?.value || '1')
+  return DAY_INDEXES.map((i) => new Date(Date.UTC(y, m - 1, d + mondayOffset + i)))
+}
+
+/** Cron weekdays (0=Sun..6=Sat) of `tz`'s current week on which a job runs.
+ *
+ *  A day-of-month or month field limits a job to dates, so those weekdays are
+ *  read off this week's dates the way the scheduler (croniter) reads them: the
+ *  month must match, and when both day fields are set either one may match.
+ *  A day or month field this parser cannot read in full (`L`, `W`, a month
+ *  name, even inside a list) keeps the job on every weekday its day-of-week
+ *  field names. */
+function runDows(domF: string, monF: string, dowF: string, dows: number[], tz: string, now: Date): number[] {
+  const doms = parseField(domF, 1, 31)
+  const months = parseField(monF, 1, 12)
+  const unread = (f: string, vals: number[]) => f !== '*' && (vals.length === 0 || !/^[\d*,/-]+$/.test(f))
+  if ((domF === '*' && monF === '*') || unread(domF, doms) || unread(monF, months)) return dows
+  // shortcut: dates come from the job zone's current week, the week
+  // convertCronTime places every slot in, so a dated run that the render zone
+  // moves across the Sunday-to-Monday edge sits at the other end of the shown
+  // week or is left out; match on the shown week's own dates if that is reported.
+  return weekDatesInTz(tz, now)
+    .filter((date) => {
+      if (monF !== '*' && !months.includes(date.getUTCMonth() + 1)) return false
+      const onDow = dows.includes(date.getUTCDay())
+      if (domF === '*') return onDow
+      const onDom = doms.includes(date.getUTCDate())
+      return dowF === '*' ? onDom : onDom || onDow
+    })
+    .map((date) => date.getUTCDay())
+}
+
 /** Parse a cron schedule string into grid slots (day index 0-6, hour, minute).
  *
  *  Each job stores its cron `hour`/`minute` fields in the job's own
  *  zone (`effective_tz`, see `jobSourceZone`). This function
  *  converts those fields from the job's TZ to `renderTz` so the grid
- *  positions match the user's chosen render timezone. */
-export function parseCronSlots(job: CronJob, renderTz: string): Slot[] {
+ *  positions match the user's chosen render timezone. A job limited to
+ *  days of the month or months of the year is drawn only on this week's
+ *  dates it runs on (`runDows`). */
+export function parseCronSlots(job: CronJob, renderTz: string, now: Date = new Date()): Slot[] {
   // Interval-based: use every_secs field, or parse from schedule string
   const everySecs = job.every_secs || parseEveryFromSchedule(job.schedule)
   if (everySecs && everySecs > 0) {
@@ -89,7 +134,7 @@ export function parseCronSlots(job: CronJob, renderTz: string): Slot[] {
   const parts = expr.split(/\s+/)
   if (parts.length !== 5) return []
 
-  const [minF, hourF, , , dowF] = parts
+  const [minF, hourF, domF, monF, dowF] = parts
   const minutes = parseField(minF, 0, 59)
   const hours = parseField(hourF, 0, 23)
   const rawDows = parseField(dowF, 0, 7)
@@ -100,10 +145,10 @@ export function parseCronSlots(job: CronJob, renderTz: string): Slot[] {
   const srcTz = jobSourceZone(job)
 
   const slots: Slot[] = []
-  for (const dow of dows) {
+  for (const dow of runDows(domF, monF, dowF, dows, srcTz, now)) {
     for (const h of hours) {
       for (const m of minutes) {
-        const converted = convertCronTime(dow, h, m, srcTz, renderTz)
+        const converted = convertCronTime(dow, h, m, srcTz, renderTz, now)
         const gridDay = CRON_TO_GRID[converted.dow]
         if (gridDay === undefined) continue
         slots.push({ job, day: gridDay, hour: converted.hour, minute: converted.minute })
@@ -120,7 +165,10 @@ function parseField(field: string, min: number, max: number): number[] {
   for (const part of field.split(',')) {
     const stepMatch = part.match(/^(.+)\/(\d+)$/)
     if (stepMatch) {
-      const base = stepMatch[1] === '*' ? range(min, max) : expandRange(stepMatch[1], min, max)
+      // `N/S` steps from N to the field's end, as croniter reads it.
+      const base = stepMatch[1] === '*' ? range(min, max)
+        : /^\d+$/.test(stepMatch[1]) ? range(parseInt(stepMatch[1]), max)
+          : expandRange(stepMatch[1], min, max)
       const step = parseInt(stepMatch[2])
       base.filter((_, i) => i % step === 0).forEach(v => vals.add(v))
     } else {
@@ -158,14 +206,30 @@ interface Props {
 
 export default function WeekGrid({ jobs, selectedId, onSelect, renderTz }: Props) {
   const tz = renderTz || browserTimeZone()
+
+  // The clock, read again every 60s so the now-line moves.
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60_000)
+    return () => clearInterval(id)
+  }, [])
+  // The Monday of the current week in the render zone and in each job's zone.
+  // It is cheap to read on every tick, and the slots and header dates below,
+  // which cost far more, are rebuilt only when it changes: a week has started.
+  const weekKey = [...new Set([tz, ...jobs.map(jobSourceZone)])]
+    .map((z) => weekDatesInTz(z, now)[0].getTime()).join()
+
   const slots = useMemo(() => {
+    const at = new Date()
     const all: (Slot & { color: string })[] = []
     jobs.forEach((j, idx) => {
       const color = COLORS[idx % COLORS.length]
-      parseCronSlots(j, tz).forEach(s => all.push({ ...s, color }))
+      parseCronSlots(j, tz, at).forEach(s => all.push({ ...s, color }))
     })
     return all
-  }, [jobs, tz])
+    // weekKey: the slots' dates and zone offsets come from the week they are read in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobs, tz, weekKey])
 
   // Group slots by day+hour for rendering
   const grid = useMemo(() => {
@@ -183,41 +247,21 @@ export default function WeekGrid({ jobs, selectedId, onSelect, renderTz }: Props
   const START_HOUR = 0
   const END_HOUR = 23
 
-  const todayCronDow = todayCronDowInTz(tz)
+  const todayCronDow = todayCronDowInTz(tz, now)
   const todayGrid = CRON_TO_GRID[todayCronDow]
 
   // Compute current week's Mon-Sun dates in the render TZ
-  const weekDates = useMemo(() => {
-    const now = new Date()
-    const todayDow = todayCronDowInTz(tz, now)
-    const jsDow = todayDow // already 0=Sun..6=Sat
-    const mondayOffset = jsDow === 0 ? -6 : 1 - jsDow
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      year: 'numeric', month: '2-digit', day: '2-digit',
-    }).formatToParts(now)
-    const y = parseInt(parts.find(p => p.type === 'year')?.value || '2026')
-    const m = parseInt(parts.find(p => p.type === 'month')?.value || '1')
-    const d = parseInt(parts.find(p => p.type === 'day')?.value || '1')
-    const monday = new Date(Date.UTC(y, m - 1, d))
-    monday.setUTCDate(monday.getUTCDate() + mondayOffset)
-    return DAY_INDEXES.map((i) => {
-      const dt = new Date(monday)
-      dt.setUTCDate(monday.getUTCDate() + i)
-      // Localized day/month: a hardcoded MM/DD under a now-translated weekday
-      // read as "Mo. 07/30" in de, where the locale writes 30.07.
-      return fmtDateFields(dt, { month: '2-digit', day: '2-digit', timeZone: 'UTC' })
-    })
-  }, [tz])
+  const weekDates = useMemo(
+    // Localized day/month: a hardcoded MM/DD under a now-translated weekday
+    // read as "Mo. 07/30" in de, where the locale writes 30.07.
+    () => weekDatesInTz(tz, new Date())
+      .map((dt) => fmtDateFields(dt, { month: '2-digit', day: '2-digit', timeZone: 'UTC' })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tz, weekKey],
+  )
 
-  // Now-line: fractional hour in render TZ. Tick every 60s so the line moves.
-  const [nowHour, setNowHour] = useState(() => hourFractionInTz(tz))
-  useEffect(() => {
-    setNowHour(hourFractionInTz(tz))
-    const update = () => setNowHour(hourFractionInTz(tz))
-    const id = setInterval(update, 60_000)
-    return () => clearInterval(id)
-  }, [tz])
+  // Now-line: fractional hour in render TZ.
+  const nowHour = hourFractionInTz(tz, now)
 
   // Now-line offset within its hour cell (0-1)
   const nowInRange = nowHour >= START_HOUR && nowHour < END_HOUR + 1

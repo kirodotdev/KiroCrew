@@ -24,13 +24,7 @@ import pytest
 
 from kiro_crew import memory_graph_build_child as build_child
 from kiro_crew import platform_compat
-from kiro_crew.memory_graph_files import child_tied_to_gateway
 from kiro_crew.testing.wait import wait_until
-
-pytestmark = pytest.mark.skipif(
-    not child_tied_to_gateway(),
-    reason="the build child tied to its gateway is off on Windows (#46207)",
-)
 
 #: Half the per-test timeout, so a child that does not end fails by name here.
 WAIT_SECS = 60
@@ -202,8 +196,16 @@ class _Thread:
             self.target(*self.args)
 
 
+#: The watchers each platform starts: on Windows the gateway's pid alone ties the child.
+_WATCHERS = {
+    "linux": ["kc-graph-build-eof", "kc-graph-build-parent"],
+    "win32": ["kc-graph-build-parent"],
+}
+
+
+@pytest.mark.parametrize("platform", sorted(_WATCHERS))
 def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, platform
 ):
     from kiro_crew import memory_graph_layout as gl
 
@@ -215,6 +217,7 @@ def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
     # The gateway that started the child is gone: the pid it gave is not this
     # process's parent, whatever process adopted the child meanwhile.
     gone_gateway = str(os.getppid() + 1_000_000)
+    monkeypatch.setattr(build_child, "sys", types.SimpleNamespace(platform=platform))
     monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Thread))
     monkeypatch.setattr(build_child, "time", types.SimpleNamespace(sleep=slept))
     monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
@@ -226,7 +229,7 @@ def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
 
     assert _exits[0] == build_child.OWNER_GONE_EXIT
     assert built == []
-    assert _Thread.started == ["kc-graph-build-eof", "kc-graph-build-parent"]
+    assert _Thread.started == _WATCHERS[platform]
 
 
 @pytest.mark.parametrize("argv", [["build", "a", "b"], ["build", "a", "b", "x12"]])

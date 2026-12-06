@@ -1120,6 +1120,7 @@ def _isolate_context_store_caches(_floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(context, "_memory_stores", dict(context._memory_stores))
     _floor_monkeypatch.setattr(context, "_lesson_stores", dict(context._lesson_stores))
+    _floor_monkeypatch.setattr(context, "_workspace_config_sub", None, raising=False)
 
 
 @per_test_guard
@@ -1772,7 +1773,8 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
     available, but note ``_do_update_check``'s outer ``except Exception`` net will
     convert it into ``error="unknown"`` rather than failing the test — so this is
     a NETWORK guard first and a diagnostic second. A test that means to exercise
-    the feed branch must stub the seam and assert on the result.
+    the feed branch must stub the seam and assert on the result. The cloud launcher's
+    ``release_dashboard._fetch_manifest`` gets an ``OSError``, which its lookup absorbs.
     """
 
     async def _refuse(url: str) -> tuple[int, bytes]:
@@ -1781,9 +1783,13 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
             "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes instead"
         )
 
+    def _refuse_cdn(url: str, timeout: float) -> bytes:
+        raise OSError(f"test reached the release CDN ({url}); stub _fetch_manifest instead")
+
     _floor_monkeypatch.setattr(
         "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes", _refuse, raising=True
     )
+    _floor_monkeypatch.setattr("kiro_crew.cloud.release_dashboard._fetch_manifest", _refuse_cdn)
 
 
 @per_test_guard

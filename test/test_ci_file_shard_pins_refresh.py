@@ -1,0 +1,278 @@
+"""scripts/ci_file_shard_pins_refresh.py against a recorded GitHub API.
+
+The fake ``gh api`` maps each request path to its response bytes, so a test says
+which runs exist, which of them qualify and what each one measured, and can
+count the requests the refresh made.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts import ci_file_shard_pins_refresh as refresh
+from scripts.ci_file_shard_pins import pin_lines
+from scripts.ci_file_shards import read_pins
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "example/repo"
+RUN_LIST = (
+    f"repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=100"
+)
+# Equal weights: a plan puts eight files on each shard and evens them exactly.
+FILES = [f"test/test_f{i:02d}.py" for i in range(64)]
+
+
+def _zip(records: list[dict]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("gw0.jsonl", "".join(json.dumps(record) + "\n" for record in records))
+    return buffer.getvalue()
+
+
+class FakeApi:
+    def __init__(self) -> None:
+        self.runs: list[dict] = []
+        self.responses: dict[str, bytes] = {}
+        self.calls: list[str] = []
+
+    def add_run(self, run_id, seconds, *, repo=REPO, attempt=1, fleet=True, full=True):
+        self.runs.append(
+            {"id": run_id, "run_attempt": attempt, "head_repository": {"full_name": repo}}
+        )
+        label = "codebuild-kirocrew-gha-linux-1-1 instance-size:large" if fleet else "ubuntu-latest"
+        prewarm = "success" if full else "skipped"
+        jobs = [
+            {
+                "labels": [label],
+                "steps": [
+                    {
+                        "name": f"Prewarm assertion rewrites (shard {shard}/8)",
+                        "conclusion": prewarm,
+                    },
+                    {"name": f"Run tests (shard {shard}/8)", "conclusion": "success"},
+                ],
+            }
+            for shard in range(1, 9)
+        ]
+        # A Windows shard job is not one of the eight Linux ones.
+        jobs.append(
+            {
+                "labels": ["codebuild-kirocrew-gha-windows-1-1"],
+                "steps": [{"name": "Run tests (Windows shard 1/8)", "conclusion": "success"}],
+            }
+        )
+        base = f"repos/{REPO}/actions"
+        self.responses[f"{base}/runs/{run_id}/jobs?filter=latest&per_page=100"] = json.dumps(
+            {"jobs": jobs}
+        ).encode()
+        artifacts = []
+        for shard in range(1, 9):
+            artifacts.append(
+                {
+                    "name": f"linux-pytest-progress-{shard}",
+                    "id": run_id * 10 + shard,
+                    "expired": False,
+                }
+            )
+            # Shard 1 carries every file's records; a run's seconds are summed over all eight.
+            records = [
+                {"event": "phase_end", "module": name, "phase": "call", "elapsed": value}
+                for name, value in seconds.items()
+            ]
+            self.responses[f"{base}/artifacts/{run_id * 10 + shard}/zip"] = _zip(
+                records if shard == 1 else []
+            )
+        self.responses[f"{base}/runs/{run_id}/artifacts?per_page=100"] = json.dumps(
+            {"artifacts": artifacts}
+        ).encode()
+
+    def __call__(self, path: str) -> bytes:
+        self.calls.append(path)
+        if path == RUN_LIST:
+            return json.dumps({"workflow_runs": self.runs}).encode()
+        return self.responses[path]
+
+
+def _checkout(tmp_path: Path, owners: dict[str, int]) -> tuple[Path, Path]:
+    for name in FILES:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("def test_ok(): pass\n", encoding="utf-8")
+    pins = tmp_path / "pins.txt"
+    pins.write_text("\n".join(pin_lines(owners, 1, 8)) + "\n", encoding="utf-8")
+    return tmp_path, pins
+
+
+def _refresh(api: FakeApi, root: Path, pins: Path) -> tuple[int, str]:
+    report = root / "report.md"
+    argv = ["--repo", REPO, "--report", str(report), "--pins", str(pins), "--root", str(root)]
+    status = refresh.main(argv, fetch=api)
+    return status, report.read_text(encoding="utf-8")
+
+
+def test_only_full_suite_fleet_runs_of_this_repository_are_read(tmp_path, monkeypatch):
+    monkeypatch.delenv("CI_COVERAGE_SYSMON", raising=False)
+    root, pins = _checkout(tmp_path, dict.fromkeys(FILES, 1))
+    api = FakeApi()
+    # Newest first, as the API lists them. A frontend-only run measured a few files
+    # (5,450 worker-seconds against about 41,000 for the full suite), so its weights
+    # would move the plan.
+    api.add_run(900, {FILES[0]: 5450.0}, full=False)
+    api.add_run(899, dict.fromkeys(FILES, 10.0), fleet=False)
+    api.add_run(898, dict.fromkeys(FILES, 10.0), repo="someone/fork")
+    api.add_run(897, dict.fromkeys(FILES, 10.0), attempt=2)
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, dict.fromkeys(FILES, 10.0))
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 0
+    assert not any(str(run_id) in report for run_id in (900, 899, 898, 897))
+    rows = [line.split(" | ")[0] for line in report.splitlines() if line[2:3].isdigit()]
+    assert rows == ["| 800", "| 799", "| 798", "| 797", "| 796"]
+    # The run list, a job list for the two candidates the run list does not rule
+    # out and the 20 runs read, and an artifact list plus eight downloads per run.
+    assert len(api.calls) == 1 + 2 + 20 + 20 * 9
+    assert f"GitHub API calls: {len(api.calls)}." in report
+    assert "coverage core: sysmon" in report
+
+
+def test_pins_past_the_bar_are_rewritten_and_the_report_carries_the_hold_out(tmp_path):
+    # Every file on shard 1: the heaviest shard carries 8 times the mean.
+    root, pins = _checkout(tmp_path, dict.fromkeys(FILES, 1))
+    api = FakeApi()
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, dict.fromkeys(FILES, 10.0))
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 0
+    assert "| **Median** | **8.000** | **1.000** |" in report
+    assert "the pin file is rewritten, 64 files pinned" in report
+    owners = read_pins(pins, 8)
+    assert set(owners) == set(FILES)
+    assert sorted(list(owners.values()).count(shard) for shard in range(1, 9)) == [8] * 8
+    assert "# From 15 run(s)." in pins.read_text(encoding="utf-8")
+
+
+def test_a_quiet_week_leaves_the_pin_file_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("CI_COVERAGE_SYSMON", "off")
+    root, pins = _checkout(tmp_path, {name: i % 8 + 1 for i, name in enumerate(FILES)})
+    before = pins.read_bytes()
+    api = FakeApi()
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, dict.fromkeys(FILES, 10.0))
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 0
+    assert pins.read_bytes() == before
+    assert "| **Median** | **1.000** | **1.000** |" in report
+    assert "within the bar (1.10): no refresh" in report
+    assert "coverage core: C tracer" in report
+
+
+def test_new_pins_that_miss_the_bar_are_not_written(tmp_path):
+    root, pins = _checkout(tmp_path, dict.fromkeys(FILES, 1))
+    before = pins.read_bytes()
+    api = FakeApi()
+    # One file outweighs the seven other shards together: no plan evens that.
+    seconds = {**dict.fromkeys(FILES, 1.0), FILES[0]: 1000.0}
+    for run_id in range(800, 780, -1):
+        api.add_run(run_id, seconds)
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 1
+    assert pins.read_bytes() == before
+    assert "Neither pin file is within the bar" in report
+
+
+def test_too_few_qualifying_runs_change_nothing(tmp_path):
+    root, pins = _checkout(tmp_path, dict.fromkeys(FILES, 1))
+    before = pins.read_bytes()
+    api = FakeApi()
+    for run_id in range(800, 781, -1):
+        api.add_run(run_id, dict.fromkeys(FILES, 10.0))
+
+    status, report = _refresh(api, root, pins)
+
+    assert status == 1
+    assert pins.read_bytes() == before
+    assert "Input: 19 " in report and "20 are needed" in report
+
+
+def test_the_steps_the_selection_reads_are_the_ones_ci_runs():
+    """The full-suite test is a step name in ci.yml; a rename there must fail here."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["backend-test"]
+    assert job["env"]["SHARD_COUNT"] == refresh.SHARDS
+    steps = {step.get("name", ""): step for step in job["steps"]}
+    prewarm = [step for name, step in steps.items() if name.startswith(refresh.FULL_SUITE_STEP)]
+    assert [step["if"] for step in prewarm] == ["${{ steps.scope.outputs.reduced == 'false' }}"]
+    run = [step for name, step in steps.items() if name.startswith(refresh.RUN_STEP)]
+    assert len(run) == 1
+    assert "--file-shard-pins scripts/ci_file_shard_pins.txt" in run[0]["run"]
+    uploads = [
+        step["with"]["name"] for step in job["steps"] if "upload-artifact" in step.get("uses", "")
+    ]
+    assert "linux-pytest-progress-${{ matrix.group }}" in uploads
+
+
+def test_the_refresh_runs_weekly_outside_the_busy_hours():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/shard-pin-refresh.yml").read_text(encoding="utf-8")
+    )
+    # PyYAML reads the `on:` key as True.
+    (schedule,) = workflow[True]["schedule"]
+    minute, hour, day, month, weekday = schedule["cron"].split()
+    assert (day, month) == ("*", "*") and weekday.isdigit()
+    assert not 16 <= int(hour) < 22
+    steps = "\n".join(step.get("run", "") for step in workflow["jobs"]["refresh"]["steps"])
+    assert "scripts/ci_file_shard_pins_refresh.py" in steps
+
+
+def test_the_pull_request_body_carries_every_section_pr_hygiene_requires():
+    check = (ROOT / ".github/scripts/pr-description-check.sh").read_text(encoding="utf-8")
+    required = check.split("REQUIRED_SECTIONS='", 1)[1].split("'", 1)[0].splitlines()
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/shard-pin-refresh.yml").read_text(encoding="utf-8")
+    )
+    (run,) = (
+        step["run"]
+        for step in workflow["jobs"]["refresh"]["steps"]
+        if step.get("name") == "Push the branch and open the pull request"
+    )
+    lines = run.splitlines()
+    headings = [line.lower() for line in lines if line.startswith("#")]
+    assert required and all(any(h.startswith(s.lower()) for h in headings) for s in required)
+    assert any(line.startswith("**Goal:** ") and line[10:].strip() for line in lines)
+
+
+def test_a_failed_call_is_tried_twice_more_and_then_stops_the_run():
+    path = "repos/x/y/actions/artifacts/1/zip"
+    calls: list[list[str]] = []
+    waits: list[float] = []
+
+    def run(answers):
+        def answer(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, answers.pop(0), b"zip")
+
+        return answer
+
+    assert refresh.gh_api(path, run=run([1, 0]), sleep=waits.append) == b"zip"
+    assert waits == [20]
+
+    calls.clear()
+    waits.clear()
+    with pytest.raises(SystemExit, match="failed three times"):
+        refresh.gh_api(path, run=run([1, 1, 1]), sleep=waits.append)
+    assert calls == [["gh", "api", path]] * 3
+    assert waits == [20, 20]

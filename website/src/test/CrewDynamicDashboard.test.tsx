@@ -20,6 +20,7 @@ import CrewDynamicDashboard, {
   DASHBOARD_FALLBACK_REFETCH_MS,
   DATA_MESSAGE_TYPE,
   READY_MESSAGE_TYPE,
+  READY_TIMEOUT_MS,
 } from '../pages/members/CrewDynamicDashboard'
 
 /** A composed body carrying its read in the data island, as `compose_body` builds it. */
@@ -629,6 +630,55 @@ describe('CrewDynamicDashboard', () => {
     expect(mints.length).toBeGreaterThanOrEqual(minted)
     expect(mints.some((m) => m.includes('v2'))).toBe(true)
   }, 20000)
+
+  it('drops the kept-page band once a read names the page on screen again (#47940)', async () => {
+    // A rollback to the page on screen reads as that page's version, so nothing is on
+    // probation and the band has no newer page left to be about. A newer page that is
+    // still failing keeps it, and after the rollback the next newer page earns it again
+    // on its own lapse.
+    vi.spyOn(api, 'memberDashboard')
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2 again</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValue(page({ instance_version: 3, rendered_html: '<!doctype html><p>v3</p>' }))
+    const { queryClient } = mount()
+    await screen.findByTestId('crew-dashboard-frame')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const band = () => screen.queryByTestId('crew-dashboard-kept-band')
+    const reread = () => act(async () => {
+      await queryClient.invalidateQueries({ queryKey: DASHBOARD_KEY })
+    })
+    // The read has landed once the off-screen frame holds the document minted from it.
+    const probing = (body: string) => waitFor(() => {
+      const at = mints.findIndex((m) => m.includes(body))
+      expect(at).toBeGreaterThanOrEqual(0)
+      expect(screen.getByTestId('crew-dashboard-probe').getAttribute('src')).toBe(`/sandbox-doc/${at}-0`)
+    })
+    const lapse = () => act(async () => {
+      await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS + 100)
+    })
+
+    await reread()
+    await probing('<p>v2</p>')
+    await lapse()
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v2 again</p>')
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await waitFor(() => expect(band()).not.toBeInTheDocument())
+    expect(screen.queryByTestId('crew-dashboard-probe')).not.toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v3</p>')
+    expect(band()).not.toBeInTheDocument()
+    await lapse()
+    expect(band()).toBeInTheDocument()
+  })
 
   it('says the read failed, with a way to try again', async () => {
     vi.spyOn(api, 'memberDashboard').mockRejectedValue(new Error('gateway hiccup'))

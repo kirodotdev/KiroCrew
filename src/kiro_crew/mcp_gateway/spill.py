@@ -163,7 +163,8 @@ def maybe_spill_response(
         # Exclusive, no-follow write: O_EXCL refuses ANY pre-existing entry
         # at the path (including a pre-planted symlink, so nothing can make
         # this write land on another file), and O_NOFOLLOW backstops it.
-        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        # O_BINARY: in Windows text mode every "\n" is written as "\r\n".
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         if hasattr(os, "O_NOFOLLOW"):
             open_flags |= os.O_NOFOLLOW
         fd = os.open(str(spill_path), open_flags, 0o600)

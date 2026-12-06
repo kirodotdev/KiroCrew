@@ -563,10 +563,11 @@ function getWorkerPoolLifecycle(themes: ThemesType): WorkerPoolLifecycle {
 const workersSupported = typeof window !== 'undefined' && typeof Worker !== 'undefined'
 
 /** The Shiki pair for the active installed theme pack: its `codeTheme`, mode
- *  by mode, over `PIERRE_THEMES`. */
+ *  by mode, over `PIERRE_THEMES`. Keyed on the PAINTED theme, so a pack's pair
+ *  gives way to `PIERRE_THEMES` while the Contrast setting paints High Contrast. */
 export function usePierreThemes(): ThemesType {
   const ctx = useOptionalTheme()
-  const slug = ctx?.colorTheme.startsWith('custom-') ? ctx.colorTheme.slice('custom-'.length) : undefined
+  const slug = ctx?.paintedTheme.startsWith('custom-') ? ctx.paintedTheme.slice('custom-'.length) : undefined
   const codeTheme = slug === undefined ? undefined : ctx?.customThemeDataMap.get(slug)?.assets?.codeTheme
   const dark = codeTheme?.dark
   const light = codeTheme?.light
@@ -606,6 +607,54 @@ export function PierreShell({ pool, generation, children }: {
   children: React.ReactNode
 }) {
   return <WorkerPoolContext.Provider key={generation} value={pool ?? undefined}>{children}</WorkerPoolContext.Provider>
+}
+
+/** Frees the pool's cached highlight for text a surface has just stopped
+ *  showing. The pool keys results by content, so a surface whose text changes
+ *  (a watched file, a diff refreshed after each edit) would leave one result
+ *  per version behind, each the size of the whole file's syntax tree. The
+ *  version a surface still shows is never evicted, and a surface that unmounts
+ *  leaves its result for the next mount (a session switch back stays instant).
+ *  Another surface still showing the evicted text keeps its own rendered rows. */
+function useEvictSuperseded(
+  pool: WorkerPoolManager | null | undefined,
+  keys: readonly string[],
+  cache: 'file' | 'diff',
+): void {
+  const shown = useRef<{ pool: WorkerPoolManager; keys: readonly string[] } | null>(null)
+  const superseded = useRef(new Set<string>())
+  // A string dependency: callers build a fresh array on every render. A cache
+  // key holds no NUL (a file name, a length, a hash, a fixed suffix).
+  const joined = keys.join('\0')
+  useEffect(() => {
+    // No pool (plain-diff mode opts out of it, or the generation is between
+    // workers): keep the last highlighted keys so a return to the same pool
+    // still evicts them. A different pool is a new generation with its own
+    // empty caches, so nothing is evicted from it.
+    if (!pool) return
+    const current = joined === '' ? [] : joined.split('\0')
+    const before = shown.current
+    shown.current = { pool, keys: current }
+    const pending = superseded.current
+    if (before !== null && before.pool !== pool) pending.clear()
+    else if (before !== null) for (const key of before.keys) pending.add(key)
+    for (const key of current) pending.delete(key)
+    if (pending.size === 0) return
+    // A version whose highlight is already on a worker is stored when the
+    // answer lands, after this effect, so every pool change sweeps again. Once
+    // the pool holds no task, no superseded answer can still arrive.
+    const sweep = (stats: { activeTasks: number; queuedTasks: number }) => {
+      const held = cache === 'file' ? pool.inspectCaches().fileCache : pool.inspectCaches().diffCache
+      for (const key of pending) {
+        if (!held.has(key)) continue
+        pending.delete(key)
+        if (cache === 'file') pool.evictFileFromCache(key)
+        else pool.evictDiffFromCache(key)
+      }
+      if (stats.activeTasks === 0 && stats.queuedTasks === 0) pending.clear()
+    }
+    return pool.subscribeToStatChanges(sweep)
+  }, [pool, joined, cache])
 }
 
 export function PierreCodeImpl({ file, options, className, langHint, scrollClassName, lineAnnotations, selectedLines, renderAnnotation, renderGutterUtility }: {
@@ -657,6 +706,7 @@ export function PierreCodeImpl({ file, options, className, langHint, scrollClass
       ? withLang
       : { ...withLang, cacheKey: contentCacheKey(withLang.name, withLang.contents, surfaceId + ':file') }
   }, [file, langHint, surfaceId])
+  useEvictSuperseded(activePool, resolvedFile.cacheKey ? [resolvedFile.cacheKey] : [], 'file')
   if (activePool === undefined) {
     const fallback = <>
       {poolState.phase === 'unavailable' ? <PierreWorkerUnavailableNotice failure={poolState.failure} /> : null}
@@ -730,6 +780,7 @@ export function PierrePatchImpl({ patch, options, className, renderHeaderMetadat
       return []
     }
   }, [patch, surfaceId])
+  useEvictSuperseded(activePool, files.flatMap(f => (f.cacheKey ? [f.cacheKey] : [])), 'diff')
   // Zero files is an outright parse failure. Zero HUNKS across every file is
   // the subtler one: Pierre reads that as a pure rename and draws a header with
   // `+0 −0` and no rows — so when the raw text plainly carries changes, treat
@@ -813,6 +864,12 @@ export function PierreFilePairImpl({ oldFile, newFile, options, className, fallb
     () => (newFile ? { ...newFile, lang: plainLang ?? newFile.lang, cacheKey: contentCacheKey(newFile.name, newFile.contents, surfaceId + ':diff-new') + (plain ? ':plain' : '') } : null),
     [newFile, surfaceId, plain, plainLang],
   )
+  // The pair's result sits under the key `parseDiffFromFile` documents for two
+  // keyed sides, `oldKey:newKey`, or under the one side's key.
+  const oldKey = keyedOld?.cacheKey
+  const newKey = keyedNew?.cacheKey
+  const pairKey = oldKey && newKey ? `${oldKey}:${newKey}` : oldKey ?? newKey
+  useEvictSuperseded(activePool, pairKey ? [pairKey] : [], 'diff')
   if (!keyedOld && !keyedNew) return null
   const input = (keyedOld && keyedNew
     ? { oldFile: keyedOld, newFile: keyedNew }

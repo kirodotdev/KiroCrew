@@ -75,6 +75,19 @@ describe('CrewWakeSection', () => {
     expect(screen.queryByText('Uses Global memory')).toBeNull()
   })
 
+  it('shows a cut-off schedule in the tip on keyboard focus, never in a native title', async () => {
+    const schedule = 'At 09:00 AM, Monday through Friday'
+    H.crons.mockResolvedValue({ jobs: [{ ...JOB, schedule }] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    const line = await screen.findByText(schedule)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(schedule)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows the empty state when nothing is bound to this crew', async () => {
     H.crons.mockResolvedValue({ jobs: [JOB] })
     wrap(<CrewWakeSection crew="kirocrew-research" memberId="kirocrew-research" isDefaultCrew={false} />)

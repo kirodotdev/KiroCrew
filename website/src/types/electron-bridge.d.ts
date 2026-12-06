@@ -102,6 +102,8 @@ declare global {
     /** The OS session locked (macOS and Windows only). Optional: absent in a
      *  browser and on an older shell. */
     onSessionLocked?: (cb: () => void) => () => void
+    /** The OS refused to open an http(s) link the page asked for. */
+    onExternalOpenFailed?: (cb: (url: string) => void) => () => void
     /** A macOS swipe the shell relays as one route-history step (-1 Back,
      *  1 Forward). Optional: absent in a browser and on an older shell. */
     onHistoryStep?: (cb: (delta: unknown) => void) => () => void

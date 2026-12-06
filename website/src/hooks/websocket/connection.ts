@@ -6,6 +6,7 @@ import type { AppDispatch } from '../../store'
 import type { OfflineCause } from '../../store/dashboardSlice'
 import { markGatewayDisconnected } from './gatewayConnectivity'
 import { chunkScopeCapability } from '../../lib/chunkScopeCapability'
+import { TAB_ID } from '../../api/tabId'
 import { paneLog } from '../../lib/paneLog'
 import { jittered, provedHealthy } from '../../utils/reconnectBackoff'
 import { CLOSE_CREW_NOT_CONNECTED, QUIET_RECONNECT_GRACE_MS, classifyClose, isQuietClose, nextOfflineCause, type SocketCloseKind } from './relayClose'
@@ -167,7 +168,9 @@ export function useSocketConnection(): SocketConnection {
       // instead of the whole list on each coalesced push. `chunk_scope.1`:
       // stream frames only for the slots this tab names in `chunk_watch` (see
       // `chunkWatch.ts`); an older gateway sends them all.
-      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}`)
+      // `tab`: this page's id, so a guide link opens only in the tab that
+      // pressed it (`guide_tab.py` on the gateway).
+      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}&tab=${encodeURIComponent(TAB_ID)}`)
       wsRef.current = ws
       openedAtRef.current = 0
       return ws

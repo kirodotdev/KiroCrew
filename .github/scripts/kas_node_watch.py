@@ -15,6 +15,9 @@ body too unless an issue under the row's label already has that title, and write
 the numbers of the watch's own open issues with another title, for the workflow
 to close. When the pin is current, print nothing. Both exit 0. A malformed pin,
 release list or issue list exits 1.
+
+`--bumps` reads only: it prints the row, issue number and branch of each `AUTO` row
+that is due an upgrade pull request now.
 """
 
 from __future__ import annotations
@@ -26,11 +29,11 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import quote
 
 PIN_NAME = "KAS_PIN_VERSION"
 PIN_PATH = "src/kiro_crew/acp/kas_pin.py"
 WORKFLOW_PATH = ".github/workflows/kas-node-watch.yml"
+GUIDE_PATH = "docs/guides/harness-auto-update.md"
 #: The account the workflow's token files issues as. Only its issues are closed.
 WATCH_LOGIN = "github-actions[bot]"
 #: A release counts once it has been out this long, the wait Dependabot is given.
@@ -42,8 +45,8 @@ class Pin(NamedTuple):
     """One watched pin. Two pins of one harness share a `row`.
 
     `key` is a top-level Python name, a JSON dependency, or `""` for a one-line file.
-    `ci` is `bot` when Dependabot proposes the package and that pull request runs the
-    Real Adapter Contract lane, `lane` when only the lane runs it, else `""`.
+    `ci` is `bot` when the Real Adapter Contract lane installs the package from its npm
+    manifest, `lane` when the lane runs it from another pin, else `""`.
     `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub releases.
     """
 
@@ -87,6 +90,11 @@ for _pin in PINS:
     ROWS.setdefault(_pin.row, []).append(_pin)
 #: Backend ids of a row not named for one: Kiro CLI's is `""`, and KAS relays through it.
 BACKENDS = {"kiro-cli": ("", "kas")}
+#: Rows an upgrade pull request is opened for with no person starting it (`GUIDE_PATH`).
+#: The others need a sign-in to re-take a recording, or are left out on purpose.
+AUTO = ("claude", "codex", "opencode", "pi", "goose", "deepseek", "strands")
+#: The one branch a row's upgrade pull request is opened from, so a row has one at a time.
+BUMP_BRANCH = "chore/auto-update-{}"
 
 #: Files a bump moves beside the pins and, for a row the lane runs, the lane's own.
 _MOVES = {
@@ -226,15 +234,29 @@ def listed_releases(pin: Pin, doc: Any) -> dict[str, str] | str:
     return str(doc["version"])  # the kiro-cli manifest
 
 
+def rank(version: str) -> tuple[tuple[int, ...], bool, tuple[tuple[int, int, str], ...]]:
+    """Where a release sorts: by its numbers, then a plain release above its prereleases.
+
+    A name that is not numbers (a `stable` tag) sorts below every release. In a
+    prerelease a number sorts below a word, so the two are never compared with each other.
+    """
+    core, _, pre = version.partition("-")
+    if not all(part.isdigit() for part in core.split(".")):
+        return (), False, ()
+    extra = [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in pre.split(".")]
+    return tuple(int(part) for part in core.split(".")), not pre, tuple(extra) if pre else ()
+
+
 def newer_release(pinned: str, listed: dict[str, str] | str, cutoff: str) -> str:
-    """The latest release published after `pinned` and by `cutoff`, else `""`.
+    """The highest release above `pinned`, published after it and by `cutoff`, else `""`.
 
     A plain release always counts; a prerelease counts for a prerelease pin with the
     same word after `-` (`rc`). A pin that names a line (`0.1`) owns every release
-    of that line.
+    of that line. A patch to an older line published after the pin is not newer: an
+    upgrade pull request takes its target from here and must never move a pin down.
     """
-    # shortcut: ordered by publish date, or by inequality for a list with no dates, so an
-    # old-line patch after the pin, or a list that lags it, reads as newer; order by version.
+    # shortcut: a list with no dates is compared by inequality, so a list that lags the
+    # pin reads as newer; order it by `rank` when such a row is upgraded by itself.
     if isinstance(listed, str):
         return "" if listed == pinned else listed
     words = ("", pinned.partition("-")[2].split(".")[0])
@@ -243,9 +265,18 @@ def newer_release(pinned: str, listed: dict[str, str] | str, cutoff: str) -> str
     newer = [
         v
         for v, at in listed.items()
-        if v not in own and v.partition("-")[2].split(".")[0] in words and since < at <= cutoff
+        if v not in own
+        and v.partition("-")[2].split(".")[0] in words
+        and since < at <= cutoff
+        and rank(v) > rank(pinned)
     ]
-    return max(newer, key=listed.__getitem__, default="")
+    return max(newer, key=rank, default="")
+
+
+def harness_title(row: str, root: Path) -> str:
+    """The title of the issue that tracks a harness row behind at the pins `root` holds."""
+    pinned = " and ".join(read_pin(root, pin) for pin in ROWS[row])
+    return f"{row}: pinned {pinned}, a newer release is out"
 
 
 def harness_due(
@@ -254,7 +285,7 @@ def harness_due(
     """`(title, body)` of the issue that tracks a harness row that is behind, else None."""
     pins = ROWS[row]
     cutoff = (now - timedelta(days=AGED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
-    named, lines, behind = [], [], False
+    lines, behind = [], False
     for pin, doc in zip(pins, docs, strict=True):
         pinned, listed = read_pin(root, pin), listed_releases(pin, doc)
         new = newer_release(pinned, listed, cutoff)
@@ -266,7 +297,6 @@ def harness_due(
             state = f"{new} ({listed[new][:10]}) is the newest release {AGED_DAYS} days old or more"
         where = f"`{pin.key}` in `{pin.file}`" if pin.key else f"`{pin.file}`"
         lines.append(f"- `{pin.package}` is pinned to {pinned} ({where}); {state}.")
-        named.append(pinned)
     if not behind:
         return None
     kind = pins[0].ci
@@ -278,17 +308,14 @@ def harness_due(
     moves = [f"`{path}`" for path in moves]
     if row not in BACKENDS:
         moves.append(f"the live recordings under `test/fixtures/acp_frames/{row}/`, re-taken")
-    ci = "No CI line; run the lane by hand." if kind else "No CI line, and no lane runs it."
-    if kind == "bot":
-        search = 'is:pr is:open author:app/dependabot in:title "{}"'
-        links = " ".join(
-            f"https://github.com/{repo}/pulls?q=" + quote(search.format(pin.package), safe="")
-            for pin in pins
-        )
+    ci = "No CI line, and no lane runs it. A person moves these pins."
+    if row in AUTO:
         ci = (
-            "CI line: a Dependabot pull request for the package runs the Real Adapter Contract"
-            f" lane on the new release: {links} . When that search is empty there is no CI"
-            " line; run the lane by hand."
+            f"The weekly job of https://github.com/{repo}/blob/main/{GUIDE_PATH} opens one"
+            f" upgrade pull request for this harness, from the branch `{BUMP_BRANCH.format(row)}`,"
+            " and its run of the Real Adapter Contract lane is the CI line. If none is open a"
+            " week after this issue, that job is not running, or an earlier try left that"
+            " branch behind; the guide says what to do."
         )
     body = _BODY.format(
         pins="\n".join(lines),
@@ -296,7 +323,29 @@ def harness_due(
         ci=ci,
         workflow=WORKFLOW_PATH,
     )
-    return f"{row}: pinned {' and '.join(named)}, a newer release is out", body
+    return harness_title(row, root), body
+
+
+def bumps(root: Path, issues: list[dict[str, Any]], heads: set[str]) -> list[tuple[str, int, str]]:
+    """`(row, issue, branch)` of each `AUTO` row due an upgrade pull request.
+
+    A row is due while the watch's own issue for the pins `root` holds is open and no
+    pull request is open from the row's branch. So an issue closed by hand leaves the row
+    out, an issue for an older pin does not count, and an open draft holds the row.
+    """
+    due = []
+    for row in AUTO:
+        title, branch = harness_title(row, root), BUMP_BRANCH.format(row)
+        tracked = [
+            issue["number"]
+            for issue in issues
+            if issue["state"] == "open"
+            and issue["login"] == WATCH_LOGIN
+            and issue["title"] == title
+        ]
+        if tracked and branch not in heads:
+            due.append((row, tracked[0], branch))
+    return due
 
 
 def plan(title: str, issues: list[dict[str, Any]]) -> tuple[bool, list[int]]:
@@ -322,7 +371,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", type=datetime.fromisoformat, help="the clock, for tests")
     parser.add_argument("--body-out", type=Path)
     parser.add_argument("--close-out", type=Path)
+    parser.add_argument("--bumps", action="store_true", help="print each row due an upgrade PR")
+    parser.add_argument("--heads", type=Path, help="open pull requests' head branches, one a line")
     args = parser.parse_args(argv)
+    if args.bumps and not (args.issues and args.heads):
+        # Without the open pull requests' branches every tracked row would read as due.
+        parser.error("--bumps needs --issues and --heads")
     if args.rows:
         for row, pins in ROWS.items():
             label = "kas-node-watch" if row == "node" else f"harness-watch-{row}"
@@ -332,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         docs = [json.loads(path.read_text(encoding="utf-8")) for path in args.index]
         issues = [json.loads(line) for line in args.issues.read_text("utf-8").splitlines()]
+        if args.bumps:
+            heads = set(args.heads.read_text("utf-8").split())
+            for due_row in bumps(args.root, issues, heads):
+                print(*due_row, sep="\t")
+            return 0
         if args.row == "node":
             result = due((args.root / PIN_PATH).read_text(encoding="utf-8"), docs[0])
         else:

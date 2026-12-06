@@ -19,19 +19,27 @@ the size and restores the mtime is still seen), and the agent-spec reader's own
 directory-revision memo.
 
 Both sides read the definitions of the agent that actually serves the session
-(``read_effective_agent``; on the gate, the call's ``resolved_agent``), never the
-slot's alias, which can name a different spec than the one the session runs.
+(``read_effective_agent``; on the gate, the call's ``resolved_agent``, or its
+``served_agent`` where the surface stamps only that: Slack threads and nudge
+turns, cron and the other background turns, subagents and the task runner), never
+the slot's alias, which can name a different spec than the one the session runs.
 The MCP tool list's toggle has no session and binds the configured default
-template's (:func:`grant_agent`). A call whose surface stamps no resolved agent
-has an unknown spec and is not checked against the binding: the grant approves it
-as before this change.
+template's (:func:`grant_agent`). A call whose surface stamps neither has an
+unknown spec and is not checked against the binding: the grant approves it as
+before this change.
 
-shortcut: only the dashboard chat stamps ``resolved_agent`` today, so on other
-surfaces (Slack, cron, subagents, the task runner) a bound grant is not enforced;
-upgrade by stamping the served agent at those gate sites; follow-up:
-https://github.com/kirodotdev/KiroCrew/issues/46801. The default
-template is never assumed for them: it can mount a different server of the same
-name.
+shortcut: the other chat channels (``messaging.dispatch_tools.build_tool_gate``
+with no ``served_agent``), Telegram, the CLI chat and webhook turns stamp no served
+agent, so a bound grant is not enforced there; upgrade by stamping
+``served_agent`` at those gate sites. The default template is never assumed for
+them: it can mount a different server of the same name. A Crew Bot's worker
+sessions are not enforced either: their served agent is the worker base
+(``mate_worker.MATE_WORKER_AGENT``), merged with the Bot's own additions at
+projection time into a spec no file read here holds; upgrade by reading that merge.
+Slack threads, nudge turns and background turns keep stamping the agent their
+session started with after a mid-turn agent switch, so the binding is checked
+against that agent's spec there; upgrade by following the switch at those gate
+sites, as subagents and the task runner do.
 
 Stage 1 (unbound grants, observe only). A grant with no record -- every grant
 written before stage 2, and every ``auto_approve_tools`` pattern -- approves as
@@ -355,20 +363,30 @@ def identity_grant_approves(config: Any, call: Any, agent: str, identity_ref: st
     of the identity is bound, no unbound spelling approves it, so a hand-written
     case variant cannot step around a binding.
 
-    The bound check reads the spec of the call's ``resolved_agent``, the agent
-    that actually serves the session and the one a writer bound from
-    (:func:`grant_agent`). A call with none comes from a surface that does not
-    stamp it (Slack, cron, subagents, the task runner): its spec is unknown, the
-    binding is not checked, and the grant approves exactly as an unbound one
-    does. *agent* (the surface's slot alias) only labels the stage-1
-    observation.
+    The bound check reads the spec of the call's ``resolved_agent``, or of its
+    ``served_agent`` on a surface that stamps only that: the agent that actually
+    serves the session and the one a writer bound from (:func:`grant_agent`). A
+    call with neither comes from a surface that stamps no served agent (see the
+    module's ``shortcut:``): its spec is unknown, the binding is not checked, and
+    the grant approves exactly as an unbound one does. A ``served_agent`` that is
+    the Crew Bot worker base (``mate_worker.MATE_WORKER_AGENT``) counts as none,
+    because its sessions mount that base merged with their Bot's own additions,
+    which no file read here holds. *agent* (the surface's slot alias) only labels
+    the stage-1 observation.
     """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
     bindings = config.auto_approve_tool_identity_launches
     grants = config.auto_approve_tool_identities
-    spec_agent = str(getattr(call, "resolved_agent", "") or "")
-    # A call that names no served agent (Slack, cron, subagents, the task runner)
-    # has no spec to check a binding against, so it approves as an unbound grant
-    # does, below. The default template is never assumed for it.
+    served = str(getattr(call, "served_agent", "") or "")
+    # A Bot's worker mounts servers from a per-Bot merge onto this base that the
+    # reader does not see, so its spec is unknown, as for a call naming no agent.
+    if served == MATE_WORKER_AGENT:
+        served = ""
+    spec_agent = str(getattr(call, "resolved_agent", "") or served)
+    # A call that names no served agent has no spec to check a binding against,
+    # so it approves as an unbound grant does, below. The default template is
+    # never assumed for it.
     bound = bindings.get(identity_ref) if spec_agent else None
     if bound is not None and identity_ref in grants:
         work_dir = str(getattr(call, "spec_write_cwd", "") or "")

@@ -31,6 +31,7 @@ from .ingestion import (
     rebuild_embeddings,
     start_rebuild_job,
 )
+from .readers import open_shared
 from .store import KnowledgeStore
 
 logger = logging.getLogger(__name__)
@@ -779,7 +780,7 @@ class KnowledgeWatcher:
         if is_sensitive_path(str(path)):
             raise PermissionError(f"Refusing to hash sensitive path: {path}")
         h = hashlib.sha256()
-        with open(path, "rb") as f:
+        with open_shared(path) as f:
             for chunk in iter(lambda: f.read(8192), b""):
                 h.update(chunk)
         return h.hexdigest()

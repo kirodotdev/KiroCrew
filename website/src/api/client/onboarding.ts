@@ -302,6 +302,12 @@ export interface KasLoginStatus {
    */
   profile?: { region: string; account: string } | null
   /**
+   * True when `kasLoginBeginProfileChoice` would offer this sign-in its Kiro
+   * profiles: an IAM Identity Center sign-in whose profile nothing pins. Absent
+   * on an older gateway.
+   */
+  can_change_profile?: boolean
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an
@@ -381,6 +387,12 @@ export interface KasLoginProfile {
   region: string
 }
 
+/** The HTTP status and the error type of a profile lookup Kiro did not finish. */
+export interface KasLoginRefusal {
+  status: number
+  type?: string
+}
+
 export interface KasLoginPollResult {
   status: 'pending' | 'authorized' | 'expired' | 'error' | 'choose_profile'
   /**
@@ -391,6 +403,10 @@ export interface KasLoginPollResult {
    */
   code?: string
   error?: string
+  /** On `profile_lookup_failed` and `profile_lookup_throttled`: what Kiro answered
+   *  to the profile lookup. `type` is the error type's bare name, when the answer
+   *  named one. Absent when the lookup got no answer to read them from. */
+  refusal?: KasLoginRefusal
   /** On `authorized` after a begin with `replaces`: every other stored slot the
    *  switch removed so the new account is the one the store resolves to. */
   replaced?: string[]
@@ -398,6 +414,15 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+}
+
+/** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */
+export interface KasLoginProfileChoice {
+  login_id: string
+  profiles: KasLoginProfile[]
+  selected: string
+  /** The profile in use; '' when it is not one of `profiles`. */
+  current: string
 }
 
 /**
@@ -530,6 +555,11 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/poll', profile_arn ? { login_id, profile_arn } : { login_id }).then(
         j,
       ) as Promise<KasLoginPollResult>,
+    // Lists the stored company sign-in's Kiro profiles again, with no new approval.
+    // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
+    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    kasLoginBeginProfileChoice: () =>
+      post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
     // cannot receive the callback (or every allowlisted port is busy); the gate
     // treats that as "start the device flow instead", not as a failure.

@@ -78,20 +78,16 @@ def _mock_sel():
 
 
 @pytest.mark.asyncio
-async def test_empty_path_returns_empty():
-    """No path param returns empty diff and original."""
-    req = _req("")
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
-        resp = await api_file_diff(req)
-    assert resp.status == 200
-    body = json.loads(resp.body)
-    assert body == {"diff": "", "original": ""}
-
-
-@pytest.mark.asyncio
-async def test_nonexistent_file_returns_empty():
-    """Non-existent file returns empty diff and original."""
-    req = _req("/tmp/nonexistent_file_abc123.txt")
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("", id="empty_path"),
+        pytest.param("/tmp/nonexistent_file_abc123.txt", id="nonexistent_file"),
+    ],
+)
+async def test_no_file_returns_empty(path):
+    """No path param, or a non-existent file, returns empty diff and original."""
+    req = _req(path)
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         resp = await api_file_diff(req)
     assert resp.status == 200

@@ -80,7 +80,9 @@ def _tag_vocabulary(state: DashboardState) -> dict[str, dict]:
     ``slot.tags`` holds ids; the ``status`` field that makes an id a LANE lives on
     the tag object here. Built per dispatch rather than cached: ``state._tags`` is
     mutated under ``_tags_write_lock`` by the tag CRUD, and a stale view would
-    classify a freshly promoted label as not-a-lane.
+    classify a freshly promoted label as not-a-lane. The slot create is the one
+    dispatch that awaits after the lock before it fires, so it takes the lock
+    again to build this view.
     """
     return {
         tag_id: tag

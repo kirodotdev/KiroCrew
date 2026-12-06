@@ -59,8 +59,14 @@ def is_fresh(cached: Optional[dict[str, Any]]) -> bool:
         # A hand-edited timezone-less stamp would make the subtraction below
         # raise TypeError against the aware now(); treat it as UTC.
         fetched = fetched.replace(tzinfo=dt.timezone.utc)
-    age = dt.datetime.now(dt.timezone.utc) - fetched
-    return age.total_seconds() < _CACHE_TTL_SECS
+    now = dt.datetime.now(dt.timezone.utc)
+    # The bill is a month-to-date figure for the UTC month it was fetched in
+    # (fetch_month_costs): a copy from another month is not this month's bill,
+    # however young it is.
+    fetched_utc = fetched.astimezone(dt.timezone.utc)
+    if (fetched_utc.year, fetched_utc.month) != (now.year, now.month):
+        return False
+    return (now - fetched).total_seconds() < _CACHE_TTL_SECS
 
 
 def fetch_month_costs(profile: str, region: str, account: str) -> dict[str, Any]:
@@ -77,7 +83,11 @@ def fetch_month_costs(profile: str, region: str, account: str) -> dict[str, Any]
     Amounts are UnblendedCost in USD, rounded to cents for display; the raw
     strings stay in the cache for anything that needs precision.
     """
-    today = dt.datetime.now(dt.timezone.utc).date()
+    # One clock read for the query and the stamp: is_fresh reads the bill's month
+    # from fetchedAt, so a CE call that ends past midnight on the last day must
+    # not stamp last month's bill with the new month.
+    now = dt.datetime.now(dt.timezone.utc)
+    today = now.date()
     start = today.replace(day=1)
     # CE's End is exclusive; asking through tomorrow includes today's partial.
     end = today + dt.timedelta(days=1)
@@ -126,7 +136,7 @@ def fetch_month_costs(profile: str, region: str, account: str) -> dict[str, Any]
         "currency": "USD",
         "byService": by_service[:12],
         "periodStart": start.isoformat(),
-        "fetchedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "fetchedAt": now.isoformat(timespec="seconds"),
     }
     path = _cache_path(account)
     path.parent.mkdir(parents=True, exist_ok=True)

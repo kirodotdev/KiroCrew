@@ -264,6 +264,44 @@ describe('IssueList', () => {
     expect(screen.getByText('Crash when the list is empty')).toBeInTheDocument()
   })
 
+  it('offers Retry for a failed later page and reads that page again', async () => {
+    pages = { '': page([issue()], 'c2') }
+    render(externalApp([ISSUES_PATH], <IssueList query={QUERY} />))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }, LAZY))
+    await screen.findByTestId('app-issue-list-error', {}, RETRIED)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    pages.c2 = page([issue({ key: '#4822', url: 'https://github.com/acme/widgets/issues/4822', title: 'Second page' })], null)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Second page')).toBeInTheDocument()
+    expect(screen.queryByTestId('app-issue-list-error')).toBeNull()
+  })
+
+  it('reads the list again, not the next page, when Retry follows a failed refresh', async () => {
+    // Both mounts share one app id, so the second refreshes the first's stale list.
+    const app = (
+      <AppApiProvider appName={`issues-app-refresh-${++appSeq}`} allowedApiPaths={[ISSUES_PATH]} navigateFn={() => {}}>
+        <IssueList query={QUERY} />
+      </AppApiProvider>
+    )
+    pages = { '': page([issue()], 'c2') }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T10:00:00Z'))
+    try {
+      const first = render(app)
+      await screen.findByRole('button', { name: 'Load more' }, LAZY)
+      first.unmount()
+      clock.mockReturnValue(Date.parse('2026-11-01T10:00:31Z'))
+      pages = {}
+      render(app)
+      const retry = await screen.findByRole('button', { name: 'Retry' }, RETRIED)
+      pages = { '': page([issue({ title: 'Refreshed' })], null) }
+      fireEvent.click(retry)
+      expect(await screen.findByText('Refreshed')).toBeInTheDocument()
+      expect(bodies().map(b => b.cursor)).not.toContain('c2')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('reads the list again when an app reopens it after the route cache expires', async () => {
     // Both mounts share one app id, so the reopen finds the first mount's client;
     // a fresh id per run keeps a repeat from inheriting the last run's cache.

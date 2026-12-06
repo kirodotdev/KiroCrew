@@ -7,7 +7,8 @@ the retry ladder in its nested ``_stream_with_transient_retry``, answers the chi
 prompts through the run's permission ladder (``RunEventCoordinator._permission_policy``),
 and records the completion. The steps before the prompt that hand back a value and close
 over none of the turn's locals live in ``turn_session`` (the inherited approval policy, the
-session acquisition, the spawn records, the prompt hooks). The rest is one function, kept
+session acquisition, the spawn records, the prompt hooks), and so does the restore of a
+continuation's memory mode, which sets it on the run's record. The rest is one function, kept
 whole so its locals and nested closures stay as they are. The per-prompt usage row's body is
 in ``usage_row`` (the nested ``_persist_usage_row`` calls it), which adds the row's task to
 the manager's ``_report_tasks``. How a run ends the prompt it stops at its turn or
@@ -172,29 +173,9 @@ async def _run_inner_impl(
     # manager callers and recovery. Restore the original conversation's
     # protected mode off-loop before any provider or model context exists.
     if info.conversation_key:
-        from kiro_crew.subagent_persistence import tighten_run_memory_mode
-        from kiro_crew.workflows.registry import _await_owned
+        from kiro_crew.subagent_manager.turn_session import restore_memory_mode
 
-        if not info.conversation_key.startswith("subagent:"):
-            raise ValueError("memory_unavailable: unrecognized conversation identity")
-        original_id = info.conversation_key.removeprefix("subagent:")
-        requested_mode = info.memory_mode
-
-        def restore_mode():
-            mode = tighten_run_memory_mode(original_id, requested_mode)
-            return tighten_run_memory_mode(info.id, mode)
-
-        owned = asyncio.create_task(asyncio.to_thread(restore_mode))
-        info._state_drain_active = True
-        try:
-            info.memory_mode = await _await_owned(owned)
-            info._memory_mode_ready = True
-        except (OSError, ValueError):
-            raise ValueError(
-                "memory_unavailable: conversation memory mode is unavailable"
-            ) from None
-        finally:
-            info._state_drain_active = False
+        await restore_memory_mode(info)
 
     from kiro_crew.execution_context import bind_session_execution
 
@@ -634,7 +615,7 @@ async def _run_inner_impl(
     from kiro_crew.agent_sdk.kas_child_finished import (
         is_finished_child_call as _child_call_finished,
     )
-    from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity
+    from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
     from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
@@ -652,8 +633,6 @@ async def _run_inner_impl(
         # Once per run, for the operator. Not in the result, which callers may
         # parse. The log counts the keys and does not name them, so no spec text
         # reaches it; a dashboard chat on the same agent names them.
-        from kiro_crew.agent_sdk.spec_hooks import session_agent
-
         logger.warning(
             "Subagent %s: agent %s sets %d spec key(s) this backend does not apply "
             "as written in this run",
@@ -675,7 +654,9 @@ async def _run_inner_impl(
     full_message = prepend_injected(_hook_prefix, full_message)
     # The run's permission ladder. Imported here because this body runs on
     # the facade's globals (bind_component_globals), not this module's.
-    from kiro_crew import tool_permission
+    from kiro_crew import tool_permission, wrapper_chain
+
+    _switched_agent = [""]  # set by the EVENT_AGENT_SWITCHED branch below
 
     # The gate consult stays here, at the surface: it is this run's own
     # attribution of the caller (the spawning app's profile keeps
@@ -687,6 +668,8 @@ async def _run_inner_impl(
             session_key=session_key,
             agent=info.agent or "",
             app=info.app or "",
+            # A switch's agent, else the run's own: a shared runtime's ``_agent`` is the parent's.
+            served_agent=_switched_agent[0] or agent or wrapper_chain.effective_agent(client),
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
@@ -1603,9 +1586,10 @@ async def _run_inner_impl(
                     info.streaming_text = cap_streaming_text(_redact(result_text))
                     _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_AGENT_SWITCHED:
-            # A mid-run mode switch runs a different agent, so ITS spec hooks gate
-            # the permission requests that follow, not the previous agent's. An
-            # unnamed switch falls back to the agent the session recorded for it.
+            # A switch runs another agent: ITS spec hooks gate the requests that follow (unnamed:
+            # the agent the session recorded), and a bound grant follows only the session's own.
+            if not event.runtime_global:
+                _switched_agent[0] = session_agent(client, event.text or "")
             _spec = await turn_spec_hooks(client, event.text or "")
             _policy = _policy_for(_spec)
             await refuse_stale_switch(client, event.text or "")
@@ -1669,6 +1653,9 @@ async def _run_inner_impl(
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
+                    # The run's own key, as its Post, prompt and Stop hooks get, so a
+                    # scoped hook reads one scope for the whole run.
+                    session_key=session_key,
                     raw_tool_params=getattr(event, "raw_tool_params", None),
                 )
         elif event.kind == EVENT_TOOL_CALL_UPDATE:

@@ -90,6 +90,8 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   onChainRevokedRef.current = onChainRevoked
   const stoppedRef = useRef<boolean>(false)
   const backoffIdxRef = useRef<number>(0)
+  // A back-off timer is set and has not fired: one failed read backs off once.
+  const backoffPendingRef = useRef<boolean>(false)
   const timerRef = useRef<number | null>(null)
 
   // ── Mutation: POST /api/auth/refresh ──────────────────────────────────
@@ -193,6 +195,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
 
   // ── Helpers ───────────────────────────────────────────────────────────
   const clearTimer = (): void => {
+    backoffPendingRef.current = false
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
@@ -204,6 +207,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
     const delay = Math.max(MIN_DELAY_MS, Math.floor(delayMs))
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
+      backoffPendingRef.current = false
       void fireRefresh()
     }, delay) as unknown as number
   }
@@ -218,6 +222,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
     // eslint-disable-next-line no-console -- intentional auth breadcrumb
     console.info(`[refresh] backoff: retry in ${Math.round(delay / 1000)}s`)
     scheduleNext(delay)
+    backoffPendingRef.current = true
   }
 
   const fireRefresh = async (): Promise<void> => {
@@ -249,7 +254,9 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       // No session yet (loading / null sentinel from older server).
       // If the query finished with null AND we're not stopped, that
       // means /api/auth/me returned a non-404 error — fall to backoff.
-      if (meQuery.isFetched && data === null && !stoppedRef.current && !meQuery.isFetching) {
+      // A refresh that failed inside that read already backed off for it (its
+      // onError): the same failure backs off once.
+      if (meQuery.isFetched && data === null && !stoppedRef.current && !meQuery.isFetching && !backoffPendingRef.current) {
         applyBackoff()
       }
       return

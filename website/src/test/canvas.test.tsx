@@ -425,6 +425,14 @@ describe('the canvas', () => {
     expect(latest().shapes.find(s => s.id === 'c')).toMatchObject({ x: 116, y: 116 })
   })
 
+  it('resize handles are rounded squares and connect dots are circles', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
+    press(100, 100)
+    release(100, 100)
+    expect(screen.getByTestId('handle-se').style.borderRadius).toBe('4px')
+    expect(screen.getAllByTestId('connect-dot')[0].style.borderRadius).toBe('50%')
+  })
+
   it('a corner handle resizes; a sticky stays square', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
     press(100, 100)

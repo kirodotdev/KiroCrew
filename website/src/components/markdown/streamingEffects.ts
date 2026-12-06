@@ -193,12 +193,14 @@ export function rehypeStreamingReveal() {
       if (!tokens || tokens.length === 0) continue
       // tokens are in document order; the last token of the last candidate is
       // the tip. distance-from-tip for tokens[i] = fromEnd + (last - i).
-      const spans: Array<HastElement | HastText> = tokens.map((tok, i) => ({
+      // A newline stays plain text: in a pre-wrap `.ft-word` it would draw a
+      // line break the settled text does not have (a second one after a <br>).
+      const spans: Array<HastElement | HastText> = tokens.map((tok, i) => tok === '\n' ? { type: 'text', value: tok } : {
         type: 'element',
         tagName: 'span',
         properties: { className: ['ft-word'], style: `--ft-o:${revealOpacity(fromEnd + (tokens.length - 1 - i))}` },
         children: [{ type: 'text', value: tok }],
-      }))
+      })
       fromEnd += tokens.length
       // Splice highest index first (candidates ascend in document order, so
       // walking c downward gives descending indices within a shared parent),

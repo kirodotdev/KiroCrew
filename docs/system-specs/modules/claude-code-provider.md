@@ -267,12 +267,19 @@ home rows. Every seed carries, after the credential-path rules, a `permissions.a
 for `Edit` on each `security.write_protected_home_targets()` entry, as itself and as
 everything under it (`_claude_write_ask_rules` in `acp/client_claude_file_asks.py`): the
 `_WRITE_PROTECTED_HOME_PATHS` rows, anchored as `sandbox_credential_targets` anchors
-them, kiro-cli's rows under `KIRO_HOME` as well. So in every permission mode a Claude
+them, kiro-cli's rows under `KIRO_HOME` as well. After those come one rule per entry of
+`native_allow_stores.PROJECT_ALLOW_STORES` and `project_mcp_files.PROJECT_MCP_FILES`, by
+name under any folder from the root (`Edit(//**/<name>)`, a directory entry as
+`Edit(//**/<dir>/**)`), separators written as `/`. So in every permission mode a Claude
 `Edit` or `Write` of one reaches Crew's write floor and is refused there. In `auto`, a
 Claude `Edit` or `Write` of the user's Claude settings, another harness's configuration,
 a kiro-cli agent spec or MCP file, or Crew's own protected files, and any such call in a
-work dir under such a row, is refused, as on `default` and on every other harness.
-Reading them still works: these rows get no `Read` rule. The rules are built separately
+work dir under such a row, is refused, as on `default` and on every other harness. So is,
+in `auto`, a Claude `Edit` or `Write` of a project's own Claude settings, another
+harness's project configuration or a project MCP file, in any folder, and any such call
+in a work dir under such a folder; pinned by `TestProjectConfigAskRules` and
+`TestProjectConfigRulesMatchTheFloor`. Reading them still works: these rows get no
+`Read` rule. The rules are built separately
 from the credential-path rules (`_prepare_claude_write_asks`, with its own bound), so a
 build that raises or outlasts its bound leaves the session without them, with one
 warning, and keeps the credential-path rules, and the reverse. They ride where the
@@ -1173,7 +1180,8 @@ whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared be
 the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
 answers True only for an envelope that carried none, and `AcpProvider` passes that to
 context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
-links to or directly imports
+links to or directly imports, from the steering load and from a member's essential
+snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its

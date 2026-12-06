@@ -1036,7 +1036,7 @@ class TestSkillDetectionFullWindow:
         for i in range(6):
             conv_log.append(key, "assistant", f"step {i}", tools=["execute_bash"])
         # ...already consolidated away: advance the offset past them.
-        conv_log.mark_consolidated(key, 6)
+        await asyncio.to_thread(conv_log.mark_consolidated, key, 6)
         # A trivial, tool-free tail. Tail-only detection would see 0 tool calls
         # (< the 5 floor) and skip; full-window detection still sees the 6.
         conv_log.append(key, "user", "thanks!")

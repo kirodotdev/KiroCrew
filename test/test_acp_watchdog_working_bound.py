@@ -19,7 +19,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from test_acp_stale_recovery import _make_handle, _SilentQueue
+from test_acp_stale_recovery import _answer_the_cancel, _make_handle, _SilentQueue
 
 from kiro_crew.acp.liveness import (
     EVIDENCE_MCP_SUBTREE_ACTIVE,
@@ -85,6 +85,7 @@ def _handle(wd: WatchdogSettings, verdict, tool: ToolCallState) -> AcpSessionHan
     handle._tool_dispatched = True
     handle._inflight_tool = tool
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = verdict if callable(verdict) else (lambda pid, t: verdict)
     return handle
 

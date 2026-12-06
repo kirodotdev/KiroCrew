@@ -805,6 +805,8 @@ class AppManifest:
                 errors.append(
                     f"cron entry {cron.name!r}: 'command' and 'script' are mutually exclusive"
                 )
+            if script_error := cron.script_spec_error():
+                errors.append(script_error)
             # Calendar fields are validated HERE as well as at the persistence
             # owner. register_app_crons_with_service catches a per-job
             # ValueError, logs it and moves on, so a bad zone shipped in a

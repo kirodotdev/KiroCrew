@@ -53,6 +53,7 @@ from kiro_crew.dashboard.guide_observe import (
     observation_hub_for,
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
+from kiro_crew.dashboard.handlers.guide_link import api_guide_open
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,8 @@ _USER_TURN_OPERATIONS = frozenset(
         # ``request_server`` (handlers.template_server_request): a card in front of
         # the person, so only their own turn raises it -- never a patrol or a wake.
         "cards.request_server",
+        # ``propose_hook`` (handlers.request_hook): the same, for a hook card.
+        "cards.request_hook",
         # The crew-scoped session reads (``handlers_instances_crew_reads``) disclose
         # another crew's transcripts with the owner's credential, so they take the
         # user-turn bar here and add their own owner-sent arm on top of it.
@@ -805,3 +808,4 @@ def register_guide_routes(app: web.Application) -> None:
     app.router.add_post("/api/guide/refuse", api_guide_refuse)
     app.router.add_post("/api/guide/replan", api_guide_replan)
     app.router.add_post("/api/guide/observe", api_guide_observe)
+    app.router.add_post("/api/guide/open", api_guide_open)

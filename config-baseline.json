@@ -11297,6 +11297,7 @@
         "merge_queued_messages": false,
         "title_refresh_every_turns": 0,
         "title_ticket_prefix": false,
+        "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
         "mcp_probe_timeout_secs": 15,
@@ -11316,7 +11317,7 @@
         "fork_inherits_pin": true,
         "auto_open_browser": true,
         "prevent_sleep": false,
-        "warm_task_brief": true,
+        "warm_task_brief": false,
         "quick_send": false,
         "model_picker_configured": false,
         "model_picker_hidden_models": [],
@@ -12284,6 +12285,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.title_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Title Instructions",
+      "help": "How the auto-generated title of a dashboard chat should read, in your own words, for example \"Start with the repo name, then a verb\". It replaces only the built-in style (a short title of 3-6 words, no quotes, no punctuation), for the first title and every refresh. The rules around it stay fixed: the conversation is never a task, no tools, SKIP and KEEP, and the title language. A title longer than 12 words (24 characters in Chinese, Japanese or Thai) or written as a sentence is not used, and one longer than 80 characters is cut. Slack and Telegram conversations keep their built-in naming. Empty (default) keeps the built-in style. Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you renamed by hand is never changed. Takes effect on the next title; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
       "path": "dashboard.upload_max_mb",
       "kind": "core",
       "type": "integer",
@@ -12607,7 +12622,7 @@
       "help": "When you return to a conductor mode chat or a bot thread after 30 minutes away, post a catch-up brief of its work. Off: a return posts no brief. Takes effect on the next return; no restart.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.quick_send",

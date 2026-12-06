@@ -34,6 +34,7 @@ class HookResult:
 
     action: str  # HOOK_PASSTHROUGH, HOOK_REPLY, HOOK_MODIFY, HOOK_INJECT_CONTEXT
     text: str = ""
+    original_text_range: tuple[int, int] | None = None
 
     @staticmethod
     def passthrough() -> HookResult:
@@ -44,8 +45,12 @@ class HookResult:
         return HookResult(action=HOOK_REPLY, text=text)
 
     @staticmethod
-    def modify(text: str) -> HookResult:
-        return HookResult(action=HOOK_MODIFY, text=text)
+    def modify(text: str, *, original_text_range: tuple[int, int] | None = None) -> HookResult:
+        return HookResult(
+            action=HOOK_MODIFY,
+            text=text,
+            original_text_range=original_text_range,
+        )
 
     @staticmethod
     def inject_context(text: str) -> HookResult:

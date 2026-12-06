@@ -272,9 +272,13 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
 # Range guard: reject absurd numbers so a corrupt/hostile response can't render
-# as a wild figure. Real plans are in the thousands; a million-credit ceiling is
-# comfortably above any real plan while still catching garbage.
-_MAX_CREDITS = 1_000_000.0
+# as a wild figure. An individual plan is in the thousands, but a shared credit
+# pool (500 credits per seat a month) can give one user a limit, or a month's
+# use, past a million. A billion credits is far above any one account, keeps
+# every figure it accepts below 2**53 (so a whole figure stays exact in the
+# browser), and still rejects an int32-max "unlimited" placeholder
+# (2,147,483,647). The overage rate, overage charges and bonus grants share it.
+_MAX_CREDITS = 1_000_000_000.0
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
 #: Longest ``days_left`` a nested grant reports, matching the text parser's bound.

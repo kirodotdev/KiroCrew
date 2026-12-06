@@ -528,6 +528,24 @@ class DashboardConfig:
             "by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat should read, in your "
+            'own words, for example "Start with the repo name, then a verb". It '
+            "replaces only the built-in style (a short title of 3-6 words, no "
+            "quotes, no punctuation), for the first title and every refresh. The "
+            "rules around it stay fixed: the conversation is never a task, no "
+            "tools, SKIP and KEEP, and the title language. A title longer than 12 "
+            "words (24 characters in Chinese, Japanese or Thai) or written as a "
+            "sentence is not used, and one longer than 80 characters is cut. Slack "
+            "and Telegram conversations keep their built-in naming. Empty (default) "
+            "keeps the built-in style. Up to 1000 characters; a longer hand-edited "
+            "value is cut at 1000. A title you renamed by hand is never changed. "
+            "Takes effect on the next title; no restart.",
+        ),
+    )
     upload_max_mb: int = field(
         default=100,
         metadata=_meta(
@@ -762,7 +780,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "

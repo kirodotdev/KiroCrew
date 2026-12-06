@@ -201,5 +201,14 @@
  * (the dependency sync's venv checks, the path of the sync module it runs in its own
  * sandboxed spawn, and whether the host runs an edition dashboard); the dashboard gains
  * nothing at that level.
+ *
+ * Level 56 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
+ * pinned to the named checkout; the dashboard gains nothing at that level.
+ *
+ * Level 57 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
+ * against removal leases; the dashboard gains nothing at that level.
+ * Level 58 adds the backend's `ctx.slack.link_thread`, which links a thread the app posted
+ * to a chat slot it owns so a reply there reaches that chat; a page gains nothing at that
+ * level.
  */
-export const APP_SDK_LEVEL = 55
+export const APP_SDK_LEVEL = 58

@@ -1255,8 +1255,10 @@ class TestUncapturedTemplateAgentChange:
     async def test_the_next_fire_binds_the_new_template(self, tmp_path):
         from kiro_crew.execution_context import read_session_execution
 
-        job = self._uncaptured_job_with_stable_record(
-            tmp_path, lambda for_store: for_store("", template_id="kirocrew")
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
+            tmp_path,
+            lambda for_store: for_store("", template_id="kirocrew"),
         )
         assert job.execution_context is None, "the uncaptured shape under test"
         gw = _make_gw_for_llm()
@@ -1274,7 +1276,8 @@ class TestUncapturedTemplateAgentChange:
         from kiro_crew.execution_context import read_session_execution
         from kiro_crew.memory_stores import UnknownMemoryStore
 
-        job = self._uncaptured_job_with_stable_record(
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
             tmp_path,
             lambda for_store: replace(for_store("", template_id="kirocrew"), app="some-app"),
         )

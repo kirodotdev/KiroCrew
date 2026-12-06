@@ -139,6 +139,7 @@ class TaskRunner:
     # ── Run scope: sessions, identity, trust, teardown (run_scope) ──
     _capture_execution = _run_scope._capture_execution
     _bind_run_execution = _run_scope._bind_run_execution
+    _register_run_origin = _run_scope._register_run_origin
     _bound_history_key = _run_scope._bound_history_key
     _grant_run_trust = _run_scope._grant_run_trust
     _reset_incomplete_tasks = staticmethod(_run_scope._reset_incomplete_tasks)
@@ -299,6 +300,8 @@ class TaskRunner:
         )
         self._ctor_max_parallel_steps = max_parallel_steps
         self._runs: dict[str, Project] = {}
+        # Plans still being decomposed, before they enter ``_runs`` (``plan_mode.plan``).
+        self._planning_runs: dict[str, Project] = {}
         # Serialize registry writes and enforce monotonic ordering. Snapshots
         # are always built on the event-loop thread (see _serialize_runs), so
         # an older snapshot whose offloaded write lands late must not clobber a

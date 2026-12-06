@@ -157,7 +157,11 @@ export function insideOpenFence(draft: string): boolean {
 }
 
 const LIST_ITEM = /^(?:[-*+\u2022]|\d{1,3}[.)])[ \t]+\S/
-const SENTENCE_END = /[.?!]["')\]]?$/
+// The Latin marks, the CJK 。！？, the danda ।॥, the Arabic question mark ؟ and the
+// Urdu full stop ۔: the sentence ends the Meetings app's transcript splitter uses.
+// shortcut: a CJK line has no spaces, so the six-word count below never calls it
+// prose; count its characters instead if a CJK prose paste is ever fenced.
+const SENTENCE_END = /[.?!。！？।॥؟۔]["')\]」』）]?$/
 const LABEL_LINE = /^[A-Z][A-Za-z0-9 ]{0,30}:(?:[ \t]+\S.*)?$/
 
 function isProseLine(trimmed: string): boolean {

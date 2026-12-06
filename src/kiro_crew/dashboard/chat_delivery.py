@@ -46,6 +46,10 @@ from kiro_crew.dashboard.slot_queue_repository import (
 )
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
+    STEER_STATE_RETRACTED,
+    is_retracted_steer_row,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew.attribution import message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
@@ -90,10 +94,11 @@ STEER_UNAVAILABLE = "unavailable"
 STEER_STATE_WRITTEN = "written"
 STEER_STATE_CONSUMED = "consumed"
 STEER_STATE_REQUEUED = "requeued"
-# The fourth state, reached only from `written`: the person took the steer back
-# before the turn read it (`dashboard/steer_retract.py`). The row stays, so the
-# transcript keeps its place, and says what became of the text.
-STEER_STATE_RETRACTED = "retracted"
+# The fourth state, `STEER_STATE_RETRACTED`, is reached only from `written`: the
+# person took the steer back before the turn read it (`dashboard/steer_retract.py`).
+# The row stays, so the transcript keeps its place, and says what became of the
+# text. It is spelled in `history_schema`, beside the human-turn marker, because
+# readers outside the dashboard step past such a row too.
 # Row meta: this `written` steer can be taken back. Stamped only where the take-back
 # works -- the session's own human typed it into the composer, and the running
 # harness can drop a steer its turn has not read -- so the dashboard draws the
@@ -304,22 +309,6 @@ def _queued_entry_id(slot: Any, delivery_id: str) -> str:
     return ""
 
 
-def is_retracted_steer_row(row: dict[str, Any]) -> bool:
-    """Whether *row* is a steer the person took back before the turn read it.
-
-    The row keeps its place in the transcript with its text cleared, so a walk
-    that takes the nearest ``user`` row as the request has to step past it: the
-    turn never read it, and there is nothing in it to run again.
-    """
-    meta = row.get("meta")
-    return (
-        row.get("role") == "user"
-        and isinstance(meta, dict)
-        and meta.get("steer") is True
-        and meta.get("steerState") == STEER_STATE_RETRACTED
-    )
-
-
 def find_written_steer_row(
     slot: Any, message: str, siblings: list[str] | None = None
 ) -> dict[str, Any] | None:
@@ -412,6 +401,23 @@ def _engine_has_no_prompt(client: Any) -> bool:
         return probe() is False
     except Exception:  # noqa: BLE001 - an unreadable probe keeps the prior behavior
         logger.debug("has_active_turn probe failed", exc_info=True)
+        return False
+
+
+def _native_turn_running(client: Any) -> bool:
+    """True only when *client* says the engine still owes its prompt an answer.
+
+    The signal a Stop's cancel reads (``AcpSessionProvider.native_turn_running``),
+    so steer and Stop agree on whether a turn runs. A client that cannot answer
+    reads False.
+    """
+    probe = getattr(client, "native_turn_running", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe() is True
+    except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
+        logger.debug("native_turn_running probe failed", exc_info=True)
         return False
 
 
@@ -646,7 +652,17 @@ async def steer_into_running_turn(
         # returns (queue-cycle bookkeeping). A steer written then reaches no
         # prompt and nothing consumes it; the queue path delivers it as
         # the next turn instead.
-        logger.info("no prompt in flight for slot %s; queueing instead of steering", slot.key)
+        # When the engine still owes the prompt an answer the handle stopped
+        # tracking, the log says the turn runs untracked, not "no prompt in
+        # flight". The steer still queues: a Stop ends that turn, then it runs.
+        if _native_turn_running(client):
+            logger.info(
+                "slot %s: native turn running but untracked by the handle; queueing "
+                "the steer (a Stop ends the untracked turn, then it runs)",
+                slot.key,
+            )
+        else:
+            logger.info("no prompt in flight for slot %s; queueing instead of steering", slot.key)
         return STEER_UNAVAILABLE
     if getattr(slot, "_compact_command_turn", False) is True:
         # The turn IS a manual /compact: no prompt runs that a steer could join.

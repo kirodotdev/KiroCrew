@@ -201,12 +201,25 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
 #: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
 #: longer pays the handler import (and, with a relay, not the boot either) before its list.
+#: ``mcp-panel`` joined at 456 (455 loaded): it declares itself in
+#: ``kiro_crew.mcp_panel_tool_list`` and lists before ``kiro_crew.mcp_panel`` loads. Its
+#: ``dashboard_save`` text reads ``dashboard_agentic.AGENTIC_RETRY_BUDGET``, so the crew log
+#: entry types and the template manifest load with the list; with a relay none of it does.
+#: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
+#: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
+#: rows to them by name after the list is out.
+#: Raised by 1 for each server: the service-manager self floor lives in the new owner
+#: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
+#: cap), which the facade imports with the rest of its owners; the module count rose by
+#: that one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 522,
-    "mcp-cron": 385,
-    "mcp-guide": 379,
-    "mcp-mate": 382,
-    "mcp-work": 381,
+    "mcp-core": 523,
+    "mcp-cron": 386,
+    "mcp-guide": 380,
+    "mcp-mate": 383,
+    "mcp-work": 382,
+    "mcp-panel": 457,
+    "mcp-dashboard": 384,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
