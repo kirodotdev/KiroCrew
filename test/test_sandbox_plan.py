@@ -88,9 +88,7 @@ def _probe(path: str, *, is_dir: bool = True, canonical: str | None = None) -> C
     return CarveoutProbe(raw=path, lexical=path, canonical=canonical or path, is_dir=is_dir)
 
 
-# --------------------------------------------------------------------------- #
 # The tier and the mask sources.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -161,9 +159,7 @@ def test_the_sensitive_files_carry_every_mask_so_the_child_classifies_each() -> 
     assert plan.sensitive_files[: len(plan.files)] == plan.files
 
 
-# --------------------------------------------------------------------------- #
 # The read-only seals hold whatever extra_visible_dirs says.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
@@ -244,9 +240,7 @@ def test_a_mask_seals_nothing_by_default() -> None:
     assert sandbox_plan.namespace_payload(plan)["seal_windowless_masks"] == []
 
 
-# --------------------------------------------------------------------------- #
 # The places the two backends differ, as declared capabilities.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_capabilities_are_declared_per_renderer() -> None:
@@ -508,9 +502,7 @@ def test_live_host_pins_a_caller_parent_that_is_an_app_folder_after_the_masks(
     assert str(app_dir.parent) in host.caller_ancestor_guards
 
 
-# --------------------------------------------------------------------------- #
 # Write carve-outs.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_carve_out_inside_the_runtime_parent_is_approved_in_both_spellings() -> None:
@@ -576,9 +568,7 @@ def test_the_carve_out_candidates_are_the_spellings_the_plan_validates() -> None
     assert sandbox_plan.carveout_candidates(seatbelt) == (PROBE,)
 
 
-# --------------------------------------------------------------------------- #
 # The environment scrub and the namespace identities.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -670,9 +660,7 @@ def test_the_stand_in_roots_lead_with_the_durable_one_without_a_user_manager(
     assert sandbox_plan.namespace_payload(plan)["stand_in_roots"] == expected
 
 
-# --------------------------------------------------------------------------- #
 # The planner is pure.
-# --------------------------------------------------------------------------- #
 
 
 _REQUEST = {
@@ -734,9 +722,7 @@ def test_an_unknown_backend_is_a_key_error() -> None:
         _plan("strict", "windows-job-object")
 
 
-# --------------------------------------------------------------------------- #
 # The Seatbelt renderer: one golden.
-# --------------------------------------------------------------------------- #
 
 
 _SEATBELT_GOLDEN = """\
@@ -804,9 +790,7 @@ def test_the_seatbelt_renderer_spells_the_plan_as_rules() -> None:
     assert sandbox_seatbelt.render_seatbelt_profile(plan) == _SEATBELT_GOLDEN
 
 
-# --------------------------------------------------------------------------- #
 # The live host adapter.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1047,9 +1031,7 @@ def test_the_spawn_plan_logs_each_refusal_under_the_sandbox_logger(
     )
 
 
-# --------------------------------------------------------------------------- #
 # Host UNIX sockets the agent must not connect to (Seatbelt only).
-# --------------------------------------------------------------------------- #
 
 _MCS = sandbox_plan.MCS_SOCKETS
 _SOCKET_DENY = (_MCS, rf"^{RUN}/tunnel-sidecar-[^/]*\.sock$")
