@@ -1,0 +1,70 @@
+"""A dashboard turn's Kiro Workflows phase once it holds its session (``_turn_kas_workflows``)."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
+from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
+from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_workflow_from_turn
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
+    from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_step_mode_reader
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+
+
+async def _turn_kas_workflows(
+    turn: _ChatTurn,
+    loaded_cfg: KiroCrewConfig | None,
+    *,
+    reconnect: bool,
+    observes_run_parent: bool,
+) -> _Flow | None:
+    """Wire the claimed turn to the Kiro Workflows router; ``_Flow.END`` when it answered.
+
+    A reconnect message, and an observe turn the router refuses, are answered here
+    with a row and no prompt. Any other turn goes on (None), and while
+    ``agent.kas_workflows`` is on an interrupted run of its chat is re-attached in
+    the background. *reconnect* says the message is a reconnect message, and
+    *observes_run_parent* that an observe turn reads a run on the session this claim
+    created (both read by ``_turn_admit``).
+    """
+    client = turn.client
+    is_new = turn.is_new
+    message = turn.message
+    slot = turn.slot
+    state = turn.state
+    # Tells the router which chat this KAS session is and how to read the
+    # chat's approval mode, so the steps of a run the model starts follow it.
+    try:
+        get_kas_workflow_router().note_chat_session(
+            slot.key,
+            client,
+            _kas_step_mode_reader(state, slot),
+        )
+    except Exception:  # noqa: BLE001 -- never costs the turn
+        logger.debug("KAS workflow chat not noted", exc_info=True)
+    if reconnect:
+        _reconnect_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
+        slot.append("assistant", _reconnect_reply or "", "msg msg-a")
+        state.push_slots_update()
+        return _Flow.END
+    if turn._kas_observe:
+        _observe_refusal = observe_kas_workflow_from_turn(
+            slot.key, message, client, is_new=is_new and not observes_run_parent
+        )
+        if _observe_refusal is not None:
+            slot.append("assistant", _observe_refusal, "msg msg-a")
+            state.push_slots_update()
+            return _Flow.END
+    # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
+    # (a restart) re-attaches the run in the background; a no-op otherwise.
+    # With the switch off an interrupted run stays parked, as the routes refuse
+    # to resume it.
+    if kas_workflows_enabled(loaded_cfg):
+        try:
+            get_kas_workflow_router().schedule_reattach(slot.key, client)
+        except Exception:  # noqa: BLE001 -- never costs the turn
+            logger.debug("KAS workflow reattach not scheduled", exc_info=True)
+    return None

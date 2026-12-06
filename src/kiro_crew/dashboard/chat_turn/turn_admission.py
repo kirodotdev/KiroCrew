@@ -33,8 +33,6 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
 from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
-from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
-from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_workflow_from_turn
 from kiro_crew.kas_workflows.router import session_binding as kas_session_binding
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
@@ -56,7 +54,6 @@ if TYPE_CHECKING:
         effective_session_key,
         expire_slack_options,
         invalidate_stale_kas_session,
-        kas_workflows_enabled,
         logger,
         publish_turn_identity,
         read_beside_claim,
@@ -97,7 +94,7 @@ if TYPE_CHECKING:
         _slot_predecessor_store,
     )
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
-    from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_step_mode_reader
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _turn_kas_workflows
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
         _notice_crew_left_out_mcp,
@@ -1591,38 +1588,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _refuse_blocked_slash(turn)
         return _Flow.END
-    # Tells the router which chat this KAS session is and how to read the
-    # chat's approval mode, so the steps of a run the model starts follow it.
-    try:
-        get_kas_workflow_router().note_chat_session(
-            slot.key,
-            client,
-            _kas_step_mode_reader(state, slot),
-        )
-    except Exception:  # noqa: BLE001 -- never costs the turn
-        logger.debug("KAS workflow chat not noted", exc_info=True)
-    if _kas_reconnect:
-        _reconnect_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
-        slot.append("assistant", _reconnect_reply or "", "msg msg-a")
-        state.push_slots_update()
-        return _Flow.END
-    if turn._kas_observe:
-        _observe_refusal = observe_kas_workflow_from_turn(
-            slot.key, message, client, is_new=is_new and not _observes_run_parent
-        )
-        if _observe_refusal is not None:
-            slot.append("assistant", _observe_refusal, "msg msg-a")
-            state.push_slots_update()
-            return _Flow.END
-    # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
-    # (a restart) re-attaches the run in the background; a no-op otherwise.
-    # With the switch off an interrupted run stays parked, as the routes refuse
-    # to resume it.
-    if kas_workflows_enabled(loaded_cfg):
-        try:
-            get_kas_workflow_router().schedule_reattach(slot.key, client)
-        except Exception:  # noqa: BLE001 -- never costs the turn
-            logger.debug("KAS workflow reattach not scheduled", exc_info=True)
+    _kas_flow = await _turn_kas_workflows(
+        turn, loaded_cfg, reconnect=_kas_reconnect, observes_run_parent=_observes_run_parent
+    )
+    if _kas_flow is not None:
+        return _kas_flow
     if _deferred_options_expiry:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
