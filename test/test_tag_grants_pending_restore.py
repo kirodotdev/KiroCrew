@@ -20,7 +20,7 @@ from chat_test_helpers import _make_state, _make_tags_app
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from kiro_crew import snapshot as snap
-from kiro_crew.dashboard import chat_tag_grants, chat_tags_vocabulary, token_secret
+from kiro_crew.dashboard import chat_tag_grants, chat_tags, token_secret
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -241,14 +241,13 @@ async def test_an_explicit_decline_mints_none_and_drops_pending(tmp_path, monkey
     chat_tag_grants.add_pending_grants({ADD_ONLY: (policy, True)})
     app = _make_tags_app(_booted_state(dst))
     audited: list[dict] = []
-    real_sel = chat_tags_vocabulary.sel
 
     class _Recorder:
         def log_api_access(self, **kwargs):
             audited.append(kwargs)
-            return real_sel().log_api_access(**kwargs)
 
-    monkeypatch.setattr(chat_tags_vocabulary, "sel", _Recorder)
+    recorder = _Recorder()
+    monkeypatch.setattr(chat_tags, "sel", lambda: recorder)
 
     async with TestClient(TestServer(app)) as client:
         declined = await client.post(
