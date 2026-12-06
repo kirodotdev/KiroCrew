@@ -228,6 +228,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A box counted under a placement newer than the overview's: counted once more
    *  when the overview read it asked for lands. */
   const retrySelect = useRef<{ gen: number; run: () => void } | null>(null)
+  /** The one writer of a count's answer: taken only when nothing cleared or
+   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
+  const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
+    if (gen !== selectGen.current) return false
+    setPicked(pick)
+    return true
+  }, [])
+  /** The one way to clear the selection: every gesture that clears or replaces it
+   *  comes here, so a count asked before is dropped (`takeSelection`). */
   const clearSelection = useCallback(() => {
     cancelGesture.current?.()
     selectGen.current++
@@ -1293,9 +1302,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
               clearSelection(); return
             }
             setSelectPending(false)
-            setPicked(r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
+            takeSelection(gen, r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); setPicked(null); setLiveError({ error, retry: () => select(again) }) })
+            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); takeSelection(gen, null); setLiveError({ error, retry: () => select(again) }) })
         }
         select(false)
       },
