@@ -876,6 +876,21 @@ describe('a memory the overview names as gone leaves every reader at once, whate
     expect(drawnIds(g)).toBe(2)
   })
 
+  it('lights no search hit of it when the search was asked before the overview named it', async () => {
+    const { g, change } = await open(at('R1'))
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSearch).mockImplementationOnce((() => new Promise(r => { answer = r })) as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }], total: 1 } as never)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(1), LAZY_INIT)
+    await change(at('R2', ['bb']))
+    await waitFor(() => expect(drawnIds(g)).toBe(2), LAZY_INIT)
+    // The held answer still names the forgotten memory: it is asked again, not lit.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }, { id: 'cc', x: 0, y: 40, cluster: 0, score: 0.5 }], total: 2 }) })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2), LAZY_INIT)
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
+  })
+
   it('closes its opened detail and drops its hover title', async () => {
     const { g, change } = await open(at('R1'))
     act(() => g.config.onPointMouseOver!(1))
