@@ -121,8 +121,8 @@ Loopback origins (`http://127.0.0.1:*`, `http://localhost:*`, plus the https and
 panel needs them; only the `*.localhost` wildcard is instances-gated.
 
 With the flag off, `/api/instances/*` returns `403` with a `{code: "instances_disabled"}` body and the panel shows an
-opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are real authorization failures the UI still surfaces, so `isInstancesDisabledError` matches only the `instances_disabled` code.
-That `403` is an answer, not a failure, and an idle tab asks `GET /api/instances` once
+opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are not "feature off", so `isInstancesDisabledError` matches only the `instances_disabled` code.
+The `instances_disabled` `403` is an answer, not a failure, and an idle tab asks `GET /api/instances` once
 while it holds. The `['instances']` key's defaults (`instancesQueryDefaults`,
 `website/src/api/queryClient.ts`, set on the key prefix because it has many observers) do not
 retry that 403 and do not re-read it when the tab is shown again (React Query treats an
@@ -136,6 +136,15 @@ can change: the Remote Crew panel's enable action and the socket reconnect in
 mounts later (Settings opened) still asks, so an enable made from the CLI or another
 window shows here when Settings opens or after the restart it needs anyway. The code
 stays out of the transport's refusal cache (#33619) for the same reason.
+An `owner_only` `403` tells a caller that is not the machine owner (a Shared Crew teammate,
+whom `teammate_access` keeps off every `/api/instances` route, or a messaging-link session)
+that the list is not theirs to read. The top bar (`InstanceTabBar`) and its sidebar stand-in
+(`SearchDock`'s `RemoteCrewNamesError`) show nothing for it, as for an owner with the feature
+off, and the viewport's 60 s poll stops (`isPermissionRefusal`). A tab return still re-reads
+it; the transport keeps that refusal for 60 s, so such a re-read reaches the gateway at most
+once a minute. Every other reader keeps its own handling (a failure notice, or working on
+without the list), and the error journal still records it. A Slack-origin `403` shows as a
+failure everywhere.
 `GET /api/instances` also reports `active`, which is true only when
 the SSH manager actually exists: `enabled && !active` means the flag was set
 after startup and a restart is still pending.
