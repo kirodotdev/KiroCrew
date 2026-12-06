@@ -593,7 +593,10 @@ class RunSupervisor:
             if isinstance(event.get("quiescence"), dict):
                 st.quiescence = dict(event["quiescence"])
             if isinstance(event.get("cr_filed"), dict):
+                # A filed change is a kept one (the driver counts both together); the run's
+                # final stats replace this tally when the run returns.
                 st.drafted += 1
+                st.kept += 1
             st.activity.append({"t": time.time(), **_redact_activity(event)})
 
     def _on_agent_activity(self, event: dict[str, Any]) -> None:
