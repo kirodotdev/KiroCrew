@@ -57,10 +57,10 @@ from kiro_crew.platform.tool_paths import (
     split_document_bodies,
 )
 from kiro_crew.security import (
-    is_denied,
     is_denied_synthesized_target,
     redact_credentials,
     redact_exfiltration_urls,
+    would_deny,
 )
 from kiro_crew.security.mcp_body_fields import (
     body_field_keys,
@@ -548,7 +548,7 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if is_denied(probe, denied_regexes=_unpinned) else "policy_deny"
+        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
 
     # Defense-in-depth: the title AND every string in event.tool_input go through
     # the same three predicates. The title usually carries the full path/command
