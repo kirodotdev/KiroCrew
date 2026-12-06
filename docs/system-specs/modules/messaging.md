@@ -5751,7 +5751,9 @@ grant, and their session key is a per-peer bucket under `TOOLLESS_TURN_AGENT`
 (never the operator's `unified` bucket), with `_seed_gen` the max over both
 buckets, as on WhatsApp. `is_guest` reads membership alone, never the open
 toggle, so a reload that closes admission while a guest's message is still
-being ingested cannot hand that message the operator posture. Two further gates run in `receive`, both before a turn
+being ingested cannot hand that message the operator posture. The guest's transcript rows carry `TOOLLESS_TURN_AGENT` as their agent, so
+the dashboard slot surfaced from them after a restart binds the guest key to the
+tool-less agent too. Two further gates run in `receive`, both before a turn
 is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused

@@ -398,6 +398,10 @@ class WeixinDispatcher:
         # The configured mode would let `auto` approve their tool calls, YOLO would
         # too, and the owner's memory would reach their prompt.
         guest = self._is_guest(user_id)
+        # The guest's turn runs on the tool-less agent, so its transcript and the
+        # slot surfaced from it must name that agent, not the operator's.
+        if guest:
+            agent = TOOLLESS_TURN_AGENT
 
         renderer = WeixinRenderer(
             self.client,

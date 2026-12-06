@@ -216,3 +216,65 @@ async def test_wecom_default_allowlist_is_unchanged(monkeypatch):
     await d.handle_message(_inbound(userid="alice"))
     [turn] = seen
     _assert_operator(turn, "auto")
+
+
+# ── Persisted identity: the transcript and its dashboard slot name the guest agent ──
+
+
+def _persist_and_surface(tmp_path, monkeypatch, d, turn):
+    """Run the turn's own persist callback, then surface the slot a restart builds."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import channel_slots
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    d.conv_log = ConversationLog(tmp_path / "log")
+    result = turn.persist("hello", "hello back", True)
+    if asyncio.iscoroutine(result):
+        asyncio.run(result)
+    meta = d.conv_log.get_metadata(turn.session_key)
+    state = _make_state(tmp_path)
+    slot = channel_slots.surface_channel_session(
+        state, {"key": turn.session_key, "modified": 0.0}, meta, [], session_key=turn.session_key
+    )
+    return meta, slot
+
+
+def test_weixin_guest_transcript_and_slot_name_the_toolless_agent(tmp_path, monkeypatch):
+    d, seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    asyncio.run(d.handle_message(_weixin_msg("stranger-1")))
+    [turn] = seen
+    assert turn.agent == TOOLLESS_TURN_AGENT
+    meta, slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
+    assert meta.get("agent") == TOOLLESS_TURN_AGENT
+    assert slot is not None and slot.agent == TOOLLESS_TURN_AGENT
+
+
+def test_weixin_listed_transcript_keeps_the_operator_agent(tmp_path, monkeypatch):
+    d, seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    asyncio.run(d.handle_message(_weixin_msg("owner-1")))
+    [turn] = seen
+    meta, _slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
+    assert meta.get("agent") == "kirocrew"
+
+
+def _wecom_turn(monkeypatch, userid: str):
+    d, seen = _wecom(monkeypatch, allow_all=True, allowed=["alice"])
+    asyncio.run(d.handle_message(_inbound(userid=userid)))
+    [turn] = seen
+    return d, turn
+
+
+def test_wecom_guest_transcript_and_slot_name_the_toolless_agent(tmp_path, monkeypatch):
+    d, turn = _wecom_turn(monkeypatch, "mallory")
+    assert turn.agent == TOOLLESS_TURN_AGENT
+    meta, slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
+    assert meta.get("agent") == TOOLLESS_TURN_AGENT
+    assert slot is not None and slot.agent == TOOLLESS_TURN_AGENT
+
+
+def test_wecom_listed_transcript_keeps_the_operator_agent(tmp_path, monkeypatch):
+    d, turn = _wecom_turn(monkeypatch, "alice")
+    meta, _slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
+    assert meta.get("agent") == "kirocrew"
