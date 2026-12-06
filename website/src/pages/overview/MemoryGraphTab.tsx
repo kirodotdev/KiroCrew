@@ -35,6 +35,7 @@ import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } f
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
 import { useGoneCheck } from './memoryGraph/useGoneCheck'
 import { useNewPicture } from './memoryGraph/useNewPicture'
+import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
@@ -408,8 +409,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const markPx = dotPx(view, size, boundsRef.current)
     // Only what is on screen is counted and named: cutting a label for each of
     // tens of thousands of memories cost a settle hundreds of ms on a phone.
-    // While a set is lit, only its hits are named.
-    const scan = scanOnScreen(shown.items, view, size, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current, DENSE_LABELS + 1, lit ? n => !lit.glow.has(n.id) : undefined)
+    // While a set is lit, only its hits are named; a mark whose memory left is never named.
+    const pic = picRef.current.picture
+    const scan = scanOnScreen(shown.items, view, size, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current, DENSE_LABELS + 1, n => !liveMark(pic, n) || (!!lit && !lit.glow.has(n.id)))
     const anchors = scan.anchors
     // A dense view names its topics; single memories get names once few are on screen.
     if (scan.count > DENSE_LABELS) cands = topics(anchors)
@@ -963,12 +965,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // No canvas (an empty picture took it away): nothing to draw now, but what was
     // read for the old picture goes, so a canvas made for a later one reads afresh.
     if (!cosmosRef.current) { fetchGen.current++; cacheRef.current.clear(); return }
-    // A selection over a swap: on another build the box means other memories and
-    // goes; on the same build every memory in it stays where it was, so the box
-    // is counted again at the new layout (the hand-off names the exact layout).
+    // A box over a swap of the same build is counted again at the new layout (the
+    // hand-off names it); another build's picture has cleared it (useNewPicture).
     const kept = boxPickRef.current
     if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
-    else if (was !== overview?.layout) clearSelection()
     // One step: the drawn marks hold until the view's tiles are read from the new
     // picture, then each moves from where it was (at once under reduced motion).
     fetchGen.current++; holdPicture(); cacheRef.current.clear()
@@ -1051,8 +1051,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         }
       },
       onPointMouseOver: function hoverOn(index) {
-        const item = shownRef.current.items[index]
-        hoveredRef.current = index
+        // A mark whose memory left the picture is draw-only: it is not hovered at all.
+        const item = liveMark(picRef.current.picture, shownRef.current.items[index])
+        hoveredRef.current = item ? index : null
         pickedShownRef.current = shownRef.current
         // A finger has no hover: a mark under it while panning names nothing.
         if (!item || touchInputRef.current) return
@@ -1092,7 +1093,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // The index is cosmos.gl's pick at the press (or a later hover), so it names a
         // memory of the set shown then, even when the set changed before the click.
         const shown = pickedShownRef.current ?? shownRef.current
-        const node = shown.items[index]
+        const node = liveMark(picRef.current.picture, shown.items[index])
         if (node) openRef.current(node)
       },
       onBackgroundClick: (event) => { flyIntoTopicAt(event) },
@@ -1374,7 +1375,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const dirs: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // Only a dot a person may act on takes keyboard focus (and has its title announced).
-    const items = shown.items.filter(n => live(n.id)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
+    const items = shown.items.filter(n => liveMark(picRef.current.picture, n)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
     const onScreen = items.filter(p => p.at.x >= 0 && p.at.y >= 0 && p.at.x <= size.width && p.at.y <= size.height)
     if (e.key in dirs) {
       e.preventDefault()
@@ -1383,7 +1384,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (next) setFocusId(next)
     } else if (e.key === 'Enter' && focusId) {
       e.preventDefault()
-      const node = shown.items.find(x => x.id === focusId)
+      const node = liveMark(picRef.current.picture, shown.items.find(x => x.id === focusId))
       if (node) openNode(node)
     } else if (e.key === 'Escape') { setFocusId(null); clearSelection() }
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1 / ZOOM_STEP) }
@@ -1395,7 +1396,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [focusNamed, setFocusNamed] = useState(0)
   const focusedText = useMemo(() => {
     if (!focusId) return ''
-    const node = shownRef.current.items.find(n => n.id === focusId)
+    const node = liveMark(picRef.current.picture, shownRef.current.items.find(n => n.id === focusId))
     if (!node) return ''
     const label = node.label || picRef.current.details?.get(node.id)?.label || ''
     // No view read its title (a far view): its own is read, and said when it lands.

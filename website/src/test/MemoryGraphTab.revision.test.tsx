@@ -118,6 +118,13 @@ vi.mock('../api/client', () => ({
 }))
 const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
+/** `off`: the one lookup of live memories says no memory is live (a reader that
+ *  bypasses it would still act). */
+const liveSwitch = vi.hoisted(() => ({ off: false }))
+vi.mock('../pages/overview/memoryGraph/liveMarks', async importOriginal => {
+  const real = await importOriginal<typeof import('../pages/overview/memoryGraph/liveMarks')>()
+  return { liveMark: ((p, item) => (liveSwitch.off ? undefined : real.liveMark(p, item))) as typeof real.liveMark }
+})
 
 import { api } from '../api/client'
 
@@ -160,6 +167,7 @@ async function drawn(n = NODES.length) {
 }
 
 beforeEach(() => {
+  liveSwitch.off = false
   dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
@@ -977,3 +985,115 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
   })
 })
 
+describe('one lookup of live memories: a mark whose memory left the picture is draw-only', () => {
+  const xOf: Record<string, number> = { aa: -50, bb: 50, cc: 0 }
+  const shown = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  afterEach(() => { Reflect.deleteProperty(document, 'visibilityState') })
+  /** The overview names token G1; a gone check names what `gone` holds. */
+  let gone: string[] = []
+  /** The keyboard put its focus on bb's mark. */
+  let focusedBb = false
+  beforeEach(() => {
+    gone = []
+    focusedBb = false
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', ...(o?.goneSince ? { gone } : {}) })) as never)
+  })
+  const indexOf = (g: FakeGraph, id: string) => [...g.positions].findIndex((v, i) => i % 2 === 0 && v === xOf[id]) / 2
+  /** Forget bb elsewhere and let the page's next gone check take it out. */
+  async function forgetBbElsewhere() {
+    gone = ['bb']
+    await act(async () => { shown('hidden'); shown('visible') })
+    await act(async () => {})
+  }
+  /** Text a person can see: names hidden with `opacity(0)` (on their way out) are not. */
+  const visibleText = () => [...document.body.querySelectorAll('*')].filter(e => e.children.length === 0 && !e.closest('[style*="opacity(0)"]')).map(e => e.textContent).join(' ')
+  /** The detail asked the server for bb's record. */
+  const openedBb = () => vi.mocked(api.memoryRecords).mock.calls.some(c => JSON.stringify(c).includes('"bb"'))
+  const focusRow = () => document.querySelector('p[aria-live="polite"]')?.textContent ?? ''
+  type Reader = (g: FakeGraph, bb: number) => void
+  const READERS: Record<string, { act: Reader; acted: () => boolean }> = {
+    'the hover title': {
+      act: (g, bb) => act(() => g.config.onPointMouseOver!(bb)),
+      acted: () => !!screen.queryByTestId('memory-graph-hover')?.textContent?.includes('bb text'),
+    },
+    'a tap': {
+      act: (g, bb) => act(() => g.config.onPointClick!(bb)),
+      acted: () => openedBb(),
+    },
+    'the keyboard focus row and Enter': {
+      act: (g, bb) => {
+        const canvas = screen.getByTestId('memory-graph-canvas')
+        for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft']) {
+          fireEvent.keyDown(canvas, { key })
+          if (g.config.focusedPointIndex === bb) focusedBb = true
+        }
+        fireEvent.keyDown(canvas, { key: 'Enter' })
+      },
+      acted: () => focusedBb || focusRow().includes('bb text') || openedBb(),
+    },
+    'the names on the canvas': {
+      act: () => {},
+      acted: () => visibleText().includes('bb text'),
+    },
+  }
+
+  it.each(Object.keys(READERS))('during a motion, before the redraw: %s does not act on the gone memory', async name => {
+    renderTab()
+    const g = await drawn()
+    const bb = indexOf(g, 'bb')
+    // A motion holds the drawn marks until it ends (cosmos.gl says when one starts).
+    act(() => (g.config.onTransitionStart as () => void)())
+    await forgetBbElsewhere()
+    // Still drawn: the redraw waits for the motion.
+    expect(g.positions.length).toBe(6)
+    vi.mocked(api.memoryRecords).mockClear()
+    READERS[name].act(g, bb)
+    await act(async () => {})
+    expect(READERS[name].acted()).toBe(false)
+    act(() => (g.config.onTransitionEnd as () => void)())
+  })
+
+  it.each(Object.keys(READERS))('at rest: %s does not act on the gone memory, whatever mark is pressed', async name => {
+    motion.reduced = true
+    renderTab()
+    const g = await drawn()
+    await forgetBbElsewhere()
+    await waitFor(() => expect(g.positions.length).toBe(4), LAZY_INIT)
+    vi.mocked(api.memoryRecords).mockClear()
+    for (let i = 0; i < 3; i++) READERS[name].act(g, i)
+    await act(async () => {})
+    expect(visibleText().includes('bb text')).toBe(false)
+    expect(openedBb()).toBe(false)
+  })
+
+  it('every reader goes through the one lookup: with it saying no memory is live, none acts', async () => {
+    // Drawing does not ask it: every dot is still drawn.
+    liveSwitch.off = true
+    renderTab()
+    const g = await drawn()
+    // No memory is named on the canvas.
+    expect(screen.getByTestId('memory-graph-labels').textContent).not.toMatch(/(aa|bb|cc) text/)
+    vi.mocked(api.memoryRecords).mockClear()
+    for (const r of Object.values(READERS)) for (let i = 0; i < 3; i++) r.act(g, i)
+    await act(async () => {})
+    expect(screen.queryByTestId('memory-graph-hover')).toBeNull()
+    expect(api.memoryRecords).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('memory-graph-detail')).toBeNull()
+    // The keyboard finds no mark to focus.
+    expect(g.config.focusedPointIndex ?? -1).toBe(-1)
+    expect(focusRow()).toBe('')
+    // A focus taken while memories were live: its row and Enter ask the lookup too.
+    liveSwitch.off = false
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+    await waitFor(() => expect(focusRow()).not.toBe(''), LAZY_INIT)
+    liveSwitch.off = true
+    fireEvent.keyDown(canvas, { key: 'Enter' })
+    await act(async () => {})
+    expect(api.memoryRecords).not.toHaveBeenCalled()
+  })
+})

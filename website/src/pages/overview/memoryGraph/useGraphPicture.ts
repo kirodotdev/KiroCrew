@@ -264,9 +264,10 @@ async function checkGone(store: string, now: () => number): Promise<string[] | n
   let o: GraphOverview
   try {
     o = await api.memoryGraphOverview(store, { goneSince: asked.goneAt })
-  } catch (error) {
+  } catch {
     checking.delete(key)
-    if (refused(error)) { dropRefused(store, error); return null }
+    // A refusal is not told apart here: the fresh read meets it too and ends as
+    // any refused read does (dropRefused).
     const e = pictures.get(key)
     return e && e.picture === asked ? untrusted(store, now) : checkGone(store, now)
   }
