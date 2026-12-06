@@ -14,7 +14,7 @@ from kiro_crew.kas_workflows.router import (
     KasWorkflowError,
     KasWorkflowRouter,
     StepNotStarted,
-    launch_from_turn,
+    reconnect_from_turn,
     session_binding,
 )
 from kiro_crew.testing.wait import async_wait_until
@@ -96,9 +96,9 @@ async def _started(tmp_path, router=None):
         "initialState": {"status": "running", "workflowName": "investigate"},
     }
     sink = router.sink_for(chat_rt)
-    # The launch turn names the chat's session before it starts the run.
+    # The launch route names the chat's session before it starts the run.
     router.note_chat_session("chat-1", _Provider(chat_rt))
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://investigate", {"q": "why"})
+    launch = router.launch_request(str(tmp_path), "bundled://investigate", {"q": "why"})
     row = await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(
         wire.NOTIFY_NODE_START,
@@ -132,49 +132,22 @@ async def test_run_is_parented_by_the_chat_session_on_the_chats_process(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_launch_message_round_trips_its_token_and_is_single_use(tmp_path):
+async def test_start_in_session_creates_and_invokes_the_run_with_the_chat_as_parent(tmp_path):
+    # Given: a launch checked by the router and a chat process that names the new run w9
     router, _ = _router()
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
-    message = launch.message("investigate")
-    assert router.launch_token(message) == launch.token
-    assert router.launch_token("Start workflow `x` in `/p`") is None
-    assert router.launch_token("hello") is None
-    assert router.take_launch("chat-2", launch.token) is None, "another chat cannot take it"
-    assert router.take_launch("chat-1", launch.token) == launch
-    assert router.take_launch("chat-1", launch.token) is None
-
-
-@pytest.mark.asyncio
-async def test_launch_from_turn_starts_on_the_claimed_provider(tmp_path, monkeypatch):
-    from kiro_crew.kas_workflows import router as router_mod
-
-    router, _ = _router()
-    monkeypatch.setattr(router_mod, "_ROUTER", router)
     chat_rt = FakeRuntime()
     chat_rt.answers[wire.METHOD_NEW] = {"workflowId": "w9", "initialState": {"status": "running"}}
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
-    reply = await launch_from_turn("chat-1", launch.message("x"), _Provider(chat_rt))
-    assert reply is not None and "w9" in reply
-    assert chat_rt.calls[0][1]["parentSessionId"] == "acp-parent"
-    # Replaying the same message starts nothing.
-    again = await launch_from_turn("chat-1", launch.message("x"), _Provider(chat_rt))
-    assert again is not None and "expired" in again
-    assert [m for m, _ in chat_rt.calls].count(wire.METHOD_NEW) == 1
-    assert await launch_from_turn("chat-1", "an ordinary message", _Provider(chat_rt)) is None
-
-
-@pytest.mark.asyncio
-async def test_launch_on_a_non_kas_chat_starts_nothing(tmp_path, monkeypatch):
-    from kiro_crew.kas_workflows import router as router_mod
-
-    router, _ = _router()
-    monkeypatch.setattr(router_mod, "_ROUTER", router)
-    other = FakeRuntime()
-    other.acp_backend = "kiro"
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
-    reply = await launch_from_turn("chat-1", launch.message("x"), _Provider(other))
-    assert reply is not None and "not running on Kiro Agent" in reply
-    assert other.calls == []
+    launch = router.launch_request(str(tmp_path), "bundled://x", {"q": "why"}, run_label="nightly")
+    # When: the run is started on the chat's session
+    row = await router.start_in_session(chat_rt, "acp-parent", launch)
+    # Then: new names the chat's session as the parent, invoke starts w9, and its row comes back
+    assert [m for m, _ in chat_rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+    new_params = chat_rt.calls[0][1]
+    assert new_params["parentSessionId"] == "acp-parent"
+    assert (new_params["workflowPath"], new_params["inputs"]) == ("bundled://x", {"q": "why"})
+    assert new_params["runLabel"] == "nightly"
+    assert chat_rt.calls[1][1] == {"workflowId": "w9"}
+    assert row["workflowId"] == "w9"
 
 
 def test_session_binding_reads_only_a_kas_provider():
@@ -182,6 +155,9 @@ def test_session_binding_reads_only_a_kas_provider():
     assert session_binding(_Provider(rt)) == (rt, "acp-parent")
     assert session_binding(_Provider(rt, session_id="")) is None
     assert session_binding(object()) is None
+    other = FakeRuntime()
+    other.acp_backend = "kiro"
+    assert session_binding(_Provider(other)) is None, "off Kiro Agent no run can start there"
 
 
 # ── Notifications and sinks ──
@@ -1073,12 +1049,31 @@ async def test_reconnect_turn_round_trips_and_is_single_use(tmp_path, monkeypatc
     assert not KasWorkflowRouter.is_turn_action("Reconnect workflow runs please")
     new_rt = FakeRuntime()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", STALE_RUNNING_PAUSE_REASON)
-    other_chat = await launch_from_turn("chat-2", message, _Provider(new_rt))
+    assert await reconnect_from_turn("chat-1", "an ordinary message", _Provider(new_rt)) is None
+    other_chat = await reconnect_from_turn("chat-2", message, _Provider(new_rt))
     assert other_chat is not None and "expired" in other_chat
-    reply = await launch_from_turn("chat-1", message, _Provider(new_rt))
+    reply = await reconnect_from_turn("chat-1", message, _Provider(new_rt))
     assert reply is not None and "resuming" in reply
-    again = await launch_from_turn("chat-1", message, _Provider(new_rt))
+    again = await reconnect_from_turn("chat-1", message, _Provider(new_rt))
     assert again is not None and "expired" in again
+
+
+@pytest.mark.asyncio
+async def test_a_launch_shaped_message_is_not_a_turn_action(monkeypatch):
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a message in the shape of a launch row, with a well-formed token
+    router, _ = _router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    message = "Start workflow `x` in `/p` (launch " + "a" * 32 + ")"
+    rt = FakeRuntime()
+    # When: a chat turn asks whether it answers the message itself
+    taken = KasWorkflowRouter.is_turn_action(message)
+    reply = await reconnect_from_turn("chat-1", message, _Provider(rt))
+    # Then: it does not, so the message goes to the model and nothing reaches Kiro Agent
+    assert not taken
+    assert reply is None
+    assert rt.calls == []
 
 
 @pytest.mark.asyncio
@@ -1323,17 +1318,15 @@ def test_observe_messages_are_recognised_only_in_their_own_shape():
     assert router.observe_token(message) is not None
     assert router.observe_token("hello (observe " + "a" * 32 + ")") is None
     assert router.observe_token(message + "\nand more") is None
-    # Not a launch or reconnect, so the launch short-circuit never takes it.
+    # Not a reconnect, so the reconnect short-circuit never takes it.
     assert not KasWorkflowRouter.is_turn_action(message)
 
 
 @pytest.mark.asyncio
-async def test_a_turn_message_must_be_the_whole_text_and_may_end_in_a_newline(tmp_path):
-    # Given: a launch, a reconnect and an observe message this router wrote
+async def test_a_turn_message_must_be_the_whole_text_and_may_end_in_a_newline():
+    # Given: a reconnect and an observe message this router wrote
     router, _ = _router()
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
     readers = [
-        (router.launch_token, launch.message("investigate")),
         (router.reconnect_token, router.prepare_reconnect("chat-1")),
         (router.observe_token, router.prepare_observe("chat-1", "investigate", "failed", "a")),
     ]
@@ -1344,6 +1337,10 @@ async def test_a_turn_message_must_be_the_whole_text_and_may_end_in_a_newline(tm
         assert token is not None
         assert read(message + "\n") == token
         assert read(message + "\nand more") is None
+    # And: the chat turn answers the reconnect itself only in that whole shape
+    reconnect = readers[0][1]
+    assert KasWorkflowRouter.is_turn_action(reconnect + "\n")
+    assert not KasWorkflowRouter.is_turn_action(reconnect + "\nand more")
 
 
 @pytest.mark.asyncio

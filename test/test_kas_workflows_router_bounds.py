@@ -281,9 +281,9 @@ def test_reconnect_messages_waiting_are_capped():
     from kiro_crew.kas_workflows import router_base
 
     router = make_router(audit=lambda **_k: None)
-    for n in range(router_base.MAX_PENDING_LAUNCHES * 3):
+    for n in range(router_base.MAX_PENDING_RECONNECTS * 3):
         router.prepare_reconnect(f"chat-{n}")
-    assert len(router._reconnects) <= router_base.MAX_PENDING_LAUNCHES
+    assert len(router._reconnects) <= router_base.MAX_PENDING_RECONNECTS
 
 
 # ── Ids are kept whole or not at all; launch fields are refused past their caps ──
@@ -369,24 +369,32 @@ def test_a_launch_over_its_caps_is_refused(kwargs):
     args = {"cwd": "/w", "source": "bundled://x", "inputs": {}}
     args.update(kwargs)
     with pytest.raises(KasWorkflowError):
-        router.prepare_launch(
-            "chat-1",
-            args.pop("cwd"),
-            args.pop("source"),
-            args.pop("inputs"),
-            **args,
-        )
-    assert router._launches == {}
+        router.launch_request(args.pop("cwd"), args.pop("source"), args.pop("inputs"), **args)
+
+
+def test_a_launch_request_keeps_nothing_on_the_router(tmp_path):
+    # Given: a router holding a reconnect id, after a first launch was requested
+    router = make_router(audit=lambda **_k: None)
+    router.prepare_reconnect("chat-1")
+    first = router.launch_request(str(tmp_path), "bundled://x", {"q": "why"})
+    before = (router.rows(), dict(router._reconnects), dict(router._observes), router.revision)
+    # When: a second launch is requested
+    second = router.launch_request(str(tmp_path), "bundled://y", {}, model="m", effort="high")
+    # Then: no row, held id or revision moved, and each request is just the launch it names
+    after = (router.rows(), dict(router._reconnects), dict(router._observes), router.revision)
+    assert after == before
+    assert (first.source, dict(first.inputs), first.model) == ("bundled://x", {"q": "why"}, None)
+    assert (second.source, second.model, second.effort) == ("bundled://y", "m", "high")
 
 
 @pytest.mark.asyncio
 async def test_kas_naming_a_new_run_by_an_over_long_id_is_refused(tmp_path):
-    from kiro_crew.kas_workflows.router import KasWorkflowError
+    from kiro_crew.kas_workflows.router import KasWorkflowError, WorkflowLaunch
 
     router = make_router(audit=lambda **_k: None)
     rt = FakeRuntime()
     rt.answers[wire.METHOD_NEW] = {"workflowId": "w" * (mirror_mod.MAX_RUN_ID_CHARS + 1)}
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
+    launch = WorkflowLaunch(cwd=str(tmp_path), source="bundled://x", inputs={})
     with pytest.raises(KasWorkflowError, match="too long"):
         await router.start_in_session(rt, "acp-parent", launch)
     assert len(router.mirror) == 0 and router._run_runtime == {}

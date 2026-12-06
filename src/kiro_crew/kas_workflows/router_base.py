@@ -1,7 +1,7 @@
 """The KAS workflow router's types, limits and pure helpers.
 
 :mod:`kiro_crew.kas_workflows.router` imports every name here, which keeps it the
-import path callers and tests use (``router.PendingLaunch``,
+import path callers and tests use (``router.WorkflowLaunch``,
 ``router.RECONNECT_INTERVAL_SECS``). Nothing here redacts: the router's redaction
 sites stay in ``router.py``, the module the security posture registry names as
 their sink.
@@ -36,13 +36,15 @@ METHOD_USER_INPUT = "_kiro/userInput"
 MAX_PENDING_APPROVALS = 64
 
 
-#: Launches registered but not yet taken by their chat's turn, and how long one
-#: waits. A launch that was never picked up (the chat was closed, the turn
-#: failed before claiming a session) expires instead of lingering.
-MAX_PENDING_LAUNCHES = 32
+#: Reconnect messages issued and not yet taken by their chat's turn; past it the
+#: oldest is dropped (``router_recovery.prepare_reconnect``).
+MAX_PENDING_RECONNECTS = 32
 
 
-LAUNCH_TTL_SECS = 600.0
+#: How long a reconnect or observe message's token is kept for its chat's turn.
+#: One the turn never took (the chat was closed, the turn failed before claiming
+#: a session) is dropped instead of lingering.
+MARKER_TTL_SECS = 600.0
 
 
 #: Longest title / command text kept for display.
@@ -70,18 +72,15 @@ CONTROL_METHODS = {
 _VERBS = {"pause": "pause", "resume": "resume", "cancel": "stop", "delete": "delete"}
 
 
-#: The message that starts a launch turn. Readable, because it is the user turn
-#: the chat shows; the token is what authorizes it, so typing the shape by hand
-#: without a token this router issued for that chat starts nothing.
-_LAUNCH_RE = re.compile(r"^Start workflow .* \(launch ([0-9a-f]{32})\)\s*$", re.DOTALL)
-
-
+#: The message that starts a reconnect turn. Readable, because it is the user
+#: turn the chat shows; the token is what authorizes it, so typing the shape by
+#: hand without a token this router issued for that chat does nothing.
 _RECONNECT_RE = re.compile(r"^Reconnect workflow runs \(reconnect ([0-9a-f]{32})\)\s*$")
 
 
 #: The message that starts an OBSERVE turn: the chat turn that shows the model
 #: turn KAS starts on its own when a run ends (:meth:`KasWorkflowRouter.prepare_observe`).
-#: Same rule as a launch: only a token this router issued for that chat counts.
+#: Same rule as a reconnect: only a token this router issued for that chat counts.
 _OBSERVE_RE = re.compile(r"^\[Workflow `[^`\n]*` [a-z]+\] .* \(observe ([0-9a-f]{32})\)\s*$")
 
 
@@ -197,25 +196,21 @@ class StepNotStarted(KasWorkflowError):
 
 
 @dataclass(frozen=True)
-class PendingLaunch:
-    """A run the dashboard asked for, waiting for its chat's turn to start it."""
+class WorkflowLaunch:
+    """A run to start on a chat's session, within the launch bounds.
 
-    token: str
-    slot_key: str
+    Build it with :meth:`KasWorkflowRouter.launch_request`, which checks those
+    bounds, and hand it to :meth:`KasWorkflowRouter.start_in_session`.
+    """
+
     cwd: str
     source: str
     inputs: Mapping[str, str]
-    run_label: str | None
-    created_at: float
+    run_label: str | None = None
     #: Launch options: the run's default model and effort for its steps
     #: (``_kiro/workflow/new`` ``modelId`` / ``effortLevel``).
     model: str | None = None
     effort: str | None = None
-
-    def message(self, display_name: str) -> str:
-        """The user turn that starts this launch in its chat."""
-        name = display_name.replace("`", "'")[:200] or "workflow"
-        return f"Start workflow `{name}` in `{self.cwd}` (launch {self.token})"
 
 
 @dataclass(frozen=True)

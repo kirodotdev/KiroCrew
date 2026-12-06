@@ -25,7 +25,7 @@ plus the seams in the ACP layer named below. Kiro Crew's own engine, which runs
   Without the turn starter nothing could answer a run's steps or read its end, so
   the switch turns nothing on.
 
-The router's dashboard entry points (`router.launch_from_turn`,
+The router's dashboard entry points (`router.reconnect_from_turn`,
 `router.observe_from_turn`, `KasWorkflowRouter.recover_on_boot`,
 `router.install_turn_starter` and `router.install_dashboard_hooks`) and the chat
 helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
@@ -43,8 +43,8 @@ fail-closed answer to a step request nobody claimed.
 | `src/kiro_crew/kas_workflows/mirror.py` | `RunMirror`, the pure reducer that folds list rows, `load`/`inspect` answers and notifications into bounded run rows. |
 | `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
-| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launch and observe turns, `reattach`, the redaction sites. |
-| `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`PendingLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
+| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launches, reconnect and observe turns, `reattach`, the redaction sites. |
+| `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`WorkflowLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
 | `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
 | `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a run's project, a step transcript. |
@@ -157,16 +157,13 @@ render) and `recipes_revision` (moved on `recipes_changed`).
 
 Every run has a visible parent, the chat it belongs to:
 
-- **Launch.** The dashboard registers a pending launch (`prepare_launch`, single
-  use, 600 s, at most 32 pending) and sends the chat a marker message,
-  `Start workflow ... (launch <token>)` with a 32-hex token. The turn that message
-  starts claims the chat's session, and `launch_from_turn` sends
-  `_kiro/workflow/new` and `invoke` on the chat's own process with the chat's ACP
-  session as `parentSessionId`. No model prompt is sent for the launch. When the
-  launch is a new chat's first turn, the project pick before it armed a deferred
-  session reset; that reset spends itself with no teardown because the session
-  already runs in the chat's project, so the run is not stopped at the turn's end
-  (session.md, "Session Resume (SessionMap)").
+- **Launch.** `launch_request` checks a launch against its bounds (the source
+  against `MAX_DEFINITION_BYTES`, each field against `_MAX_LAUNCH_FIELD_CHARS`, the inputs
+  against `MAX_LAUNCH_INPUTS`) and returns a `WorkflowLaunch`, or refuses with a
+  `KasWorkflowError` whose text is safe to show. `start_in_session` sends
+  `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
+  chat's ACP session as `parentSessionId`. The router stores no launch and writes
+  no marker message, and no model prompt is sent for the launch.
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -186,9 +183,11 @@ Every run has a visible parent, the chat it belongs to:
 - **Rows in the chat.** Each run end and each step note to the parent writes one
   `notice` row in the chat (`DashboardHooks.append_marker`), and each held ask
   posts one critical bell note (`DashboardHooks.notify`) that is marked read once
-  the ask is gone. A linked channel thread echoes the three marker messages and the
-  notice rows as plain English lines (`workflow_markers.mirror_line`,
-  `workflow_markers.event_line`), never with the token or the working directory.
+  the ask is gone. A linked channel thread echoes the reconnect and observe
+  markers, any launch row (`Start workflow ... (launch <token>)`) a transcript
+  still holds, and the notice rows as plain English lines
+  (`workflow_markers.mirror_line`, `workflow_markers.event_line`), never with the
+  token or the working directory.
 
 ### A step's request
 
@@ -491,7 +490,7 @@ cannot be read refuses the edit too. The refusal lists each live run's id and na
 
 `src/kiro_crew/security_posture_sinks_gateway.py` registers three sinks:
 `kas_workflows/router.py` (run and step names, step notes, held approval titles,
-commands and plan text, the launch and reconnect replies), `kas_workflows/asks.py`
+commands and plan text, the reconnect replies), `kas_workflows/asks.py`
 (question text, answer labels, plan task text) and
 `kas_workflows/step_transcripts.py` (a step's conversation, redacted as it is
 rendered). Each redacts where the text is built or served, before any chat row,
@@ -502,8 +501,8 @@ bell note, security log row or card sees it.
 | Limit | Value | Where |
 |---|---|---|
 | Held approvals | 64 | `MAX_PENDING_APPROVALS` |
-| Pending launches, pending observes | 32 each | `MAX_PENDING_LAUNCHES`, `MAX_PENDING_OBSERVES` |
-| Launch and reconnect token life | 600 s | `LAUNCH_TTL_SECS` |
+| Pending reconnects, pending observes | 32 each | `MAX_PENDING_RECONNECTS`, `MAX_PENDING_OBSERVES` |
+| Reconnect and observe token life | 600 s | `MARKER_TTL_SECS` |
 | Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
 | Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |

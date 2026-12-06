@@ -658,7 +658,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Kiro Workflows run messages",
         "kas_workflows/router.py",
         "Run and step names, step notes, held approval titles, commands and plan text, "
-        "and the launch / reconnect replies the router writes into a chat transcript, "
+        "and the reconnect replies the router writes into a chat transcript, "
         "a bell notification, the security event log or an approval card. Kiro Agent "
         "and the recipe author supply this text, so it is redacted where the router "
         "builds it, before any of those surfaces sees it.",
