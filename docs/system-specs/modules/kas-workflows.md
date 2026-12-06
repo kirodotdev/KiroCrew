@@ -55,6 +55,7 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/chat_sessions.py` | The session map's copy of each dashboard chat's Kiro Agent sessions, earlier ones included, and its folder. |
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
+| `src/kiro_crew/agent_sdk/turn_pre_tool_block.py` | The PreToolUse hooks one turn of an agent fires, built and run on one permission request; the step gate's only hook call. |
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation and the model and effort level it runs on, kept in memory from the frames its process sends. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
@@ -152,8 +153,8 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader and session binding (both from
-`note_chat_session`), the held approvals and questions, and two counters every
+to, each chat's approval-mode reader, session binding and session provider (all
+from `note_chat_session`), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
 `recipes_revision` (moved on `recipes_changed`).
@@ -226,7 +227,18 @@ The router answers a claimed step request in this order:
    tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
    `policy.step_input_denial` shares with the chat path), the tool gate
    (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
-   (`policy.step_gate`). A refusal is rejected; a held rule keeps the request for a
+   (`policy.step_gate`). The PreToolUse hooks are the ones a Kiro Agent turn of the
+   step's agent fires on the chat's session, built and fired by one function,
+   `agent_sdk.turn_pre_tool_block.turn_pre_tool_block`: the Hooks page's saved
+   hooks, the user's `~/.kiro/hooks` files and the step agent's own spec hooks
+   (none for Kiro Agent's own agents; the agent file's when the step runs the
+   chat's agent or another Kiro Crew agent; a folder agent's after Turn on), with
+   the call's own arguments and the step's ACP session as the spec hooks'
+   session. The step's agent is the one the run's plan names
+   (`RunMirror.step_agent`), and the chat's session is the provider its latest
+   turn named (`note_chat_session`); before any turn named one, only the Hooks
+   page's hooks fire. A step whose plan names no agent is refused, and so is one
+   whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
    person. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
