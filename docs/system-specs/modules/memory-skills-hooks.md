@@ -2729,8 +2729,19 @@ the check asks one overview with `gone_since`, whose `gone` names the graph id
 of every row that left since (`LayoutSidecar.removed_since`, one snapshot). Each
 leaves through the same path as a forget on the page (`useGraphPicture`'s
 `checkGone`), so the forget count moves everything above, and an opened detail
-of it closes. `gone: null` (another process or redaction set, a token older
-than the kept removals) drops the picture and reads it again, never a guess. The
+of it closes. The check fails closed: a failed request (network, timeout, any
+reply that is not a success), an answer that is not a ready overview with a list
+of ids (a layout being rebuilt, a missing or malformed list), and `gone: null`
+(another build, process or redaction set, a token older than the kept removals)
+all drop the picture, here and in the browser's store, and read it again; only
+when that read fails too does the load error show, with Retry. A refusal ends as
+any refused read does. An answer for a picture since replaced checks the new one
+at once. Every drop, and every swap to a picture of another build, runs the tab's
+one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
+a drop is seen even when the next picture lands before a render without one):
+the box selection and its count, an opened detail, the search hits (asked again),
+the hover title and the canvas names go; a new build's first draw drops a
+keyboard focus. The
 tab checks once as soon as a picture is drawn, a stored one included, then every
 30 s while the page is shown (`MEMORY_PAGE_POLL_MS`, `pollWhileVisible`). Until
 that first check lands, a stored picture can draw a dot of a memory forgotten

@@ -21,7 +21,7 @@ import { SearchModeSwitch } from './memoryPage/MemoryListParts'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, followOffset,
+  FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, sameBuild } from './memoryGraph/nodeCache'
@@ -34,6 +34,7 @@ import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/use
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
 import { useGoneCheck } from './memoryGraph/useGoneCheck'
+import { useNewPicture } from './memoryGraph/useNewPicture'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
@@ -208,29 +209,20 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  name rides the live camera, so it stays on its cluster in the frame the marks move. */
   const labelViews = useRef(new WeakMap<PlacedLabel, View>())
   const labelEls = useRef(new Map<PlacedLabel, HTMLElement>())
-  /** Where a placed name is drawn now, and whether it shows. The name rides its
-   *  point: a title beside its mark keeps its screen gap from it. A name is placed
-   *  under the newest view; each move after that follows the camera the marks were
-   *  drawn with (the newest view before a graph's first draw), so in a frame both
-   *  layers stand on the same camera. A name the move carries past the canvas edge
-   *  fades out instead of showing cut (the settle places it whole again), and a name
-   *  the last placement dropped is hidden too, whether or not its fade-out has run.
-   *  Drawing and a press on a name both read this, so only a shown name takes a press. */
-  const labelDrawn = useCallback((l: PlacedLabel) => {
+  const drawnAt = useCallback((l: PlacedLabel) => {
     const from = labelViews.current.get(l)
-    if (!from) return null
-    const size = sizeRef.current
-    const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
-    const x = l.box.x + d.x, y = l.box.y + d.y
-    const out = x < 0 || y < 0 || x + l.box.width > size.width || y + l.box.height > size.height
-    return { d, x, y, shown: !out && labelsRef.current.includes(l) }
+    const at = from && drawnLabel(l.box, from, drawnViewRef.current ?? viewRef.current, sizeRef.current, l.at)
+    return at ? { ...at, shown: !at.cut && labelsRef.current.includes(l) } : null
   }, [])
   const followLabel = useCallback((l: PlacedLabel, el: HTMLElement) => {
-    const at = labelDrawn(l)
+    // The name rides its point under the camera the marks were drawn with. One the move
+    // cuts at the canvas edge fades out (the settle places it whole again), and one the
+    // last placement dropped is hidden too; a press reads the same test (flyIntoTopicAt).
+    const at = drawnAt(l)
     if (!at) return
     el.style.translate = `${at.d.x}px ${at.d.y}px`
     el.style.filter = at.shown ? '' : 'opacity(0)'
-  }, [labelDrawn])
+  }, [drawnAt])
   const trackLabel = useCallback((l: PlacedLabel, el: HTMLElement | null) => {
     if (!el) { labelEls.current.delete(l); return }
     labelEls.current.set(l, el); followLabel(l, el)
@@ -261,9 +253,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     for (const l of labelsRef.current) {
       // Topic names are the centred labels; a memory's title is not.
       if (!l.centred) continue
-      // A name clipped by the canvas edge is not drawn, so a press goes to what is under it.
-      const at = labelDrawn(l) ?? { x: l.box.x, y: l.box.y, shown: labelsRef.current.includes(l) }
-      if (!at.shown) continue
+      const at = drawnAt(l)
+      if (!at?.shown) continue
       const bx = at.x, by = at.y
       if (x < bx || y < by || x > bx + l.box.width || y > by + l.box.height) continue
       const c = clustersRef.current.find(t => `c${t.id}` === l.id)
@@ -272,7 +263,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return true
     }
     return false
-  }, [labelDrawn])
+  }, [drawnAt])
   const [hover, setHover] = useState<PlacedLabel | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const focusRef = useRef(focusId)
@@ -1328,6 +1319,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     })
     return () => { live = false }
   }, [search, mode, kinds, ready, store, flyTo, reloads, overview?.layout])
+  // The one new-picture path (dropped, or another build): nothing that held the old picture's ids stays.
+  useNewPicture(pic.picture, pic.drops, () => { clearSelection(); setOpened(null); setLit(null); flownFor.current = null; setReloads(n => n + 1); hoveredRef.current = null; hoverShownRef.current = false; setHover(null); setLabels([]) })
 
   /** Light the new set (or clear it): the dots light in the point shader, by
    *  rank (ActivityRunner.setSearch); here only the links between hits follow,

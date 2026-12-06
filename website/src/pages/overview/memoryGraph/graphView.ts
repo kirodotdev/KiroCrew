@@ -656,3 +656,11 @@ export function morphStart(items: readonly { id: string; x: number; y: number }[
   })
   return moved ? start : null
 }
+
+/** Where a placed name is drawn under the camera `to`, and whether the canvas
+ *  edge cuts it (then it is not shown, and takes no press either). */
+export function drawnLabel(box: { x: number; y: number; width: number; height: number }, from: View, to: View, size: Size, at: Point) {
+  const d = followOffset(from, to, size, at)
+  const x = box.x + d.x, y = box.y + d.y
+  return { d, x, y, cut: x < 0 || y < 0 || x + box.width > size.width || y + box.height > size.height }
+}
