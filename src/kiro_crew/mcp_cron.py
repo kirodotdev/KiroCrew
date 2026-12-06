@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from kiro_crew import _facade_mirror, model_registry
+from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
@@ -251,6 +251,9 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             response.get("refused")
             and current_caller() is None
             and infer_use_case(session_key) == "cli"
+            # Inside the sandbox the store is read-only (``sandbox_leaves``), so
+            # there is no local path to fall back to: report the refused dial.
+            and not sandbox_launch_mark.launched_in_sandbox()
         ):
             # No gateway is listening (nothing was executed) and the identity is
             # POSITIVELY the attended CLI's own -- ``kirocrew chat`` presents the

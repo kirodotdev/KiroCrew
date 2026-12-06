@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.cron import CronRunRecord, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard import chat_runner, cron_run_ending
 from kiro_crew.dashboard.chat_utils_turn_recovery import _MANUAL_CONTINUE_MSG
 from kiro_crew.dashboard.cron_run_ending import RUN_ENDED_WITHOUT_RESULT
@@ -50,7 +51,7 @@ def _failed_job(svc: CronService, **fields: Any) -> str:
 
 
 def _stored(svc: CronService, job_id: str) -> dict[str, Any]:
-    rows = json.loads((svc._dir / "crons.json").read_text(encoding="utf-8"))
+    rows = json.loads((svc._dir / _CRONS_FILE).read_text(encoding="utf-8"))
     rows = rows["jobs"] if isinstance(rows, dict) else rows
     return next(r for r in rows if r["id"] == job_id)
 

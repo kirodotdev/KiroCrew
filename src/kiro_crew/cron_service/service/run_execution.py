@@ -35,6 +35,7 @@ from kiro_crew.cron_service.execution import (
 )
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.metrics.events import CRON_FIRES
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -296,8 +297,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 # separate fds also excludes in-process, and the self._jobs swap
                 # is atomic. CronStoreBusy is logged below; the next run re-persists.
                 await asyncio.to_thread(self._merge_job_result, terminal)
-            except CronStoreBusy as exc:
-                # Nothing merged, so a delete_after_run at-job is still enabled
+            except (CronStoreBusy, CronStoreMigrationError) as exc:
+                # Nothing merged (a busy store, or an old-location store that cannot
+                # move yet), so a delete_after_run at-job is still enabled
                 # and would be due on the next tick: defer its removal (same
                 # rule as _merge_job_result). A FAILED run is parked instead,
                 # by the auto-pause in the held run record.

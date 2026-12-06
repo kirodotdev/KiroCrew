@@ -22,7 +22,6 @@ import functools
 import json
 import os
 import shutil
-import stat as _stat
 from contextlib import ExitStack, closing
 from contextvars import ContextVar
 from datetime import timezone
@@ -62,12 +61,19 @@ from kiro_crew.snapshot_components import (
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_HOME_FILE,
     UnsafeComponentRoot,
     _facade,
     _want,
     component_trees,
     is_product_tree_database,
     safe_tree_root,
+)
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 -- re-exported
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
 )
 from kiro_crew.user_json import (
     MAX_DOCUMENT_NESTING,
@@ -403,12 +409,17 @@ def _backup_and_copy(
                 if (snap / f).exists():
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
+            live = mc / f
+            # Both directories exist BEFORE the name is recorded: a mkdir that fails must
+            # not leave a file in the ledger that this run never touched, or recovery
+            # would delete the live copy.
+            (backup / f).parent.mkdir(parents=True, exist_ok=True)
+            live.parent.mkdir(parents=True, exist_ok=True)
             # Past the skip, so this file WILL be mutated. Recorded now, before the move
             # below, so a crash mid-write still leaves the name known to have been reached
             # -- and, just as importantly, a file skipped above is never recorded at all.
             if installed is not None:
                 installed.add(f)
-            live = mc / f
             try:
                 if live.is_symlink() or pinned_fs.is_reparse_point(live):
                     print(f"⚠️  Moving symlinked core file aside during backup: {live}")
@@ -455,109 +466,43 @@ def _backup_and_copy(
                 backup, what=f"pre-restore backup for {component!r}"
             )
             try:
+                groups: dict[str, list[tuple[str, str]]] = {}
                 for f in files:
-                    live = mc / f
-                    # Checked BEFORE the live file is touched: the archive is untrusted, and
-                    # finding a FIFO or directory only after the move would leave nothing
-                    # restored, reported as success. Asked through src_fd so a snapshot
-                    # root swapped after pinning cannot redirect the check.
-                    if not pinned_fs.is_regular_at(src_fd, f):
+                    rel = PurePosixPath(f)
+                    groups.setdefault(str(rel.parent), []).append((f, rel.name))
+                for parent, names in groups.items():
+                    if parent == ".":
+                        fds = (src_fd, dst_fd, backup_fd)
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
                         continue
-                    # Same point as the fallback branch: past the skip, so this file is
-                    # about to be mutated and is recorded BEFORE the move. A file the
-                    # bundle does not carry never reaches here, so recovery correctly reads
-                    # it as never touched and leaves it alone.
-                    if installed is not None:
-                        installed.add(f)
-                    # A symlink at a core file's name is MOVED aside (the link, never its
-                    # target), not skipped: skipping would let the copy write through it,
-                    # or leave the archive's file unrestored. os.rename through both pinned
-                    # descriptors cannot be redirected by a swapped ancestor, and is atomic.
-                    live_st = pinned_fs.stat_at(dst_fd, f)
+                    # A core file one directory down (the cron store). Absent from the
+                    # bundle: nothing to restore there, as for an absent top-level file.
+                    if not (snap / parent).is_dir():
+                        continue
+                    sub: list[int] = []
                     try:
-                        if live_st is not None and _stat.S_ISLNK(live_st.st_mode):
-                            print(f"⚠️  Moving symlinked core file aside during backup: {live}")
-                            os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                        elif live_st is not None and _stat.S_ISREG(live_st.st_mode):
-                            os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                    except OSError:
-                        # As in the by-name branch: nothing moved, so the name is not reached.
-                        if installed is not None:
-                            installed.discard(f)
-                        raise
-                    for side in _db_sidecars(f):
-                        if pinned_fs.stat_at(dst_fd, side) is not None:
-                            os.rename(side, side, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                    try:
-                        copied = pinned_fs.copy_file_pinned(
-                            str(snap / f),
-                            dir_fd=src_fd,
-                            name=f,
-                            dst_dir_fd=dst_fd,
-                            dst_name=f,
-                            # Owner-only applied through the destination DESCRIPTOR in the
-                            # same call: a by-name lockdown could chmod a swapped-in link's
-                            # target, and the archive's own mode is untrusted (a tarball
-                            # can record 0o777 on telemetry_salt).
-                            force_mode=(
-                                0o600
-                                if component == "security" or f in _OWNER_ONLY_SETTINGS_FILES
-                                else None
-                            ),
-                            # The live file is already moved aside, so a skip here would
-                            # lose it AND never write the archive's version.
-                            on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
+                        sub.append(
+                            pinned_fs.open_dir_pinned(snap / parent, what=f"snapshot {parent!r}")
                         )
-                    except FileExistsError as exc:
-                        raise pinned_fs.PinnedPathRefusal(
-                            f"refusing to restore {f!r}: something still occupies that "
-                            "name in the data home after the backup pass, so it is a "
-                            "hardlink alias or a name this restore could not move "
-                            "aside. Writing to it could follow whatever it points at. "
-                            "Remove it and re-run."
-                        ) from exc
-                    if copied and component == "security":
-                        # Nothing to re-apply: force_mode above already set owner-only
-                        # through the descriptor. On Windows the by-name branch still
-                        # needs restrict_to_owner for its DACL, which is why that call
-                        # survives there and not here.
-                        pass
-                    if copied:
-                        _endorse_restored(live, functools.partial(_read_at, src_fd, f))
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(mc / parent, what=repr(parent))
+                        )
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(
+                                backup / parent, what=f"pre-restore backup of {parent!r}"
+                            )
+                        )
+                        fds = (sub[0], sub[1], sub[2])
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                    finally:
+                        for fd in sub:
+                            os.close(fd)
             finally:
                 os.close(backup_fd)
         finally:
             os.close(dst_fd)
     finally:
         os.close(src_fd)
-
-
-def _endorse_restored(live: Path, read: Callable[[], bytes]) -> None:
-    """Endorse the archive bytes just installed at *live* when it is a sealed keystone file.
-
-    A restore is the owner's own write, so the restored ``config.json`` /
-    ``config.local.json`` takes effect instead of being held as pending behind the
-    endorsed copy of the file it replaced (``config.loosening_provenance``). *read* reads
-    the SOURCE, never the installed destination. Anything else is left alone, unread.
-    """
-    if loosening_provenance.leaf_for(live) is not None:
-        loosening_provenance.endorse_installed(live, read())
-
-
-def _read_at(dir_fd: int, name: str) -> bytes:
-    """The bytes of regular file *name* under the pinned *dir_fd*, never following a link."""
-    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as handle:
-        return handle.read()
-
-
-#: Settings documents whose own writers create them owner-only. The config overlay can
-#: hold channel tokens and an MCP server's ``env`` and ``headers`` in ``mcp.json`` hold
-#: credentials, so a restored copy must not inherit a looser directory ACL on Windows,
-#: or the umask default on POSIX, from the copy that installed it.
-_OWNER_ONLY_SETTINGS_FILES = frozenset(
-    {"config.json", "config.local.json", "ui-prefs.json", "mcp.json"}
-)
 
 
 def _lock_down_restored(path: Path, component: str) -> None:
@@ -676,7 +621,7 @@ def _refuse_corrupt_source_databases(
         assert mc_for_merge is not None
         if rel in _MERGE_NEVER_INSTALLS_FILES:
             return False  # merge never installs it, so its bundle copy cannot refuse
-        if rel == "crons.json":
+        if rel == CRONS_HOME_FILE:
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
