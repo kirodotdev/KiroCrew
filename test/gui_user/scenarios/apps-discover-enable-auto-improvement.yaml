@@ -5,7 +5,7 @@
 # backend process, and asks for no session-approval consent, so "Enable" is one
 # click with no trust dialog and its page renders its repository setup from the
 # gateway alone. The rich seed enables a different builtin, and the Library smoke
-# enables Workflows, so this one is still off when it runs. The
+# enables Dev Fleet, so this one is still off when it runs. The
 # storefront's registry rows come from the network when the runner has it and
 # from the bundled seed listing otherwise; the builtin row is local either way,
 # and the search box narrows the list to it so the tester never scrolls a
