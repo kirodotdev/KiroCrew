@@ -3395,7 +3395,7 @@ writer:
   not the privacy snapshot.
 - **The suggestions builder skips restricted transcripts.**
   `suggestions._build_context` walks `list_sessions_indexed()` and pulls each
-  session's last user messages into a prompt shipped to the model and cached
+  session's last user messages and their replies into a prompt shipped to the model and cached
   for the dashboard; it skips any session whose `memory_mode` is restricted,
   mirroring `chat_folder_suggest`, so a restricted transcript is never read
   there at all.
