@@ -788,7 +788,10 @@ repository or your project. A folder link to a folder that holds a hooks folder 
 Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
 and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
 and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
-for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
+for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere. The folder `agent.kiro_hooks_dir`
+names, when Kiro Crew reads your hooks from there, is covered the same way, except
+that the links in it are not followed, so a file a hook there links to outside it
+stays writable, and a hook file there with a second hard link is not reported.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
