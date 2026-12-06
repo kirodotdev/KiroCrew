@@ -42,6 +42,7 @@ from kiro_crew.autonudge_service.model import (
     NudgeLoop,
     _MutationAdmission,
     _stopped_row_is_replaceable,
+    keep_monitor_budget_awake,
     new_goal_token,
     terminal_notification_delivery_matches,
 )
@@ -314,6 +315,7 @@ async def _add_monitor_locked(
                 also_wake_on=extras,
                 next_probe_at=due,
             )
+            keep_monitor_budget_awake(monitor)
             loop = NudgeLoop(
                 id=self._mint_loop_id(loop_id),
                 slot_key=slot_key,
@@ -618,6 +620,19 @@ async def apply_monitor_probe(
             self._sync_terminal_completion_timer(loop)
     self._emit("updated", loop)
     return verdict
+
+
+async def align_monitor_budget_clock(self: AutoNudgeService, monitor_id: str) -> None:
+    """Credit a suspend or a wall-clock step back to a watch before its tick reads the budget.
+
+    Under the service lock, so a transition that staged a copy of the watch before
+    the move cannot publish the old ``created_ts`` over it.
+    """
+    async with self._lock:
+        loop = self._loops.get(monitor_id)
+        state = loop.monitor if loop is not None else None
+        if state is not None and state.outcome is None:
+            keep_monitor_budget_awake(state)
 
 
 async def stop_monitor_if_budget_exhausted(
@@ -1180,6 +1195,8 @@ async def _record_monitor_turn_completion_admitted(
             or state.last_wake_fingerprint != completion.fingerprint
         ):
             return
+        if state.outcome is None:
+            keep_monitor_budget_awake(state)
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
