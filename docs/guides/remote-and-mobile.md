@@ -838,8 +838,10 @@ Everything not listed above is intercepted network-first, but only the shell is
 ever cached. So offline you get the shell and its reconnecting state — and only
 while the browser's own HTTP cache still holds the hashed `/assets/` bundles, which
 the worker never caches. After a build that changes those hashes, the cached shell
-references bundle URLs nothing has downloaded yet. Sessions, history, and
-notifications are never served from disk.
+references bundle URLs nothing has downloaded yet. A tab that booted this cached
+shell while the gateway was down compares it with the live shell once the
+gateway's first status frame arrives, and reloads onto the new build when they
+differ. Sessions, history, and notifications are never served from disk.
 
 **The worker's retry covers only a page it already controls.** It registers once
 the page has started loading, so a first visit, a fresh browser profile and the

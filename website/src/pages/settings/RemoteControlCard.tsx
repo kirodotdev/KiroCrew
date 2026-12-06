@@ -139,7 +139,11 @@ export function RemoteControlCard() {
           )}
           {shown && !data.locked && !data.running && !data.problem && (
             <p className="m-0 text-[13px]" role="status">
-              {data.connecting ? (
+              {/* A personal Crew on only by default that cannot host yet: one plain
+                  line, not the restart and sign-in hints of a Crew someone turned on. */}
+              {data.cannot_host_yet ? (
+                i18nT('pages.settings.remoteControlCard.cannot_host_yet')
+              ) : data.connecting ? (
                 i18nT('pages.settings.remoteControlCard.connecting')
               ) : restartHere ? (
                 <Trans

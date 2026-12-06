@@ -661,6 +661,8 @@ describe('every api method issues one well-formed /api request', () => {
     // A decide takes the typed target it is bound to, not a bare id.
     decideApproval: [{ origin: 'native', id: 'sw-1', slot: 'sw-2', mid: 'sw-3' }, 'approve'],
     memoryRecordHistory: ['member-reviewer', { kind: 'fact', id: 'user.contact' }, 25, 0],
+    // A Start takes what to copy as an object: hand picks or a selection.
+    memoryCopyJobStart: ['member-source', 'member-target', 'press-0001', '', { items: [{ kind: 'fact', id: 'user.contact' }] }],
     // `invokeFileMenuItem(item, ctx)`: the URL is `item.endpoint`.
     invokeFileMenuItem: [
       { id: 'send', app: 'doc-store', endpoint: '/api/apps/doc-store/send' },

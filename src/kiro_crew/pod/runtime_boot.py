@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, pod_host_sign_in
 from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pod import env_overrides, launchd
@@ -206,6 +206,10 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
         checkout,
         skip_model_download=runtime.embeddings_disabled(env_data),
     )
+    # Only the pod's gateway (the unit's main process) is lent the host's sign-in;
+    # a `pod exec` command is another process the host refuses, so it keeps the
+    # pod's own sign-in instead of picking a bundle engine it cannot authenticate.
+    env.pop(pod_host_sign_in.SOCKET_ENV, None)
     env.update(env_overrides.overrides_from_env_data(env_data)[0])
     return bin_path, env
 
@@ -693,7 +697,14 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
 
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
     embedless = runtime.embeddings_disabled(env_data)
-    pod_env = runtime.build_pod_env(cfg, home_dir, port, checkout, skip_model_download=embedless)
+    pod_env = runtime.build_pod_env(
+        cfg,
+        home_dir,
+        port,
+        checkout,
+        skip_model_download=embedless,
+        host_home=env_data.get(pod_host_sign_in.HOST_HOME_KEY, ""),
+    )
     # Applied after the scrub, which is safe because only allowlisted test-seam
     # keys are read; a hand-edited value that fails the check is named and dropped.
     overrides, refused_overrides = env_overrides.overrides_from_env_data(env_data)

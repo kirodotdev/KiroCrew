@@ -78,9 +78,7 @@ def _task(board: dict[str, Any], title: str) -> dict[str, Any]:
     return matched[0]
 
 
-# --------------------------------------------------------------------------- #
 # the shape, which another template reads
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_is_registered_as_a_slot_fold() -> None:
@@ -181,9 +179,7 @@ def test_the_fold_never_reads_the_whole_log() -> None:
     assert projection._FOLDS["workstreams"].affects == projection.WORKSTREAMS_TYPES
 
 
-# --------------------------------------------------------------------------- #
 # the join: a task's cost is its bound worker's spend
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_is_costed_by_its_bound_worker_session() -> None:
@@ -258,9 +254,7 @@ def test_one_worker_on_two_items_is_counted_once_in_the_board_total() -> None:
     assert board["credits"] == 4.0
 
 
-# --------------------------------------------------------------------------- #
 # the nesting link: which task a nested board hangs under
-# --------------------------------------------------------------------------- #
 
 
 def _nested() -> list[Entry]:
@@ -551,9 +545,7 @@ def test_a_charge_with_no_opener_is_stated_not_assigned() -> None:
     assert _board(value, "g")["credits_reported"] is False
 
 
-# --------------------------------------------------------------------------- #
 # what came of it, and what needs me
-# --------------------------------------------------------------------------- #
 
 
 def test_the_counts_answer_what_is_done_and_what_needs_me() -> None:
@@ -871,9 +863,7 @@ def test_a_slot_reused_for_a_second_board_keeps_them_apart() -> None:
     assert [task["title"] for task in _board(value, "second board")["tasks"]] == ["new task"]
 
 
-# --------------------------------------------------------------------------- #
 # the caps, which are what make the fold's state bounded
-# --------------------------------------------------------------------------- #
 
 
 def test_tasks_past_the_cap_are_counted_rather_than_dropped_silently() -> None:
@@ -950,9 +940,7 @@ def test_the_step_does_not_edit_the_state_it_was_given() -> None:
     assert held_items == {}, "the earlier state's board grew an item"
 
 
-# --------------------------------------------------------------------------- #
 # the unit walk: every board the fold SHOWS it must be able to COST
-# --------------------------------------------------------------------------- #
 
 
 class _Handle:
@@ -988,9 +976,7 @@ def _chain(monkeypatch: pytest.MonkeyPatch, binds: dict[str, list[tuple[str, str
     )
 
 
-# --------------------------------------------------------------------------- #
 # how long a row has been quiet, and whether the fold is advancing at all
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_carries_the_time_its_worker_last_spoke() -> None:
@@ -1145,9 +1131,7 @@ def test_an_out_of_order_entry_does_not_pull_the_folds_stamp_backwards() -> None
     assert value["last_entry_at"] == projection._work_iso(NOON + 8 * HOUR)
 
 
-# --------------------------------------------------------------------------- #
 # what one task's drawer reads: the ruling, and the item's own narrative
-# --------------------------------------------------------------------------- #
 
 
 def _evented(action: str, text: str, kind: str, **data: Any) -> Entry:
@@ -1327,9 +1311,7 @@ def test_an_events_text_is_cut_for_the_page_it_travels_in() -> None:
     assert len(text) == projection.TEXT_LIMIT
 
 
-# --------------------------------------------------------------------------- #
 # the agentic value the lead writes beside the fold
-# --------------------------------------------------------------------------- #
 
 
 def _manifest(ftype: str = "array") -> TemplateManifest:

@@ -199,9 +199,10 @@ class WeixinDispatcher:
             attachments_dropped=len(inbound.attachments or ()),
             attachment_names=attachment_names(inbound.attachments or []),
         )
-        # Weixin dispatches inline on its long-lived poll task. A task-done lease
-        # would therefore stay held until disconnect and defer every later update;
-        # this scope releases exactly when this one callback returns.
+        # The transport's receive() awaits this inline on its caller's task, which
+        # may be long-lived. A task-done lease could therefore stay held until
+        # disconnect and defer every later update; this scope releases exactly
+        # when this one callback returns.
         async with hold_inbound_callback(
             self.sessions,
             channel_type="weixin",

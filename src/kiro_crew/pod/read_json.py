@@ -124,6 +124,36 @@ def pin(cfg: PodConfig, name: str) -> dict[str, str | None]:
     return {"pin": PIN_PINNED, "checkout": expanded}
 
 
+def pin_refusal(cfg: PodConfig, name: str, expected: str) -> str | None:
+    """Why pod *name* is not pinned to the checkout *expected*, or ``None`` when it is.
+
+    The compare-and-act half of ``pod down --expect-checkout``, called under the pod's
+    lock: only a :data:`PIN_PINNED` read of :func:`pin` whose checkout is the same
+    directory as *expected* answers ``None``. Sameness is the file system's identity
+    (``os.path.samefile``: device and inode, or volume and file index on Windows), so two
+    checkouts whose paths differ only in case are two checkouts wherever the directory
+    is case-sensitive. Only when one of the two does not exist is it the resolved paths,
+    compared exactly and never case-folded. An absent, unset or unreadable pin, another
+    checkout, an empty *expected* and a path whose identity cannot be read each answer the
+    reason, so the caller refuses before it stops anything.
+    """
+    if not expected:
+        return "no checkout was named to expect"
+    pinned = pin(cfg, name)
+    if pinned["pin"] != PIN_PINNED or not pinned["checkout"]:
+        return f"the pod's checkout pin is {pinned['pin']}"
+    try:
+        same = os.path.samefile(pinned["checkout"], expected)
+    except FileNotFoundError:
+        try:
+            same = os.path.realpath(pinned["checkout"]) == os.path.realpath(expected)
+        except (OSError, RuntimeError, ValueError):
+            return "the pinned checkout cannot be compared"
+    except (OSError, RuntimeError, ValueError):
+        return "the pinned checkout cannot be compared"
+    return None if same else "the pod is pinned to another checkout"
+
+
 def build(cfg: PodConfig, name: str, pinned: dict[str, str | None]) -> dict[str, Any] | None:
     """Whether the checkout ``pod up`` would boot for *name* is built, or ``None``.
 

@@ -777,9 +777,10 @@ class TestFetchBundle:
 
     @pytest.mark.asyncio
     async def test_repo_copy_of_the_pin_filename_refuses_the_bundle(self):
-        # Our pin is appended AFTER the collision check, so the check has to
-        # RESERVE the name. Dropping the repository's file instead would be one
-        # more silent omission; overwriting it would be worse.
+        # Our pin is appended AFTER the collision check, so the repository's own
+        # copy has to refuse the bundle: the path allowlist admits no leading dot.
+        # Dropping the repository's file instead would be one more silent
+        # omission; overwriting it would be worse.
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10), (gh.PIN_FILENAME, 10))},
             text_routes={

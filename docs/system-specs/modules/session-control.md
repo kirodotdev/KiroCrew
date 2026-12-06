@@ -2845,16 +2845,19 @@ a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would
 silently skip everything in between. The caller falls back to a tail read.
 
-A local `session_read_message` reply (not a `crew` read, which `run_crew_read`
-renders) is never torn by the tool-reply cut, which keeps the
+A `session_read_message` reply, local or `crew` (`run_crew_read` renders the crew one
+through the same helper), is never torn by the tool-reply cut, which keeps the
 first `MAX_RESPONSE_LEN` characters of the sanitized reply and so would drop the newest
 rows and the `Pass since=` line. `mcp_session_read_fit.fit_read_reply` measures the
 rendered reply after the same `sanitize_string` pass; when it passes the cut, rows are
 left out until it is under `MAX_READ_REPLY_CHARS` (`MAX_RESPONSE_LEN` less 10,000). A
 tail read leaves out its oldest rows and keeps its cursor; a `since` read leaves out its
 newest and its cursor resumes at the first one left out, so `total` past it tells the
-caller to read again at once. At least one row stays. A reply the cut keeps whole is
-unchanged, and the HTTP read itself always returns every row in its window.
+caller to read again at once. At least one row stays; a crew row carries no length cap
+(the local read caps each at `MAX_READ_CONTENT_CHARS`), so one that passes the cut alone
+is cut short to fit and ends `…[truncated]`. A crew tail read of a running session keeps
+its "no cursor" line. A reply the cut keeps whole is unchanged, and the HTTP read itself
+always returns every row in its window.
 
 `running` is what makes the loop terminable: `running: false` with an empty
 window means the target finished and went idle, which is different from "nothing

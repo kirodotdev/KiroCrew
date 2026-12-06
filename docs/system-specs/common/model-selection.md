@@ -944,6 +944,22 @@ its own once the cache refreshes with a list that carries it.
   A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
+- The Bots list (Customize ▸ Bots, card and list view) shows the model a Bot
+  sets itself: each `GET /api/agents` row carries `own_model`, the
+  handler-added `resolve_agent_tier_model` answer (the crew pin,
+  `templates.<name>.model` or the template file's `model`; `""` for a project
+  row), judged on the harness the Bot's chats start on, as the editor's
+  resolved-model readout judges it (its harness pin or the KAS its worker spec
+  needs, else `agent.member_acp_backend` for a Bot with a member id, else the
+  Settings harness), and masked like `model` because a template file is agent-
+  and package-writable. It reads Inherited only when `own_model` is
+  empty. The row's `model` stays the crew pin alone, which the editor writes
+  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  (the editor's model field) carries the "switch a bot over to auto" term, so
+  "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
+  Default Model. find_ui needs the content words both sides share to be 60% of
+  all the content words either side has, so the third content word ("over")
+  keeps "bot auto reply" from matching it.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
   own login is missing or expired; `markModelsAuthRequired` in
   `providers/adapters/acp.ts`), both composer pickers and the Settings ▸ Chat

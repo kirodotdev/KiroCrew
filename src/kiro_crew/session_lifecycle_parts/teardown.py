@@ -72,8 +72,9 @@ def _pid_is_still_held(
     shutdown already released what it held. A dead runtime's holdings are not
     counted, so a crashed process is still reaped and its children swept.
 
-    Asked only for a session on a SHARED chat runtime; every other reset keeps
-    its force-kill and child sweep unchanged.
+    A session on a SHARED chat runtime counts both. Every other reset passes
+    ``RUNTIME_TENANCY.claims_on_pid`` as *holders*, so only a tenancy spares its
+    process.
     """
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
@@ -397,14 +398,23 @@ async def reset(
             # A shared chat runtime (``chat_runtime_sharing`` preview) outlives
             # one session's shutdown by design: its co-tenants hold it and the
             # last to leave kills it. So a pid still held by anyone else is left
-            # alone, and so are its children.
-            shared_with_others = is_shared_chat_runtime(session.provider) and _pid_is_still_held(
-                pid, log_label=f"Reset {key}"
+            # alone, and so are its children. Any other runtime is left alone only
+            # for a TENANCY: a session-sharing sub-agent bound to or mid-turn on
+            # it, which the gate just refused the shutdown's kill for. A lease
+            # left on such a runtime does not spare it.
+            shared_with_others = _pid_is_still_held(
+                pid,
+                holders=(
+                    None
+                    if is_shared_chat_runtime(session.provider)
+                    else RUNTIME_TENANCY.claims_on_pid
+                ),
+                log_label=f"Reset {key}",
             )
             if shared_with_others:
                 logger.info(
-                    "Reset %s: PID %d still serves other live sessions; leaving it and "
-                    "its children alone",
+                    "Reset %s: PID %d is still held by another session or sub-agent; "
+                    "leaving it and its children alone",
                     key,
                     pid,
                 )

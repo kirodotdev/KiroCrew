@@ -61,7 +61,7 @@ otherwise easy to argue backwards:
   SPEC-DECLARED server, because nothing here can resolve a marker against the
   admin's catalog. It does NOT withhold Crew's own control plane, which is
   re-derived from the managed source rather than read from the spec. That is
-  kiro-cli parity, not an exemption: ``agent._install_agent_spec`` stamps the
+  kiro-cli parity, not an exemption: ``agent._enforce_managed_mcp_ownership`` stamps the
   managed servers with ``"type": "registry"`` precisely so the client keeps them
   under registry mode, and ``agent._mcp_registry_mode`` records their
   disappearance as the defect ("the features they carry (``spawn_run``,

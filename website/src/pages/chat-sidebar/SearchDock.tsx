@@ -163,10 +163,10 @@ export const FOLDER_SORT_LABEL_KEY: Record<FolderSortMode, string> = {
  *  runs-elsewhere chips, mounted only where InstanceTabBar is not: an embedded pane (the bar never
  *  polls there) and a top-level /embed/* route (that layout has no top bar).
  *  Everywhere else the bar shows the same failure, so a second notice would
- *  duplicate it. Both surfaces stay silent on exactly one denial, decided by
- *  the shared `isInstancesDisabledError`: the gateway's own `instances_disabled`
- *  403 (the feature is simply off). The route's other 403s (non-owner,
- *  Slack-origin) are real authorization failures and show on both. */
+ *  duplicate it. Both stay silent on two denials: `instances_disabled` (the feature
+ *  is off, `isInstancesDisabledError`) and `owner_only` (the list is not this
+ *  person's to read, `isPermissionRefusal`). The route's other 403s
+ *  (Slack-origin) are real authorization failures and show on both. */
 function RemoteCrewNamesError() {
   const { pathname } = useLocation()
   const topBarAbsent = isEmbeddedPane() || pathname.startsWith('/embed/')
@@ -176,7 +176,7 @@ function RemoteCrewNamesError() {
     queryFn: () => api.listInstances(),
     enabled: topBarAbsent,
   })
-  if (!topBarAbsent || !error || isInstancesDisabledError(error)) return null
+  if (!topBarAbsent || !error || isInstancesDisabledError(error) || isPermissionRefusal(error)) return null
   // Lead with what failed in product terms; the server's text follows it.
   const detail = errMessage(error)
   return (

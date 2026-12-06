@@ -857,7 +857,7 @@ class ConversationLog:
         return self._read_projection.read_rotated_messages(key)
 
     def chain_mid_rotation(self, key: str) -> bool:
-        """See ``HistoryReadProjection.chain_mid_rotation``."""
+        """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
     def read_messages_chained_page(

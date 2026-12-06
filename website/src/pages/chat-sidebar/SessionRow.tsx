@@ -4,7 +4,7 @@
  *  (./rows) and its one `actions` object; the row's memo compares both. */
 import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
-import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon } from 'lucide-react'
+import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppDispatch, useAppSelector, type RootState } from '../../store'
@@ -33,7 +33,7 @@ import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { KasRowNeedsYou, useKasSessionRowStatus } from '../../components/workflows/kas/useKasSessionRowStatus'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
-import { hasLiveSessionWork } from '../chat/sessionLane'
+import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
@@ -387,7 +387,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   useCrewWorkClock(s.crew_work ? [s.crew_work] : [])
   // A Crew Mode root whose own turn is idle is still working while one of its
   // crew members runs; its conductor mode tag flows for either. Only crew roots scan.
-  const crewWorking = useAppSelector(st => crewRoot && (hasLiveSessionWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
+  const crewWorking = useAppSelector(st => crewRoot && (hasRunningWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
   const goalLoop = automation?.kind === 'legacy_goal_loop' ? automation : undefined
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   // {count, name, phase} of this slot's running workflow fan-out, or undefined.
@@ -696,12 +696,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
+    const queuedForAdmission = !!s.running && !!s.admission_queued
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
         ? subagentLabel
         : s.running
-          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
             : (s.last_message || '')
@@ -991,17 +992,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A spinner, not a pulsing dot: "actively working" is the one state
         // with a definite direction, and rotation reads as progress where a
         // fading dot reads as a mere marker.
-        key: 'running',
+        key: queuedForAdmission ? 'admission_queued' : 'running',
         when: isRunning && (!monitorOwnsRunning || s.running),
         build: () => {
-          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           // `title` because this is the one status text that is unbounded — a tool
           // phase can name a long command — and the line truncates. The gutter
           // glyph used to carry that tooltip, so it has to move with it, or a
           // truncated tool status becomes unreadable rather than abbreviated.
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
-              <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />{text}
+              {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
             </div>
           )
         },
@@ -1100,6 +1101,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
+        case 'admission_queued': return i18nT('sharedCrew.queued_send')
         default: return ''
       }
     }

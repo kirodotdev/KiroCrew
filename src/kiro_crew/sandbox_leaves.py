@@ -585,6 +585,23 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # carries no setting, and the vector-memory publish takes it from wherever it runs.
     "config.json",
     "config.local.json",
+    # The cron job store. A record decides what runs on a schedule, under which
+    # session key and with which approval mode, and the running gateway loads a
+    # changed file on its next tick, so a sandboxed writer could schedule work of
+    # its own choosing. Every in-sandbox cron tool call goes through the gateway
+    # (``mcp_cron._call_tool`` posts to ``/api/crons/tools``), which writes the
+    # store outside the sandbox; an in-sandbox ``kirocrew cron`` write is refused
+    # with a pointer to those tools (``cli_commands_cron``). Reads stay open.
+    # Sealed as the DIRECTORY ``cron-store``, not as the file: the gateway saves by
+    # renaming a temp file over the store, which detaches a bind mount on the file
+    # itself, and a directory bind keeps every name under it sealed for the whole session.
+    "cron-store",
+    # The pre-relocation job store, at the top of the data home. A gateway that has not
+    # moved it into ``cron-store`` yet still reads it, so it is read-only here too, and
+    # the name stays on the read gate and the child mask. Nothing creates it any more;
+    # a name that is absent is not bound, and one that appears later is set aside by the
+    # move, never taken as the store (``cron_service.store_location``).
+    "crons.json",
     # Recorded consent to send conversation state to the external decision
     # provider. Same class as ``aws_service_consent.json``: a writable grant lets
     # an auto-approved agent switch on, for itself, the egress of the messages it
@@ -974,9 +991,6 @@ _CREW_SANDBOX_VISIBLE_LEAVES: tuple[str, ...] = (
     # How an in-sandbox MCP server authenticates back to the dashboard. Masking it
     # breaks cron triggering, screencast, and the Sage review driver.
     ".local_secret",
-    # ``mcp_cron`` builds a ``CronService(base_dir=config_dir())`` in-sandbox and both
-    # reads and rewrites the job store through it.
-    "crons.json",
 )
 
 
@@ -1046,6 +1060,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     ".local_secret",
     # Capability-bearing job state: a cron entry carries the session key its run
     # executes under, so a readable store leaks that key and a writable one mints work.
+    "cron-store",
     "crons.json",
     # Durable cross-session capability, and the reason this entry reads as a
     # surprise: the leaf name says "bindings", but a binding FILE carries the raw

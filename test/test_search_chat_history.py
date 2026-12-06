@@ -11,6 +11,7 @@ import builtins
 import io
 import json
 import os
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -20,6 +21,12 @@ from kiro_crew import history_listing_memo, mcp_core
 from kiro_crew.history import ConversationLog, transcript_stem
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.validation import (
+    GET_CHAT_SESSION_SCHEMA,
+    MAX_RESPONSE_LEN,
+    build_tool_response,
+    sanitize_string,
+)
 
 #: A credential the rule table masks (an AWS key ID is an identifier and stays visible).
 _TOKEN = github_classic(seed=11)
@@ -538,23 +545,20 @@ class TestRepeatToolCallReads:
 
 
 class TestDateFilter:
-    def test_after_filter_excludes_old_sessions(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "bound, date",
+        [
+            # a future 'after' date drops today's freshly-written sessions
+            pytest.param("after", "2099-01-01", id="after_filter_excludes_old_sessions"),
+            # a past 'before' date drops today's sessions (modified now)
+            pytest.param("before", "2000-01-01", id="before_filter_excludes_recent_sessions"),
+        ],
+    )
+    def test_filter_excludes_sessions(self, tmp_path, monkeypatch, bound, date):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         _seed_sessions(tmp_path)
-        # A future 'after' date should drop today's freshly-written sessions.
-        out = mcp_core._call_tool_inner(
-            "search_chat_history", {"query": "redis", "after": "2099-01-01"}
-        )
-        assert "No matching conversations" in out  # EB-7
-
-    def test_before_filter_excludes_recent_sessions(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        _seed_sessions(tmp_path)
-        # A past 'before' date should drop today's sessions (modified now).
-        out = mcp_core._call_tool_inner(
-            "search_chat_history", {"query": "redis", "before": "2000-01-01"}
-        )
-        assert "No matching conversations" in out  # EB-7
+        out = mcp_core._call_tool_inner("search_chat_history", {"query": "redis", bound: date})
+        assert "No matching conversations" in out
 
     def test_wide_window_includes_match(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -670,6 +674,162 @@ class TestGetChatSessionWorkspaceGate:
             "get_chat_session", {"session_key": "dashboard_chat-beta", "all_workspaces": True}
         )
         assert "secret beta content" in out
+
+
+# ── A long read and the tool-reply cut ──
+#
+# The tool layer keeps the first ``MAX_RESPONSE_LEN`` characters of a sanitized reply,
+# so a long read must arrive whole and name the ``max_messages`` that reads the rest,
+# and a reply that fits must not change.
+
+_LONG_KEY = "dashboard_chat-long"
+_LONG_ROW = re.compile(r"\*\*(?:User|Assistant):\*\* \[m(\d+)\] ")
+_READ_REST = re.compile(
+    r"Call get_chat_session again with the same arguments and max_messages=(\d+) to read "
+    r"the last \1;"
+)
+#: How many messages a read with no ``max_messages`` asks for.
+_DEFAULT_READ = next(f.default for f in GET_CHAT_SESSION_SCHEMA.fields if f.name == "max_messages")
+
+
+def _seed_long(tmp_path, monkeypatch, sizes, fill="x", key=_LONG_KEY, lead=""):
+    """One transcript, user and assistant in turn; each message's line as the reply shows it."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    log = ConversationLog(base_dir=sessions)
+    rows = []
+    for n, size in enumerate(sizes):
+        role = "user" if n % 2 == 0 else "assistant"
+        text = f"[m{n}] " + (lead if n == 0 else "") + fill * size
+        log.append(key, role, text)
+        rows.append(f"**{role.title()}:** {text}")
+    return rows
+
+
+def _read_long(key=_LONG_KEY, **args):
+    """The reply the handler returns, and the text a caller receives after the cut."""
+    out = mcp_core._call_tool_inner("get_chat_session", {"session_key": key, **args})
+    return out, build_tool_response(out)["content"][0]["text"]
+
+
+def _whole_rows(sent, rows):
+    """The messages *sent* carries, in reply order; each one must be whole, as sanitized."""
+    found = []
+    for line in sent.splitlines():
+        if match := _LONG_ROW.match(line):
+            found.append(int(match.group(1)))
+            whole = sanitize_string(f".{rows[found[-1]]}.")[1:-1]
+            assert line == whole, f"message {found[-1]} arrived cut"
+    return found
+
+
+def _as_rendered_today(rows, key=_LONG_KEY):
+    lines = [f"\U0001f4dc Conversation: **{key}**  ·  `{key}`", ""]
+    for row in rows:
+        lines += [row, ""]
+    return mcp_core._redact_history_output("\n".join(lines))
+
+
+# U+0344 is one character in the transcript and two once the reply is NFC-normalized.
+@pytest.mark.parametrize(
+    "sizes,fill,max_messages",
+    [
+        ([1500, 3500] * 25, "x", None),
+        ([2000] * 50, "x", None),
+        ([1000] * 200, "x", 200),
+        ([1200] * 50, "\u0344", None),
+    ],
+    ids=["worker-chat-50x2500", "50x2000", "200x1000", "nfc-lengthened-50x1200"],
+)
+def test_a_long_read_arrives_whole_and_names_the_rest(
+    tmp_path, monkeypatch, sizes, fill, max_messages
+):
+    rows = _seed_long(tmp_path, monkeypatch, sizes, fill)
+    wanted = list(range(len(rows) - (max_messages or _DEFAULT_READ), len(rows)))
+    args = {"max_messages": max_messages} if max_messages else {}
+
+    seen = []
+    calls = 0
+    while calls < len(wanted):
+        out, sent = _read_long(**args)
+        calls += 1
+        assert len(sanitize_string(out)) <= MAX_RESPONSE_LEN, (
+            f"get_chat_session answered {len(sanitize_string(out)):,} chars for "
+            f"{len(wanted)} messages of about {sum(sizes) // len(sizes):,} chars; the "
+            f"{MAX_RESPONSE_LEN:,}-char cut tears a message and drops every newer one"
+        )
+        seen += _whole_rows(sent, rows)
+        rest = _READ_REST.search(sent)
+        if not rest:
+            break
+        args = {"max_messages": int(rest.group(1))}
+
+    assert calls > 1, "the read did not fit one reply, so its first reply names the rest"
+    assert seen == wanted, "the replies hold every message of the read once, in order"
+
+
+def test_a_fitted_read_still_redacts_the_messages_it_keeps(tmp_path, monkeypatch):
+    rows = _seed_long(tmp_path, monkeypatch, [2000] * 50, lead=f"token {_TOKEN} ")
+
+    out, sent = _read_long()
+
+    assert _READ_REST.search(sent), "the read was fitted"
+    assert _whole_rows(sent, [mcp_core._redact_history_output(row) for row in rows])[0] == 0
+    assert _TOKEN not in out
+
+
+def test_the_oldest_message_past_the_budget_still_names_the_rest(tmp_path, monkeypatch):
+    rows = _seed_long(tmp_path, monkeypatch, [120_000] + [1000] * 9)
+
+    _, sent = _read_long()
+    rest = _READ_REST.search(sent)
+
+    assert rest and int(rest.group(1)) == 9, "the note under the title survives the cut"
+    _, sent = _read_long(max_messages=9)
+    assert _whole_rows(sent, rows) == list(range(1, 10))
+
+
+def test_a_newest_message_past_the_budget_leaves_the_older_ones_whole(tmp_path, monkeypatch):
+    rows = _seed_long(tmp_path, monkeypatch, [1000] * 9 + [120_000])
+
+    out, sent = _read_long()
+
+    assert len(sanitize_string(out)) <= MAX_RESPONSE_LEN
+    assert _whole_rows(sent, rows) == list(range(9))
+    assert int(_READ_REST.search(sent).group(1)) == 1
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [[500] * 10, [1000] * 50, [120_000]],
+    ids=["short-chat", "50x1000", "one-message-past-the-cut"],
+)
+def test_a_read_the_fit_cannot_improve_is_unchanged(tmp_path, monkeypatch, sizes):
+    rows = _seed_long(tmp_path, monkeypatch, sizes)
+
+    out, _ = _read_long()
+
+    assert out == _as_rendered_today(rows)
+
+
+def test_a_reply_exactly_at_the_cut_is_unchanged(tmp_path, monkeypatch):
+    """Measured as sanitized: a reply of exactly the cut is unchanged, one more character is fitted."""
+    _seed_long(tmp_path, monkeypatch, [2000] * 49 + [1], key="dashboard_chat-0")
+    probe, _ = _read_long("dashboard_chat-0")
+    pad = MAX_RESPONSE_LEN - len(sanitize_string(probe))
+
+    edge = _seed_long(tmp_path, monkeypatch, [2000] * 49 + [1 + pad], key="dashboard_chat-1")
+    out, _ = _read_long("dashboard_chat-1")
+    assert len(sanitize_string(out)) == MAX_RESPONSE_LEN
+    assert out == _as_rendered_today(edge, "dashboard_chat-1")
+
+    past = _seed_long(tmp_path, monkeypatch, [2000] * 49 + [2 + pad], key="dashboard_chat-2")
+    out, sent = _read_long("dashboard_chat-2")
+    shown = _whole_rows(sent, past)
+    assert len(sanitize_string(out)) <= MAX_RESPONSE_LEN
+    assert shown == list(range(len(shown)))
+    assert int(_READ_REST.search(sent).group(1)) == len(past) - len(shown)
 
 
 class TestLineTightenedBetweenCheckAndRead:

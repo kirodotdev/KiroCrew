@@ -418,6 +418,33 @@ def _warn_backend_not_stopped(app_name: str) -> None:
     )
 
 
+def _refuse_sandboxed_app_cron_write(app_name: str, command: str, *, enabling: bool) -> None:
+    """Refuse a file-only app command whose cron step would write the sealed store.
+
+    Runs before the command changes anything, so a refusal never leaves an app
+    half-enabled. Only an app that has cron jobs to register or remove is refused;
+    one with none touches no store.
+    """
+    from kiro_crew.apps.bridges import _admitted_app_cron_defs
+    from kiro_crew.cron_service.store import _read_job_records
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal, store_path
+
+    refusal = sandbox_store_refusal(
+        command,
+        "Start the gateway so this goes through it, or run it from your own terminal.",
+    )
+    if refusal is None:
+        return
+    if enabling:
+        owns = bool(_admitted_app_cron_defs(app_name)[0])
+    else:
+        records = _read_job_records(store_path(config_dir()))[0]
+        owns = any(r.get("created_by") == f"app:{app_name}" for r in records)
+    if owns:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
+
+
 def _cleanup_app_crons_from_scheduler(app_name: str) -> int:
     """Remove app-owned cron jobs from the shared scheduler store before disable/uninstall.
 
@@ -863,6 +890,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             return
         if _run_app_action_through_gateway("enable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app enable", enabling=True)
         _register_unrecorded_builtin(args.name)
         result = enable_app(args.name)
         if result.ok:
@@ -935,6 +963,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             return
         if _run_app_action_through_gateway("disable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app disable", enabling=False)
         _register_unrecorded_builtin(args.name)
         _cleanup_app_crons_from_scheduler(args.name)
         # Flip the authoritative flag BEFORE tearing resources down. A running gateway
@@ -994,6 +1023,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             payload={"purge_data": bool(getattr(args, "purge_data", False))},
         ):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app uninstall", enabling=False)
         # Precondition before anything destructive: the same reason the dashboard
         # handler checks here rather than inside uninstall_app. deregister_app()
         # below is irreversible, so a grant that cannot be dropped has to abort

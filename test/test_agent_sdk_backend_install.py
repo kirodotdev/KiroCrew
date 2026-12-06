@@ -1050,6 +1050,8 @@ class TestEndpointPayloadShape:
                 "installed",
                 "missing_components",
                 "install_command",
+                # Text for an install no one command performs (Antigravity); MISSING-only.
+                "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
                 "restart_required",
@@ -1104,6 +1106,7 @@ class TestEndpointPayloadShape:
             "installed": "installed",
             "missing_components": [],
             "install_command": "",
+            "install_instructions": "",
             "found_version": "",
             "restart_required": False,
             # Kiro CLI is not an enforced harness, so no host refuses it.

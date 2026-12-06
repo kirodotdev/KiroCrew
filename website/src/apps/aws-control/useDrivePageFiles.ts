@@ -337,6 +337,14 @@ export function useDrivePageFiles(account: string) {
     qc.invalidateQueries({ queryKey: appKey(['drive-search', account]) })
   }
 
+  /** The strip is one slot and a multi-file drop can fail several files, so a
+   *  failure is appended to the ones already shown instead of replacing them.
+   *  The hand-off carries the latest wire error; a refused name has none. */
+  const addUploadError = (failure: Failure) =>
+    setUploadError((prev) =>
+      prev ? { message: `${prev.message} ${failure.message}`, error: failure.error ?? prev.error } : failure,
+    )
+
   const uploadMut = useMutation({
     // The KEY is the caller's, not derived from the browse path here: the
     // Upload button targets the open folder, while a drag-drop names the
@@ -348,7 +356,7 @@ export function useDrivePageFiles(account: string) {
     // silently — nothing renders it, so the user believes it uploaded. The
     // name is interpolated because a multi-file drop shares one error line.
     onError: (e: unknown, vars: { file: File; key: string }) => {
-      setUploadError({
+      addUploadError({
         message: i18nT('apps.awsControl.console.drive_upload_failed', {
           name: vars.key.split('/').pop() ?? vars.key,
         }),
@@ -441,7 +449,7 @@ export function useDrivePageFiles(account: string) {
     setUploadError(null)
     for (const file of Array.from(list)) {
       if (!KEY_SEGMENT.test(file.name)) {
-        setUploadError({ message: i18nT('apps.awsControl.console.drive_bad_name_named', { name: file.name }) })
+        addUploadError({ message: i18nT('apps.awsControl.console.drive_bad_name_named', { name: file.name }) })
         continue
       }
       const prefix = folder || path

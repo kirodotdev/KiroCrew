@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import errno
 import importlib.machinery
 import importlib.util
 import os
@@ -69,6 +70,7 @@ import re
 import shlex
 import shutil  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import signal
+import stat  # noqa: F401 - read by functions rebound from push_guard_squash.py
 import subprocess
 import sys
 import tempfile
@@ -115,6 +117,8 @@ FETCH_STALL_S = 120
 # The commit-msg hook and signing are user code that may prompt; they get
 # longer, and the caller's terminal and environment.
 HOOK_TIMEOUT_S = 1800
+# What git runs a hook with when the kernel will not execute the file (no `#!` line).
+_HOOK_SHELL = "/bin/sh"
 # How much of a failed command's output a refusal quotes: the END of it,
 # where git and a hook put the reason.
 _STDERR_CAP = 300
@@ -128,6 +132,8 @@ _LISTED_PATHS = 20
 _TODO_HEAD_CHARS = 64 * 1024
 # `git hook run` (and its --ignore-missing) first shipped in this git.
 _HOOK_RUN_GIT = (2, 36)
+# `git merge-tree --write-tree` first shipped in this git.
+_MERGE_TREE_GIT = (2, 38)
 
 # Files inside git's own directory, so none is ever committed.
 _MESSAGE_PREFIX = "prepare-pr-commit-msg-"
@@ -369,16 +375,32 @@ def _wait(proc, timeout, stall, out, errf):
             return True
 
 
-def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False, cwd=None):
+def run_child(
+    argv,
+    env,
+    timeout=None,
+    input=None,
+    stall=None,
+    interactive=False,
+    cwd=None,
+    hook=False,
+    executable=None,
+):
     """Spawn ``argv`` and wait for it; return a ChildResult (shared by both scripts).
 
     stdout and stderr are temporary FILES, not pipes: a hook can background a
     child that inherits them, and waiting for a pipe's end would wait for
-    that child, not for git.  An ``interactive`` child (hooks, signing) gets
+    that child, not for git.  An ``interactive`` child (``git hook run``, signing) gets
     the caller's stdin and stderr instead, so a prompt reaches the user and
     git's own messages are shown as they happen; its ``err`` is empty.  A
-    child stopped at a bound has ``timed_out`` set; on any interrupt it is
-    stopped and reaped before re-raising.  A missing executable reports 127.
+    ``hook`` is started as ``git hook run`` starts one: stdin from the null
+    device, its stdout and stderr onto the caller's stderr, and a file the
+    kernel will not execute (no ``#!`` line) run by _HOOK_SHELL; it is
+    stopped like every other child (_stop).  ``executable``, when given, is the
+    file exec'd, with ``argv[0]`` only its ``$0``.  A child stopped at a bound has
+    ``timed_out`` set; on any
+    interrupt it is stopped and reaped before re-raising.  A missing
+    executable reports 127.
 
     A ``.cmd``/``.bat`` launch makes cmd.exe the parser of every argument, so
     one carrying a cmd.exe metacharacter is refused (126), never run.
@@ -404,11 +426,14 @@ def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False
             stdin = source
         try:
             try:
-                proc = subprocess.Popen(
+                proc = _spawn(
                     argv,
+                    hook,
+                    executable,
                     stdin=stdin,
-                    stdout=out,
-                    stderr=None if interactive else errf,
+                    # File descriptor 2 is this process's stderr, whatever sys.stderr is now.
+                    stdout=2 if hook else out,
+                    stderr=None if interactive or hook else errf,
                     env=env,
                     cwd=cwd,
                 )
@@ -427,6 +452,27 @@ def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False
         out.seek(0)
         errf.seek(0)
         return ChildResult(proc.returncode, out.read(), errf.read(), timed_out)
+
+
+def _spawn(argv, hook, executable, **popen_args):
+    """Popen ``argv``; a ``hook`` the kernel refuses to execute runs under _HOOK_SHELL.
+
+    git starts a hook the same way: a script with no ``#!`` line fails exec with
+    ENOEXEC, and git then hands it to the shell. The hook stays in the guard's process
+    group, as every child does (_stop).
+    shortcut: a hook stopped at its bound is stopped alone, as a stopped `git hook run` is,
+    so a child it started in the background can outlive the refused squash. Upgrade if such
+    a hook needs stopping whole below git 2.36.
+    """
+    try:
+        if executable:
+            return subprocess.Popen(argv, executable=executable, **popen_args)
+        return subprocess.Popen(argv, **popen_args)
+    except OSError as exc:
+        if not hook or exc.errno != errno.ENOEXEC:
+            raise
+    # The shell is handed argv[0] as git hands it, and finds the file by that name.
+    return subprocess.Popen([_HOOK_SHELL, *argv], **popen_args)
 
 
 def run(args, input=None, env=None, raw=False, timeout=None, stall=None):

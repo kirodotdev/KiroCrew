@@ -83,6 +83,7 @@ import { shortcutEntry } from '../lib/shortcutRegistry'
 import { ariaKeyshortcutsFor, useKeyboardLayout, useShortcutsEnabled } from '../hooks/useNavShortcutHint'
 import type { MobileRosterBarState } from '../components/MobileNavRailContext'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useGuideGate, useGuidePredicate } from '../guide/guidePredicates'
 import { appNavTarget } from '../appNav'
@@ -158,6 +159,10 @@ const APP_LIST_RETURN_FLOOR_MS = 2000
 function ShellTabTitle({ isChat, isPopout, panelLabel, instanceName, tabProduct, totalAttention, locationKey }: {
   isChat: boolean; isPopout: boolean; panelLabel: string; instanceName: string; tabProduct: string; totalAttention: number; locationKey: string
 }) {
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new labels but
+  // dropping the effects that hand them on.
+  useLanguageGeneration()
   // A slot whose title is its key or the backend placeholder has no real title
   // yet (same rule as the chat popout).
   const activeSessionTitle = useAppSelector(s => {
@@ -953,7 +958,7 @@ export function useAppShell() {
     }
   }, [connected, refreshAppNav])
 
-  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting } = useRailBadges(approvalCount)
+  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
   // Discover's nav id in this browser's sidebar hidden set. While it is off the
   // rails draw no Discover row and its updates badge rides the Library row.
@@ -1159,7 +1164,7 @@ export function useAppShell() {
     shellEntered, setShellEntered, mobileNavMounted, mobileNavX, mobileNavPanelRef, mobileNavScrimRef, shellRef,
     mobileNavScrim, closeMobileNavDrawer, setMembersBar, advertisedNavItems, sortedAppGroup, activeAppDragId,
     appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT, appsExpanded,
-    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, shortcutsOpen,
+    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,

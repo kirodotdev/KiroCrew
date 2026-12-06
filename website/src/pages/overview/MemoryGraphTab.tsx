@@ -17,6 +17,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
+import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { KindPills } from './memoryPage/KindPills'
 import type { KindTab } from './memoryPage/memoryListView'
@@ -147,6 +148,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cosmosRef = useRef<CosmosGraph | null>(null)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
+  /** The camera last handed to the canvas, and the camera of the canvas's last draw
+   *  (copied at kcAfterDraw): the names stand on the picture the canvas shows. */
+  const handedViewRef = useRef<View | null>(null)
+  const drawnViewRef = useRef<View | null>(null)
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
   /** The marks' places before the store was read again, kept until the view's new tiles are in. */
@@ -197,6 +202,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const fadeRef = useRef<Fade>({ from: null, to: null, t: 1 })
   const [box, setBox] = useState<Box | null>(null)
   const [picked, setPicked] = useState<GraphBoxPick | null>(null)
+  const copy = useMemoryCopy(store)
   const [selectPending, setSelectPending] = useState(false)
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
@@ -222,8 +228,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const from = labelViews.current.get(l)
     if (!from) return
     // The name rides its point: a title beside its mark keeps its screen gap from it.
+    // A name is placed under the newest view; each move after that follows the camera
+    // the marks were drawn with (the newest view before a graph's first draw), so in a
+    // frame both layers stand on the same camera.
     const size = sizeRef.current
-    const d = followOffset(from, viewRef.current, size, l.at)
+    const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
     // A name the move carries past the canvas edge fades out instead of showing
     // cut; the settle places it whole again. A name the last placement dropped
@@ -239,7 +248,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const followLabels = useCallback(() => { for (const [l, el] of labelEls.current) followLabel(l, el) }, [followLabel])
   const setLabels = useCallback((next: PlacedLabel[]) => {
     if (next.length === 0 && labelsRef.current.length === 0) return
-    for (const l of next) labelViews.current.set(l, { ...viewRef.current })
+    // A name kept from the last placement keeps the camera it was placed under.
+    for (const l of next) if (!labelViews.current.has(l)) labelViews.current.set(l, { ...viewRef.current })
     labelsRef.current = next; labelSink.current(next)
     for (const [l, el] of labelEls.current) if (!next.includes(l)) followLabel(l, el)
   }, [followLabel])
@@ -299,16 +309,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // ---- drawing -------------------------------------------------------------
 
   /** The position motion the current graph runs (an opening or a relayout morph):
-   *  whether one runs, the draw and the change of the shown set that wait for its
-   *  end, the places it moves to and how long it takes, and its two timers. Set
-   *  from cosmos.gl's onTransitionStart/End; reset with the graph (resetMotion). */
-  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
-    { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null })
+   *  whether one runs, the draw, the change of the shown set and the names a re-read's
+   *  morph took down (they wait for its end), the places it moves to and how long it
+   *  takes, and its two timers. Set from cosmos.gl's onTransitionStart/End; reset with
+   *  the graph (resetMotion). */
+  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; names: Set<string> | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
+    { running: false, waiting: false, refresh: null, names: null, final: null, ms: 0, deadline: null, release: null })
   const resetMotion = useCallback(() => {
     const m = motionRef.current
     if (m.deadline !== null) clearTimeout(m.deadline)
     if (m.release !== null) clearTimeout(m.release)
-    motionRef.current = { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null }
+    motionRef.current = { running: false, waiting: false, refresh: null, names: null, final: null, ms: 0, deadline: null, release: null }
   }, [])
   /**
    * Draw what the setters staged. cosmos.gl's render() starts the staged
@@ -329,6 +340,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const g = cosmosRef.current, o = originRef.current
     if (!g || !o) return
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
+    handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
   }, [])
 
@@ -352,6 +364,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The memory each topic name stood on in the last placement (scanOnScreen), by topic. */
   const topicAnchorRef = useRef(new Map<number, string>())
   const placeOverlay = useCallback((keepPrevious = false) => {
+    const m = motionRef.current
+    // While a re-read's morph runs, the names wait for its end (endMotion).
+    if (m.running && m.names) return
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
     const tint = topicColors(clusters, boundsRef.current, colorsRef.current?.dark ?? false).text
@@ -362,8 +377,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // holding hits keep their names, each with its hit count.
     const zoom = zoomFromFit(view, size, boundsRef.current)
     const lit = fadeRef.current.to
-    // The names on screen now: a settle keeps them first and adds others only where there is room.
-    const shownIds = new Set(labelsRef.current.map(l => l.id))
+    // The names on screen now, and those a morph took down: a settle keeps them first and
+    // adds others only where there is room.
+    const shownIds = new Set([...labelsRef.current.map(l => l.id), ...(m.names ?? [])])
+    m.names = null
     // `anchors` stands each name on a drawn memory of its topic instead of the topic's
     // centre, and leaves out a topic with none on screen.
     const topics = (anchors?: Map<number, TopicAnchor>) => {
@@ -655,6 +672,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // The places it moves to are the array cosmos.gl holds: kept for the deadline, not copied.
       motionRef.current.final = pos; motionRef.current.ms = MORPH_MS
       g.render(0, MORPH_MS)
+      // A name stays on its memory through the move: the names of the memories that move
+      // (by morphStart's own test) go now and are placed again where the move ends them;
+      // the others stay as they are.
+      const still = new Set((next.items as GraphNodeRow[]).filter((_, i) => Math.abs(start[i * 2] - pos[i * 2]) <= 1e-3 && Math.abs(start[i * 2 + 1] - pos[i * 2 + 1]) <= 1e-3).map(n => n.id))
+      const stays = (l: PlacedLabel) => still.has(l.anchor ?? l.id)
+      motionRef.current.names = new Set([...(motionRef.current.names ?? []), ...labelsRef.current.filter(l => !stays(l)).map(l => l.id)])
+      setLabels(labelsRef.current.filter(stays))
     } else if (opening && !reducedRef.current) {
       const at = new Map(clusters.map(c => [c.id, c]))
       const start = new Float32Array(pos.length)
@@ -678,7 +702,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // The names are picked again at the settle; until then they ride the camera.
     if (!moving) placeOverlay()
     return true
-  }, [clusters, draw, paint, pickLinks, placeOverlay])
+  }, [clusters, draw, paint, pickLinks, placeOverlay, setLabels])
 
   // ---- fetching nodes for the view -------------------------------------------
 
@@ -1022,7 +1046,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
-        // The names move with the marks in the same frame, not one frame ahead of them.
+        // The draw that just ran used the camera handed over last: the names move
+        // onto it, in the same frame as the marks. The mount hands a camera over before
+        // any draw can run, and before one the drawn camera stays empty either way.
+        drawnViewRef.current = handedViewRef.current
         liveFns.current.followLabels()
       },
       onPointMouseOver: (index) => {
@@ -1085,13 +1112,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (!m.running) return
       m.running = false
       if (final) { g.setPointPositions(final, true); m.waiting = false; g.render(0, 0) }
-      if ((m.waiting || m.refresh) && m.release === null) m.release = window.setTimeout(() => {
+      if ((m.waiting || m.refresh || m.names) && m.release === null) m.release = window.setTimeout(() => {
         m.release = null
         if (m.running || cosmosRef.current !== g) return
         const refresh = m.refresh
         m.refresh = null
         if (refresh) liveFns.current.refreshShown(refresh)
         if (m.waiting) draw()
+        // The names a morph took down come back where it ended them, unless the refresh
+        // placed them or moves again; while a hand still moves the view, its settle places them.
+        if (m.names && !m.running && !(handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS)) liveFns.current.placeOverlay()
       }, 0)
     }
     // The tab's gestures are the camera's only owner; cosmos.gl's own d3-zoom
@@ -1114,9 +1144,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchVisible()
 
     const { detach, cancel } = attachGraphGestures(el, {
-      // A pan or zoom by hand stops a camera move in flight, where it is.
-      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      // A pan or zoom by hand stops a camera move in flight, where it is. The camera
+      // goes to the canvas at once: the browser hands input over before the frame's
+      // callbacks, so the marks and the names drawn this frame show this move.
+      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); applyView(); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); applyView(); liveFns.current.viewChanged() },
       hold: down => {
         handHeld.current = down; handMovedAt.current = performance.now()
         // A hand that lands stops a settle under way; lifting it starts the one
@@ -1168,6 +1200,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
       pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
+      handedViewRef.current = null; drawnViewRef.current = null
       // destroy() ends a running motion with no signal: nothing waits on this graph.
       resetMotion()
     }
@@ -1364,6 +1397,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
+    {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
       <div ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
@@ -1393,14 +1427,20 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         </IconButtonGroup>
       </div>}
       {opened && <MemoryGraphDetail store={store} record={opened.record} nodeRef={opened.ref} phone={phone} onClose={() => setOpened(null)} onRefresh={reload} />}
-      <div className="absolute left-3 top-3 flex flex-col items-start gap-2">
+      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}
-        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
+        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
           {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}
         </div>}
-        {picked && <div role="status" className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
+        {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
+        {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
           <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
           {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
+          <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
+            const pick = picked
+            setPicked(null); setBox(null)
+            void copy.start(target, { selection: boxSelection(pick), count: pick.count })
+          }} />
         </div>}
       </div>
     </div>

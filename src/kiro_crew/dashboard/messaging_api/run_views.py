@@ -65,6 +65,20 @@ def _failover_fields(info: object) -> dict[str, object]:
     return {"failover_from": moved_from, "backend": backend_to_stored(ran_on)}
 
 
+def _answer_finished(info: object) -> bool:
+    """True when the run finished its whole answer, a stop that landed then included.
+
+    The completion event's own test (``_finished_answer`` in
+    ``slack/gateway_runtime/subagent_report.py``), so ``spawn_status`` and
+    ``spawn_sub_agents`` tell a stopped run's parent the answer is whole, as it does.
+    """
+    return (
+        getattr(info, "_answer_finished", False) is True
+        and bool(getattr(info, "result", ""))
+        and not getattr(info, "partial", False)
+    )
+
+
 def _worktree_field(path: object, base: object) -> dict[str, object]:
     """``{"worktree": {"path", "base"}}`` for an isolated run (``spawn_run`` ``isolate``), else ``{}``.
 
@@ -264,6 +278,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
     if info.done:
         data["outcome"] = info.outcome
         data["stopped"] = info.user_stopped
+        data["answer_finished"] = _answer_finished(info)
         data["elapsed"] = info.elapsed
         data["credits"] = info.credits
         # ``spawn_sub_agents`` flags a completed run that made no tool call,
@@ -479,6 +494,7 @@ async def api_spawn_list(request: web.Request) -> web.Response:
             entry["result"] = _redact(info.result)
             entry["error"] = _redact(info.error) if info.error else ""
             entry["stopped"] = info.user_stopped
+            entry["answer_finished"] = _answer_finished(info)
             entry["outcome"] = info.outcome
         else:
             entry["turns"] = info.turns

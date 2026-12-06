@@ -36,9 +36,10 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 from kiro_crew.cloud import login_vault as vault
 from kiro_crew.cloud import ssm
@@ -581,14 +582,22 @@ def resume_login_daemon(
 
 SIGNIN_WAIT_ATTEMPTS = 30
 SIGNIN_POLL_SECONDS = 5
+# The wall-clock budget of the default wait. Each remote check takes seconds of its
+# own, so an attempt count alone cannot bound the wait.
+SIGNIN_WAIT_SECONDS = 150
+# Indirection so tests can drive the sign-in wait's clock.
+_now = time.monotonic
 
 
 def signin_wait_limit() -> str:
-    """How long :func:`wait_until_logged_in` waits by default, worded for the user.
+    """How long :func:`wait_until_logged_in` waits by default, worded for the user."""
+    return f"about {SIGNIN_WAIT_SECONDS / 60:g} min"
 
-    The polling pauses add up to 2.5 min; each remote sign-in check adds its own time.
-    """
-    return f"about {SIGNIN_WAIT_ATTEMPTS * SIGNIN_POLL_SECONDS / 60:g} min plus check time"
+
+def signin_wait_status(remaining: float) -> str:
+    """The waiting line with the time left in the default wait, as ``m:ss``."""
+    mins, secs = divmod(max(0, int(remaining)), 60)
+    return f"Waiting for sign-in approval… about {mins}:{secs:02d} left"
 
 
 def wait_until_logged_in(
@@ -598,12 +607,27 @@ def wait_until_logged_in(
     *,
     attempts: int = SIGNIN_WAIT_ATTEMPTS,
     target: Optional[KiroLoginTarget] = None,
+    on_wait: Optional[Callable[[float], None]] = None,
 ) -> bool:
-    """Poll :func:`is_logged_in` (against *target* when given) until true or attempts exhausted."""
-    for _ in range(max(1, attempts)):
+    """Poll :func:`is_logged_in` (against *target* when given) until true or the budget ends.
+
+    The first check always runs; no later one starts after *attempts* checks or
+    :data:`SIGNIN_WAIT_SECONDS` of wall-clock time, whichever comes first. A check
+    already in flight finishes, so the wait can run one remote check past that.
+    *on_wait* is called with the seconds left before each pause.
+    """
+    deadline = _now() + SIGNIN_WAIT_SECONDS
+    for attempt in range(max(1, attempts)):
+        if attempt and _now() >= deadline:
+            return False
         if is_logged_in(instance_id, profile, region, target=target):
             return True
-        ssm._sleep(SIGNIN_POLL_SECONDS)
+        remaining = deadline - _now()
+        if remaining <= 0:
+            return False
+        if on_wait is not None:
+            on_wait(remaining)
+        ssm._sleep(min(SIGNIN_POLL_SECONDS, remaining))
     return False
 
 

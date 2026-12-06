@@ -67,9 +67,7 @@ from kiro_crew.apps.registry import (
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # What lands where
-# ---------------------------------------------------------------------------
 
 
 class TestOwnerTierPrewarm:
@@ -157,9 +155,7 @@ class TestOwnerTierPrewarm:
         assert not _blob_cache_dir().exists() or not any(_blob_cache_dir().rglob("*.svg"))
 
 
-# ---------------------------------------------------------------------------
 # The trust boundary
-# ---------------------------------------------------------------------------
 
 
 class TestTrustBoundary:
@@ -215,9 +211,7 @@ class TestTrustBoundary:
         assert calls == []
 
 
-# ---------------------------------------------------------------------------
 # The transport allowlist: a plaintext repo never receives owner credentials
-# ---------------------------------------------------------------------------
 
 
 class TestTransportAllowlist:
@@ -268,9 +262,7 @@ class TestTransportAllowlist:
         assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # Every credential refusal on the prewarm path leaves a denied SEL record
-# ---------------------------------------------------------------------------
 
 
 class TestEveryRefusalIsAudited:
@@ -349,9 +341,7 @@ class TestEveryRefusalIsAudited:
         assert grants == ["prewarm_store_art_owner_tier"], "it records the grant instead"
 
 
-# ---------------------------------------------------------------------------
 # The provenance gate: an ambiguous repo key never prewarms
-# ---------------------------------------------------------------------------
 
 
 class TestAmbiguousRepoKeyProvenanceGate:
@@ -773,9 +763,7 @@ class TestClaimCapsBoundMemory:
         assert visited["n"] < 1000, "the whole oversized cache must not be traversed"
 
 
-# ---------------------------------------------------------------------------
 # The art gates
-# ---------------------------------------------------------------------------
 
 
 HOSTILE_PATHS = (
@@ -1043,9 +1031,7 @@ class TestOneGrammar:
         assert identities["branch"], "the index fetch has its own branch grammar"
 
 
-# ---------------------------------------------------------------------------
 # Warm rows are not re-cloned
-# ---------------------------------------------------------------------------
 
 
 class TestWarmth:
@@ -1174,9 +1160,7 @@ class TestWarmth:
         assert "'official'" in record.getMessage()
 
 
-# ---------------------------------------------------------------------------
 # A declared path the clone cannot supply does not keep the row cold
-# ---------------------------------------------------------------------------
 
 
 class TestUnobtainableArtRecord:
@@ -1282,9 +1266,7 @@ class TestUnobtainableArtRecord:
         assert record.name.endswith(reg_mod._UNOBTAINABLE_ART_SUFFIX)
 
 
-# ---------------------------------------------------------------------------
 # A Git LFS pointer checked out in an image's place is not published
-# ---------------------------------------------------------------------------
 
 
 class TestLfsPointerIsUnobtainable:
@@ -1371,9 +1353,7 @@ class TestLfsPointerIsUnobtainable:
         assert cached.is_file() and cached.read_bytes() == not_a_pointer
 
 
-# ---------------------------------------------------------------------------
 # A destination-write failure is not a source refusal
-# ---------------------------------------------------------------------------
 
 
 class TestDestinationWriteFailureIsNotUnobtainable:

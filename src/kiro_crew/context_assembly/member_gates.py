@@ -157,6 +157,7 @@ def _build_v2_essentials(
     provider_type: str | None = None,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -184,4 +185,5 @@ def _build_v2_essentials(
         provider_type=provider_type,
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
+        loads_project_memory=loads_project_memory,
     )

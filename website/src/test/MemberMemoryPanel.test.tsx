@@ -30,6 +30,8 @@ const { api } = vi.hoisted(() => ({ api: {
   themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn(),
   // The header's embedded-count line: no provider, so it stays hidden.
   vectorEmbeddingStatus: vi.fn(), vectorStats: vi.fn(),
+  memoryCopyJobs: vi.fn(),
+  memoryCopyJobsOutgoing: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="global-embedding-card" /> }))
@@ -78,6 +80,8 @@ beforeEach(() => {
   api.memoryStores.mockResolvedValue({ stores, active: 'default' })
   api.vectorEmbeddingStatus.mockResolvedValue({ provider: 'none' })
   api.vectorStats.mockResolvedValue({})
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
+  api.memoryCopyJobsOutgoing.mockResolvedValue({ store: '', targets: [] })
   api.memberMemoryPage.mockImplementation(async (store: string, table: string, offset: number) => ({ entries: offset ? [] : store === 'default' ? table === 'semantic' ? [
     { key: 'global.selected', value_json: 'Selected source knowledge' },
     { key: 'global.unselected', value_json: 'Unselected source knowledge' },

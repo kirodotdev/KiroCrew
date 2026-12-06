@@ -54,6 +54,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Install steps as text, set only on a `'missing'` row that no one command
+   * installs (Google Antigravity's archive download). Shown as text, never in the
+   * copy block. OPTIONAL: a gateway that predates it sends none.
+   */
+  install_instructions?: string
+  /**
    * Set only on a `'missing'` row whose binary DOES resolve but runs a release
    * other than the one the gateway verified (GitHub Copilot CLI's pin): the
    * release it found. The row then reads "Wrong version" rather than "Not
@@ -71,10 +77,11 @@ export interface AcpBackendProbe {
   /**
    * Set when every session start refuses this harness on this host: it is
    * enforced and its credential mask cannot apply here. `'host'` = the host has
-   * no OS sandbox backend (native Windows); `'setting'` = `agent.sandbox` leaves
-   * the one it has off. OPTIONAL: a gateway that predates it sends none.
+   * no OS sandbox backend; `'setting'` = `agent.sandbox` leaves the one it has
+   * off; `'platform'` = native Windows, which runs only the harnesses its
+   * harness mask covers. OPTIONAL: a gateway that predates it sends none.
    */
-  sandbox_refusal?: '' | 'host' | 'setting'
+  sandbox_refusal?: '' | 'host' | 'setting' | 'platform'
   /**
    * How this harness gets its credential, and what to tell an operator who has
    * not given it one. OPTIONAL because a gateway that predates this field sends

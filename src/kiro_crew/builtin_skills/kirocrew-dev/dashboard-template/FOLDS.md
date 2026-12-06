@@ -46,7 +46,6 @@ reaches a fold by its bus scope and a tree fold has none. A fold marked
 | `otel_usage` *(internal)* | session | Whether this session opened and which closed agent_kind value it opened under -- never the raw agent name, which the fold folds to that enum and does not keep -- and how many turns it has started per actor: the counts the OTel usage export reads to mint session and turn counters |
 | `otel_session_tree` *(internal)* | session | How many creators stood above this session in the session tree when it opened, and how many child sessions it has created -- the numbers the OTel export reads to count sessions by tree depth and children by ordinal |
 | `ledger` | slot | One workstream's goal, phase and next step, what was tried and rejected, and its artifacts |
-| `radar` | slot | An issue crew's items, counts, phase lines and recorded skips |
 | `work` | slot | A conductor's board: the header, every work item, and what the fold dropped |
 | `panel` | slot | The publisher's own record, in the shape the crew drawer consumes |
 | `agentic` | slot | Which dashboard fields this Bot filled itself, with what value, of what declared type and when |
@@ -260,24 +259,6 @@ Moved by: `ledger/recorded`.
 | `phase` | `string` | no |
 | `schema` | `number` | no |
 | `tried` | `array` | no |
-
-## `radar`
-
-An issue crew's items, counts, phase lines and recorded skips.
-
-Moved by: `radar/recorded`.
-
-| Field | Type | Optional |
-|---|---|---|
-| `counts` | `object` | no |
-| `crew_id` | `string` | no |
-| `events` | `array` | no |
-| `items` | `array` | no |
-| `owner` | `string` | no |
-| `phase_lines` | `object` | no |
-| `repo` | `string` | no |
-| `schema` | `number` | no |
-| `skips` | `object` | no |
 
 ## `work`
 

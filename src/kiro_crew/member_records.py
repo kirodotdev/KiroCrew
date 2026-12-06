@@ -6,8 +6,9 @@ thread binding (``member-bindings/``), one ``<slug>.json`` each. App records hol
 owner's decisions about each installed app: its approved permissions, disable and
 startup approval (``app-grants/``, ``app-disabled/`` and ``app-startup/``,
 ``apps.protected_app_state``) and the crewmates it may reach (``app-bot-grants/``,
-``apps.bot_grant_store``), and the Slack messages the gateway posted for it
-(``app-slack-posts/``, ``apps.app_slack_posts``); they never had an old layout. They live in the
+``apps.bot_grant_store``), and the Slack messages the gateway posted for it and the
+threads it linked (``app-slack-posts/``, ``apps.app_slack_posts``); they never had an old
+layout. They live in the
 top-level ``<data home>/member-records/`` directory, which the OS sandbox masks in every
 mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the agent file tools refuse
 (``security.paths_lists._CREW_SECRET_LEAVES``). Nothing that runs inside a sandbox reads

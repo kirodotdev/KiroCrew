@@ -29,6 +29,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtDateTime, fmtRelative } from '../../i18n/format'
 import { signInLapsed } from './kiroSignInState'
 import { KiroAccountUnlocksList } from './KiroAccountUnlocks'
+import { KiroProfileChange } from './KiroProfileChange'
 import {
   ApiKeyIgnoredText,
   ApiKeyStopText,
@@ -223,6 +224,9 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           })}
         </p>
       ) : null}
+      {/* Under the line it changes: a company sign-in whose profile nothing pins
+          picks another of its Kiro profiles, with no new sign-in. */}
+      {!secondary && !lapsed && status.can_change_profile ? <KiroProfileChange disabled={logout.isPending} /> : null}
       {/* askAgent on: the signed-in view holds no draft. */}
       {!secondary && !lapsed && (account.name || pending) ? <CrewAccountNote handoff /> : null}
       {/* A live sign-in with nothing to renew it: the only signal that it will

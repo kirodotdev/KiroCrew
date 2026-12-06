@@ -178,8 +178,8 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     The snapshots are merged in press order, which is arrival order, so a co-tenant's
     messages keep their order however the stops finished. Every stopping member's own
-    entries are dropped with their files, the rest go back ahead of anything admitted
-    since: to the session, or to the successor a hard stop respawns.
+    entries are dropped with their files and their ⏳ reaction, the rest go back ahead
+    of anything admitted since: to the session, or to the successor a hard stop respawns.
     """
     sessions = orch.sessions
     if sessions is None:
@@ -198,11 +198,11 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     queued = [(i, entry) for i, (entries, _) in enumerate(hold.held) for entry in entries]
     pending = [(i, entry) for i, (_, entries) in enumerate(hold.held) for entry in entries]
+    dropped: list[Any] = []
     if hold.dropping or hold.dropping_in:
         # Only once a stop went through: a declined one drops nothing.
-        sessions.clear_queue(
-            session_key, only=tuple(entry for i, entry in queued if _dropped(i, entry[2]))
-        )
+        dropped.extend(entry for i, entry in queued if _dropped(i, entry[2]))
+        sessions.clear_queue(session_key, only=tuple(dropped))
     kept = tuple(entry for i, entry in queued if not _dropped(i, entry[2]))
     if kept:
         if sessions.has_session(session_key):
@@ -214,11 +214,32 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
         if _dropped(i, item[2]):
             # Never reaches _dispatch_queued's cleanup, so its temp files go here.
             unlink_queued_temp_paths(item[2])
+            dropped.append(item)
         else:
             kept_pending.append(item)
     if kept_pending:
         later = orch._pending_queue.get(session_key) or []
         orch._pending_queue[session_key] = kept_pending + list(later)
+    if not dropped:
+        return
+
+    async def _unmark_dropped() -> None:
+        # _mark_queued's gate. Cosmetic like the mark: a refused removal is logged
+        # and the next one still runs.
+        for msg_ts, _text, kwargs in dropped:
+            channel = str(kwargs.get("channel") or "")
+            if orch.slack and channel and not code_channel_no_reactions(channel):
+                try:
+                    await orch.slack.remove_reaction(
+                        channel, msg_ts, "hourglass_flowing_sand", raise_on_error=True
+                    )
+                except Exception:
+                    logger.debug("Failed to remove queue reaction", exc_info=True)
+
+    # A dropped message never reaches _dispatch_queued, so its ⏳ would say it still
+    # waits. Spawned, not awaited: the caller's drain must follow this settle with no
+    # await between, or a new message could start ahead of the kept entries.
+    _spawn_tracked(_unmark_dropped(), owner=orch)
 
 
 @contextlib.asynccontextmanager
@@ -414,7 +435,8 @@ async def _mark_queued(orch: GatewayOrchestrator, channel: str, msg_ts: str) -> 
     """Put the ⏳ reaction on a message that waits behind a running turn.
 
     Cosmetic: the message is queued either way. ``_dispatch_queued`` takes the
-    reaction off when the message's own turn starts.
+    reaction off when the message's own turn starts, ``_settle_stop_hold`` when a
+    stop drops it.
     """
     if orch.slack and not code_channel_no_reactions(channel):
         try:

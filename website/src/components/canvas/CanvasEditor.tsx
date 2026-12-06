@@ -34,6 +34,8 @@ import {
   ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_DROP, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerShadow,
 } from './canvasPaint'
 import { CANVAS_CLIPBOARD_TYPE, clipForCanvas, copyShapes, pasteClip, restack, setLocked, unlockAll, type CanvasClip } from './canvasEditing'
+import ConnectorLabel, { clearOfLabel, labelSize, routeMidpoint } from './ConnectorLabel'
+import ConnectorLabelEditor, { labelFrom } from './ConnectorLabelEditor'
 import ConnectorToolbar from './ConnectorToolbar'
 import DashedOutline from './DashedOutline'
 import { emphasisStyle, shapeLook, swatchStyle, textInk } from './shapeLook'
@@ -106,6 +108,8 @@ const SIDE_REACH = 28
 /** Screen px a line end must travel before a release on empty canvas leaves it there: shorter is a slip. */
 const FREE_REACH = 8
 const DOT_OFFSET = 18
+/** Two presses on one line this close together are a double-click (ms). */
+const DOUBLE_PRESS_MS = 450
 /** How long the pointer rests on a dock tool before its tooltip shows. */
 const TIP_DELAY_MS = 500
 /** Screen px between a selected shape and its ring: clear of the sticker's white edge. */
@@ -230,6 +234,9 @@ export interface CanvasEditorProps {
   documentId?: string
 }
 
+/** *b* with line *id*'s label set to *label*. */
+const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
+
 export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
@@ -252,6 +259,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [selectedConn, setSelectedConn] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
+  /** The line whose label is being typed. */
+  const [labeling, setLabeling] = useState<string | null>(null)
+  const linePress = useRef<{ id: string; t: number; x: number; y: number } | null>(null)
+  // Selecting another line, or none, ends the typing.
+  if (labeling && labeling !== selectedConn) setLabeling(null)
   const [hovered, setHovered] = useState<string | null>(null)
   // True once the pointer was on the hovered shape or its dots: only then may its margin outrank a shape below.
   const reachedHovered = useRef(false)
@@ -285,11 +297,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   /** The image whose alt text is being typed: each keystroke replaces its one history entry. */
   const liveAlt = useRef<string | null>(null)
 
+  /** The line whose label is being typed and its label when typing began; the typing is saved as it goes. */
+  const labelStart = useRef<{ id: string; label: string | undefined } | null>(null)
+
   const commit = useCallback((next: Canvas, before: Canvas = canvasRef.current) => {
     liveColour.current = false
     liveAlt.current = null
     const after = toFile(next)
-    undo.current = [...undo.current, { before: toFile(before), after }].slice(-HISTORY_CAP)
+    // A label typed so far is its own undo step, taken before this one (an image
+    // landing mid-edit, say), so each undo takes back one thing.
+    const typed = labelStart.current
+    const now = typed ? before.connectors.find(k => k.id === typed.id)?.label : undefined
+    const steps = typed && now !== typed.label ? [{ before: toFile(withLabel(before, typed.id, typed.label)), after: toFile(before) }] : []
+    if (typed) labelStart.current = { ...typed, label: now }
+    undo.current = [...undo.current, ...steps, { before: toFile(before), after }].slice(-HISTORY_CAP)
     redo.current = []
     save(after)
   }, [save, toFile])
@@ -510,7 +531,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
     const b = canvasRef.current
-    commit({ ...b, connectors: b.connectors.map(c => (c.id === id ? { ...c, ...patch } : c)) })
+    const next = { ...b, connectors: b.connectors.map(c => (c.id === id ? { ...c, ...patch } : c)) }
+    commit(next)
+    // A gesture that starts in this same event reads the document the edit leaves.
+    canvasRef.current = next
   }
 
   /** Arrow keys: move the selection to the next grid snap point in that direction. */
@@ -525,6 +549,38 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const dx = step(picked[0].x, ax) - picked[0].x
     const dy = step(picked[0].y, ay) - picked[0].y
     commit({ ...b, shapes: b.shapes.map(s => (carried.has(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s)) })
+  }
+
+  // A label being typed is saved as it goes, so the page's leave guards see the
+  // draft; the whole edit is one undo step. Only the label is remembered, never the
+  // document, so anything that changed meanwhile (an image dropped on) is kept.
+  // Typing that ends with no blur (the line deselected from outside) is still recorded.
+  useEffect(() => {
+    if (labeling || !labelStart.current) return
+    const typed = labelStart.current
+    labelStart.current = null
+    const b = canvasRef.current
+    if (b.connectors.find(k => k.id === typed.id)?.label === typed.label) return
+    undo.current = [...undo.current, { before: toFile(withLabel(b, typed.id, typed.label)), after: toFile(b) }].slice(-HISTORY_CAP)
+    redo.current = []
+  }, [labeling, toFile])
+  const typeLabel = (id: string, text: string) => {
+    const b = canvasRef.current
+    if (labelStart.current?.id !== id) labelStart.current = { id, label: b.connectors.find(k => k.id === id)?.label }
+    const next = withLabel(b, id, labelFrom(text))
+    onChange(next)
+    canvasRef.current = next
+  }
+  const endLabel = (id: string, text: string | null) => {
+    const start = labelStart.current
+    labelStart.current = null
+    if (!start || start.id !== id) return
+    const label = text === null ? start.label : labelFrom(text)
+    const now = canvasRef.current
+    const next = withLabel(now, id, label)
+    if (label === start.label) onChange(next)
+    else commit(next, withLabel(now, id, start.label))
+    canvasRef.current = next
   }
 
   const duplicateSelection = () => {
@@ -640,6 +696,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     liveColour.current = false
     liveAlt.current = null
     setEditing(null)
+    setLabeling(null)
+    labelStart.current = null
     setDrag(null)
   }, [epoch])
 
@@ -714,8 +772,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     // The right button opens the menu (onContextMenu); it never starts a drag.
     if (e.button === 2) return
     // Ending an edit can remove an empty text box or sticky, so the press reads the
-    // document that leaves rather than the one this render was given.
-    const doc = editing ? endEdit() : canvas
+    // document that leaves rather than the one this render was given. A label being
+    // typed is committed by the focus move, so it is read after that.
+    if (labeling) (document.activeElement as HTMLElement | null)?.blur()
+    const doc = editing ? endEdit() : labeling ? canvasRef.current : canvas
     root.current?.focus({ preventScroll: true })
     const world = toWorld(e.clientX, e.clientY)
     const panning = readOnly || tool === 'hand' || spaceDown || e.button === 1
@@ -730,6 +790,22 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     const dot = target.closest('[data-connect]') as HTMLElement | null
     if (dot) { setDrag({ kind: 'connect', from: dot.dataset.connect!, fromSide: dot.dataset.side as Side, start: world, at: world }); return }
+    // A second press on the same line, quickly, types its label. It is caught here
+    // rather than by dblclick: the first press puts a segment handle under the
+    // pointer, and a press on that starts a drag, so no dblclick fires.
+    const pressedLine = target.closest('[data-conn-seg]') ? selectedConn : (target.closest('[data-conn-id]') as HTMLElement | null)?.dataset.connId
+    if (pressedLine && tool === 'select') {
+      const prev = linePress.current
+      linePress.current = { id: pressedLine, t: e.timeStamp, x: e.clientX, y: e.clientY }
+      if (prev && prev.id === pressedLine && e.timeStamp - prev.t < DOUBLE_PRESS_MS && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 6) {
+        linePress.current = null
+        // Only once it is let go where it was pressed: a quick press that drags
+        // the segment handle reshapes the line instead.
+        const sx = e.clientX
+        const sy = e.clientY
+        window.addEventListener('pointerup', ev => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) setLabeling(pressedLine) }, { once: true })
+      }
+    }
     const connEnd = target.closest('[data-conn-end]') as HTMLElement | null
     if (connEnd && selectedConn) { setDrag({ kind: 'reattach', id: selectedConn, end: connEnd.dataset.connEnd as End, start: world, at: world }); return }
     const segEl = target.closest('[data-conn-seg]') as HTMLElement | null
@@ -984,6 +1060,17 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const onDoubleClick = (e: React.MouseEvent) => {
     if (readOnly || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
+    // A line under the pointer (the first click captured the pointer, so the event
+    // lands on the canvas).
+    const under = document.elementsFromPoint?.(e.clientX, e.clientY) ?? []
+    // Only when the event landed on the canvas itself: anything stacked above the line (a shape's text) wins.
+    const line = ((e.target as Element).closest('[data-conn-id]') ?? (e.target === e.currentTarget ? under[0]?.closest('[data-conn-id]') : null)) as HTMLElement | null | undefined
+    if (line) {
+      setSelected(new Set())
+      setSelectedConn(line.dataset.connId!)
+      setLabeling(line.dataset.connId!)
+      return
+    }
     const world = toWorld(e.clientX, e.clientY)
     const hit = shapeAt(canvas.shapes, world, { zoom: view.zoom })
     // Empty canvas is left alone: a double-click made out of habit must not drop
@@ -1025,6 +1112,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
     if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
+    if (e.key === 'Enter' && selectedConn) { e.preventDefault(); setLabeling(selectedConn); return }
     const arrow = ARROWS[e.key]
     if (arrow && !drag && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
     if (e.key === 'Enter' && selected.size === 1) {
@@ -1178,6 +1266,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                   strokeDasharray={c.dashed ? `${CONNECTOR_STROKE * 3} ${CONNECTOR_STROKE * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
+                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} />}
               </g>
             )
           })}
@@ -1212,12 +1301,12 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       })}
       {showFrame && selShapes.length === 1 && !editing && (['nw', 'ne', 'sw', 'se'] as Corner[]).map(c => {
         const r = screenBox(selShapes[0])
-        // Round purple handles with a white edge, centred on the selection ring's corners.
+        // Rounded-square handles (white fill, accent border) so they read differently from the round connect dots, centred on the selection ring's corners.
         const left = (c.endsWith('w') ? r.x - SEL_GAP : r.x + r.w + SEL_GAP) - 8
         const top = (c.startsWith('n') ? r.y - SEL_GAP : r.y + r.h + SEL_GAP) - 8
         return (
           <div key={c} data-handle={c} data-shape={selShapes[0].id} data-testid={`handle-${c}`} className="absolute"
-            style={{ left, top, width: 16, height: 16, borderRadius: '50%', background: 'var(--accent)', border: `3px solid ${STICKER_EDGE}`, boxShadow: '0 1px 3px rgba(0,0,0,.3)', cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
+            style={{ left, top, width: 16, height: 16, borderRadius: 4, background: '#fff', border: '2px solid var(--accent)', boxShadow: '0 1px 3px rgba(0,0,0,.3)', cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
         )
       })}
 
@@ -1265,10 +1354,13 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               const q = pts[j + 1]
               const flat = Math.abs(p.y - q.y) < 0.5
               if (Math.hypot(q.x - p.x, q.y - p.y) < 36) return null
+              // Beside the label, not on it, when the label is on this segment.
+              const pill = c.label && labeling !== c.id ? labelSize(c.label) : null
+              const h = pill ? clearOfLabel(p, q, toScreen(routeMidpoint(route.points)), ((flat ? pill.w : pill.h) * view.zoom) / 2 + 20, 24) : clearOfLabel(p, q, null, 0)
               return (
                 <div key={`seg-${j}`} data-conn-seg={j} data-testid="conn-seg" className="absolute"
                   style={{
-                    left: (p.x + q.x) / 2 - (flat ? 12 : 3), top: (p.y + q.y) / 2 - (flat ? 3 : 12), width: flat ? 24 : 6, height: flat ? 6 : 24,
+                    left: h.x - (flat ? 12 : 3), top: h.y - (flat ? 3 : 12), width: flat ? 24 : 6, height: flat ? 6 : 24,
                     borderRadius: 3, background: 'var(--accent)', border: '1px solid var(--bg)', cursor: flat ? 'ns-resize' : 'ew-resize', zIndex: 7,
                   }} />
               )
@@ -1278,9 +1370,19 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                 style={{ left: p.x - 8, top: p.y - 8, width: 16, height: 16, borderRadius: '50%', background: 'var(--bg)', border: '2.5px solid var(--accent)', boxShadow: '0 1px 4px rgba(0,0,0,.2)', cursor: 'grab', zIndex: 7 }} />
             ))}
             <ToolbarPlace narrow={narrow} at={toolbarAt(cx, top, top + span.h)}>
-              <ConnectorToolbar conn={c} onChange={patch => updateConn(c.id, patch)}
+              <ConnectorToolbar conn={c} onChange={patch => updateConn(c.id, patch)} onLabel={() => setLabeling(c.id)}
                 onDelete={() => { commit({ ...canvasRef.current, connectors: canvasRef.current.connectors.filter(k => k.id !== c.id) }); setSelectedConn(null) }} />
             </ToolbarPlace>
+            {labeling === c.id && (
+              <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points, c.line === 'curve'))} zoom={view.zoom}
+                onType={text => typeLabel(c.id, text)}
+                onDone={(text, byKey) => {
+                  setLabeling(null)
+                  endLabel(c.id, text)
+                  // After a click away, focus stays where the click put it.
+                  if (byKey) root.current?.focus({ preventScroll: true })
+                }} />
+            )}
           </>
         )
       })()}

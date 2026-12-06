@@ -109,10 +109,6 @@ export interface TranscriptRendererOptions {
    *  A host showing this gateway's own session passes its key; the crew
    *  window (another gateway's rows) never does. */
   revealSlot?: string
-  /** Whether a tool row animates as "running". Default: the transcript's
-   *  running flag. ChatPage narrows it to the trailing group -- rows after the
-   *  last assistant text while the slot is in `tool_running`. */
-  toolRunning?: (m: ChatMessage, ctx: MessageRenderContext) => boolean
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
@@ -441,7 +437,6 @@ export function createTranscriptRenderers(
     return (
       <ToolCallLine
         message={m}
-        running={o.toolRunning ? o.toolRunning(m, ctx) : ctx.running}
         slot={o.slot}
         onFileOpen={o.onFileOpen}
         disclosure={o.toolDisclosure?.[dKey]}

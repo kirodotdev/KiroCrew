@@ -330,7 +330,10 @@ def test_a_fifo_overlay_is_not_opened_by_the_language_row(tmp_path, monkeypatch)
 def test_only_a_moved_meaning_reaches_the_load_line(tmp_path, monkeypatch, caplog):
     """The load line is one line so it does not grow with the registry; the only
     note it carries is the one an operator needs before an unread ``--keep``."""
-    assert {e.dotted_key for e in SD.SUPERSEDED_DEFAULTS if e.meaning_moved} == {"skills.lazy_load"}
+    assert {e.dotted_key for e in SD.SUPERSEDED_DEFAULTS if e.meaning_moved} == {
+        "skills.lazy_load",
+        "agent.session_control",
+    }
     _point_home(tmp_path, monkeypatch)
     _write_config(
         tmp_path,
@@ -414,20 +417,29 @@ def test_stored_session_control_false_is_reported_but_not_adopted(
     tmp_path,
     monkeypatch,
     capsys,
+    caplog,
 ):
+    """The load line and Doctor both say what a stored false still lets dispatch,
+    and which switch withdraws it, so ``--keep`` is not read as a full withdrawal."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {"session_control": False}})
 
     assert superseded_default_drift(_on_disk(tmp_path)) == [SESSION_CONTROL_ENTRY]
-    cfg = KiroCrewConfig.load()
+    with caplog.at_level(logging.WARNING):
+        cfg = KiroCrewConfig.load()
     assert cfg.agent.session_control is False
     assert _on_disk(tmp_path)["agent"]["session_control"] is False
+    warned = _superseded_warnings(caplog)
+    assert len(warned) == 1
+    assert "Conductor in your own dashboard tab" in warned[0]
+    assert "agent.member_dispatch to false" in warned[0]
 
     issues: list[str] = []
     SD.render_doctor_section(issues)
     out = capsys.readouterr().out
     assert "agent.session_control" in out
     assert "kirocrew config defaults --adopt" in out
+    assert "agent.member_dispatch to false" in out
     assert issues == []
 
 

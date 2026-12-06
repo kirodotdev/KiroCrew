@@ -695,6 +695,25 @@ export default function OpsMissionControlPage() {
                   }))}
           </p>
         ) : null}
+        {/* A source that did not answer this cycle is listed in `errors`, which `changed`
+            ignores on purpose so the dispatch cron stays quiet. Without this notice the
+            line above, "Polled 0 firing signals", would be the whole answer. Same wording
+            as the Signals tab's banner. */}
+        {(() => {
+          const failedIds = Object.keys(dispatchMutation.data?.errors ?? {})
+          if (failedIds.length === 0) return null
+          return (
+            <ErrorNotice
+              className="mb-4"
+              message={i18nT('apps.opsMissionControl.signalsPanel.sources_did_not_answer_this_poll', {
+                sources: failedIds
+                  .map((id) => providers.find((p) => p.id === id)?.display_name ?? id)
+                  .join(', '),
+              })}
+              askAgent
+            />
+          )
+        })()}
         {/* A cycle that DISCOVERED an action did not land, surfaced on the surface the
             operator lands on by default.
 
@@ -760,6 +779,8 @@ export default function OpsMissionControlPage() {
             <CardTitle>{i18nT('apps.opsMissionControl.opsMissionControlPage.board')}</CardTitle>
             {stateQuery.isLoading ? (
               <p className="text-sm text-muted">{i18nT('apps.opsMissionControl.opsMissionControlPage.loading')}</p>
+            ) : stateQuery.isError && !state ? (
+              <ErrorNotice message={stateQuery.error.message} askAgent />
             ) : incidents.length === 0 ? (
               /* An empty board is a claim about the world, and this used to make it
                  unconditionally: "Nothing is firing" was rendered whenever the incident
@@ -1440,7 +1461,9 @@ export default function OpsMissionControlPage() {
           <CardTitle>
             <BookOpen className="lucide-inline" /> {i18nT('apps.opsMissionControl.opsMissionControlPage.knowledge_ledger')}
           </CardTitle>
-          {ledgerEntries.length === 0 ? (
+          {ledgerQuery.isError && !ledgerQuery.data ? (
+            <ErrorNotice className="mt-2" message={ledgerQuery.error.message} askAgent />
+          ) : ledgerEntries.length === 0 ? (
             <p className="text-sm text-muted mt-2">
               {i18nT('apps.opsMissionControl.opsMissionControlPage.empty_each_investigation_that_finds_a_reusable_f')}
             </p>

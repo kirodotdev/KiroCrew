@@ -21,10 +21,7 @@ const SRC = join(WEBSITE_ROOT, 'src')
 
 /** Built-in app sites left for the app's own change (#41679). Each must still be an
  *  offender, so a fixed one is dropped from here and scanned again. */
-const NOT_YET_FIXED = new Set([
-  'src/apps/issue-radar/components/DepsSection.tsx',
-  'src/apps/issue-radar/components/IssueDetail.tsx',
-])
+const NOT_YET_FIXED = new Set<string>()
 
 const repoRelative = (file: string) => relative(WEBSITE_ROOT, file).replaceAll('\\', '/')
 
