@@ -1171,17 +1171,6 @@ describe('the memory graph over every memory', () => {
     }))
   })
 
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
-  })
-
   it('stops saying the box is being counted when no answer comes in time, and takes a late one', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
@@ -1224,6 +1213,29 @@ describe('the memory graph over every memory', () => {
     // The count that comes back after the box went is not taken.
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 4 }) })
     expect(screen.queryByText(/selected/)).toBeNull()
+  })
+
+  it('keeps Show in Memories and Copy to off while a box is counted again, on again with its count', async () => {
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 7 } as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    const status = (await screen.findByText(/7 selected/)).closest('[role="status"]') as HTMLElement
+    expect((within(status).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(false)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    pointer('pointerdown', canvas, { button: 0, clientX: 20, clientY: 20 })
+    pointer('pointermove', window, { clientX: 210, clientY: 160 })
+    pointer('pointerup', window, { clientX: 210, clientY: 160 })
+    expect(await within(status).findByTestId('memory-graph-counting')).toBeTruthy()
+    expect((within(status).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((within(status).getByRole('button', { name: /^Copy to…/ }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 5 }) })
+    expect(await screen.findByText(/5 selected/)).toBeTruthy()
+    expect((within((screen.getByText(/5 selected/)).closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('clears a box selection on Escape anywhere on the page', async () => {

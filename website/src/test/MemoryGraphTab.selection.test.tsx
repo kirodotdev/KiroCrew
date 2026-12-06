@@ -276,16 +276,20 @@ describe('the box selection: one clear, one writer', () => {
     renderTab()
     await drawn()
     drawBox()
-    const status = await screen.findByRole('status')
+    const status = (await screen.findByText(/7 selected/)).closest('[role="status"]') as HTMLElement
     let late: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { late = r }) as never)
     drawBox(20)
-    fireEvent.pointerDown(within(status).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    // Copy to is off while the newer box is counted: the count it would act on is not in.
+    expect((within(status).getByRole('button', { name: /^Copy to…/ }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => { late({ status: 'ready', layout: 'L1', count: 5 }) })
+    const now = (await screen.findByText(/5 selected/)).closest('[role="status"]') as HTMLElement
+    fireEvent.pointerDown(within(now).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const menu = await screen.findByRole('menu')
     fireEvent.click(await within(menu).findByRole('menuitem', { name: /juniper/ }))
     await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalled())
-    await act(async () => { late({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByText(/99 selected/)).toBeNull()
+    // Copy to cleared the selection through the one clear: nothing is selected after it.
+    await waitFor(() => expect(screen.queryByText(/5 selected/)).toBeNull())
   })
 
   it('writes the selection only through its one writer and its one clear', () => {

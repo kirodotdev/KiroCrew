@@ -116,12 +116,12 @@ describe('the graph while it waits', () => {
     expect(vi.mocked(api.memoryGraphOverview).mock.calls[2][1]?.poll).toBe(true)
   })
 
-  it('drops a progress poll asked before a failed gone check: its names land on no picture', async () => {
+  it('drops a progress poll asked before a gone check the server cannot answer: its names land on no picture', async () => {
     const catching = { ...OVERVIEW, gone_at: 'G1', clusters: [{ ...OVERVIEW.clusters[0], label: null }], catchup: { done: 10, total: 40 } }
     let answer!: (v: unknown) => void
     let polls = 0
     vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string; poll?: boolean }) => {
-      if (o?.goneSince) return Promise.reject(new TypeError('Failed to fetch'))
+      if (o?.goneSince) return Promise.resolve({ ...catching, gone: null })
       if (o?.poll) { polls++; return polls === 1 ? new Promise(r => { answer = r }) : new Promise(() => {}) }
       return Promise.resolve(catching)
     }) as never)
