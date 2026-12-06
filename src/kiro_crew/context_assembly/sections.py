@@ -365,7 +365,7 @@ def _response_preferences_apply(session_key: str, runtime_source: str | None = N
     return _resolve_runtime_source(session_key or "", runtime_source) != "subagent"
 
 
-def _build_response_preferences_section(cfg: "KiroCrewConfig") -> str:
+def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bool = False) -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
@@ -386,11 +386,17 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig") -> str:
     that carries its own style guidance; a bare ``##`` heading in the middle of
     the context would have no stated rank against it.
 
+    *soul_voice* is a Bot turn whose own Soul sets how it talks
+    (``context_assembly.member.member_soul``): the style level is left out and the
+    Soul in its member section takes its place, while the reply language stays.
+    The owner's ruling that a Bot's Soul wins over the style is the
+    ``docs/decisions/`` entry on a Bot's own Soul.
+
     Returns ``""`` when the level is ``default`` or unrecognised and no
     preferred language is set.
     """
     dashboard = getattr(cfg, "dashboard", None)
-    level = getattr(dashboard, "verbosity", "default")
+    level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
     rules = _reply_style_rules(level if isinstance(level, str) else "default")
     language = _reply_language_rule(getattr(dashboard, "preferred_language", ""))
     rules = "\n\n".join(part for part in (rules, language) if part)

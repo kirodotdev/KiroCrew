@@ -59,6 +59,7 @@ def post_compaction_parts(
     native_launch_sources: Collection[str],
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
+    soul_voice: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -67,7 +68,8 @@ def post_compaction_parts(
     activity index, the skills index (same gate and glob restriction as session
     start), the owner's preferences and the learned-lessons block (same store,
     gates and budgets as session start, ranked against *query_text*, the user's
-    own text for this turn), the CURRENT reply-style preferences, the Claude Code
+    own text for this turn), the CURRENT reply-style preferences (less the style
+    level for a *soul_voice* Bot), the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
     folder steering. The member section is re-injected by the caller, through the
     member lifecycle chokepoint. Also starts the session's shown-lesson record
@@ -122,7 +124,9 @@ def post_compaction_parts(
     # level changed mid-session lands here as well. Trusted framing
     # (config enum, no user text), so no payload scrub is needed.
     _prefs = (
-        _sections._build_response_preferences_section(ctx.KiroCrewConfig.load())
+        _sections._build_response_preferences_section(
+            ctx.KiroCrewConfig.load(), soul_voice=soul_voice
+        )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
     )
