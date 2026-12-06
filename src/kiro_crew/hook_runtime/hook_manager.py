@@ -203,11 +203,17 @@ class HookManager:
         for tf_hook in self._config.transforms:
             if tf_hook.pattern.lower() in lower:
                 modified = text
+                original_start = 0
                 if tf_hook.prefix:
-                    modified = f"{tf_hook.prefix}\n{modified}"
+                    prefix = f"{tf_hook.prefix}\n"
+                    modified = prefix + modified
+                    original_start = len(prefix)
                 if tf_hook.suffix:
                     modified = f"{modified}\n{tf_hook.suffix}"
-                return HookResult.modify(modified)
+                return HookResult.modify(
+                    modified,
+                    original_text_range=(original_start, original_start + len(text)),
+                )
 
         # Context injection (all matching rules)
         injected: list[str] = []

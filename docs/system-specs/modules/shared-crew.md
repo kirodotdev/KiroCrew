@@ -1118,7 +1118,9 @@ authors, so it holds after a restart; a steer the person took back is not counte
 where a line opens, after markdown marks, in any case, spacing or compatibility
 form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
 `turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
-from the start of the user's range to the end of the turn (so a quick prompt's
+from the start of the user's range, or of the typed message when it starts earlier
+(`sender_tags_from`: an API request's earlier messages ahead of its last user
+message), to the end of the turn (so a quick prompt's
 argument and an `@prompt` turn's `Additional context from user:` text are covered),
 or the whole turn when there is no range or a hook rewrote it; and in the text put
 before the typed text (a cancelled turn's request, queued notices) before the line
