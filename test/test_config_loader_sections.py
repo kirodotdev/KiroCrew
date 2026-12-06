@@ -859,3 +859,76 @@ class TestGitLabHostAllowlist:
     def test_non_list_falls_back_to_empty(self) -> None:
         cfg = _load_from_dict({"dashboard": {"gitlab_hosts": "gitlab.acme.internal"}})
         assert cfg.dashboard.gitlab_hosts == []
+
+
+class TestWatchdogClientStaleTurnTimeouts:
+    """``watchdog.client_stale_turn_timeouts`` loads, normalizes, round-trips, and
+    drops invalid entries without crashing."""
+
+    def test_defaults_to_empty_dict(self) -> None:
+        assert WatchdogConfig().client_stale_turn_timeouts == {}
+        assert _load_from_dict({}).watchdog.client_stale_turn_timeouts == {}
+
+    def test_loads_normalizes_keys_and_round_trips(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        cfg = _load_from_dict(
+            {
+                "watchdog": {
+                    "client_stale_turn_timeouts": {
+                        "  AntiGravity ": 900,
+                        "kiro": 120.5,
+                    }
+                }
+            }
+        )
+        assert cfg.watchdog.client_stale_turn_timeouts == {
+            "antigravity": 900.0,
+            "kiro": 120.5,
+        }
+        assert _load_from_dict(cfg.to_dict()).watchdog.client_stale_turn_timeouts == {
+            "antigravity": 900.0,
+            "kiro": 120.5,
+        }
+
+        cfg_file = tmp_path / "config.json"
+        with patch("kiro_crew.config.loader.config_path", return_value=cfg_file):
+            cfg.save()
+            loaded = KiroCrewConfig.load()
+        assert loaded.watchdog.client_stale_turn_timeouts == {
+            "antigravity": 900.0,
+            "kiro": 120.5,
+        }
+
+    def test_drops_invalid_values_and_non_dict(self) -> None:
+        from kiro_crew.config.section_builders import _coerce_client_stale_turn_timeouts
+
+        for bad in ("600", [600], 123, True):
+            cfg = _load_from_dict({"watchdog": {"client_stale_turn_timeouts": bad}})
+            assert cfg.watchdog.client_stale_turn_timeouts == {}, bad
+
+        cfg = _load_from_dict(
+            {
+                "watchdog": {
+                    "client_stale_turn_timeouts": {
+                        "antigravity": 750,
+                        "kiro": 0,
+                        "claude": -10,
+                        "codex": True,
+                        "copilot": "bad",
+                        "goose": None,
+                    }
+                }
+            }
+        )
+        assert cfg.watchdog.client_stale_turn_timeouts == {"antigravity": 750.0}
+
+        # Non-finite values (NaN / Inf) and non-string keys are also dropped.
+        assert _coerce_client_stale_turn_timeouts(
+            {
+                "antigravity": 600,
+                "nan_key": float("nan"),
+                "inf_key": float("inf"),
+                123: 300,
+            }
+        ) == {"antigravity": 600.0}
