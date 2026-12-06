@@ -669,7 +669,12 @@ a JSON-`cls` row's meta from that `cls` and so drops its `meta.mid`; such a row 
 only when it is a stop card the page does not hold by `meta.id` (inject rows keep their
 `mid`), and any other one is left to the page. An idle page
 that lacks such a row was read before the turn that wrote it, so the chat keeps the
-run state that turn set.
+run state that turn set. `refreshSlot` keeps the same rows over its own page (the
+re-read a chunk watch's catch-up, a return to the tab or a Regenerate swap starts
+mid-turn), each after the row it followed on screen and below any page row the tab
+had missed, and drops the page's streaming row when a live segment has finalized that
+text. When such a row shows an idle page was read before its turn, `refreshSlot`
+also keeps the run state and the tab's own trailing reply.
 
 **A failed open keeps what the pane showed.** When `switchSlot`'s read fails with
 anything but a 404, the chat stays selected (`slotOpenFailed`) and the rows already
