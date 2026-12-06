@@ -17,6 +17,12 @@ const SCRIPTS = [
   'check-unit-literals.mjs',
   'check-i18n-keys.mjs',
   'i18n-codemod.mjs',
+  'check-i18n-render.mjs',
+  'check-phantom-classes.mjs',
+  'check-restyle-ratchet.mjs',
+  'patch-happy-dom-iframe.mjs',
+  'check-theme-colors.mjs',
+  'bundle-report.mjs',
 ]
 
 const exitCalls = (file: string) =>
@@ -26,7 +32,7 @@ const exitCalls = (file: string) =>
     .filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
     .flatMap((line) => [...line.matchAll(/process\.exit\(([^)]*)\)/g)].map((m) => m[1].trim()))
 
-describe('i18n scripts end their success paths without process.exit()', () => {
+describe('website scripts end their success paths without process.exit()', () => {
   it.each(SCRIPTS)('%s calls process.exit() only with a non-zero code', (file) => {
     expect(exitCalls(file).filter((arg) => !/^[1-9]\d*$/.test(arg))).toEqual([])
   })

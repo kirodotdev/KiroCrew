@@ -85,22 +85,20 @@ const strict = process.argv.includes('--strict')
 
 if (total === 0) {
   console.log('✅ theme-colors: no raw color literals found in scanned files.')
-  process.exit(0)
+} else {
+  offenders.sort((a, b) => b.count - a.count)
+  console.log(
+    `theme-colors: ${total} raw color literal(s) across ${offenders.length} file(s) ` +
+      `(advisory — see website/docs/theming-contract.md).`
+  )
+  for (const o of offenders.slice(0, 20)) {
+    console.log(`  ${o.rel}: ${o.count}  [lines: ${o.lines.slice(0, 10).join(', ')}${o.lines.length > 10 ? ', …' : ''}]`)
+  }
+  if (offenders.length > 20) console.log(`  … and ${offenders.length - 20} more file(s)`)
+  console.log(
+    '\nNew UI should use theme CSS vars (var(--bg)/--text/--accent, …), not literals. ' +
+      'A new color role goes into BOTH ALLOWED_CSS_VARS (useTheme.tsx) and ' +
+      '_THEME_CSS_VARS_SET (backend) in parity.'
+  )
+  process.exitCode = strict ? 1 : 0
 }
-
-offenders.sort((a, b) => b.count - a.count)
-console.log(
-  `theme-colors: ${total} raw color literal(s) across ${offenders.length} file(s) ` +
-    `(advisory — see website/docs/theming-contract.md).`
-)
-for (const o of offenders.slice(0, 20)) {
-  console.log(`  ${o.rel}: ${o.count}  [lines: ${o.lines.slice(0, 10).join(', ')}${o.lines.length > 10 ? ', …' : ''}]`)
-}
-if (offenders.length > 20) console.log(`  … and ${offenders.length - 20} more file(s)`)
-console.log(
-  '\nNew UI should use theme CSS vars (var(--bg)/--text/--accent, …), not literals. ' +
-    'A new color role goes into BOTH ALLOWED_CSS_VARS (useTheme.tsx) and ' +
-    '_THEME_CSS_VARS_SET (backend) in parity.'
-)
-
-process.exit(strict ? 1 : 0)
