@@ -1476,7 +1476,7 @@ async def test_a_redrive_finishing_after_a_newer_stop_keeps_that_stop(redrive, m
     await stop_step(router, "s0")  # the Stop the re-drive is sent over
     task = asyncio.ensure_future(call(router))
     await async_wait_until(lambda: any(m == method for m, _p in rt.calls))
-    await stop_step(router, "s0")  # a newer Stop, while it awaits Kiro Agent
+    await asyncio.wait_for(stop_step(router, "s0"), 30)  # a newer Stop, while it awaits Kiro Agent
     rt.release.set()
     await task
     assert "s0" in router._stopped, "a re-drive never ends a Stop newer than itself"
@@ -1598,7 +1598,8 @@ async def test_a_redrive_sent_while_the_stop_is_written_ends_that_stop(redrive, 
     await async_wait_until(lambda: rt.cancel_waiting)
     monkeypatch.setattr(router.mirror, "status", lambda _w: wire.STATUS_FAILED)
     monkeypatch.setattr(router.mirror, "step_awaits_reply", lambda _w, _s: True)
-    await call(router)  # sent after the Stop, while its cancel is still being written
+    # Sent while the Stop's cancel is being written; bounded, since one that waited on it would hang.
+    await asyncio.wait_for(call(router), 30)
     rt.cancel_taken.set()
     await stop
     assert "s0" not in router._stopped, "the Stop is marked once, so this re-drive ends it"

@@ -82,10 +82,6 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"
     ),
-    ("dashboard/handlers/kas_workflows.py", "api_kas_run_start"): (
-        "a Kiro Workflows launch, which turn admission answers itself without sending "
-        "the model a prompt; the hold waits for this turn's cycle end"
-    ),
     ("dashboard/handlers/kas_workflows.py", "_send_reconnect"): (
         "a Kiro Workflows reconnect, which turn admission answers itself without "
         "sending the model a prompt; the hold waits for this turn's cycle end"
