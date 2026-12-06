@@ -1206,6 +1206,56 @@ class TestPromptIsolation:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# The owner's title instructions
+# ──────────────────────────────────────────────────────────────────────
+class TestTitleInstructions:
+    """``dashboard.title_instructions`` names a channel conversation too."""
+
+    _STYLE = "Lead with the repo name, then a verb"
+
+    @staticmethod
+    def _use_config(monkeypatch, **dashboard):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(**dashboard))
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    async def test_the_instructions_reach_the_naming_turn_before_the_skip_rule(
+        self, audits, monkeypatch
+    ):
+        """Mutation: build the prompt without ``_title_instructions()`` -- red."""
+        self._use_config(monkeypatch, title_instructions=self._STYLE)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        prompt = provider.prompts[0]
+        # The preamble names the tags too; the tagged user side opens on its own line.
+        instruction = prompt.split(f"\n<conv-{_token(prompt)}-user>")[0]
+        assert self._STYLE in instruction
+        assert instruction.index(self._STYLE) < instruction.index(auto_title.TITLE_SKIP_VERDICT)
+        assert auto_title._TITLE_REPLY_LIMITS in instruction
+        assert "3-6 words" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_unset_instructions_keep_the_built_in_style(self, audits, monkeypatch):
+        self._use_config(monkeypatch)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        assert "3-6 words" in provider.prompts[0]
+        assert "Title style" not in provider.prompts[0]
+
+    def test_a_failed_config_read_names_in_the_built_in_style(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert auto_title._title_instructions() == ""
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Prompt and title cleaning
 # ──────────────────────────────────────────────────────────────────────
 class TestCleaning:
