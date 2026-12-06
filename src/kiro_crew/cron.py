@@ -846,6 +846,7 @@ class CronService:
     status = _store_sync.status
     _file_lock = _store_sync._file_lock
     _prepare_writable_path = _store_sync._prepare_writable_path
+    _refresh_read_path = _store_sync._refresh_read_path
     _record_fingerprint = _store_sync._record_fingerprint
     _keep_store_document = _store_sync._keep_store_document
     _forget_store_document = _store_sync._forget_store_document

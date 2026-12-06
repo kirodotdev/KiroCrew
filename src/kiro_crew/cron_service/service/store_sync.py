@@ -41,7 +41,11 @@ from kiro_crew.cron_service.store import (
     decode_store,
     encode_store,
 )
-from kiro_crew.cron_service.store_location import CronStoreMigrationError, writable_store_path
+from kiro_crew.cron_service.store_location import (
+    CronStoreMigrationError,
+    store_path,
+    writable_store_path,
+)
 from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
     store_extra_for_save,
@@ -78,6 +82,7 @@ def count_enabled_from_disk(self: CronService) -> int:
     status pusher; it counts 0 there. The ``loadable`` half of
     :func:`enabled_count_from_disk` is dropped: the pusher needs a number.
     """
+    self._refresh_read_path()
     return enabled_count_from_disk(self._path)[0]
 
 
@@ -200,6 +205,23 @@ def _prepare_writable_path(self: CronService) -> None:
     self._path_writable = True
 
 
+def _refresh_read_path(self: CronService) -> None:
+    """Point a service that has not written yet at where the store is now.
+
+    Construction resolves :func:`store_path` once, and until this service writes nothing
+    re-resolves it, but another writer can move an old-location store in between: a
+    startup migration of the same gateway or another process. A read of the old path
+    after that would find no store. Every disk read of a not-yet-writable service starts
+    here, so it reads the moved store; the fingerprint is reset so the next sync reloads.
+    """
+    if self._path_writable:
+        return
+    path = store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
+
+
 def _record_fingerprint(self: CronService) -> None:
     """Snapshot the store file's fingerprint as the last-loaded state.
 
@@ -269,6 +291,7 @@ def _sync(self: CronService) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    self._refresh_read_path()
     if not self._path.exists():
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
@@ -351,6 +374,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    if _preread is None:
+        self._refresh_read_path()
     self._load_failed = False
     self._forget_store_document()
     if not self._path.exists():

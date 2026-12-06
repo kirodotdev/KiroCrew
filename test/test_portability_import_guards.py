@@ -394,6 +394,7 @@ def test_a_malformed_crons_store_is_replaced_not_installed(tmp_path, payload):
 
     svc = CronService.__new__(CronService)
     svc._path = target / _CRONS_FILE
+    svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}
     svc._last_mtime = 0.0
@@ -564,6 +565,7 @@ def test_a_malformed_job_cannot_reach_the_cron_loader(tmp_path):
 
     svc = CronService.__new__(CronService)
     svc._path = tmp_path / "target_mc" / _CRONS_FILE
+    svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}
     svc._last_mtime = 0.0

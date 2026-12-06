@@ -282,6 +282,32 @@ def test_the_async_factory_neither_moves_the_store_nor_takes_its_lock(
     assert asyncio.run(_build()) == ["kept"]
 
 
+def test_a_service_built_before_a_startup_migration_moved_the_store_loads_its_jobs(
+    tmp_path: Path,
+) -> None:
+    """The gateway's boot order: ``create()``, a startup migration's write, then ``start()``."""
+    import asyncio
+
+    from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
+
+    legacy = _legacy_store(tmp_path, "kept")
+
+    async def _boot() -> tuple[list[str], list[str], int]:
+        svc = await CronService.create(base_dir=tmp_path)
+        migrate_legacy_member_schedules(tmp_path)  # moves the store into cron-store/
+        assert not legacy.exists()
+        enabled = svc.count_enabled_from_disk()
+        await svc.start()
+        try:
+            loaded = sorted(j.name for j in svc.list_jobs(include_disabled=True))
+            fresh = sorted(j.name for j in await svc.list_jobs_async(include_disabled=True))
+        finally:
+            await svc.stop()
+        return loaded, fresh, enabled
+
+    assert asyncio.run(_boot()) == (["kept"], ["kept"], 1)
+
+
 def test_the_first_write_moves_the_store_and_keeps_its_jobs(tmp_path: Path) -> None:
     legacy = _legacy_store(tmp_path, "kept")
     svc = CronService(base_dir=tmp_path)
