@@ -6750,6 +6750,7 @@
       "defaultValue": {
         "enabled": true,
         "crew_reads_enabled": false,
+        "pane_relay": false,
         "warm_set_cap": 0,
         "default_destination": "",
         "tunnel_base_port": 7778,
@@ -6796,6 +6797,20 @@
       "tags": [],
       "label": "Agent Crew Reads",
       "help": "Let the agent read another crew's sessions with the crew= scope of search_chat_history, list_sessions and get_chat_session. Default off: a peer's transcripts enter the agent's context as untrusted text, so this is a separate opt-in on top of Enabled. Read per call; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "instances.pane_relay",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Pane Relay",
+      "help": "Open remote crew panes from a dashboard reached over an HTTPS tunnel or Tailscale Serve. On such a dashboard the pane cannot load from the crew's loopback forward port, so with this on the hub serves the pane through its own origin instead, forwarding only the routes a pane needs and never a credential-minting one. A dashboard opened on this machine (localhost) is unchanged either way. Default off.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

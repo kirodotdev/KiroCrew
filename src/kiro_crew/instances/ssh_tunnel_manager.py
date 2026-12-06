@@ -352,6 +352,7 @@ class SshTunnelManager:
     _peer_cookie_header = _peer._peer_cookie_header
     _prime_peer_session = _peer._prime_peer_session
     proxy_request = _peer.proxy_request
+    proxy_websocket = _peer.proxy_websocket
     send_session_bundle = _peer.send_session_bundle
     peer_capability = _peer.peer_capability
     peer_version = _peer.peer_version

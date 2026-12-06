@@ -63,6 +63,54 @@ _BYPASS_PREFIXES = (
     "/app-frame/",
     "/app-frame-fetch/",
 )
+
+
+#: The remote-crew pane relay prefix (RFC rfc-remote-crew-pane-relay, Phase 1a).
+#: A request under it carries no hub credential; the capability in the path is
+#: its only proof, and the relay route validates it.
+_PANE_RELAY_PREFIX = "/instance-pane/"
+#: The per-document prefix a relayed pane's model-written documents load under;
+#: the doc capability in the path is its only proof, as with the pane prefix.
+_PANE_DOC_PREFIX = "/instance-doc/"
+_PANE_PREFIXES = (_PANE_RELAY_PREFIX, _PANE_DOC_PREFIX)
+
+
+#: What a masked capability reads as in a log line.
+_PANE_CAPABILITY_REDACTED = "<pane-capability>"
+
+
+def redact_capability_in_path(path: str) -> str:
+    """Mask the capability segment of a pane-relay path so a bearer secret in the
+    URL never reaches a log or audit line. ``/instance-pane/<cap>/rest`` becomes
+    ``/instance-pane/<pane-capability>/rest``; any other path is unchanged. Lives
+    here, beside the prefix, so both the relay route and the security middleware's
+    audit sink can mask without importing the relay module (which would cycle)."""
+    for prefix in _PANE_PREFIXES:
+        if path.startswith(prefix):
+            _capability, slash, tail = path[len(prefix) :].partition("/")
+            return f"{prefix}{_PANE_CAPABILITY_REDACTED}{slash}{tail}"
+    return path
+
+
+def is_pane_relay_bypass(request: "web.Request") -> bool:
+    """Whether *request* is exempt from the hub token gate as a pane-relay
+    request. Matched on the RAW (un-decoded) path, NOT the generic decoded-prefix
+    tuple: the decoded ``request.path`` turns ``/instance-pane%2Fx`` into
+    ``/instance-pane/x``, which would widen the exemption to a path that is not
+    actually under the prefix. The TRAILING SLASH is load-bearing too, so
+    ``/instance-pane``, ``/instance-pane-x`` and ``/instance-panex`` still meet
+    the gate and get its 401. Within the prefix, every capability that does not
+    validate gets the same plain 404 from the relay, so the auth status is never
+    an oracle for whether a capability is valid."""
+    raw = getattr(request, "raw_path", None)
+    # Only a real string path can be under the prefix. Guarding on the type keeps
+    # a non-string (a test double's unset attribute) from reading as a bypass,
+    # and fails CLOSED -- an unreadable path meets the token gate, never skips it.
+    if not isinstance(raw, str):
+        return False
+    return raw.split("?", 1)[0].startswith(_PANE_PREFIXES)
+
+
 _BYPASS_EXACT = {
     "/logo.png",
     # Alias of /logo.png for clients that hardcode the favicon path instead of
@@ -403,13 +451,19 @@ def _is_spa_shell_request(request: web.Request) -> bool:
     with no server route -- bare ``/apps/{name}``, plus ``/apps/detail/{name}``
     and ``/apps/migrate/{name}`` -- so those must fall through to the SPA shell.
     """
-    if request.method not in ("GET", "HEAD"):
-        return False
-    path = request.path
     # A guide link opened as an address starts a guide in the shell, so the
     # shell is its answer only for the person's own navigation, the same rule
     # its route (``guide_link.go_page``) applies to a signed-in load.
-    if path.startswith("/go/") and request.headers.get("Sec-Fetch-User") != "?1":
+    if request.path.startswith("/go/") and request.headers.get("Sec-Fetch-User") != "?1":
+        return False
+    return is_spa_shell_path(request.method, request.path)
+
+
+def is_spa_shell_path(method: str, path: str) -> bool:
+    """:func:`_is_spa_shell_request` for a method and a decoded path, so a caller
+    holding no request (the pane relay, asking about a forwarded path) applies
+    the same rule."""
+    if method not in ("GET", "HEAD"):
         return False
     # Fast-path: most paths don't start with /apps/
     if not path.startswith("/apps/"):
@@ -585,7 +639,13 @@ def _log_auth(request: web.Request, user_id: str, outcome: str, error: str) -> N
             forwarded=is_proxied_request(request),
             operation="dashboard.token_auth",
             outcome=outcome,
-            resources=request.path,
+            # A pane-relay request that meets the token gate (e.g. an encoded-slash
+            # form the raw-path exemption deliberately does NOT exempt) carries its
+            # capability in the DECODED path; mask it so the 401's audit row never
+            # holds the bearer secret. This writes to the SEL audit STORE, not a
+            # logging handler, so the log_redaction record factory never sees it --
+            # the mask here is required, not a duplicate of that floor.
+            resources=redact_capability_in_path(request.path),
             error=error,
         )
     except Exception:
@@ -604,7 +664,11 @@ def _log_query_token_refused(request: web.Request, user_id: str, reason: str) ->
     _log_auth(request, user_id, "query_token_rejected", reason)
     # The path is decoded from the URL, so a ``%0D%0A`` (or ``%E2%80%A8``) in a
     # crafted link would otherwise start a forged-looking line in gateway.log;
-    # ``%r`` escapes every line breaker ``str.splitlines`` honours.
+    # ``%r`` escapes every line breaker ``str.splitlines`` honours. A pane-relay
+    # capability in the path is masked by the log_redaction record factory, which
+    # covers this logger like every other -- no per-call masking needed here.
     logger.info(
-        "dashboard link refused (%s); trying the session cookie on %r", reason, request.path
+        "dashboard link refused (%s); trying the session cookie on %r",
+        reason,
+        request.path,
     )

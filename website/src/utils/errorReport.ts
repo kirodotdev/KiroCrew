@@ -118,6 +118,11 @@ const TRUNCATION_SUFFIX = '\n[truncated]'
 export function redactSecrets(text: string): string {
   return text
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED_ACCESS_KEY)
+    // A relayed pane's capability is the first path segment under its prefix
+    // (`/instance-pane/<cap>/`, a document's `/instance-doc/<cap>/`), and it is
+    // a live bearer credential: every request URL, route and stack in a
+    // relayed pane carries it.
+    .replace(/(\/instance-(?:pane|doc)\/)[^/\s?#'"`]+/g, (_m, prefix: string) => `${prefix}${REDACTED}`)
     // The scheme word goes with the credential: less echoed, nothing lost.
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, REDACTED)
     // URL userinfo — `https://x-access-token:<PAT>@github.com/org/repo.git` is
@@ -236,6 +241,12 @@ let _seq = 0
  * `recordError` does not pass through `redactSecrets`, so it has to be safe by
  * construction rather than by scrubbing.
  */
+/** Scrub a journaled field that may be absent (a host without a pathname,
+ *  a report with no endpoint): only a string is scrubbed, anything else kept. */
+function scrubOptional<T>(value: T): T {
+  return (typeof value === 'string' ? redactSecrets(value) : value) as T
+}
+
 function currentRoute(): string {
   try {
     return window.location.pathname
@@ -262,9 +273,10 @@ export function recordError(input: {
     message: redactThenCap(input.message, MAX_MESSAGE),
     status: input.status,
     code: input.code,
-    endpoint: input.endpoint,
+    // Scrubbed here too, not only in the prompt: the journal itself holds them.
+    endpoint: scrubOptional(input.endpoint),
     method: input.method,
-    route: input.route ?? currentRoute(),
+    route: scrubOptional(input.route ?? currentRoute()),
     detail: normalizeDetail(input.detail),
   }
   _journal = [report, ..._journal].slice(0, MAX_JOURNAL)

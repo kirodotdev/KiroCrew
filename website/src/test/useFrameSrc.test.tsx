@@ -65,6 +65,7 @@ describe('sandbox-doc frames', () => {
   it('finds the callers this list was written against', () => {
     expect(callers).toEqual([
       'components/ArtifactBody.tsx',
+      'components/McpAppFrame.tsx',
       'components/WidgetFrame.tsx',
       'components/library/ArtifactThumbs.tsx',
       'pages/RemoteArtifactDetailPage.tsx',

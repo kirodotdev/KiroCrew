@@ -35,10 +35,12 @@ Security posture, mirroring the webapp-preview channel next door:
 from __future__ import annotations
 
 import logging
+import re
 import secrets as _secrets
 import threading
 import time
 from collections import OrderedDict
+from typing import NamedTuple
 
 from aiohttp import web
 
@@ -78,10 +80,37 @@ _MAX_BYTES = 8 * 1024 * 1024
 _signer = PathTokenSigner("sandbox-doc", _TOKEN_TTL_SECS)
 
 _lock = threading.Lock()
-#: doc id -> (expiry, utf-8 encoded document). Ordered so eviction is oldest-first.
+#: doc id -> (expiry, utf-8 encoded document, MCP App policy or None). Ordered
+#: so eviction is oldest-first.
 #: Bytes, not str: encoding happens at the mint so serving cannot fail, and the
 #: byte cap then measures what is actually held rather than a character count.
-_stash: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+_stash: OrderedDict[str, tuple[float, bytes, McpAppPolicy | None]] = OrderedDict()
+
+
+class McpAppPolicy(NamedTuple):
+    """What an MCP App's inline frame grants that a plain stashed document does
+    not: its declared connect and base-uri origins (`connectDomains`,
+    `baseUriDomains`) and form submission (the frame's `allow-forms`, with
+    `form-action 'none'` still binding every target)."""
+
+    connect: tuple[str, ...]
+    base_uri: tuple[str, ...]
+
+    def size(self) -> int:
+        return sum(len(s) for s in self.connect + self.base_uri)
+
+
+#: A source an MCP App may name: an https origin with an optional `*.` wildcard
+#: label and port, nothing else -- the grammar the MCP App frame's own CSP
+#: admits (`sanitizeCspDomain`, lib/mcpAppSrcdoc.ts), so a token can never
+#: close the directive or open another.
+_APP_SOURCE_RE = re.compile(
+    r"^https://(\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?",
+    re.IGNORECASE | re.ASCII,
+)
+_MAX_APP_SOURCES = 32
+#: A DNS name is at most 253 characters; scheme, wildcard and port add the rest.
+_MAX_APP_SOURCE_CHARS = 300
 
 
 #: How long a freshly minted document counts as IN FLIGHT and must not be
@@ -104,18 +133,20 @@ def _prune(now: float) -> bool:
     So a caller that cannot be given room is REFUSED instead, which surfaces as
     a visible retry rather than a silent blank frame.
     """
-    for doc_id in [k for k, (exp, _) in _stash.items() if exp < now]:
+    for doc_id in [k for k, (exp, _, _) in _stash.items() if exp < now]:
         _stash.pop(doc_id, None)
 
     def _evictable() -> str | None:
-        for doc_id, (exp, _) in _stash.items():  # oldest first
+        for doc_id, (exp, _, _) in _stash.items():  # oldest first
             if (exp - _TOKEN_TTL_SECS) + _IN_FLIGHT_GRACE_SECS <= now:
                 return doc_id
         return None
 
     def _over() -> bool:
         return (
-            len(_stash) > _MAX_ENTRIES or sum(len(html) for _, html in _stash.values()) > _MAX_BYTES
+            len(_stash) > _MAX_ENTRIES
+            or sum(len(html) + (p.size() if p else 0) for _, html, p in _stash.values())
+            > _MAX_BYTES
         )
 
     while _over():
@@ -138,6 +169,46 @@ def _audit(outcome: str, resources: str) -> None:
         )
     except Exception:  # pragma: no cover - auditing must never break serving
         logger.debug("sandbox-doc: audit failed", exc_info=True)
+
+
+def _app_sources(value: object) -> tuple[str, ...] | None:
+    """A validated, de-duplicated source list, or None when any entry fails."""
+    if not isinstance(value, list) or len(value) > _MAX_APP_SOURCES:
+        return None
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or len(item) > _MAX_APP_SOURCE_CHARS
+            or not _APP_SOURCE_RE.fullmatch(item)
+        ):
+            return None
+    return tuple(dict.fromkeys(value))
+
+
+def _inherited_dashboard_policy() -> str:
+    """The dashboard document's own CSP, which an inline (srcdoc) MCP App frame
+    inherits, without its ``frame-ancestors`` (the first policy names those) and
+    with no extra loopback sources."""
+    # Imported here: `server` imports this handler to register its routes.
+    from kiro_crew.dashboard.server import _BASE_CSP
+
+    base = _BASE_CSP.format(connect_src_extra="", frame_src_extra="", frame_ancestors="'none'")
+    kept = [
+        d.strip()
+        for d in base.split(";")
+        if d.strip() and not d.strip().startswith("frame-ancestors")
+    ]
+    return "; ".join(kept)
+
+
+def _mcp_app_policy(value: object) -> McpAppPolicy | None:
+    if not isinstance(value, dict) or set(value) - {"connect", "base_uri"}:
+        return None
+    connect = _app_sources(value.get("connect", []))
+    base_uri = _app_sources(value.get("base_uri", []))
+    if connect is None or base_uri is None:
+        return None
+    return McpAppPolicy(connect, base_uri)
 
 
 async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
@@ -168,10 +239,25 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
             {"error": "document is not encodable", "code": "bad_encoding"}, status=400
         )
 
+    # An MCP App stashed for a relayed pane keeps what its inline frame grants
+    # (see McpAppPolicy). A malformed policy refuses the mint rather than being
+    # trimmed, so the caller learns its policy did not hold.
+    policy: McpAppPolicy | None = None
+    if "mcp_app" in body:
+        policy = _mcp_app_policy(body["mcp_app"])
+        if policy is None:
+            return web.json_response(
+                {"error": "invalid mcp_app policy", "code": "bad_mcp_app_policy"}, status=400
+            )
+        if len(raw) + policy.size() > _MAX_BYTES:
+            return web.json_response(
+                {"error": "document too large", "code": "too_large"}, status=413
+            )
+
     doc_id = _secrets.token_urlsafe(16)
     now = time.time()
     with _lock:
-        _stash[doc_id] = (now + _TOKEN_TTL_SECS, raw)
+        _stash[doc_id] = (now + _TOKEN_TTL_SECS, raw, policy)
         if not _prune(now):
             # Everything in the stash is still in flight, so there is no room
             # that can be taken without invalidating a URL another frame is
@@ -249,9 +335,10 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
     # `object-src` (plugins), `base-uri` (re-pointing relative URLs) and
     # `form-action`. Shipped callers already wrap their html in a `<meta>` CSP
     # that blocks these (lib/widgetSrcdoc.ts, dashboardDocument.ts), so this
-    # header changes nothing they render; it makes the property hold for ANY
-    # document minted here, meta or not. A meta policy can only add restrictions
-    # on top of this header, never lift them.
+    # header changes nothing they render; it makes the property hold for any
+    # document minted here, meta or not, except an MCP App minted with its own
+    # policy (below), which gets what its inline frame gets and no more. A meta
+    # policy can only add restrictions on top of this header, never lift them.
     #
     # This is NOT complete exfiltration protection. `default-src` is deliberately
     # unset, so script/style/img/font/frame/media requests to another host stay
@@ -270,11 +357,25 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
     # handler to register its routes.
     from kiro_crew.dashboard.server import _extra_frame_ancestors
 
-    resp.headers["Content-Security-Policy"] = (
-        "sandbox allow-scripts; "
-        "connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+    # An MCP App keeps its own frame's grants (validated at the mint); any
+    # other document reaches nothing and has no base and no forms.
+    app = entry[2]
+    sandbox_flags = "allow-scripts allow-forms" if app else "allow-scripts"
+    connect_sources = (" ".join(app.connect) if app else "") or "'none'"
+    base_sources = " ".join(("'self'", *app.base_uri)) if app else "'none'"
+    policy = (
+        f"sandbox {sandbox_flags}; "
+        f"connect-src {connect_sources}; "
+        f"object-src 'none'; base-uri {base_sources}; form-action 'none'; "
         f"frame-ancestors {frame_ancestors_value(_extra_frame_ancestors(request, request.app))}"
     )
+    # An inline MCP App frame also inherits the dashboard document's own
+    # policy, and the stricter of the two wins per directive. The stashed app
+    # carries that policy as a second one, so it reaches no further than the
+    # same app inline: its declared origins are capped exactly as they are there.
+    if app:
+        policy += ", " + _inherited_dashboard_policy()
+    resp.headers["Content-Security-Policy"] = policy
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["Referrer-Policy"] = "no-referrer"

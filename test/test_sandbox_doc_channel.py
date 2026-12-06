@@ -91,7 +91,7 @@ def test_the_stash_is_bounded_by_entry_count() -> None:
     stale_exp = now + sd._TOKEN_TTL_SECS - sd._IN_FLIGHT_GRACE_SECS - 1
     with sd._lock:
         for i in range(sd._MAX_ENTRIES + 20):
-            sd._stash[f"d{i}"] = (stale_exp, "x")
+            sd._stash[f"d{i}"] = (stale_exp, "x", None)
         assert sd._prune(now) is True
         assert len(sd._stash) <= sd._MAX_ENTRIES, (
             "the stash grew past its entry cap; a long dashboard session would "
@@ -131,7 +131,7 @@ def test_the_stash_holds_bytes() -> None:
     src = sd.__file__ or ""
     with open(src, encoding="utf-8") as fh:
         body = fh.read()
-    assert "OrderedDict[str, tuple[float, bytes]]" in body, (
+    assert "OrderedDict[str, tuple[float, bytes, McpAppPolicy | None]]" in body, (
         "the stash went back to holding str, which puts the encode — and its "
         "failure mode — back on the serving path"
     )
@@ -143,9 +143,9 @@ def test_the_stash_is_bounded_by_total_bytes() -> None:
     big = "x" * (sd._MAX_BYTES // 4)
     with sd._lock:
         for i in range(8):
-            sd._stash[f"d{i}"] = (stale_exp, big)
+            sd._stash[f"d{i}"] = (stale_exp, big, None)
         assert sd._prune(now) is True
-        total = sum(len(html) for _, html in sd._stash.values())
+        total = sum(len(html) for _, html, _ in sd._stash.values())
         assert total <= sd._MAX_BYTES, "the stash grew past its byte cap"
 
 
@@ -159,7 +159,7 @@ def test_a_stash_full_of_in_flight_documents_reports_no_room() -> None:
     now = time.time()
     with sd._lock:
         for i in range(sd._MAX_ENTRIES + 5):
-            sd._stash[f"d{i}"] = (now + sd._TOKEN_TTL_SECS, "x")
+            sd._stash[f"d{i}"] = (now + sd._TOKEN_TTL_SECS, "x", None)
         assert sd._prune(now) is False, (
             "_prune claimed it made room while every entry was in flight — it "
             "must have evicted a document nobody had fetched yet"
@@ -169,8 +169,8 @@ def test_a_stash_full_of_in_flight_documents_reports_no_room() -> None:
 def test_expired_entries_are_pruned() -> None:
     now = time.time()
     with sd._lock:
-        sd._stash["stale"] = (now - 1, "x")
-        sd._stash["fresh"] = (now + 900, "y")
+        sd._stash["stale"] = (now - 1, "x", None)
+        sd._stash["fresh"] = (now + 900, "y", None)
         sd._prune(now)
         assert "stale" not in sd._stash and "fresh" in sd._stash
 
@@ -187,9 +187,13 @@ def test_the_response_grants_only_what_the_embedding_frame_grants() -> None:
     src = sd.__file__ or ""
     with open(src, encoding="utf-8") as fh:
         body = fh.read()
-    csp_start = body.index('resp.headers["Content-Security-Policy"]')
-    csp = body[csp_start : csp_start + 400]
-    assert "sandbox allow-scripts" in csp, (
+    # The flags are chosen just above the header: an MCP App's own frame grants
+    # `allow-forms` too (test_an_mcp_app_keeps_what_its_inline_frame_grants), and
+    # every other document gets `allow-scripts` alone
+    # (test_a_plain_document_reaches_nothing_and_has_no_forms).
+    csp_start = body.index("sandbox_flags = ")
+    csp = body[csp_start : csp_start + 700].replace('"allow-scripts allow-forms" if app else ', "")
+    assert "sandbox {sandbox_flags}" in csp and '"allow-scripts"' in csp, (
         "the response lost its sandbox directive — a top-level open would then "
         "run model HTML on the dashboard origin"
     )
@@ -590,7 +594,7 @@ async def test_a_mint_with_no_room_is_refused_and_leaves_no_entry(monkeypatch) -
     now = time.time()
     with sd._lock:
         for i in range(2):
-            sd._stash[f"inflight{i}"] = (now + sd._TOKEN_TTL_SECS, b"<p>pending</p>")
+            sd._stash[f"inflight{i}"] = (now + sd._TOKEN_TTL_SECS, b"<p>pending</p>", None)
 
     resp = await sd.api_stash_sandbox_doc(_mint_req({"html": "<p>new</p>"}))
     assert resp.status == 503
@@ -621,7 +625,7 @@ async def test_an_unknown_document_is_refused_like_any_other_failure() -> None:
 async def test_an_expired_entry_is_refused_even_with_a_valid_token() -> None:
     doc_id, token = await _mint("<p>hi</p>")
     with sd._lock:
-        sd._stash[doc_id] = (time.time() - 1, b"<p>hi</p>")
+        sd._stash[doc_id] = (time.time() - 1, b"<p>hi</p>", None)
     with pytest.raises(web.HTTPNotFound):
         await sd.serve_sandbox_doc(_serve_req(doc_id, token))
 
@@ -640,3 +644,112 @@ def test_both_routes_are_registered() -> None:
     routes = {(r.method, str(r.resource.canonical)) for r in app.router.routes()}
     assert ("POST", "/api/sandbox-doc") in routes
     assert ("GET", sd.SANDBOX_DOC_PREFIX + "{doc_id}/{token}") in routes
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_app_keeps_what_its_inline_frame_grants() -> None:
+    """An MCP App stashed for a relayed pane keeps its declared origins and forms.
+
+    Its inline frame's CSP admits its `connectDomains` and `baseUriDomains` and
+    the frame grants `allow-forms`; a meta policy can only narrow this header,
+    so a stash that sent the generic policy blocked all three.
+    """
+    resp = await sd.api_stash_sandbox_doc(
+        _mint_req(
+            {
+                "html": "<p>app</p>",
+                "mcp_app": {
+                    "connect": ["https://esm.sh", "https://*.example.com:8443"],
+                    "base_uri": ["https://cdn.example"],
+                },
+            }
+        )
+    )
+    assert resp.status == 200, resp.body
+    doc_id, token = _split(json.loads(resp.body)["url"])
+    served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    csp = served.headers["Content-Security-Policy"]
+    assert csp.startswith("sandbox allow-scripts allow-forms;")
+    assert "connect-src https://esm.sh https://*.example.com:8443;" in csp
+    assert "base-uri 'self' https://cdn.example;" in csp
+    assert "object-src 'none'" in csp and "form-action 'none'" in csp
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_app_with_no_origins_still_gets_its_frame_grants() -> None:
+    resp = await sd.api_stash_sandbox_doc(_mint_req({"html": "<p>app</p>", "mcp_app": {}}))
+    doc_id, token = _split(json.loads(resp.body)["url"])
+    served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    csp = served.headers["Content-Security-Policy"]
+    assert csp.startswith("sandbox allow-scripts allow-forms;")
+    assert "connect-src 'none';" in csp and "base-uri 'self';" in csp
+
+
+@pytest.mark.asyncio
+async def test_a_plain_document_reaches_nothing_and_has_no_forms() -> None:
+    doc_id, token = await _mint("<p>widget</p>")
+    served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    csp = served.headers["Content-Security-Policy"]
+    assert csp.startswith("sandbox allow-scripts;")
+    assert "connect-src 'none';" in csp and "base-uri 'none';" in csp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"connect": ["https://ok.example; script-src *"]},
+        {"connect": ["'self'"]},
+        {"connect": ["http://plain.example"]},
+        {"connect": ["*"]},
+        {"base_uri": ["https://ok.example/path"]},
+        {"connect": ["https://a.example https://b.example"]},
+        {"connect": [42]},
+        {"connect": ["https://" + "a" * 400 + ".example"]},
+        {"connect": [f"https://h{i}.example" for i in range(33)]},
+        {"frame": ["https://ok.example"]},
+        ["https://ok.example"],
+    ],
+)
+async def test_a_malformed_mcp_app_policy_refuses_the_mint(policy: object) -> None:
+    resp = await sd.api_stash_sandbox_doc(_mint_req({"html": "<p>app</p>", "mcp_app": policy}))
+    assert resp.status == 400
+    assert json.loads(resp.body)["code"] == "bad_mcp_app_policy"
+    assert not sd._stash
+
+
+def test_the_stash_bound_counts_a_policy_too() -> None:
+    # Every field the stash retains counts against the same byte bound.
+    long_source = "https://" + "a" * 280 + ".example"
+    policy = sd.McpAppPolicy((long_source,) * 32, ())
+    assert policy.size() == 32 * len(long_source)
+    body = open(sd.__file__ or "", encoding="utf-8").read()
+    assert (
+        "len(html) + (p.size() if p else 0)" in body
+    ), "the stash's byte bound no longer counts a retained MCP App policy"
+
+
+@pytest.mark.asyncio
+async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inherits() -> None:
+    # An inline MCP App frame inherits the dashboard document's own CSP, and the
+    # stricter policy wins per directive. The stashed app carries that policy
+    # as a second one, so a declared origin the dashboard does not admit stays
+    # blocked when relayed, exactly as it is inline.
+    resp = await sd.api_stash_sandbox_doc(
+        _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": ["https://api.example.com"]}})
+    )
+    doc_id, token = _split(json.loads(resp.body)["url"])
+    served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    first, second = served.headers["Content-Security-Policy"].split(", ", 1)
+    assert "connect-src https://api.example.com;" in first
+    assert "connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://esm.sh" in second
+    assert "script-src 'self'" in second and "frame-ancestors" not in second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["https://a.example\n", "https://\u017f.example"])
+async def test_an_mcp_app_source_must_match_the_grammar_in_full(bad: str) -> None:
+    resp = await sd.api_stash_sandbox_doc(
+        _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": [bad]}})
+    )
+    assert resp.status == 400

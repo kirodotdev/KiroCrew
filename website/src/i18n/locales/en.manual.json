@@ -2143,6 +2143,7 @@
       "failed_retry": "Failed — retry",
       "invalid_cwd_message": "The terminal working directory “{{cwd}}” is unavailable. Restore it and reconnect, or use the terminal’s starting directory.",
       "at_limit_message": "This terminal wasn't opened: the server is at its terminal limit. Close another terminal, then reconnect.",
+      "unavailable_in_relayed_pane": "The terminal isn't available while this crew is opened from another address. To use it, open the dashboard on the computer this crew runs on.",
       "wrong_machine_message": "This terminal wasn't opened: its chat runs in a remote workspace, not on this machine. Close this tab and open a new terminal.",
       "reconnect": "Reconnect",
       "reconnecting": "Reconnecting…",
@@ -2503,8 +2504,16 @@
       "connection_error": "Connection error",
       "disconnected": "Disconnected",
       "pane_failed_to_load": "Pane failed to load",
-      "pane_needs_loopback_origin": "This pane needs a local dashboard address",
-      "pane_needs_loopback_origin_how": "Remote crew panes embed only when the dashboard is open on localhost. Open the dashboard there to use this pane.",
+      "pane_needs_loopback_origin": "Allow opening remote crews from this address",
+      "pane_needs_loopback_origin_how": "On the computer this dashboard runs on (not the remote crew's), open a terminal, run this command, then reload this page. Remote crews then open here: you can chat with them, but not use their terminal or change their settings. Or open the dashboard on that computer instead.",
+      "relay_pane_remote_version": "The remote crew runs a different version of {{productName}}. Update {{productName}} on both computers to the same version, then select Retry.",
+      "relay_pane_expired": "The connection to this crew expired",
+      "relay_pane_expired_how": "This connection renews every hour. Reconnecting reloads this crew's screen, and text you have not sent is lost.",
+      "relay_pane_expired_hide": "Hide details",
+      "relay_pane_expired_show": "Show details",
+      "relay_pane_reconnect": "Reconnect",
+      "relay_pane_retry": "Retry",
+      "relay_pane_unavailable": "Couldn't open this crew's chat from this address.",
       "pane_port_unreachable": "This browser cannot reach port {{port}}. Most likely the browser and the gateway are different machines: forward that port too ({{command}}), or open the dashboard on the gateway host. If they are the same machine, the crew's dashboard may be restarting; retry."
     },
     "instanceTabBar": {
@@ -2999,7 +3008,9 @@
       "expand": "Expand",
       "expand_app": "Expand app",
       "full_screen": "Full screen",
-      "open_app_full_screen": "Open app full screen"
+      "open_app_full_screen": "Open app full screen",
+      "relay_load_failed": "This app couldn't load here, because this crew is opened from another address.",
+      "relay_load_retry": "Retry"
     },
     "mcpBrowserModal": {
       "retry": "Retry",
