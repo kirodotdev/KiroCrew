@@ -4,7 +4,7 @@
  * reads the job again, and comes back only for a new failure. Reading again is
  * still how the person retries after closing.
  */
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Card } from '../api/cards'
@@ -18,10 +18,14 @@ vi.mock('../api/client', async importOriginal => {
 import { api } from '../api/client'
 import { MemorySendOutcome, resetClosedSendNotices } from './MemorySendOutcome'
 
+// A reset drops the one-shot failures a test queued, so none reaches the next test.
+beforeEach(() => {
+  vi.mocked(api.memoryCopyJobs).mockReset().mockImplementation(async () => ({ jobs: jobs.list, epoch: 'e1' }))
+})
+
 afterEach(() => {
   cleanup()
   resetClosedSendNotices()
-  vi.mocked(api.memoryCopyJobs).mockClear()
 })
 
 const card = {

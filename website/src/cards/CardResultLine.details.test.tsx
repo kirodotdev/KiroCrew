@@ -3,7 +3,7 @@
  * A memory card's rows are drawn by its body, not by `cardChanges`, so Details
  * on an applied send or memory card opened onto nothing before (Ray, 12-06).
  */
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -16,6 +16,7 @@ vi.mock('../api/client', async importOriginal => {
   return { ...mod, api: { ...mod.api, memoryCopyJobs: vi.fn(async () => ({ jobs: jobs.list, epoch: 'e1' })) } }
 })
 
+import { api } from '../api/client'
 import CardResultLine from './CardResultLine'
 import { MemoryChangesBody } from './MemoryChangesBody'
 import { CardAuthorContext } from './cardAuthor'
@@ -55,6 +56,11 @@ function show(card: Card) {
   )
 }
 
+// A reset drops the one-shot failures a test queued, so none reaches the next test.
+beforeEach(() => {
+  vi.mocked(api.memoryCopyJobs).mockReset().mockImplementation(async () => ({ jobs: jobs.list, epoch: 'e1' }))
+})
+
 describe('an applied card’s Details', () => {
   it('a send card shows the rows it sent and what its copy did', async () => {
     jobs.list = [job({ copied: 1, existing: 1 })]
@@ -93,7 +99,6 @@ describe('an applied card’s Details', () => {
   })
 
   it('a failed read of the copy says so through ErrorNotice', async () => {
-    const { api } = await import('../api/client')
     vi.mocked(api.memoryCopyJobs).mockRejectedValueOnce(new Error('offline'))
     show(sendCard())
     fireEvent.click(screen.getByTestId('change-card-details'))
@@ -104,7 +109,6 @@ describe('an applied card’s Details', () => {
   it('a refresh that fails over cached counts still says so', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
     client.setQueryData(['memory-copy-jobs', 'member-hc'], { jobs: [job({ copied: 2 })], epoch: 'e1' })
-    const { api } = await import('../api/client')
     vi.mocked(api.memoryCopyJobs).mockRejectedValueOnce(new Error('store_unavailable'))
     render(
       <QueryClientProvider client={client}><MemoryRouter>
@@ -134,7 +138,6 @@ describe('an applied card’s Details', () => {
 
   it('an undone send shows its rows but no copy counts', async () => {
     jobs.list = [job()]
-    const { api } = await import('../api/client')
     vi.mocked(api.memoryCopyJobs).mockClear()
     show(sendCard({ status: 'undone' }))
     fireEvent.click(screen.getByTestId('change-card-details'))
