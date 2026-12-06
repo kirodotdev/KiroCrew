@@ -698,6 +698,16 @@ function ManagedPane({
       {deleteMutation.isError && (
         <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
       )}
+      {/* The WakaTime report, where an account is connected, has no card on
+          Overview, so the key's pane carries the way in. */}
+      {secret.kind === 'wakatime_api_key' && (
+        <Link
+          to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+          className="self-start text-[13px] text-accent hover:underline"
+        >
+          {i18nT('settings.secrets.wakatime_report_link')}
+        </Link>
+      )}
     </div>
   )
 }

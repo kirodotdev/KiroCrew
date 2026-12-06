@@ -240,8 +240,13 @@ Durable tiers only:
    always-injected tier (the protected startup lesson block, bounded by
    `_LESSONS_STARTUP_CAP`). Applies to the
    *directive* content of a source's instruction documents — `CLAUDE.md`,
-   `AGENTS.md`, `~/.claude/rules/*.md`, each workspace's own `CLAUDE.md`, and
-   the directive body of a persona document (`SOUL.md`). `_instruction_paragraphs`
+   `AGENTS.md`, `~/.claude/rules/*.md`, each workspace's own `CLAUDE.md`,
+   `.claude/CLAUDE.md` and `.claude/rules/*.md`, and
+   the directive body of a persona document (`SOUL.md`). A document's front
+   matter is metadata and is dropped before the split; a document whose front
+   matter carries `paths:` (a Claude Code rule scoped to matching files) is not
+   imported, because a lesson is injected into every session, and is reported
+   as `path_scoped_rule_unsupported`. `_instruction_paragraphs`
    splits a document into individually-injectable directives: it reuses
    `_memory_chunks` for bounding, then drops anything shorter than
    `_MIN_INSTRUCTION_CHARS` (10) and any paragraph whose every line is a
@@ -539,7 +544,7 @@ MUST be covered by a fixture-based regression test.
 | Source | Root (env override → default) | Layout assumptions |
 |--------|------------------------------|--------------------|
 | `codex` | `CODEX_HOME` → `~/.codex` | `config.toml`; `AGENTS.md` (instructions); `memories/*.md`; `skills/` (excl. `.system`); `memories*.sqlite*` reported unsupported |
-| `claude_code` | `CLAUDE_CONFIG_DIR`/`CLAUDE_HOME` → `~/.claude`; also `~/.claude.json` | `CLAUDE.md`; `rules/*.md`; `settings.json`/`settings.local.json`; `memory/`; `skills/`; per-workspace `.claude/` |
+| `claude_code` | `CLAUDE_CONFIG_DIR`/`CLAUDE_HOME` → `~/.claude`; also `~/.claude.json` | `CLAUDE.md`; `rules/*.md`; `settings.json`/`settings.local.json`; `memory/`; `skills/`; per-workspace `.claude/` (its `settings*.json`, `skills/`, `CLAUDE.md` and `rules/*.md`) |
 | `gemini` | `GEMINI_HOME`/`ANTIGRAVITY_HOME` → `~/.gemini` | Four probed config layouts, because Antigravity is closed-source and its subpath has moved between releases: `config/mcp_config.json` (**the live Antigravity path**, confirmed against a real install), `settings.json` (legacy Gemini CLI), `antigravity/mcp_config.json` and `antigravity-cli/settings.json` (older/absent layouts — kept as cheap hedges; `antigravity/` is runtime state, not config). `GEMINI.md` (instructions, hierarchical: root + per workspace); `skills/` only if it is a `SKILL.md` package; per-workspace `.gemini/settings.json` and `.agents/mcp_config.json`. Workspaces come from `config/projects/*.json` — one file per project, folder held as a percent-encoded `file://` URI under `projectResources.resources[].folderUri` — NOT from a `projects` map. That URI is decoded with `urllib.request.url2pathname`, not a bare `unquote`: on Windows the URI is `file:///C:/Users/...` and stripping the scheme alone leaves `/C:/Users/...`, which carries no drive and so is not absolute, which would refuse every workspace as `workspace_not_absolute`; `url2pathname` is the platform-correct inverse (plain unquoting on POSIX, drive reconstruction on Windows). **MCP shape normalization (all three verified against a real install, and required: without them a real Antigravity install imports ZERO of its servers):** `httpUrl`/`serverUrl` → canonical `url`; drop the inert `$typeName` protobuf discriminator (`exa.cascade_plugins_pb.CascadePluginCommandTemplate`) that Antigravity stamps on every stdio entry; drop `env` **only when empty** (the key name matches `_SECRET_KEY_RE`, so an empty map would otherwise score as a credential and refuse the server). A populated `env` is deliberately left untouched and still refused — stripping it would both change how the server runs and hide that secrets were present. `userSettings.themeMode` is not mapped |
 | `openclaw` | `OPENCLAW_STATE_DIR` → `OPENCLAW_HOME`/`<state>` → `~/.openclaw-<profile>` → `~/.openclaw` → `~/.clawdbot` | `openclaw.json` (+ legacy `clawdbot.json`); `SOUL.md`, `MEMORY.md`, `USER.md`, `memory/*.md` under `workspace/` \| `workspace-main/` \| `workspace-<agentId>/`; `skills/`, `.agents/skills/` |
 | `hermes` | `HERMES_HOME`/`HERMES_AGENT_HOME`/`HERMES_CONFIG_DIR` → `%LOCALAPPDATA%/hermes` (Windows) → `~/.hermes` | `config.yaml`/`.yml`; `memories/MEMORY.md`, `memories/USER.md`; `SOUL.md`; `skills/` (excl. managed + re-import dirs); `cron/jobs.json`; `memory_store.db` reported unsupported |

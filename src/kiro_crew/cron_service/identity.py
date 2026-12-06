@@ -616,10 +616,11 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
 
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+    from kiro_crew.cron_service.store import cron_store_lock
+    from kiro_crew.cron_service.store_location import writable_store_path
 
-    path = store_dir / _CRONS_FILE
     try:
+        path = writable_store_path(store_dir)
         if not path.is_file():
             return []
         config = KiroCrewConfig.load()
@@ -881,11 +882,12 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+    from kiro_crew.cron_service.store import cron_store_lock
+    from kiro_crew.cron_service.store_location import writable_store_path
     from kiro_crew.execution_context import derive_execution, execution_from_record
 
-    path = store_dir / _CRONS_FILE
     try:
+        path = writable_store_path(store_dir)
         if not path.is_file():
             return []
         config = KiroCrewConfig.load()

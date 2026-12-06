@@ -117,14 +117,16 @@ class TestEditQueuedMessagesHelper:
         assert _edit_queued_by_id(messages, "q1", "new") is True
         assert messages[1]["content"] == "new"
 
-    def test_edit_placeholder_not_found(self):
-        messages = [{"role": "queued", "content": "old", "cls": json.dumps({"queue_id": "q1"})}]
-        assert _edit_queued_by_id(messages, "q2", "new") is False
-        assert messages[0]["content"] == "old"
-
-    def test_edit_ignores_non_queued(self):
-        messages = [{"role": "user", "content": "old", "cls": json.dumps({"queue_id": "q1"})}]
-        assert _edit_queued_by_id(messages, "q1", "new") is False
+    @pytest.mark.parametrize(
+        ("role", "queue_id"),
+        [
+            pytest.param("queued", "q2", id="placeholder_not_found"),
+            pytest.param("user", "q1", id="ignores_non_queued"),
+        ],
+    )
+    def test_edit_leaves_the_message(self, role, queue_id):
+        messages = [{"role": role, "content": "old", "cls": json.dumps({"queue_id": "q1"})}]
+        assert _edit_queued_by_id(messages, queue_id, "new") is False
         assert messages[0]["content"] == "old"
 
 

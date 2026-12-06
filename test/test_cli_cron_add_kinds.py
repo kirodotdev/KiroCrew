@@ -22,6 +22,7 @@ from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.validation import MODEL_NAME_HINT
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
@@ -860,7 +861,7 @@ class TestRealStore:
         out = capsys.readouterr().out
         assert out.startswith("Added job: ")
         job_id = out.split()[2]
-        records = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+        records = json.loads((config_dir() / _CRONS_FILE).read_text(encoding="utf-8"))
         jobs = records["jobs"] if isinstance(records, dict) else records
         (row,) = [j for j in jobs if j["id"] == job_id]
         assert row["script"] == f"{str(Path(script).resolve())}:run"

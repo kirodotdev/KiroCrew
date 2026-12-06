@@ -62,6 +62,8 @@ def _transport(*, proactive: bool = True, max_chars: int = 4000) -> MagicMock:
         supports_proactive_send=proactive, max_message_chars=max_chars, max_message_bytes=0
     )
     tr.send_message = AsyncMock()
+    # The base transport's ``send_markdown`` is the plain send.
+    tr.send_markdown = lambda *args, **kwargs: tr.send_message(*args, **kwargs)
     tr.resolve_configured_target = AsyncMock(return_value=(DISCORD_CONVERSATION, ""))
     return tr
 

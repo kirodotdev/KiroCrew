@@ -306,6 +306,9 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ``sign_in_needed`` frame or an expired-token code) carries
     ``sign_in_required`` right after the two sign-in kinds above, so every
     signed-out row says what it is; its prose keeps the harness's own remedy.
+    When the harness sent the provider's refusal as text first
+    (``harness_failure_text``), the row also carries the ``credentials_refused``
+    notice token with that text as its detail.
 
     Ahead of all but the entitlement verdict, a start the declared-name resolver
     refused over contested specs (an ``AmbiguousAgentSpecError`` anywhere in the
@@ -349,6 +352,17 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     if acp_error_needs_sign_in(exc):
         from kiro_crew.dashboard.chat_utils_injected_rows import SIGN_IN_REQUIRED_KIND
 
+        refused = getattr(exc, "harness_failure_text", "")
+        if isinstance(refused, str) and refused:
+            # The provider refused the harness's own credentials, and the harness
+            # said so first (``acp.failure_text_hold``): the token words the card
+            # in the reader's language, with that text as its detail.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            return {
+                "kind": SIGN_IN_REQUIRED_KIND,
+                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREDENTIALS_REFUSED, detail=refused),
+            }
         return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}

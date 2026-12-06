@@ -91,7 +91,7 @@ def _crews_own_engine(monkeypatch, tmp_path, version: str) -> None:
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
-    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
 
 
 async def _first_message_on_the_wire(env, runtime, handle) -> str:

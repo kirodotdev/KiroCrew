@@ -173,7 +173,9 @@ cannot read Checks; it still fails closed at 20. Use a token with Checks read.
 
 Setup, gates, reviewers and conventions come from a resolved profile, read from
 the BASE ref, never the checkout (an uncommitted `.prepare-pr.toml` edit is
-ignored). Resolve it once per run and keep the JSON for Phases 1–3:
+ignored). `resolve_profile.py` also exits 2 when the bundled profile is not the
+base ref's; its message names the fix. Resolve it once per run and keep the JSON
+for Phases 1–3:
 
 ```bash
 python3 $SKILL_DIR/scripts/resolve_profile.py > /tmp/pp-profile.json

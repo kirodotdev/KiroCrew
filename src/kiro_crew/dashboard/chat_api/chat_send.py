@@ -277,7 +277,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             return refused
         _agent_origin = True
     _person_send = not request.get("app", "") and not _agent_origin and not cron_creator
-    note_person_send(state, _person_send)
+    note_person_send(state, _person_send, request)
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
 
     if _person_send:  # a person's send: the model loads before this build asks for a vector

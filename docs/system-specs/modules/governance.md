@@ -656,8 +656,8 @@ in an oss build). One fetch is the Kiro control plane's
   checks every skill a package holds (see "Extensions" below), but a named deny on
   `skill` inside an allowed glob (no one-mode form), or any named deny on `subagent`
   (an agent install id is a package), turns that kind's install off; plugin sync stays off. A row may
-  land in more than one key (`Managed.also`). Not read yet: `embedding_model_use`
-  (D13). `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
+  land in more than one key (`Managed.also`).
+  `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
   named directly or through `all` / `builtin`, is read, into the open ruleset
   `unattended_web_tools` as a deny of that term (`web_ask_ruleset`). `kiro_crew.web_ask_rule`
   reads it, with KAS's own consent block on the request (`matchedRule.effect: ask`,
@@ -2760,7 +2760,8 @@ read-your-writes should add it deliberately, with its own tests.
   name; a spec hook document with a name of its own is also
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
-  or `[`, never shared by two of the spec's documents, see `with_stable_names`).
+  or `[`, never shared by two of the spec's documents other than a `PreCompact`,
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -3099,8 +3100,8 @@ APPROVE/TRUST presses outright, but an explicit REJECT press (Slack transport +
 native `reject_tool`, Discord `a:…:0`, Telegram `a:…:0`) is allowed through to
 RESOLVE the pending approval as refused (`False`). A reject is itself a denial —
 exactly what the policy wants — and silently dropping it would strand the kiro-cli
-approval future until it times out (~300s) with the tool neither run nor cleanly
-refused. So a blocked APPROVE on a governed-off channel also resolves the future
+approval future until it times out (`agent.tool_approval_timeout_secs` on Slack
+and Discord, 300 s on Telegram) with the tool neither run nor cleanly refused. So a blocked APPROVE on a governed-off channel also resolves the future
 as denied (prompt refusal) rather than returning without resolving.
 
 ### Governance policy viewer (`GET /api/governance/policy`)

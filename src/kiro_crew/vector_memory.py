@@ -137,6 +137,7 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
+from kiro_crew.vector_memory_runtime import semantic_insert as _semantic_insert
 from kiro_crew.vector_memory_runtime import (  # noqa: F401
     semantic_scoring_patch as _semantic_scoring_patch,
 )
@@ -1090,9 +1091,24 @@ class VectorMemoryStore:
         source: str,
         *,
         facets: "memory_schema.MemoryFacets | None" = None,
+        metadata: dict | None = None,
+        before_commit: "Callable[[str], None] | None" = None,
+        revive_forgotten: bool = False,
+        after_commit: "list[Callable[[], None]] | None" = None,
     ) -> str:
         """Insert a semantic value without replacing a concurrent native write."""
-        return _semantic.insert_if_absent(self, key, value, confidence, source, facets=facets)
+        return _semantic_insert.insert_if_absent(
+            self,
+            key,
+            value,
+            confidence,
+            source,
+            facets=facets,
+            metadata=metadata,
+            before_commit=before_commit,
+            revive_forgotten=revive_forgotten,
+            after_commit=after_commit,
+        )
 
     def propose_semantic_delete(self, key: str, source: str) -> bool:
         """An inferred deletion is a review proposal, never owner authorization."""

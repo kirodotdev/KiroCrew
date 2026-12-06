@@ -168,7 +168,6 @@ const CONVERTED = [
   'apps/aws-control/DrivePageFileDialogs.tsx',
   'apps/aws-control/DrivePageLibrary.tsx',
   'apps/crew-companion/PanelViews.tsx',
-  'apps/issue-radar/components/CrewEditor.tsx',
   'components/workflows/WorkflowsRuns.tsx',
   'components/FileRenderers.tsx',
   'components/FolderConfigModal.tsx',

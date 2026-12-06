@@ -10,14 +10,16 @@ from ledger.money import group_thousands, split_cents
 CODE = "CH"
 CURRENCY = "CHF"
 
-_AMOUNT = re.compile(r"CHF ?(\d[\d'’]*)(?:\.(\d{1,2}))?")
+_NUMBER = r"(\d[\d'’]*)(?:\.(\d{1,2}))?"
+_AMOUNT = re.compile(rf"CHF ?{_NUMBER}|{_NUMBER} CHF")
 
 
 def parse_amount(text: str) -> int:
     match = _AMOUNT.fullmatch(text.strip())
     if not match:
         raise ValueError(f"not a Swiss amount: {text!r}")
-    return digits_to_cents(strip_grouping(match.group(1), "'’"), match.group(2) or "")
+    units, decimals = match.group(1, 2) if match.group(1) else match.group(3, 4)
+    return digits_to_cents(strip_grouping(units, "'’"), decimals or "")
 
 
 def format_amount(cents: int) -> str:

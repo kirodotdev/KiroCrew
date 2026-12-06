@@ -2411,7 +2411,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent CWD Allowed Roots",
-      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides.",
+      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned without a cwd still continues in its own run directory.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [
@@ -4329,6 +4329,7 @@
         "sweep_chunk_budget": 500,
         "import_chunk_budget": 0,
         "embed_rate_limit": 120,
+        "extraction_backend": "",
         "extraction_model": "",
         "extraction_pool_size": 3,
         "extraction_effort": ""
@@ -4550,6 +4551,20 @@
       "defaultValue": 120
     },
     {
+      "path": "knowledge.extraction_backend",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Extraction Harness",
+      "help": "Agent harness the document-extraction LLM pool runs on, in agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is Default: the pool reads agent.acp_backend, except that a stored 'kiro' runs Kiro CLI here even where chats run it on KAS. A pick moves only this pool, never chats, background turns or Research Lab, and one that cannot run a tool-less worker falls back as agent.acp_backend does. With a pick, an empty extraction_model runs that harness's own default model. A change applies at the next idle boundary.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
       "path": "knowledge.extraction_model",
       "kind": "core",
       "type": "string",
@@ -4558,7 +4573,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Extraction Model",
-      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
+      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model; with extraction_backend set, that harness's own default). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -11297,6 +11312,7 @@
         "merge_queued_messages": false,
         "title_refresh_every_turns": 0,
         "title_ticket_prefix": false,
+        "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
         "mcp_probe_timeout_secs": 15,
@@ -11316,7 +11332,7 @@
         "fork_inherits_pin": true,
         "auto_open_browser": true,
         "prevent_sleep": false,
-        "warm_task_brief": true,
+        "warm_task_brief": false,
         "quick_send": false,
         "model_picker_configured": false,
         "model_picker_hidden_models": [],
@@ -12043,6 +12059,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.pod_host_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: pod_host_sign_in",
+      "help": "Turn on the 'pod_host_sign_in' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.remote_crew_chat",
       "kind": "core",
       "type": "boolean",
@@ -12282,6 +12312,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.title_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Title Instructions",
+      "help": "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation should read, in your own words, for example \"Start with the repo name, then a verb\". It replaces only the built-in style (a short title of 3-6 words, no quotes, no punctuation), for a dashboard chat's first title and every refresh and for a Slack or Telegram conversation's name. The rules around it stay fixed: the conversation is never a task, no tools, and SKIP, plus KEEP and the title language for a dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. Empty (default) keeps the built-in style. Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you renamed by hand is never changed. Takes effect on the next title; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "dashboard.upload_max_mb",
@@ -12607,7 +12651,7 @@
       "help": "When you return to a conductor mode chat or a bot thread after 30 minutes away, post a catch-up brief of its work. Off: a return posts no brief. Takes effect on the next return; no restart.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.quick_send",

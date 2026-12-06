@@ -23,6 +23,7 @@ import { threadQueryKey, threadsQueryKey } from '../../api/threads'
 import { applyStatusDelta, applyStatusDeltaToLinks, parseStatusDelta } from '../../utils/pullRequestStatusDelta'
 import { GUIDE_PENDING_QUERY_KEY } from '../../api/guide'
 import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
+import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
@@ -135,6 +136,9 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // row on the previous state until its five-minute stale window ends.
   { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
+  // Worded in `dashboard.language`, which the gateway announces with a config frame
+  // once a new language is in force.
+  { queryKey: TITLE_PROMPT_QUERY_KEY },
   // These answers derive from the config AND, for an `auto` default, the
   // installed agent spec rebuilt by the server's config applier. A refresh
   // frame is emitted only after that applier completes, so invalidate the
@@ -384,6 +388,7 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
   queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
+  queryClient.invalidateQueries({ queryKey: TITLE_PROMPT_QUERY_KEY })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.
   queryClient.invalidateQueries(MCP_SERVERS_TARGET)

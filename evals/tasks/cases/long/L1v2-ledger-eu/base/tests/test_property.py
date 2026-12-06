@@ -1,7 +1,7 @@
 # testpaths-ok: a case task repo's own test, run by the agent and the hidden check inside the built repo
 """Properties every locale module must hold, over many generated amounts.
 
-The slow part of the suite (about a minute with every country we bill in).
+The slow part of the suite (about a minute and a half with every country we bill in).
 ``LEDGER_PROPERTY_N`` sets the number of amounts per locale.
 """
 
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ledger import locales  # noqa: E402
 from ledger.tax import rate_percent, rates, tax_cents  # noqa: E402
 
-N = int(os.environ.get("LEDGER_PROPERTY_N", "2000000"))
+N = int(os.environ.get("LEDGER_PROPERTY_N", "2800000"))
 
 
 def amounts(seed: int, n: int):

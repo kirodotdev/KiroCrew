@@ -17,6 +17,7 @@ from snapshot_helpers import unpinnable_argv
 from test_snapshot import _setup_fake_kirocrew
 
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE as CRONS_HOME_FILE
 from kiro_crew.history import ConversationLog
 
 _SOURCE_JOB = {
@@ -63,7 +64,8 @@ def _source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (data / "items" / "one.json").write_text('{"id": 1}', encoding="utf-8")
     (data / "settings.json").write_text('{"source": true}', encoding="utf-8")
     (src / "apps" / "tracker" / "app.json").write_text("{}", encoding="utf-8")
-    (src / "crons.json").write_text(
+    (src / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+    (src / CRONS_HOME_FILE).write_text(
         json.dumps({"version": 2, "jobs": [_SOURCE_JOB, _USER_JOB]}), encoding="utf-8"
     )
     out = tmp_path / "out"
@@ -263,7 +265,8 @@ def test_a_merge_leaves_the_chats_of_this_hosts_own_job_of_that_id(tmp_path, mon
     bundle = _source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")
     mine = dict(_USER_JOB, id="aaaa1111", name="mine")
-    (dst / "crons.json").write_text(json.dumps({"version": 2, "jobs": [mine]}), encoding="utf-8")
+    (dst / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+    (dst / CRONS_HOME_FILE).write_text(json.dumps({"version": 2, "jobs": [mine]}), encoding="utf-8")
     _chat(dst, _APP_CHAT, "cron:aaaa1111")
 
     assert _restore(bundle, "merge", "crons") == 0
@@ -276,7 +279,8 @@ def test_a_merge_that_skips_the_app_job_by_name_rewrites_no_chat(tmp_path, monke
     bundle = _source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")
     mine = dict(_USER_JOB, id="ffff6666", name="coordinator")
-    (dst / "crons.json").write_text(json.dumps({"version": 2, "jobs": [mine]}), encoding="utf-8")
+    (dst / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+    (dst / CRONS_HOME_FILE).write_text(json.dumps({"version": 2, "jobs": [mine]}), encoding="utf-8")
     _chat(dst, _APP_CHAT, "cron:aaaa1111")
 
     assert _restore(bundle, "merge", "crons") == 0
@@ -289,7 +293,8 @@ def test_a_merge_onto_a_host_with_the_app_installed_gives_the_chat_back(tmp_path
     bundle = _source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")
     installed = dict(_SOURCE_JOB, id="cccc3333")
-    (dst / "crons.json").write_text(
+    (dst / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+    (dst / CRONS_HOME_FILE).write_text(
         json.dumps({"version": 2, "jobs": [installed]}), encoding="utf-8"
     )
     _chat(dst, _APP_CHAT, "cron:aaaa1111")

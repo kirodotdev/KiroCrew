@@ -1074,6 +1074,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # code channel's own session. `_mirror_thread` keeps its ownership meaning.
     _mirror_post_ts: str | None = ""
     turn._mirror_post_ts = _mirror_post_ts
+    # Filled at dispatch (``recipient.app_link_verdicts``); until then no thread is cleared.
+    turn._slack_link_verdicts = {}
     turn._code_channel_turn = False
     _mirror_task_counter = 0
     turn._mirror_task_counter = _mirror_task_counter

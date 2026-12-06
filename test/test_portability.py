@@ -21,6 +21,7 @@ import pytest
 
 from conftest import make_dir_link, requires_o_nofollow
 from kiro_crew import platform_compat, portability
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.jsonl_util import UnreadableRecord
 from kiro_crew.portability import (
     EXPORT_EXCLUDE,
@@ -158,12 +159,19 @@ class TestExport:
         assert any("preferences.md" in n for n in names)
         assert not any(n.endswith("md-notebook/pat") for n in names)
 
-    def test_export_includes_skills(self, patched_config_dir):
+    @pytest.mark.parametrize(
+        ("count_key", "member"),
+        [
+            pytest.param("skill_count", "SKILL.md", id="skills"),
+            pytest.param("plan_memory_files", "current_plan.md", id="plan_memory"),
+        ],
+    )
+    def test_export_includes(self, patched_config_dir, count_key, member):
         zip_bytes, manifest = create_export_zip()
-        assert manifest["contents"]["skill_count"] >= 1
+        assert manifest["contents"][count_key] >= 1
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
         names = zf.namelist()
-        assert any("SKILL.md" in n for n in names)
+        assert any(member in n for n in names)
         zf.close()
 
     def test_export_skill_count_counts_skill_directories_not_files(self, patched_config_dir):
@@ -183,14 +191,6 @@ class TestExport:
         _zip_bytes, manifest = create_export_zip()
 
         assert manifest["contents"]["skill_count"] == 3
-
-    def test_export_includes_plan_memory(self, patched_config_dir):
-        zip_bytes, manifest = create_export_zip()
-        assert manifest["contents"]["plan_memory_files"] >= 1
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        names = zf.namelist()
-        assert any("current_plan.md" in n for n in names)
-        zf.close()
 
     def test_export_excludes_credentials(self, patched_config_dir):
         zip_bytes, _ = create_export_zip()
@@ -1093,23 +1093,19 @@ class TestValidate:
         assert ok is False
         assert "version" in error.lower()
 
-    def test_validate_path_traversal(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("member", "content"),
+        [
+            pytest.param("../../../etc/passwd", "root:x:0:0", id="path_traversal"),
+            pytest.param("/etc/shadow", "bad", id="absolute_path"),
+        ],
+    )
+    def test_validate_refuses_an_escaping_member(self, tmp_path, member, content):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("../../../etc/passwd", "root:x:0:0")
+            zf.writestr(member, content)
             zf.writestr("export/MANIFEST.json", json.dumps({"version": 2}))
-        zip_path = tmp_path / "traversal.zip"
-        zip_path.write_bytes(buf.getvalue())
-        ok, error, _ = validate_import_zip(zip_path)
-        assert ok is False
-        assert "traversal" in error.lower()
-
-    def test_validate_absolute_path(self, tmp_path):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("/etc/shadow", "bad")
-            zf.writestr("export/MANIFEST.json", json.dumps({"version": 2}))
-        zip_path = tmp_path / "absolute.zip"
+        zip_path = tmp_path / "escape.zip"
         zip_path.write_bytes(buf.getvalue())
         ok, error, _ = validate_import_zip(zip_path)
         assert ok is False
@@ -1154,7 +1150,7 @@ class TestImportMerge:
             # memory.db should be copied
             assert (target / "memory.db").is_file()
             # crons.json should be copied
-            assert (target / "crons.json").is_file()
+            assert (target / _CRONS_FILE).is_file()
         finally:
             os.unlink(str(zip_path))
 
@@ -1169,7 +1165,7 @@ class TestImportMerge:
                     apply_import_zip(zip_path, mode="merge")
                     # Import again — should not duplicate
                     apply_import_zip(zip_path, mode="merge")
-            crons = json.loads((target / "crons.json").read_text(encoding="utf-8"))
+            crons = json.loads((target / _CRONS_FILE).read_text(encoding="utf-8"))
             job_names = [j["name"] for j in crons["jobs"]]
             assert job_names.count("daily-check") == 1
         finally:

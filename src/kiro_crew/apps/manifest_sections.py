@@ -258,6 +258,24 @@ class CronEntry:
         entry.type_invalid_fields = invalid
         return entry
 
+    def script_spec_error(self) -> str:
+        """Why ``script`` is not a ``"<path>.py:<func>"`` spec, or ``""``.
+
+        Registration runs an app's script cron only from a ``.py`` file in its
+        own bundle, and refuses any other spec with a warning in the gateway log
+        alone, so the shape is checked here too, where install and update report.
+        """
+        if not self.script:
+            return ""
+        path, sep, func = self.script.rpartition(":")
+        if sep and path.lower().endswith(".py") and func.isidentifier():
+            return ""
+        return (
+            f"cron entry {self.name!r}: script {self.script!r} must be 'path.py:func', a "
+            "Python file in the app and the function to call (e.g. 'scripts/tick.py:run'); "
+            "a shell command goes in 'command' instead"
+        )
+
 
 @dataclass
 class UIPage:

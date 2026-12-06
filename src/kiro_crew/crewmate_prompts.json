@@ -398,7 +398,7 @@
   "user_action.head": "The user answered something you put in front of them in this chat:",
   "user_action.terminal_copied": "- A command from your {source}: the user chose Run in terminal, and their terminal setting copied it for them to paste instead of running it. It has not run unless they paste it.",
   "user_action.terminal_failed": "- A command from your {source}: the user chose Run in terminal, and it did not run because {reason}",
-  "user_action.terminal_ran": "- A command from your {source}: the user ran it in a new terminal tab. You cannot see its output.",
+  "user_action.terminal_ran": "- A command from your {source}: the user sent it to a new terminal tab. It may still be running, and you cannot see its output. Do not assume it finished: ask the user for the result before you rely on it.",
   "user_action.terminal_reason_copy_failed": "it could not be copied.",
   "user_action.terminal_reason_no_tab": "no new terminal tab could be opened.",
   "user_action.terminal_reason_not_ready": "this chat was still loading.",

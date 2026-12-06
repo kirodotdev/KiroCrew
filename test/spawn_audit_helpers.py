@@ -27,8 +27,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
-        # carrying nothing (its end-of-file ends the child); stdout and stderr are
-        # DEVNULL. On Windows: the fixed module
+        # carrying nothing (off Windows its end-of-file ends the child); stdout and
+        # stderr are DEVNULL. Untied (a test's choice): the fixed module
         # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
         # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
         # reaches argv, env or cwd.
@@ -541,8 +541,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), an app's `ctx.github_cli` (`github_cli_sdk`),
-        # and any future gh caller.
+        # the app registry's private fetch (`gh_credential`), an app's
+        # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
         # host allowlist by parse_github_repo_url before they ever reach the

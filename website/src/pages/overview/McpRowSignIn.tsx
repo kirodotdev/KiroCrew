@@ -8,6 +8,7 @@ import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
 import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
 import ErrorNotice from '../../components/ErrorNotice'
+import ShownLink from '../../components/ShownLink'
 import { settingsPath } from '../../components/settingsPath'
 import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL } from '../../utils/docsLink'
@@ -368,6 +369,7 @@ function McpRowSignInControl({
         {i18nT('pages.overview.mcpTab.sign_in_authorize', { name: serverName })}
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
+      <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
       <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the

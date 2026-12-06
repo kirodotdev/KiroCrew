@@ -5,7 +5,8 @@ effective rule regexes and the operator's glob patterns -- in the two passes its
 docstring describes, over the quote- and escape-normalized views of each segment
 (``_deny_segment_views``), beside the argv-structural floors of
 :mod:`kiro_crew.security.argv_floor`. :func:`is_denied_synthesized_target` judges a
-target the gate built itself. Each decision is written to the security event log: a
+target the gate built itself, and :func:`would_deny` gives :func:`is_denied`'s answer
+without auditing it. Each decision is written to the security event log: a
 denial (``_emit_deny_event``), a granted exception (``_emit_deny_exception_event``),
 an allowed feature-branch push (``_emit_push_allow_event``, offloaded by
 ``_schedule_push_allow_audit``) and dropped prompt-injection content
@@ -35,6 +36,7 @@ from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
+from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
 from .deny_gate_narrowing import (
     _deny_exception_mechanism_for,
     _file_body_narrows,
@@ -48,6 +50,9 @@ from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+#: Set while :func:`would_deny` decides, so the audit emitters write nothing.
+_AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
 
 
 def _audit_clip(text: str) -> str:
@@ -69,6 +74,8 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -595,7 +602,9 @@ def refused_for_case_names(
     renamed = _submodule("diagnostics").case_distinct_names(command)
     if renamed is None:
         return False
-    return _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled) is None
+    # A reading the substitution budget cut short is no ground for the hint.
+    hit = _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled)
+    return hit is None and not substitution_budget_spent()
 
 
 def _self_protection_floor_hit(
@@ -663,6 +672,7 @@ def _self_protection_floor_hit(
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
         ("self-protection-stop", _argv._is_self_stop),
         ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
+        ("self-protection-service-manager", _argv._is_self_service_manager_stop),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
@@ -1114,6 +1124,12 @@ def is_denied(
             rule=argv_rule_id,
             component="argv-floor",
         )
+    # Past the substitution budget a resolver left a use as written, so the floors read
+    # less than the shell runs: refused, whatever rows are on. Never waived (self-guard).
+    if substitution_budget_spent():
+        # The raw input, not ``lower``: see the audit note below.
+        _emit_deny_event(tool_name, _SUBSTITUTION_REFUSAL, tool_name)
+        return _reason(_SUBSTITUTION_REFUSAL, _SUBSTITUTION_NOTE)
     # All windows cleared the deny passes — the input is allowed.  If it was a
     # feature-branch push, emit the deferred allow audit now (final outcome).
     #
@@ -1131,6 +1147,21 @@ def is_denied(
     if push_allow_pending:
         _schedule_push_allow_audit(tool_name)
     return None
+
+
+def would_deny(tool_name: str, *, denied_regexes: list[str] | None = None) -> str | None:
+    """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
+
+    For a caller that needs only the decision, such as one classifying a denial the
+    enforcing call already decided and audited: a second :func:`is_denied` call would
+    write a second ``deny_event`` for that one denial. A deny exception is granted
+    here only if the log can be built, as :func:`is_denied` requires.
+    """
+    token = _AUDIT_MUTED.set(True)
+    try:
+        return is_denied(tool_name, denied_regexes=denied_regexes)
+    finally:
+        _AUDIT_MUTED.reset(token)
 
 
 def _deny_pattern_passes(
@@ -1425,6 +1456,8 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1478,9 +1511,14 @@ def _emit_deny_exception_event(
     inert-mention reading -- and recording both under one value makes the audit
     trail unable to answer "why was this allowed", which is the only question it
     exists for.  The default keeps the glob path's historical value.
+
+    While :func:`would_deny` decides, the log is built but nothing is written, so an
+    exception is granted only if the log can be built.
     """
     try:
         sel = SecurityEventLog()
+        if _AUDIT_MUTED.get():
+            return True
         sel.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

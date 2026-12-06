@@ -176,6 +176,10 @@ class BackendInstallState:
     resolve but runs a release other than the one Crew verified (Copilot CLI's
     pin): what is missing is that release, so the row names the release it found,
     and ``install_command`` installs the verified one.
+
+    ``install_instructions`` is prose for an install no one-line command performs
+    (Antigravity's archive download): the panel shows it as text, never in the
+    copy block ``install_command`` fills.
     """
 
     backend: str
@@ -185,6 +189,7 @@ class BackendInstallState:
     install_command: str = ""
     restart_required: bool = False
     found_version: str = ""
+    install_instructions: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -528,7 +533,7 @@ def _probe_antigravity() -> BackendInstallState:
         policy_id,
         MISSING,
         tuple(missing),
-        acp_driver.antigravity_install_hint(),
+        install_instructions=acp_driver.antigravity_install_hint(),
     )
 
 

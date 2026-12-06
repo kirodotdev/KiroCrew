@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 
 from kiro_crew.cron_service.identity import app_cron_creator
+from kiro_crew.cron_service.store import _CRONS_FILE as CRONS_HOME_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ def reassign_app_chats(snap: Path, mc: Path) -> int:
     unpacked by hand before the restore). Each rewrite goes through the transcript
     writers' own lock and is made only while the line still names the old id.
     """
-    live = job_creators(mc / "crons.json")
+    live = job_creators(mc / CRONS_HOME_FILE)
     # Only an identity this host's crons now hold: the bundle's job as installed (a
     # merge gives an imported job a new id, keeping its app and name), or this host's
     # own job of that app and name, which a merge keeps in its place. A bundle record
@@ -56,7 +57,7 @@ def reassign_app_chats(snap: Path, mc: Path) -> int:
     accepted = set(live.values()) - {""}
     creators = {
         old: new
-        for old, new in job_creators(snap / "crons.json").items()
+        for old, new in job_creators(snap / CRONS_HOME_FILE).items()
         if new and new in accepted and live.get(old, new) == new
     }
     if not creators:

@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         _mirror_echo_text,
         _prepare_mirror_msg,
         _prompt_typed_in_dashboard,
+        app_link_verdicts,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
@@ -603,6 +604,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and all(state.sessions.get_slack_link(session_key))
     ):
         await wait_for_slack_reconnect(state)
+    # A thread an app linked (``ctx.slack.link_thread``) takes this turn only while a post
+    # of the app's there would still pass: asked here, off the loop, for the session's
+    # link and the slot's own, until a read after the asks finds each answered, with no
+    # await from that read to the mirror read below; the approval prompt reads it too
+    # (``recipient.app_link_verdicts``).
+    turn._slack_link_verdicts = await app_link_verdicts(state, slot, session_key)
     if (
         state.slack_client
         and not _slash_withholds_mirror
@@ -611,6 +618,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _mirror_thread, _mirror_chan = state.sessions.get_slack_link(session_key)
         turn._mirror_chan = _mirror_chan
         turn._mirror_thread = _mirror_thread
+        if _mirror_thread and turn._slack_link_verdicts.get(
+            (_mirror_thread, _mirror_chan or ""), True
+        ):
+            # Withheld here, it is withheld for every leg below, as a disconnect is.
+            _mirror_thread, _mirror_chan = None, None
+            turn._mirror_chan = _mirror_chan
+            turn._mirror_thread = _mirror_thread
         _mirror_post_ts = code_channel_post_thread(_mirror_chan, _mirror_thread)
         turn._mirror_post_ts = _mirror_post_ts
         if _mirror_thread and _mirror_chan:

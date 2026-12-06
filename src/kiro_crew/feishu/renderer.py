@@ -20,10 +20,12 @@ Dependency direction is ``feishu -> messaging`` (allowed).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
     OutboundFile,
@@ -129,6 +131,26 @@ class FeishuRenderer(Renderer):
         if self._finalized:
             return
         self._finalized = True
+        # This is the turn's only reply, and ``self.close`` skips a finalized
+        # turn, so a cancel landing mid-send (the client closing) waits for the
+        # send instead of dropping it. ``LarkClient.close`` waits at most
+        # ``_CLOSE_DRAIN_GRACE_S`` for it; past that the executors shut and any
+        # unsent part fails.
+        delivery = asyncio.ensure_future(self._deliver_answer(stop_reason))
+        try:
+            await asyncio.shield(delivery)
+        except asyncio.CancelledError:
+            try:
+                await delivery
+            except Exception:
+                logger.warning(
+                    "Feishu: the reply for %s failed while its turn was cancelled",
+                    self._message_id,
+                    exc_info=True,
+                )
+            raise
+
+    async def _deliver_answer(self, stop_reason: str) -> None:
         ok = stop_reason != "error"
         body = self._rendered()
         images: list[OutboundFile] = []
@@ -136,7 +158,9 @@ class FeishuRenderer(Renderer):
             body, images = await self._extract_uploads(body)
         content = self.redact_for_target(body)
         if not content and not images:
-            content = "…" if ok else "⚠️ 出错了，请重试"
+            content = empty_turn_notice_zh(self.empty_turn_notice) or (
+                "…" if ok else "⚠️ 出错了，请重试"
+            )
         # An answer that was nothing but images sends only the images.
         if content and not await self._client.send_reply(self._message_id, content):
             # A dropped reply must NOT be recorded as a delivered turn: the user

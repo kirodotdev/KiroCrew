@@ -13,12 +13,16 @@ from ledger.tax import rate_percent, tax_cents
 def price(rows: list[Row]) -> list[Row]:
     """Fill in each row's signed ``net``, ``tax`` and ``gross`` (cents, local currency).
 
-    Credit notes are applied first. An invoice counts plus; a credit counts minus its
-    amount and minus the tax that amount would carry as an invoice. The gross is net
-    plus tax as the country invoices it (``round_gross``).
+    Credit notes are applied first and then count zero. An invoice counts plus; a
+    credit counts minus its amount and minus the tax that amount would carry as an
+    invoice. The gross is net plus tax as the country invoices it (``round_gross``).
     """
     apply_credit_notes(rows)
     for row in rows:
+        if row.kind == "credit_note":
+            # Already inside the invoice it lowered (docs/credits.md).
+            row.net = row.tax = row.gross = 0
+            continue
         locale = locales.get(row.country)
         tax = tax_cents(row.amount, rate_percent(row.country, row.category))
         gross = locale.round_gross(row.amount + tax)

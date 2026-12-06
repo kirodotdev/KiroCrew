@@ -1,8 +1,8 @@
 """Exchange rates to EUR (``fx/rates.csv``).
 
 Each row gives a currency's EUR value per unit over a range of days, from
-``valid_from`` through ``valid_until``. Treasury publishes one row per currency per
-week; the rows are in date order.
+``valid_from`` up to, not including, ``valid_until`` (docs/fx.md). Treasury
+publishes one row per currency per week; the rows are in date order.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class Period:
     eur_per_unit: Decimal
 
     def covers(self, day: date) -> bool:
-        return self.valid_from <= day <= self.valid_until
+        return self.valid_from <= day < self.valid_until
 
 
 @lru_cache(maxsize=None)

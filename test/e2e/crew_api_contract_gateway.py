@@ -267,6 +267,16 @@ class Gateway:
         assert len(ids) == 1, f"the new grant is not listed once\n{self.diagnostics()}"
         return str(ids[0])
 
+    def paused_grant(self) -> str:
+        """The id of a grant of its own that the owner has paused."""
+        grant_id = self.revocable_grant()
+        self._must(
+            self._owner_call("PATCH", f"/v1/crew/owner/grants/{grant_id}", {"status": "paused"}),
+            200,
+            "the owner's pause of the grant",
+        )
+        return grant_id
+
     def kept_response(self) -> str:
         """The id of a turn the owner ran, which the gateway keeps to be read back."""
         ran = self._must(

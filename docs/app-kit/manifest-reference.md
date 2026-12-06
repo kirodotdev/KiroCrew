@@ -94,7 +94,7 @@ The signature covers `name`, `version`, `signer` and `permissions`, plus each of
 these groups when it is non-empty: `notifications`, `crons`, `contributes`,
 `setup`, `mcpServers`, `backend`, `ui`, `agents`, `skills`, `sops`,
 `dependencies`, `platform`, `publishProvider`, `config_keys`, `credentialMasks`,
-`agentReadOnlyDirs`, `desktop` and `agentTools`. An empty group is left
+`agentReadOnlyDirs`, `ownerCeilings`, `desktop` and `agentTools`. An empty group is left
 out of the signed bytes. `displayName`, `description` and `author` are display text
 and are not signed.
 
@@ -354,7 +354,7 @@ refused.
 | `agent` | string | Agent template to run. Required for a job that runs a model turn (one with no `command`, `script` or multi-step `agent_sequence`, whose steps must each name an agent instead): name an agent other than `kirocrew` (the template a job with no agent runs on); the app's own agents, declared under `agents`, are the ones to name. A job that names none would run on the owner's default agent with all of the owner's tools, so it is not registered, and the gateway log names it. Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
 | `agent_sequence` | string[] | Ordered agents to run |
 | `command` | string | Shell command executed without a model call; mutually exclusive with `script`. A present non-string value is rejected rather than treated as absent |
-| `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file, and is stored as an absolute path; re-enable the app after its bundle moves |
+| `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file (manifest validation refuses any other shape), and is stored as an absolute path; re-enable the app after its bundle moves |
 | `env` | object | String environment variables passed to the job: its agent session, or a script or command child (for script and command jobs, process-behavior names such as `HOME`, `PATH`, `BASH_ENV`, `LD_*`, `PYTHON*` and `KIROCREW*`, and every name `agent.env` refuses as a code channel (`SHELLOPTS`, `PS4`, `GIT_*`, `*_COMMAND`, `*EDITOR`, `*PAGER`, `*OPTIONS`), are dropped, and a script with a secret grant gets none) |
 | `persistent_session` | boolean | Default `true`; retain one agent session across runs |
 | `silent` | boolean | Default `false`; suppress automatic result delivery |
@@ -2222,7 +2222,7 @@ packages at all.
 | `permissions.awsCli` | string[] | The AWS CLI operations the app runs with the person's AWS profiles through [`ctx.aws_cli`](api-reference.md#aws-cli-ctxaws_cli), each `"<service> <operation>"` from Kiro Crew's frozen table (for example `"s3api list-objects-v2"`, `"sts get-caller-identity"`, `"configure get"`, `"--version"`); an entry off the table fails validation. The Gateway runs each one in the standard sandbox with only that operation's own flags, sets the profile and region itself, reads and writes local files only in a staging folder it cuts for the app, and runs a call that costs money only under a consent ticket it issues against the person's recorded confirmation for that service and account. Read with the owner's enable on every call, and refused (with a Security Event Log row) otherwise. Each command is listed at the trust prompt and in the CLI's install summary. `ctx.aws_cli` is absent unless the list names one. Seam level 33 |
 | `permissions.members` | boolean | May create Bots of its own in the person's crew, made as the dashboard makes a Bot (its own file, a private memory store and workspace), run their turns and retire them, through [`ctx.members`](api-reference.md#bots-of-your-own-ctxmembers). Never changes, runs or removes a Bot the person or another app made, and a turn it runs starts no other work. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call, and refused (with a Security Event Log row) otherwise. `ctx.members` is absent unless the value is literally `true`. Seam level 36 |
 | `permissions.unattended` | boolean | May run tasks of its own agents with nobody watching, through `ctx.turns.pool().run(..., unattended=True)` ([api-reference](api-reference.md#unattended-tasks-level-44)): a tool call is approved without a prompt only when it is on the task's tool allowlist, every path it touches is inside the task's work dir (a directory under the app's own data directory, never its top; so a built-in file tool, never an MCP tool or a shell command) and the owner's policy does not deny it, and every other call is refused and never asked. Each task holds a grant of its own, refused under a policy that denies auto-approval and ended when the app is turned off. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable before every unattended task. Only the literal `true` declares it. Seam level 44 |
-| `permissions.slack` | boolean | May post and edit its own messages in the Slack channels the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (the keys of `slack.channels`) and reply under a thread it started, through [`ctx.slack`](api-reference.md#slack-ctxslack). It never edits a message it did not post or posts in another channel; everything it posts is redacted and defanged, and every post and edit is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 50 |
+| `permissions.slack` | boolean | May post and edit its own messages in the Slack channels the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (the keys of `slack.channels`), reply under a thread it started and link that thread to a chat slot of its own (level 58), through [`ctx.slack`](api-reference.md#slack-ctxslack). It never edits a message it did not post or posts in another channel; everything it posts is redacted and defanged, and every post, edit and link is audited. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call. Only the literal `true` declares it. Seam level 50 |
 | `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)); an entry off the table fails validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
 
@@ -2434,6 +2434,66 @@ own backend still writes it, and so does any in-gateway code your app runs.
   directory from an agent that writes files, not from one that rewrites your `app.json`.
 - Hosts at App Kit seam level 7 or later honour the field; read `ctx.sdk_level` and
   treat a lower level as "nothing fences the directories".
+
+## Owner ceilings
+
+### `ownerCeilings`: Settings Only the Owner Changes
+
+A setting that is your app's ceiling over its own agents (how much it may do on its own,
+and on what) must not be one an agent can raise, and your app's agents drive your app, so
+your app does not write it either. Declare the file that holds it and the fields in it,
+and the owner edits them on your app's page in Kiro Crew
+(`/apps/detail/<name>#owner-ceilings`); your app reads the file and links there:
+
+```json
+{
+  "ownerCeilings": [
+    {
+      "file": "my_app_policy.json",
+      "title": "What My App may do on its own",
+      "fields": [
+        {
+          "key": "mode",
+          "label": "Most it may do",
+          "type": "choice",
+          "choices": [
+            { "value": "observe", "label": "Only watch" },
+            { "value": "act", "label": "Act on its own" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `file` is one `.json` name at the data home's root that starts with your app's name,
+  `-` as `_`, then `_`. Kiro Crew serves it only for a built-in it ships or a former
+  built-in in its adoption pin table, and only when the file is already one agents can
+  neither read nor write through their tools and every sandbox hides or mounts read-only;
+  any other file is shown as refused and never read or written. A file the sandbox treats
+  as a credential is refused too.
+- At most 4 ceilings, each with a `title`, an optional `description` and 1 to 16
+  `fields`. A field has a `key`, a `label`, a `type`, an optional `help` line and an
+  optional `required` flag (the owner fills the field in to save; a file without it still
+  shows):
+  - `choice`: one of `choices` (1 to 32 `{value, label}`), shown as radio buttons;
+  - `choices`: any of `choices`, stored as a list, shown as checkboxes;
+  - `text`: one line, at most `maxLength` characters (256 by default, at most 1,024);
+  - `pairs`: name and value rows, stored as an object, at most `maxItems` (20 by
+    default, at most 100);
+  - `list`: rows of up to 8 `fields` of the four types above, at most `maxItems`.
+- An empty `choice`, `choices`, `text` or `pairs` is stored as its key being absent, and
+  a `list` with no rows as `[]`; text is stored trimmed. A file holding any other empty
+  value, text with spaces around it, an undeclared key inside a `list` row, or a value
+  that does not fit its field is shown as one the page cannot edit. A save keeps every key
+  you did not declare as it is, and is refused when the file would grow past 256 KiB.
+- A save sends the revision the page read, and is refused when the file or your
+  declaration changed in between, so an update that adds a field never lets an older
+  form save without it. Every save and every refusal is in the Security Event Log.
+- Your app reads the file at `ctx.data_home / <file>` from in-process hooks
+  (`backend.hooks`). A spawned backend runs in the sandbox, which hides the file from it.
+- Hosts at App Kit seam level 59 or later honour the field.
 
 ## Notification channels
 
@@ -2941,9 +3001,12 @@ before it runs your command, which is the same silent failure:
   directory (see [Credential masks](#credential-masks))
 - `agentReadOnlyDirs` must be an array of at most 32 paths relative to the app's data
   directory (see [Agent read-only directories](#agent-read-only-directories))
+- `ownerCeilings` must be an array of 1 to 4 ceilings in the grammar of
+  [Owner ceilings](#owner-ceilings); any error refuses the manifest
 - Each cron entry must have a `name`, must specify either `every` or `cron_expr`,
   and at least one of `agent`, `agent_sequence`, `message`, `command` or `script`;
-  `command` and `script` are mutually exclusive
+  `command` and `script` are mutually exclusive. A `script` must be
+  `path.py:function` (a `.py` file and a Python name), so a shell script (a `.sh` file) is refused at install and update; run it through `command`
 - A non-empty `crons` requires `"cron": true` under `permissions`. Install,
   update and self-registration refuse the manifest otherwise; an app already
   installed keeps loading and firing its crons until its next update

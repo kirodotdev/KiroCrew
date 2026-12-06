@@ -10,7 +10,7 @@ from ledger.money import group_thousands, split_cents
 CODE = "NL"
 CURRENCY = "EUR"
 
-_AMOUNT = re.compile(r"€ ?(\d[\d.]*)(?:,(\d{1,2}))?")
+_AMOUNT = re.compile(r"(?:€ ?|EUR )(\d[\d.]*)(?:,(\d{1,2}))?")
 
 
 def parse_amount(text: str) -> int:

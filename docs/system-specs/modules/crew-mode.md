@@ -54,7 +54,7 @@ The design and its parts are recorded in
 A crew is not a *Remote Crew* — that is another machine running its own Kiro Crew
 gateway, which this one reaches through a tunnel (see [instances.md](instances.md))
 — and not an Issue Radar *crew*, which is that app's own repository work crew
-(see [issue-radar.md](issue-radar.md)).
+(the app runs from its own repository).
 
 See also: [context management § 5](../../architecture/context-management.md#5-crew-mode-crew-page),
 which restates what a member's DM session carries in its context.
@@ -1854,7 +1854,8 @@ in -- the configured `dashboard.language`, else the tab's `X-UI-Lang` header tha
 (`mate_welcome.hidden_turn_language`, `with_language`;
 [config](config.md#the-tag-also-writes-a-bots-hidden-turns)); a goal check-in's
 `wake.preamble` sentence is swapped the same way, telling it to follow the user's
-language in the thread. The route answers `{"outcome": ...}` (`started`, `already_greeted`,
+language in the thread, and so is a `[Worker report]` or `[User action]` turn's.
+The route answers `{"outcome": ...}` (`started`, `already_greeted`,
 `not_empty`, `busy`, `not_crewmate`, `no_thread`, `not_owed`). A welcome turn that
 fails surfaces through the ordinary turn error path once; the marker is already
 claimed, so it never loops, and the composer stays usable.
@@ -3414,6 +3415,25 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Paused since appears only inside the figures list (not while the card reads
   **Still counting**, has failed, or is hidden) and follows the worker-list
   poll and push; Last used follows the card's own reads.
+  The answer's `models` sums the same counted rows, in the same row pass, per
+  model: the key is `model_registry.canonicalize_for_provider(row model, row
+  provider)`, as the usage series keys its model buckets, so ids merge only on
+  rows recorded with provider `claude_code` (some writers stamp the install's
+  default provider, so one model can show under two ids, as on the install-wide
+  readers). A blank model is kept as one `""` entry (the card reads **Model not
+  reported**; other surfaces say "Unattributed" or `unknown`, and the card keeps
+  its own wording), and Auto turns are one `auto` entry. Each entry is exactly
+  `{model, credits, cost}`, both decided on that model's sums by
+  `usage_series._report_cell`'s rule, as the totals are; every model is listed,
+  no top-N and no "other" fold, credit models first by credits descending, then
+  dollar-only ones (`credits` null) by cost descending, then by id (credits and
+  dollars are never compared), `[]` when no row counts. The card shows them under
+  the figures as a **By model** list: the id in monospace, truncated with the
+  full id on hover and focus (`TruncatedText`), and its credits with the unit
+  (`goals_spend_value`) and its dollar cost, both joined when both are set, so
+  neither reads as zero. It is not shown while the answer is `partial` (a
+  dropped worker could have used a model it misses), for `[]`, or while the card
+  reads **Still counting**, has failed or is hidden.
   The card reads again on each open of the spend page and each period change;
 - **where they show**: neither card is on the Goals tab. The Profile tab has
   ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,
@@ -4109,7 +4129,8 @@ text ends in an `[OPTIONS: ...]` line, every `ask_question` card still waiting
 there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
-the chat, a steer) or by pressing a change card in that thread (applied,
+the chat, a steer, but not a steer the person took back,
+`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
 either ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
@@ -5390,9 +5411,11 @@ parts:
   session's merged spec's hooks on KAS (`spec_hooks._agent_spec` with the
   session key, via `mate_worker.mate_service_scope_spec`), on a chat turn and on
   a sub-agent or task-runner turn alike (`spec_hooks.provider_session_key` reads
-  the key from a shared client or a dedicated provider's `_client`). **Nothing from the
-  file reaches the conductor:** a Bot's chat runs the stock conductor spec,
-  hooks, permissions and tool settings included. Owner decision:
+  the key from a shared client or a dedicated provider's `_client`). A KAS session
+  that runs the Bot's key as its agent (`agent.default_agent` naming it, say) is
+  handed the file and fires its hooks (`kas_project_hooks.kas_handed_mate_file`).
+  **Nothing from the file reaches the conductor:** a Bot's chat runs the stock
+  conductor spec, hooks, permissions and tool settings included. Owner decision:
   `docs/decisions/2026-11-02-a-crewmates-worker-carries-its-template-policy.md`.
   **Per-tool limits are hidden, never a refusal:** every
   `mcpServers.<name>.disabledTools` entry -- the base's own and the file's,
@@ -5478,9 +5501,15 @@ in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
 How each conductor replies to a patrol wake is NOT shared: conductor mode,
-watched live, gets one line (`_CONDUCTOR_PATROL_REPLY`, also in the team lead's
-`_SHARED_CONDUCTOR_RULES_BLOCK`), while a Bot, read once or twice a day, says
-nothing unless there is news (its own rule in `conductor.patrol`). The shared
+watched live, gets one line that names an open ask without restating it and keeps
+its `[OPTIONS:]` row unchanged (`_CONDUCTOR_PATROL_REPLY`,
+also in the team lead's `_SHARED_CONDUCTOR_RULES_BLOCK`), while a Bot, read once or
+twice a day, says nothing unless there is news (its own rule in `conductor.patrol`).
+A Slack Conductor thread, where each reply is a new thread message, gets the quiet
+rule too: `_CONDUCTOR_THREAD_REPLY`, picked per turn by surface (the dashboard
+turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
+`conductor_thread`) into the turn's guidance, so it is sent again after a compaction.
+The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
@@ -5507,8 +5536,8 @@ skill drops one of its pointers (`SKILL_POINTERS`), and when `goal-conductor` or
 both work one item for a conductor through `work_brief` and `work_report`, from
 different prompt sources. The work protocol both need (brief first, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
-opens no pull request, a false premise and a `budget:` as `question`, the
-statuses and `reason`, which reports wake the conductor and `progress` before
+opens no pull request, a false premise as `question`, a `budget:` overrun as
+`progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before
 parking, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
 field, dependent calls in a later step) is written once, in
 `agent_parts/spec_prompts.py` `_LEDGER_WORKER_RULES`: `_WORKER_SYSTEM_PROMPT` is
@@ -5843,7 +5872,8 @@ the thread's flush delivers every queued line as ONE hidden turn
 person's Stop, once the next turn that starts in the thread has ended, as above):
 after an upgrade notice, before worker reports, never as a steer into a running
 turn. The turn is the
-`[User action]` envelope, `wake.preamble`, `user_action.head`, the lines and
+`[User action]` envelope, `wake.preamble` (its language sentence naming the
+configured tag, `mate_welcome.with_language`), `user_action.head`, the lines and
 `user_action.guidance`, which says these are facts about what the user already did,
 not a new request, and to end with `nothing_to_do` when they change nothing.
 - **Cards.** A user step through the card hook
