@@ -38,6 +38,9 @@ async def _remove_slot_for_history_key(
     """Remove only the exact slot and manager generation captured before unlink."""
     claim = delete_claim or _capture_history_delete_claim(state, key)
     slot = None
+    # The unit the slot serves for the claim's session, read in the same step that proves the
+    # slot is still the claim's: a unit that has not landed a turn has no ACP id in the claim.
+    served = ""
     if (
         claim.slot is not None
         and claim.registry_key is not None
@@ -63,6 +66,7 @@ async def _remove_slot_for_history_key(
                     exc_info=True,
                 )
         if current_slot is claim.slot and ownership_current:
+            served = _live_slot_sid(state, claim.registry_key)
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
@@ -175,7 +179,11 @@ async def _remove_slot_for_history_key(
     #   conversation's own unit only when the teardown SUCCEEDED: ``destroy_if``
     #   refuses for a replaced, busy or still-owned session, and that session may be
     #   writing right now. The write lease is no substitute, because ownership ends
-    #   BETWEEN turns by design.
+    #   BETWEEN turns by design. The own unit is the claim's ACP id and the unit the
+    #   slot served for that session when the teardown proved it the claim's: a unit
+    #   that has not landed a turn has no ACP id, and a carry can land in it after the
+    #   exclusion read it carry-free, so only taking it here keeps that carry from
+    #   serving the deleted conversation's state to the next one on the slot key.
     # * A row with no open slot takes none. Its claim proves no unit id, and the slot
     #   key its headers name is recyclable: another conversation that reused it
     #   leaves superseded units the session map does not name, which a header
@@ -202,6 +210,8 @@ async def _remove_slot_for_history_key(
             proved.add(own)
         else:
             proved.discard(own)
+        if session_destroyed and served:
+            proved.add(served)
         crew_log_units = frozenset(proved)
     if crew_log_units:
         spellings = frozenset(crew_log_slots)
