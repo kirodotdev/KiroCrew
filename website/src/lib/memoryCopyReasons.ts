@@ -1,4 +1,4 @@
-import type { MemoryCopyReason } from '../../../types/memoryEditing'
+import type { MemoryCopyReason } from '../types/memoryEditing'
 
 /** Why a copy or an undo ended before its end, as the row says it. Each line that a new
  *  copy can get past says so: that copy finds what this one copied already there. */

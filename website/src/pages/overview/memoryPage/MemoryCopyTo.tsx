@@ -25,7 +25,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, X } from 'lucide-react'
 import { api } from '../../../api/client'
-import { REASON_KEYS } from './memoryCopyReasons'
+import { REASON_KEYS } from '../../../lib/memoryCopyReasons'
 import { Btn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { Progress } from '../../../components/ui/progress'

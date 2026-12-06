@@ -76,6 +76,30 @@ describe('an applied card’s Details', () => {
     expect((await screen.findByTestId('change-card-send-failed')).textContent).toContain('1')
   })
 
+  it('a later send to the same bot reads its job afresh, not from the cached list', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    // An earlier card's Details left the list without this card's job in the cache.
+    client.setQueryData(['memory-copy-jobs', 'member-hc'], { jobs: [job({ job_id: 'j0' })], epoch: 'e1' })
+    jobs.list = [job({ job_id: 'j0' }), job({ copied: 2 })]
+    render(
+      <QueryClientProvider client={client}><MemoryRouter>
+        <CardResultLine card={sendCard()} spec={CARD_REGISTRY['memory.send'] ?? null} headingId="h" undoing={false} statusText=""
+          problem={null} onUndo={() => {}} onRecover={() => {}} onClearError={() => {}} />
+      </MemoryRouter></QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-outcome')).textContent).toContain('Copied 2')
+  })
+
+  it('a failed read of the copy says so through ErrorNotice', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.memoryCopyJobs).mockRejectedValueOnce(new Error('offline'))
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    const notice = await screen.findByTestId('change-card-send-read-error')
+    expect(notice.textContent).toContain('Try again')
+  })
+
   it('a memory cleanup card shows its rows too', () => {
     show(sendCard({
       kind: 'crewmate.memory', title: 'Delete 1 of Scout’s memories',
