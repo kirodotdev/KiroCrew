@@ -3260,7 +3260,6 @@
         "launch_name": "Nome de exibição",
         "launch_options": "Opções de início",
         "launch_step_default": "Padrão da etapa",
-        "launched": "Iniciado em um novo chat.",
         "loading_recipes": "Carregando fluxos de trabalho…",
         "loading_step": "Carregando a etapa…",
         "loop_exhausted_group": "{{loop}}: sem iterações restantes",
@@ -13446,7 +13445,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Abra primeiro um chat para controlar um fluxo de trabalho.",
         "kas_cmd_no_run": "Nenhum fluxo de trabalho está em execução neste chat.",
-        "kas_cmd_ambiguous": "Vários fluxos de trabalho estão em execução — adicione o id da execução, por ex. /workflow-resume wf_1234.",
+        "kas_cmd_ambiguous": "Vários fluxos de trabalho estão em execução. Adicione o id da execução depois do comando.",
         "kas_cmd_no_recipe": "Nenhum fluxo de trabalho chamado {{name}} no projeto deste chat.",
         "kas_cmd_several_recipes": "Vários fluxos de trabalho se chamam {{name}}. Em vez disso, digite o caminho completo."
       },

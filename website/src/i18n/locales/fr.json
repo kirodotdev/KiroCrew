@@ -3344,7 +3344,6 @@
         "launch_name": "Nom affiché",
         "launch_options": "Options de lancement",
         "launch_step_default": "Valeur par défaut de l'étape",
-        "launched": "Démarré dans un nouveau chat.",
         "loading_recipes": "Chargement des workflows…",
         "loading_step": "Chargement de l’étape…",
         "loop_exhausted_group": "{{loop}} : plus d'itérations",
@@ -13446,7 +13445,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Ouvre d'abord un chat pour contrôler un workflow.",
         "kas_cmd_no_run": "Aucun workflow n'est en cours dans ce chat.",
-        "kas_cmd_ambiguous": "Plusieurs workflows sont en cours — ajoute l'id de l'exécution, par ex. /workflow-resume wf_1234.",
+        "kas_cmd_ambiguous": "Plusieurs workflows sont en cours. Ajoute l'id de l'exécution après la commande.",
         "kas_cmd_no_recipe": "Aucun workflow nommé {{name}} dans le projet de ce chat.",
         "kas_cmd_several_recipes": "Plusieurs workflows s'appellent {{name}}. Saisis plutôt son chemin complet."
       },

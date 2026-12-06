@@ -3160,7 +3160,6 @@
         "launch_name": "表示名",
         "launch_options": "起動オプション",
         "launch_step_default": "ステップの既定値",
-        "launched": "新しいチャットで開始しました。",
         "loading_recipes": "ワークフローを読み込み中…",
         "loading_step": "ステップを読み込み中…",
         "loop_exhausted_group": "{{loop}}: 反復回数の上限",
@@ -12842,7 +12841,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "ワークフローを操作するには、まずチャットを開いてください。",
         "kas_cmd_no_run": "このチャットでは実行中のワークフローはありません。",
-        "kas_cmd_ambiguous": "複数のワークフローが実行中です。実行 ID を追加してください。例: /workflow-resume wf_1234",
+        "kas_cmd_ambiguous": "複数のワークフローが実行中です。コマンドの後に実行 ID を追加してください。",
         "kas_cmd_no_recipe": "このチャットのプロジェクトに {{name}} という名前のワークフローはありません。",
         "kas_cmd_several_recipes": "{{name}} という名前のワークフローが複数あります。代わりにフルパスを入力してください。"
       },
