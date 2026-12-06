@@ -552,8 +552,10 @@ jobs:
             if [ "$FULL_RUN" = "true" ]; then reason="ci-full-run"
             elif [ "$LABELLED" = "true" ]; then reason="label"
             elif [ "$PATHS_HIT" = "true" ]; then reason="paths"
+            # --text: a `-diff` or `binary` attribute would leave a *.py change
+            # with no lines to read.
             elif [ -z "${BASE_SHA:-}" ] \
-                || ! diff="$(git diff -U0 --no-color "${BASE_SHA}...HEAD" -- '*.py')"; then
+                || ! diff="$(git diff -U0 --no-color --text --no-textconv --no-ext-diff "${BASE_SHA}...HEAD" -- '*.py')"; then
               # An unreadable diff fails toward running the suite.
               reason="unreadable-diff"
             else
