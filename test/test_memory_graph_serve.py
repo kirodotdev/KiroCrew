@@ -575,7 +575,8 @@ async def test_an_ask_as_the_worker_ends_starts_a_new_worker(env, monkeypatch):
 
     monkeypatch.setattr(memory_graph_service.StoreGraph, "_take_work", take_work)
     graph.serve(tier)
-    _until(lambda: asked, "the worker to end")
+    # The second pass is the event: wait for it (bounded), then for its worker to end.
+    _until(lambda: len(passes) == 2, "the pass the late ask starts")
     await settle(tier._db_path)
     assert len(passes) == 2
 
