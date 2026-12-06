@@ -841,6 +841,49 @@ class TestAppBackendOwnedLeaves:
         assert "is_builtin_app(app_root=execution_path, app_name=app_name)" in src
 
 
+class TestTheSealedAppRecordFolderStaysReadOnly:
+    """The folder ``ctx.sealed_record`` writes keeps its READONLY disposition.
+
+    The record lives in ``host-exec-grants``, which already carries the disposition (a
+    keystone above, pre-created and no-follow), so nothing about the seal changes for
+    it. Pinned here: the seam's folder IS that leaf, so a record moved to another folder
+    has to bring a seal with it, and the carve-outs an app backend's own spawn passes
+    (its declared leaves, under its data directory) do not lift the seal for that spawn.
+    """
+
+    LEAF = "host-exec-grants"
+    #: What an app backend's spawn hands ``wrap_argv`` for a leaf its manifest declares.
+    OWN = tuple(_crew_path(prefix, "apps/record-app/data/state") for prefix in _CREW_PREFIXES)
+
+    def test_the_record_folder_is_the_sealed_keystone(self) -> None:
+        from kiro_crew.apps import sealed_record_sdk
+
+        assert sealed_record_sdk.GRANTS_LEAF == self.LEAF
+        assert self.LEAF in TestKeystonesAreSealedInEveryMode.KEYSTONES
+        assert self.LEAF in sandbox._CREW_READONLY_LEAVES
+        assert self.LEAF in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
+        assert self.LEAF in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_linux_keeps_it_read_only_for_an_app_backends_spawn(self, prefix: str) -> None:
+        plan = sandbox._spawn_plan(
+            sandbox_plan.BACKEND_NAMESPACE, "standard", extra_visible_dirs=self.OWN
+        )
+        target = _crew_path(prefix, self.LEAF)
+
+        assert target in set(plan.readonly), "the app backend could write its own record"
+        assert target not in set(plan.sensitive_dirs)
+
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_macos_keeps_denying_writes_for_an_app_backends_spawn(self, prefix: str) -> None:
+        profile = sandbox._build_seatbelt_profile("standard", extra_visible_dirs=self.OWN)
+        target = _crew_path(prefix, self.LEAF)
+
+        assert f'(deny file-write* (subpath "{target}"))' in profile
+        assert f'(deny file-link (subpath "{target}"))' in profile
+
+
 class TestForeignMaskShadowGuard:
     """A carve-out spelling beneath a FOREIGN mask is refused, not carved.
 

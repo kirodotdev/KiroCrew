@@ -118,6 +118,7 @@ from kiro_crew.slack.thread_replies import (
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.stats import Stats
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1121,6 +1122,8 @@ async def handle_message_transport(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
             if result.action == TOOL_DENY:

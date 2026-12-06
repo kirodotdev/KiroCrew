@@ -30,6 +30,7 @@ from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
 from kiro_crew.session_capabilities import CapabilityStartupError
 
@@ -742,8 +743,10 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if _prompt_hooks_ran(turn):
         # A re-send whose earlier attempt ran the prompt hooks is still a replay to them.
         meta[PROMPT_HOOKS_RAN_META] = True
-    if turn._text_injected:
-        # The turn's text went out as context, not the person's words: so does its re-send.
+    if turn._text_injected or any(source == SOURCE_INJECTED for source, _ in segments_of(text)):
+        # Text the person did not write, or did not write all of (an API request's
+        # earlier messages), goes out as context again: the queue can hand it back as
+        # plain text, which would read as the person's own.
         meta[TEXT_INJECTED_META_KEY] = True
     return text, meta
 

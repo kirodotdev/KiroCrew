@@ -63,8 +63,9 @@ _WEBSITE = "website"
 # an SVG drawn from its view box alone (both artifacts.spec.ts), and one that
 # walks the transcript's speaker headings (chat-heading-walk.spec.ts), and eight
 # that list what still needs an inline-permitting script policy
-# (strict-script-policy.spec.ts).
-MIN_EXECUTED_SPECS = 262
+# (strict-script-policy.spec.ts), and one that presses the scroll keys in a file
+# opened from a Bot's workspace (markdown-panel-scroll-keys.spec.ts).
+MIN_EXECUTED_SPECS = 263
 
 # Skips are silent passes. A spec should seed its preconditions rather than skip
 # when they are absent, so the intended steady state is zero. Specs excluded by

@@ -769,22 +769,27 @@ def _read_color_theme(r: _Read) -> None:
         r.slot.theme_consent_sha = normalize_theme_consent_sha(r.meta.get("theme_consent_sha"))
 
 
+def _persisted_tags(slot: Any) -> list[str]:
+    """The tags a save writes: the shown ones plus the ones `_read_tags` hid."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    return with_hidden(slot.tags, getattr(slot, "_hidden_tag_ids", ()))
+
+
 def _read_tags(r: _Read) -> None:
     raw = r.meta.get("tags")
     if not isinstance(raw, list):
         return
     # Imported here: an owner of the chat_persistence facade imports at module
     # scope only what the facade itself imports.
-    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, prune_tag_ids
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
     slot = r.slot
-    # Prune ids missing from the vocabulary: tag deletion commits the vocab
-    # write first (crash-atomic), so a crash mid-delete can leave dangling ids on
-    # the line. The one vocabulary reader decides the rule for every prune site:
-    # FAIL-OPEN only when the vocabulary is UNKNOWN (tags.json parse or I/O
-    # failure), since pruning then would wipe EVERY assignment and the next save
-    # persists the loss; a legitimately-empty vocabulary IS authoritative.
-    slot.tags = prune_tag_ids(raw, known_tag_ids(r.state))
+    # Ids the vocabulary does not list are hidden, not dropped: a restored or stale
+    # tags.json would otherwise strip them and the next save would make that final.
+    # They ride the next save (the `tags` field below) and show again once the
+    # vocabulary lists them. The one vocabulary reader decides the rule.
+    slot.tags, slot._hidden_tag_ids = split_tag_ids(raw, known_tag_ids(r.state))
     # "tags changed => revision changed" wherever tags are replaced. A resume
     # rotates through the tag module's helper, which also mints a revision for a
     # duck-typed slot without the method; the startup reads call the method only.
@@ -1430,8 +1435,8 @@ FIELDS: tuple[Field, ...] = (
         "tags",
         _ALL,
         attr="tags",
-        line=_truthy(lambda s: list(s.tags)),
-        merge=_always(lambda s: list(s.tags)),
+        line=_truthy(_persisted_tags),
+        merge=_always(_persisted_tags),
         read=_read_tags,
     ),
     # Once-flags (this and ``human_seen``): written when set, never cleared, and

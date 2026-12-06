@@ -203,11 +203,17 @@ class HookManager:
         for tf_hook in self._config.transforms:
             if tf_hook.pattern.lower() in lower:
                 modified = text
+                original_start = 0
                 if tf_hook.prefix:
-                    modified = f"{tf_hook.prefix}\n{modified}"
+                    prefix = f"{tf_hook.prefix}\n"
+                    modified = prefix + modified
+                    original_start = len(prefix)
                 if tf_hook.suffix:
                     modified = f"{modified}\n{tf_hook.suffix}"
-                return HookResult.modify(modified)
+                return HookResult.modify(
+                    modified,
+                    original_text_range=(original_start, original_start + len(text)),
+                )
 
         # Context injection (all matching rules)
         injected: list[str] = []
@@ -360,6 +366,7 @@ class HookManager:
         stated_mcp_name: str = "",
         spawn_target: str = "",
         resolved_agent: str = "",
+        served_agent: str = "",
         app_run: tuple[str, str] = ("", ""),
         classifier_only: bool = False,
         trust_reads: bool = False,
@@ -418,6 +425,7 @@ class HookManager:
                 stated_mcp_name=stated_mcp_name,
                 spawn_target=spawn_target,
                 resolved_agent=resolved_agent,
+                served_agent=served_agent,
                 app_run=app_run,
             ),
             session_key=session_key,

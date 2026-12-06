@@ -597,6 +597,13 @@ class AcpProvider(LLMProvider):
         return notice if isinstance(notice, str) else ""
 
     @property
+    def client_origin_notice(self) -> str:
+        """The upgrade notice when the relay KAS this session runs does not name Kiro
+        Crew as its client, else ``""``. Recorded at the spawn."""
+        notice = getattr(self._client, "kas_client_origin_notice", "")
+        return notice if isinstance(notice, str) else ""
+
+    @property
     def mode_pinned_notice(self) -> str:
         """The notice when this claude session runs in ``default`` instead of the
         ``auto`` it asked for, because its folder's settings file is not Crew's,
@@ -856,6 +863,21 @@ class AcpProvider(LLMProvider):
                 chat_shared=getattr(self._client, "_shared_runtime", False) is True,
             )
         return backend in ACP_BACKENDS_SESSION_SHARING
+
+    @property
+    def session_sharing_refusal(self) -> str:
+        """Why :attr:`is_session_sharing_eligible` is False, in a few words; ``""`` if True."""
+        backend = self._client.backend
+        if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
+            from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
+
+            return subagent_host_refusal(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
+        if backend in ACP_BACKENDS_SESSION_SHARING:
+            return ""
+        return f"the parent's {backend} harness hosts no sub-agent sessions"
 
     @property
     def manual_compact_unsupported_backend(self) -> str | None:

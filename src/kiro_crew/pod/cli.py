@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator, NoReturn
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, pod_host_sign_in
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
@@ -626,6 +626,9 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 # and it degrades gracefully, since the formula still chooses the
                 # first-preference port for every pod that has never come up.
                 env_updates["PORT"] = str(port)
+                # The unit boots with a clean environment, so the boot reads this
+                # host's data home from here to decide whether to lend its sign-in.
+                env_updates[pod_host_sign_in.HOST_HOME_KEY] = pod_host_sign_in.host_home_for_pod()
                 if operator_pin:
                     # CLEAR any marker left from an earlier automatic allocation.
                     # Without this the stale value outlives the pin it described, and
@@ -1056,6 +1059,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
     # and then judged a REAL failure against that stale answer — swallowing it and
     # deleting the live pod's checkout pin.
     with rt.pod_name_mutex(cfg, name):
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.down", "denied", f"name={name}", error=refusal)
+                _die(f"{name}: {refusal}; nothing was stopped")
         was_up = rt.is_active(cfg, name)
         # Whether there is residue to reclaim is a separate question from whether
         # the pod is running: `down` is also the documented way to reclaim an

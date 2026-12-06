@@ -21,6 +21,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     stamp_source_channels,
 )
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -204,8 +205,12 @@ def _queue_recovery(
     if turn._expansions_off:
         # The same holds for a tap's mentions: the retry keeps them as text.
         _recovery_meta[EXPANSIONS_OFF_META_KEY] = True
-    if turn._text_injected:
-        # And for text the person did not write: the retry is injected context too.
+    if turn._text_injected or any(
+        source == SOURCE_INJECTED
+        for source, _ in segments_of(getattr(turn, "_incoming_message", ""))
+    ):
+        # And for text the person did not write, or did not write all of (an API
+        # request's history): the retry is injected context too.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody

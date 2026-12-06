@@ -762,6 +762,17 @@ describe('SecretsPanel managed pane', () => {
     )
   })
 
+  it('links the WakaTime key to the WakaTime report, the way in before a sign-in is stored', async () => {
+    const user = userEvent.setup()
+    listManaged = [{ name: 'WAKATIME_API_KEY', kind: 'wakatime_api_key' }]
+    mount()
+    await user.click(await screen.findByRole('option', { name: /WAKATIME_API_KEY/ }))
+    expect(await screen.findByRole('link', { name: M.wakatime_report_link })).toHaveAttribute(
+      'href',
+      '/settings/overview?view=wakatime',
+    )
+  })
+
   it('removes a configured managed credential only after confirmation, and returns focus on cancel', async () => {
     const user = userEvent.setup()
     listNames = ['JIRA_API_TOKEN']

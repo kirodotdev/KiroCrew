@@ -362,7 +362,7 @@ def _session_age_days(state: dict[str, Any], directory: Path, now: datetime) -> 
 def _read_session_state(directory: Path) -> tuple[dict[str, Any] | None, str]:
     """(state, why it is unreadable). A readable record answers ``(state, "")``.
 
-    Deliberately NOT ``session_ledger._read_state_unlocked``: that folds every
+    Deliberately NOT ``session_ledger.read_state``: that folds every
     failure into an empty record, which is the right answer for a turn that must
     keep going and the wrong one here, where "empty" and "damaged" lead to
     opposite decisions.

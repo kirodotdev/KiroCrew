@@ -57,6 +57,7 @@ import logging
 import re  # noqa: F401
 import sys as _sys
 import time  # noqa: F401
+from collections import Counter as _Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass  # noqa: F401
 from dataclasses import replace as dataclass_replace  # noqa: F401
@@ -333,6 +334,9 @@ class SshTunnelManager:
     restart_remote = _remote_ops.restart_remote
     _remote_command_target = _remote_ops._remote_command_target
     _run_remote_subcommand = _remote_ops._run_remote_subcommand
+    _run_restart_command = _remote_ops._run_restart_command
+    _hold_until_answered = _remote_ops._hold_until_answered
+    restart_in_progress = _remote_ops.restart_in_progress
     start_remote_update = _remote_ops.start_remote_update
     _update_then_restart = _remote_ops._update_then_restart
     _restart_when_idle = _remote_ops._restart_when_idle
@@ -477,6 +481,9 @@ class SshTunnelManager:
         # The explicit "Update remote" jobs: the latest one per instance plus
         # the task refs that keep each running job alive until it finishes.
         self._remote_updates = RemoteUpdateJobs()
+        # Per instance, the remote commands that may be restarting its gateway
+        # right now, each held until the crew answers again (restart_in_progress).
+        self._restarting: _Counter[str] = _Counter()
         # The post-restart version check's window and cadence; attributes so a
         # test can close the window without waiting it out.
         self._remote_update_verify_secs = REMOTE_UPDATE_VERIFY_SECS

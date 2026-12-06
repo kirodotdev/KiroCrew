@@ -544,7 +544,7 @@ class TestTheContractCannotSteerTheGateThatReadsIt:
         assert body["contract"]["report"]["contract_path"] == str(outside / "held.json")
 
     def test_the_base_is_passed_explicitly_on_every_invocation(self, mod) -> None:
-        assert mod.CONTRACT_BASE == "origin/main"
+        assert mod.CONTRACT_BASE == "refs/remotes/origin/main"
         source = VERIFY_FIX.read_text(encoding="utf-8")
         assert '"--base",\n        CONTRACT_BASE,' in source
 

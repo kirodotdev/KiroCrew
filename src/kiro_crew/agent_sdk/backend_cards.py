@@ -836,6 +836,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "wrong membership either shows a failure as an answer or an answer as a "
         "failure, which is a defect"
     ),
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": (
+        "whether the text a harness sends just before a credential error is shown "
+        "as a reply or kept on the error row. It decides where a failure's text is "
+        "drawn, not what a harness can do, so a reader choosing a harness loses "
+        "nothing; a wrong membership either shows a failure twice or delays a reply's "
+        "first chunk by one frame"
+    ),
     "ACP_BACKENDS_REPORT_USAGE": (
         "whether a turn that reports no usage billed nothing, read by memory consolidation "
         "to decide whether an empty reply spends one of its attempts. The chat surfaces "

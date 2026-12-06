@@ -656,8 +656,8 @@ in an oss build). One fetch is the Kiro control plane's
   checks every skill a package holds (see "Extensions" below), but a named deny on
   `skill` inside an allowed glob (no one-mode form), or any named deny on `subagent`
   (an agent install id is a package), turns that kind's install off; plugin sync stays off. A row may
-  land in more than one key (`Managed.also`). Not read yet: `embedding_model_use`
-  (D13). `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
+  land in more than one key (`Managed.also`).
+  `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
   named directly or through `all` / `builtin`, is read, into the open ruleset
   `unattended_web_tools` as a deny of that term (`web_ask_ruleset`). `kiro_crew.web_ask_rule`
   reads it, with KAS's own consent block on the request (`matchedRule.effect: ask`,
@@ -1960,7 +1960,7 @@ An LTS build always enters the central tier, and that includes a Kiro Crew MCP s
 | Marker | "Started by the launcher" is `KIROCREW_SANDBOX_ACTIVE`. `cli.main` and `mcp_entry` drop it at start, so they note it first. It picks where the ceiling comes from, never whether one applies: a child that clears it tries to fetch, which the sandbox denies. | `sandbox_launch_mark` |
 | Sandbox | Every sandboxed spawn of an LTS build lifts `policy_cache` the way an app backend's spawn does, and the plan keeps a lifted cache read-only (`sandbox_plan.is_policy_cache_dir`). The vault, `kas` and every other credential path stay hidden. `policy_cache` is pre-created, so its seal has a target before the first fetch. | `sandbox_tiers.enterprise_policy_cache_view`, `sandbox_wrap.wrap_argv` |
 
-The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`). An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
+The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`), and a cache-only app backend on the standalone profile reloads its governance alone the same way, with `load_security_policy()` and none of boot's gates. A backend spawned while the gateway's ceiling came from a local tier is not cache-only and keeps its first ceiling until it restarts. An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
 
 ## Policy authenticity (`identity.signature`)
 
@@ -2766,7 +2766,8 @@ read-your-writes should add it deliberately, with its own tests.
   name; a spec hook document with a name of its own is also
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
-  or `[`, never shared by two of the spec's documents, see `with_stable_names`).
+  or `[`, never shared by two of the spec's documents other than a `PreCompact`,
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -3105,8 +3106,8 @@ APPROVE/TRUST presses outright, but an explicit REJECT press (Slack transport +
 native `reject_tool`, Discord `a:…:0`, Telegram `a:…:0`) is allowed through to
 RESOLVE the pending approval as refused (`False`). A reject is itself a denial —
 exactly what the policy wants — and silently dropping it would strand the kiro-cli
-approval future until it times out (~300s) with the tool neither run nor cleanly
-refused. So a blocked APPROVE on a governed-off channel also resolves the future
+approval future until it times out (`agent.tool_approval_timeout_secs` on Slack
+and Discord, 300 s on Telegram) with the tool neither run nor cleanly refused. So a blocked APPROVE on a governed-off channel also resolves the future
 as denied (prompt refusal) rather than returning without resolving.
 
 ### Governance policy viewer (`GET /api/governance/policy`)

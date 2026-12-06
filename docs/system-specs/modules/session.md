@@ -82,7 +82,14 @@ projects from `turn_running`, and treats the first row reporting false as the
 end of that slot's turn. `settleEndedActiveTurn` in
 `website/src/store/chat/runState.ts` settles the active mirror; background rows
 apply the same `_done`-equivalent settlement to the keyed run and cached
-transcript before recording the turn as ended. The slots row and terminal
+transcript before recording the turn as ended. That settlement, and the
+stand-ins for a `_done` that never came (`settleStopNotRunning` and the
+background idle branch of `syncSlotRunningFromServer`), also mark each tool
+call the turn left unreturned `turn_ended`, which reads finished but not
+returned, so the call keeps the output it streamed and a Stop still rejects
+it: only a user row clears the tool log, so a turn the gateway starts with an
+`inject`, `subagent` or `nudge` row would otherwise show that call running
+again. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
@@ -161,10 +168,10 @@ an owner (`website/src/store/chatSlice.ownership.test.ts`).
 | `website/src/store/chat/wire.ts` | the trust boundary: the `__proto__` / `constructor` / `prototype` key guards and the slot-detail read with its normalization |
 | `website/src/store/chat/runState.ts` | the active-slot handover, running / stopping state, the turn-start epoch, and the navigation MRU. A reconnect warm promotes a background pane to streaming only when the server reports it running and no ordered per-slot frame raced the warm (the receipt tick, `runWarmSeq`, and the `enterActiveSlot` hand-back) |
 | `website/src/store/chat/slotSwitch.ts` | `switchSlot`: the bounded slot-detail read, the atomic handover, the unwind when the target is gone, and the pane notice a failed gesture raises |
-| `website/src/store/chat/slotRefresh.ts` | `refreshSlot` and `warmSlotCache`, the re-reads that do not switch |
+| `website/src/store/chat/slotRefresh.ts` | `refreshSlot` and `warmSlotCache`, the re-reads that do not switch. `warmSlotCache` and `hydrateSlotMessages` (a pane's first page and a wider page over a held window) drop the page's trailing `streaming` fold when the first row the pane holds past the page is a finalized segment that carries that text, so a reply segment read before its finalize is not shown beside its own segment |
 | `website/src/store/chat/lifecycle.ts` | `createSlot`, `forkSlot`, `resumeFromHistory`, `fetchHistory` and `deleteHistorySession`, with the notices a failed attempt leaves |
 | `website/src/store/chat/slotResidue.ts` | teardown of slots that left the authoritative list, and the one list of per-slot maps every teardown clears |
-| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, and the tool-call / approval / tool-result frames that fill the log |
+| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, the tool-call / approval / tool-result frames that fill the log, and `settleToolLogFromRows`, which `refreshSlot`, `switchSlot` and `warmSlotCache` run on each page they apply so a call whose newest row the page marks `done` reads returned (a `tool_result` frame is not replayed to a socket that missed it); an entry made after the read started is left to its own frames; and `settleUnreturnedToolCalls`, which every turn-end settlement in `runState.ts` runs so no call of an ended turn reads as running (`turn_ended`, read by the pill, the footer's stall notice and the status line) |
 | `website/src/store/chat/composerCards.ts` | the cards above the composer, one per slot: the question card, follow-up suggestions and the folder suggestion |
 | `website/src/store/chat/automations.ts` | monitor and goal-loop automations per slot, reconciled from the REST snapshots and upserted from live frames |
 | `website/src/store/chat/workflows.ts` | live dynamic-workflow runs, their reconcile against the authoritative run list, and the sidebar's per-session activity selectors |
@@ -208,7 +215,7 @@ anchor is cached in memory, compared against the away time in force on each
 frame, so repeated focus frames stay cheap. A return while the thread runs a turn
 waits for the turn to end, up to 30 minutes, while the owner keeps the thread
 on screen. Each skip logs one debug line with the thread key and a fixed reason.
-`dashboard.warm_task_brief` (default on) turns the brief off: off, a return that
+`dashboard.warm_task_brief` (default off) turns the brief on or off: off, a return that
 would qualify schedules nothing (skip reason
 `turned_off`), while the on-screen stamps and the leave rule still run. Each
 such return reads it from the live config watcher's in-memory snapshot, never
@@ -3065,6 +3072,16 @@ writer — the dashboard, `kirocrew config set`, `$EDITOR` — lands in the same
 applier, so none of the behaviour below depends on which one wrote. No gateway
 restart is needed for any of it.
 
+The explicit relaunch, `POST /api/sessions/restart` (Apply & Restart), is a
+separate path. It syncs MCP servers, restarts the MCP broker (a running one,
+or one that failed to start;
+[mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#recycling-one-server)),
+and then calls `reset_sessions(state, wait=True)`. With `wait=True` the route
+awaits the shielded background relaunch before it answers, so the page's
+"restarted" holds when it is shown. A dropped request does not cancel the
+relaunch. Every other caller of `reset_sessions` keeps the default `wait=False`
+and returns once the relaunch is scheduled.
+
 `_on_config_change` first fails closed like the owned appliers: while any of its
 six sections is degraded (a section the loader discarded holds DEFAULTS for it;
 the whole-config marker alone does not gate it — see the config spec) it raises
@@ -3269,7 +3286,10 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
 3. If `force=True`: skip cancel, go straight to hard kill (step 5).
 4. Send `session/cancel` via `provider.cancel(wait_ack_timeout=budget)`:
    - `"acked"` → set `session.prev_turn_cancelled = True`, call `on_soft` callback, return `"soft"`.
-   - `"no_turn"` → return `"idle"`.
+   - `"no_turn"` → return `"idle"`. A shared-runtime session answers `"no_turn"`
+     only when the engine owes it no prompt answer; a turn its handle stopped
+     tracking while the engine still runs it is cancelled by session id and answers
+     `"acked"` or `"timeout"` (acp-client.md, the cancel-unacked paragraph).
    - `"timeout"` or `"error"` → fall through to hard kill. A shared-runtime turn
      that ended on the session handle's own synthesized unacked-cancel terminal
      (`STOP_REASON_CANCEL_UNACKED`, `cancel_went_unacked`) is a `"timeout"`, not
@@ -4917,6 +4937,20 @@ compatibility.
 
 **API:**
 - `SessionManager.set_slack_link(key, thread_ts, channel_id)` — persists to session map
+- `SessionManager.stage_slack_link(key, thread_ts, channel_id) -> nonce` — a link staged
+  outside the entry and the reverse index, in `SessionMap._staged_slack_links`, so neither
+  the inbound router nor `get_slack_link` sees it; only the file write does
+  (`_persisted_entries`, the payload `_serialize` writes). `""`, staging nothing, when
+  another entry holds or stages the thread, the index routes it elsewhere, or the key is
+  linked or has a claim staged. An app's `ctx.slack.link_thread` makes its link this way
+  (`DashboardState.alink_slack`, App Kit §57); the staged fields are a person's link's own,
+  and which app made a link is kept outside the map (`apps.app_slack_posts.record_link`),
+  since sandboxed code can rewrite this file
+- `SessionManager.commit_slack_link(key, nonce) -> bool` — after `aflush` landed the claim,
+  moves it into the entry and the index in one guarded step and announces it; `False` when
+  the thread or the key was linked meanwhile. `drop_slack_link_claim(key, nonce)` forgets a
+  claim whose write failed; neither has anything to roll back, and both owe the file a
+  write without a claim they did not commit
 - `SessionManager.get_slack_link(key) -> (thread_ts | None, channel_id | None)`
 - `SessionManager.get_session_for_thread(thread_ts) -> key | None` — reverse lookup,
   keyed by the **bare** Slack `thread_ts`; returns the linked session key
@@ -5402,7 +5436,10 @@ so absence clears it.
 - **Restored entries are handed back as queue CARDS, not dispatched.** Nothing
   drains an idle slot on boot, so the user sends, edits or deletes them. This is
   the same rule `sendTurn.ts` follows for an indeterminate send: a prompt whose
-  turn may have run un-persisted must never be auto-resent. Resume on an
+  turn may have run un-persisted must never be auto-resent. A History resume
+  answers with the cards in `queue` (the slot-detail field), and
+  `resumeFromHistory.fulfilled` draws them below the rows it opens, as it does
+  the live cards of a chat resumed while it is on screen. Resume on an
   interrupted slot runs only that turn and leaves the cards waiting, so while the
   main chat or a split pane offers Resume over restored cards, the composer
   placeholder says how many wait to be sent (`turn_interrupted_restored_queue`,
@@ -5420,8 +5457,22 @@ so absence clears it.
   that drain's attempt lasts; once it ends every card still queued is held, a
   later accepted card it starts by id after the running turn included), the
   sidebar row, board lane and command center count only
-  `queue_depth - queue_held_depth` (`readyQueueDepth`), and a restored card's
-  hourglass stands still, chosen or not.
+  `queue_depth - queue_held_depth` (`readyQueueDepth`).
+- **A held card says it waits.** `queue_entry_view` sets `meta.held` from
+  `is_held_queue_entry`, the same verdict `queue_held_depth` counts, beside the
+  `meta.restored` provenance, and the slot-detail queue snapshot copies the
+  restore marks that verdict reads. Provenance is not state: a restored card
+  chosen with Send now, or one the startup drain accepted, is not held, so its
+  hourglass turns like a live card's, and only a held card's hourglass stands
+  still (`QueueStack`). A held card shows "Restored after a restart. Won't send
+  on its own." (`components.queueStack.restored_held`) on its own wrapping row
+  under the message, and the card grows by the row's measured height. The row
+  hides while an action on the card is in flight, while its editor is open,
+  and where the stack does not offer Send now, edit and cancel. The flag rides
+  only the queue a slot read or a History resume returns, so a `slots` frame
+  whose `queue_held_depth` moved for an open pane re-reads it (`slotList.ts`):
+  the active pane through `refreshSlot` unless the turn-end branch already did,
+  other open panes through the warm path, once per frame.
 - **Durability does not depend on the mutation site.** `_queue_persisted_sig`
   records what the last committed save wrote and `slot.queue_persist_pending`
   compares it against the live queue, so an in-place rewrite — a reorder, a
@@ -5940,7 +5991,12 @@ names the session's stored copy
 ([history](history.md#inline-image-attachments-chat_attachmentspy)), so the read
 (`_turn_reply_segments`) takes each row's text as the agent wrote it
 (`message_entries.text_as_written`) and the gates judge those paths: the
-attachments directory is not a root. Each extracted image goes out through the channel's own
+attachments directory is not a root. Each row also loses kiro-cli's steering acks
+and then the control-tag lines that end it (`strip_control_comments`, which
+matches only at the end of the text) before the rows are joined, so a mid-turn
+row's `<!-- keep-visible -->` cannot end up mid-body. A row that held only a tag
+stays as an empty segment, so when it is the last row an earlier row's
+`[OPTIONS:]` ask is not offered as the final one. Each extracted image goes out through the channel's own
 picture send (`send_outbound_image(conversation_id, file, *, thread_id) -> bool`),
 the call its renderer uses. Every reference that is not sent, because a gate did
 not admit it, extraction refused it, or the upload failed, becomes `Image: <name>` in

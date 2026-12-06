@@ -394,6 +394,20 @@ it adds:
 | `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance` | interactive sessions, in every built message. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it. Everywhere else: every message |
 | `[CURRENT USER REQUEST …]` + the user's text | the turn | always last |
 
+The request keeps source provenance through assembly. `user_text_range` names
+what the person typed inside a dashboard envelope, and a declarative transform
+reports where its unchanged input lands after its prefix and suffix. Marker and
+sender-tag scrubbing, quick-prompt replacement, and punctuation folding map that
+range forward before `prompt_segments.around` marks the request. An empty range,
+used when an `@prompt` body replaced the typing, extends only to the retained
+input's end, never into a transform suffix. A transform without an exact input
+map is injected in full, so generated hook text cannot be upgraded into an
+attachment. A quick-prompt token at the start of a transform's own output still
+expands, but that whole generated expansion is injected. Without a transform,
+an out-of-range caller span is clamped to the turn as before. Quick-prompt
+instructions from the person's mapped slice remain request text, while their
+typed-text attribution stays empty.
+
 The guidance paragraphs sit **before** the request header on purpose: trailing
 them displaced the request from the prompt's recency edge and the model regressed
 to an older question.
@@ -804,7 +818,8 @@ process liveness rather than on file age — a directory is removed only once ev
 process group recorded in its `.owner` marker is dead **and** the whole tree has
 been idle past a grace window, and an ownerless directory is never deleted in place: after a
 week with no write in the default root, one with an allocator's name is moved into the sweep's
-quarantine. On macOS the Seatbelt
+quarantine. Any other ownerless one stays where it is, and `kirocrew doctor` counts them, with
+their size and oldest last write (`doctor_checks/scratch.py`). On macOS the Seatbelt
 deny over the masked root re-opens `file-read-metadata` on the literal
 directories above each window (`sandbox_plan.window_ancestors`) and nothing else:
 `realpath` of a window `lstat`s every component, so without it a harness that

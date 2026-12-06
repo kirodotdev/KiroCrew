@@ -281,8 +281,8 @@ ADAPTIVE_DECISIONS = "kirocrew.adaptive.decisions"
 # key, a backend key, a hostname.
 # ---------------------------------------------------------------------------
 
-#: Sampled depth of the durable task queue per state (``state`` is one of the
-#: 13 ``taskq.model`` states). Emitted by the structured health sampler
+#: Sampled depth of the durable task queue per state (``state`` is a member of
+#: ``taskq.model.STATES``). Emitted by the structured health sampler
 #: (``dashboard/session_health.py``) on each health computation.
 TASKQ_DEPTH = "kirocrew.taskq.depth"
 

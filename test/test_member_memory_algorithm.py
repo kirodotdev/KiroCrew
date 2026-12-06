@@ -593,7 +593,8 @@ def test_explicit_seed_is_independent_traceable_and_never_overwrites(stores):
         v2.seed_item_if_absent(
             source, source_store="default", source_id="project.database", kind="fact"
         )["outcome"]
-        == "existing"
+        # The target holds its own value under the key: kept, never overwritten.
+        == "kept_own"
     )
     assert json.loads(v2.get_semantic("project.database")["value_json"]) == "SQLite"
     assert json.loads(v1.get_semantic("project.database")["value_json"]) == "PostgreSQL"

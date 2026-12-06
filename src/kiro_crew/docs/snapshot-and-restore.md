@@ -57,12 +57,13 @@ declares more than the free space where it extracts.
 | Component | Files |
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
-| crons | `crons.json` |
+| crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
+| dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
@@ -77,7 +78,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly

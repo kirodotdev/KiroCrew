@@ -452,7 +452,7 @@ async def _may_cancel_cron_run(
     if job_id == cancel_key or not job_id or ":" in job_id:
         return False
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.dashboard.handlers.cron_shared import _refuse_foreign_app_job
+    from kiro_crew.dashboard.handlers.cron import _refuse_foreign_app_job
 
     if request.get("app") == "":
         if await require_owner_dashboard_request(request, "crons.cancel") is not None:

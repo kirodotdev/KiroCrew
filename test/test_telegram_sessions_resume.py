@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from channel_turn_fakes import record_spec_reads_and_reclaim
 from chat_test_helpers import _make_state
 from telegram_sessions_helpers import _reset_shared_trust  # noqa: F401
 from telegram_sessions_helpers import (
@@ -628,6 +629,51 @@ class TestTelegramColdResume:
         await dispatcher.handle_message(_dm("continue"))
 
         assert sessions.last_agent == "kirocrew"
+
+    @pytest.mark.parametrize(
+        ("agent_kind", "started"),
+        [
+            pytest.param("", ("bot-template", "drivebot"), id="bot-chat"),
+            pytest.param("template", ("drivebot", None), id="template-pick"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_crew_bot_chat_starts_on_the_bot_template(
+        self, tmp_path: Any, monkeypatch: Any, agent_kind: str, started: tuple
+    ) -> None:
+        from kiro_crew import execution_context
+        from kiro_crew.config import live, loader
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+
+        loader._invalidate_config_cache()
+        cfg = loader.KiroCrewConfig.load()
+        cfg.agents["drivebot"] = KiroCrewAgentConfig(kiro_agent="bot-template")
+        monkeypatch.setattr(live, "snapshot", lambda: cfg)
+        monkeypatch.setattr(execution_context, "read_session_execution", lambda key: None)
+        log = _log(tmp_path, agent="drivebot")
+        if agent_kind:
+            await asyncio.to_thread(
+                log.update_metadata, "dashboard:chat-1", {"agent_kind": agent_kind}
+            )
+        dispatcher, _, sessions, _ = _dispatcher(tmp_path, log=log)
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        asked = record_spec_reads_and_reclaim(monkeypatch)
+        claims: list[tuple] = []
+        real_claim = sessions.get_or_create
+
+        async def _claim(key: str, **kwargs: Any) -> Any:
+            claims.append((kwargs.get("agent"), kwargs.get("crew_agent")))
+            return await real_claim(key, **kwargs)
+
+        sessions.get_or_create = _claim  # type: ignore[method-assign]
+        await dispatcher.handle_message(_dm("continue"))
+
+        # The claim and the staleness check's re-claim start the same agent; every read asks it.
+        assert claims == [started] * 2
+        assert asked == [started[0]] * 2
+        assert dispatcher.ctx_builder.build_calls[-1]["agent"] == "drivebot"
 
     @pytest.mark.asyncio
     async def test_cold_resume_suppresses_every_native_only_side_effect(

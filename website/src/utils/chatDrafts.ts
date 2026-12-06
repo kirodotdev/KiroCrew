@@ -55,6 +55,17 @@ export function mergeIntoDraft(draft: string | null | undefined, prompt: string)
   return existing.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + prompt
 }
 
+/** Put `text` in front of whatever the composer already holds, which follows
+ *  whole after a paragraph break. For a token that only works at the start of a
+ *  message (`@prompt`, `@knowledge`), which `mergeIntoDraft`'s append would
+ *  turn into plain text. */
+export function putFirstInDraft(draft: string | null | undefined, text: string): string {
+  const existing = draft ?? ''
+  if (!existing.trim()) return text
+  if (!text.trim()) return existing
+  return text.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + existing
+}
+
 /** Add a dashboard page's reply to the composer, after anything already there.
  *
  *  A person answers several cards on one page in one message, so each reply

@@ -78,6 +78,31 @@ python3 scripts/kas_bundle_publish.py --kas-dir <KAS build drop> --version 0.66.
 - `provenance.json` beside `manifest.json` records where each piece came from.
 - Name it `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`, or `-al2.<n>` for a later republish of the same engine and Node release); a published version is never overwritten.
 
+## Automated publish
+
+A new engine release on the same Node and the same `onnxruntime-node` (the first row of "When to rebuild") needs no rebuild of either AL2 piece, so a scheduled job publishes it and proposes the pin. The job runs once a day in the account that owns the CDN bucket, defined in the team's private infrastructure package, not in this repository: the engine build reads a private registry, and the upload role may only add objects under `kas/`. For the newest engine release it:
+
+1. Stops when `kas/<release>-node<N>/manifest.json` is already served (`<N>` is the pin's Node).
+2. Builds the four `kas-<platform>.tar.zst` engine tarballs.
+3. Takes the AL2 pieces from the release the pin names:
+
+   ```bash
+   python3 scripts/kas_al2_reuse.py --cdn-base https://kas.crew.kiro.dev \
+     --from-version <KAS_PIN_AL2_VERSION> --from-sha256 <KAS_PIN_AL2_MANIFEST_SHA256> \
+     --node-version <N> --kas-dir <drop> --out ./al2-pieces
+   ```
+
+   Every byte is checked against that manifest, whose sha256 is the pin's. Exit status 3 means the new release changes the Node or the `onnxruntime-node` version: the job stops, and a person rebuilds with the **KAS AL2 Build** workflow and publishes by hand.
+4. Publishes both releases with `scripts/kas_bundle_publish.py --s3 ... --cdn-base ...`: `<release>-node<N>`, then `<release>-node<N>-al2` with the arguments in `al2-pieces/publish-args.txt`. The conditional put never replaces an object.
+5. Proposes the pin:
+
+   ```bash
+   python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev \
+     --version <release>-node<N> --al2-version <release>-node<N>-al2 --open-pr
+   ```
+
+   It reads both releases back from the CDN, requires every file each manifest lists to serve its sha256, rewrites the four constants, pushes `chore/kas-pin-<al2-version>` and opens the PR as the job's bot. Every step is decided from the remote, so a rerun resumes: a PR for that branch in any state (a closed one is a person's answer) or a base that already pins the target ends it, a pushed branch without a PR gets one, and anything else builds the branch afresh from the base. CI proves the pin. The PR stays red until a person re-captures the bundle-route live fixtures under `test/fixtures/acp_frames/kas/` on its branch (`test/test_real_adapter_fixture_pins.py` holds them to the pin's engine release); that person then runs a chat on the new engine and merges.
+
 ## Which host runs which pin
 
 | Host | Pin | glibc floor |

@@ -85,6 +85,15 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/memory/restore/cancel", handlers.api_memory_restore_cancel)
     app.router.add_get("/api/memory/recall", handlers.api_memory_recall)
     app.router.add_post("/api/memory/seed", handlers.api_memory_seed)
+    app.router.add_get("/api/memory/copy-jobs", handlers.api_memory_copy_jobs)
+    app.router.add_get("/api/memory/copy-jobs/outgoing", handlers.api_memory_copy_jobs_outgoing)
+    app.router.add_post("/api/memory/copy-jobs/start", handlers.api_memory_copy_job_start)
+    app.router.add_post("/api/memory/copy-jobs/undo", handlers.api_memory_copy_job_undo)
+    # The one advancer of copy jobs: a copy goes on with no page open.
+    from kiro_crew.dashboard import memory_copy_scheduler
+
+    app.on_startup.append(memory_copy_scheduler.start_scheduler)
+    app.on_cleanup.append(memory_copy_scheduler.stop_scheduler)
 
     # Memory providers (handlers/memory_provider.py and memory_provider_migrations.py).
     # Literal sub-paths first; the revisions route before the greedy item id.

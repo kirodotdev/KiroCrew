@@ -177,8 +177,14 @@ def _log_event(
     old_value: str | None,
     new_value: str | None,
     source: str,
+    *,
+    commit: bool = True,
 ) -> int | None:
-    """Append to the audit trail; return the new row's id, or None when it was not written."""
+    """Append to the audit trail; return the new row's id, or None when it was not written.
+
+    ``commit=False`` is for a caller that holds its own write transaction (a
+    copy job's group): the event then commits, or rolls back, with that write.
+    """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -194,7 +200,8 @@ def _log_event(
                 "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (event_type, memory_type, key, old_value, new_value, source, _now_iso()),
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return cursor.lastrowid
     except Exception:
         logger.debug("Failed to log memory event", exc_info=True)

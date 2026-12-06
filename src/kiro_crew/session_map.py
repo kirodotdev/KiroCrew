@@ -611,6 +611,9 @@ class SessionMap:
         self._mutation_gen = 0
         # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
         self._pending_owner_claims: set[str] = set()
+        # Slack links written with the next flush and read by no one until then:
+        # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
+        self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
 
     def mutation_generation(self) -> int:
@@ -1532,6 +1535,11 @@ class SessionMap:
     _evict_rival_claimants = _links._evict_rival_claimants
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    _slack_thread_taken = _links._slack_thread_taken
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
+    _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused

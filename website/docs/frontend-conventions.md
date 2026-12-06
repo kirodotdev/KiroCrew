@@ -893,21 +893,35 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Three habits belong to the same concern:
+Four habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
   only reads members out of it, as the sidebar does for `slotStatusDetail`, or
   select what the component draws, as the `spawn_run` card does with its wave's
   counts (the sub-agent map moves on every streamed sub-agent chunk).
+  Subscribe in the component that draws the value, not in the container that
+  hosts it: a container's render re-renders every child it keeps mounted (the
+  side panel's activity views and launcher badges hold the sub-agent map and
+  tool log, not the panel).
+  A component that reads only a few fields of each member selects the map with
+  an equality over exactly those fields, so a streamed frame that moves nothing
+  else does not wake it (the side panel's Dashboard does this for sub-agents and
+  workflow runs, and types its input as a `Pick` over the same field list, so a
+  new read outside it fails to compile).
+  A hook a page calls subscribes the whole page: read what a menu draws in the
+  menu, as the artifact page's "Send to a session" submenu does.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
   that reads message text (the navigation links, the turn list, the Web Preview
-  signal, the plan task id) keeps each message's own result per message object
-  through `perMessage` (`src/utils/perMessage.ts`), so a streamed frame reads
-  only the message it replaced. Store rows are
+  signal, the plan task id, the edit-run index) keeps each message's own result
+  per message object through `perMessage` (`src/utils/perMessage.ts`), so a
+  streamed frame reads only the message it replaced. Store rows are
   replaced, never edited in place, so a changed message is scanned again.
+- **Pass a memoized row only what it reads.** A row behind `memo` re-renders
+  whenever any prop changes, so a host value the row ignores is not passed at
+  all.
 
 ## Animations
 
@@ -984,7 +998,7 @@ files own it:
   enforces it; content revealed from a JS `onMouseEnter` or focus handler follows
   the same rule through `hooks/useTouchReplay.ts`: spread its `pointerProps` on
   the anchor and return early while `fromTouch()` is true, as `useNavTip`,
-  `useHoverIntent`, `RefLink` and `MarkdownToc` do), and
+  `useHoverIntent` and `MarkdownToc` do), and
   emits the iOS safe-area utilities (`p-safe`, `p-safe-or-*`, `top-safe-offset-*`, …) as
   `@utility` blocks; `--safe-area-x` in `src/styles/design-tokens.css` is the wider
   side inset, for a width taken from the viewport. Adding a utility for a new token means adding one

@@ -43,7 +43,7 @@ While `require_memory_ready()` raises `MemoryStartupUnavailable` (Global memory 
 5. Tasks without the sentinel are removed (complete)
 6. Tasks that raise exceptions are retained automatically (retry)
 7. Tasks whose turn times out, or that Shared Crew fair admission refuses, are retained (they did not finish): the gateway returns `HEARTBEAT_KEEP` for both
-8. Tasks whose turn ends with an empty or whitespace-only reply are retained the same way: the gateway delivers a notice that the turn wrote no reply and the task runs again next beat, then returns `HEARTBEAT_KEEP`. An empty reply says nothing about whether the work is done, so it is never read as a completion
+8. Tasks whose turn ends with an empty or whitespace-only reply are retained the same way: the gateway delivers a notice that the turn wrote no reply and the task runs again next beat, then returns `HEARTBEAT_KEEP`. An empty reply says nothing about whether the work is done, so it is never read as a completion. A turn the engine cut short (a stop reason other than `end_turn` or none, such as `max_turn_requests`, `max_tokens`, `refusal` or `cancelled`) is retained too: its partial text is delivered behind a note naming the stop, and the task runs again next beat
 
 ### Task Retention (`HEARTBEAT_KEEP`)
 
@@ -216,4 +216,4 @@ Slot resolution: `chat-0` → first active slot, `chat-3` → fourth slot. A bus
 
 ### Slack Suppression for Incomplete Tasks
 
-When a task response contains `HEARTBEAT_KEEP`, Slack delivery is suppressed. The task is retained for the next tick without notifying the user. Only completed tasks (no `HEARTBEAT_KEEP`) trigger Slack/dashboard delivery, plus the timeout notice and the no-reply notice, which are delivered even though the task is retained. With `heartbeat.keep_backoff` off, a task whose turns keep ending with no reply delivers that notice on every tick.
+When a task response contains `HEARTBEAT_KEEP`, Slack delivery is suppressed. The task is retained for the next tick without notifying the user. Only completed tasks (no `HEARTBEAT_KEEP`) trigger Slack/dashboard delivery, plus the timeout notice, the no-reply notice and the stopped-early note, which are delivered even though the task is retained. With `heartbeat.keep_backoff` off, a task whose turns keep ending with no reply delivers that notice on every tick.

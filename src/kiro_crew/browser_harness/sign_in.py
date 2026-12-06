@@ -6,8 +6,9 @@ says so (:meth:`HarnessSupervisor.active_sign_in_guard`). This wrapper is what a
 adds to it:
 
 - A ``navigate`` names its host to the guard (:meth:`SignInGuard.begin`), and a
-  ``tabs new`` the host of the tab it opens (:meth:`SignInGuard.expect_new`), so a
-  redirect to a sign-in host for THAT host may be signed. Once a sign for it lands,
+  ``tabs new`` the host of the tab it opens (:meth:`SignInGuard.expect_new`), so the
+  agent's own request to a sign-in host goes on unsigned and a landing on that host
+  may be opened. Once a sign during the navigate lands,
   the same URL is opened again here through ``ops.navigate_to``, so the agent gets a
   judged landing (the URL gate, the commit wait) rather than the aborted first one;
   again after each re-open during which a new host signed, at most
@@ -83,8 +84,19 @@ async def run_op(
     earlier = guard.take(target) if target else []
     outcomes: list[dict[str, Any]] = []
     new_tabs: list[str] = []
+    started = guard.signs_started(target) if target else 0
+    held = False
     try:
-        result = await harness_ops.run_op(op, args, ctx)
+        try:
+            result = await harness_ops.run_op(op, args, ctx)
+        except Exception:
+            # The guard holds a bounce while the signer runs, which can outlast the
+            # helper's own wait for the page: the navigate is opened again below.
+            if not (target and url and guard.signs_started(target) > started):
+                raise
+            logger.info("browser sign-in: navigate outlasted by a held sign; opening it again")
+            result = harness_ops.refusal("nav_timeout", "the page took too long to open")
+            held = True
         # The route's budget for the signs and re-opens after the op itself.
         deadline = asyncio.get_running_loop().time() + SIGN_IN_WORST_S
         new_tabs = guard.take_new()
@@ -93,7 +105,7 @@ async def run_op(
             outcomes += guard.take(tab)
         # Only a sign whose bounce this navigate caused re-runs it; a renewal already in
         # flight before it is reported, not replayed.
-        if target and url and _reruns(outcomes) and isinstance(result, dict):
+        if target and url and (_reruns(outcomes) or held) and isinstance(result, dict):
             result, outcomes = await _reopen(ctx, guard, target, url, outcomes, deadline)
     finally:
         # Also when the op was cut (a takeover): a tab it opened ends with it.
@@ -120,25 +132,18 @@ async def _late_signs(guard: Any, target: str, loaded: float, seen: int, deadlin
 
 
 def _signed_key(outcome: dict[str, Any]) -> str:
-    """A signed host, and which of its sign-ins in the window this was: a host whose
-    own sign-in sits behind a sign-in proxy signs twice, and the second counts as new.
-    A fallback to the browser's own session is its own key: one after a sign of that
-    host still re-runs the navigate once."""
-    host = str(outcome.get("host"))
-    if outcome.get("native"):
-        return f"{host}#native"
-    return f"{host}#{outcome['round']}" if outcome.get("round") else host
+    """The host a sign signed."""
+    return str(outcome.get("host"))
 
 
 def _reruns(outcomes: list[dict[str, Any]]) -> set[str]:
-    """The hosts (:func:`_signed_key`) a sign during the agent's navigate (or its
-    re-open) signed in, or left to the browser's own session (``native``): each
-    re-runs the navigate."""
+    """The hosts a sign during the agent's navigate (or its re-open) signed in: each
+    re-runs the navigate. A bounce the signer did not sign went on to the sign-in host
+    and needs no re-run."""
     return {
         _signed_key(o)
         for o in outcomes
-        if o.get("during_navigate")
-        and (o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN or o.get("native"))
+        if o.get("during_navigate") and o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN
     }
 
 
@@ -161,7 +166,7 @@ async def _reopen(
     result: dict[str, Any] = {}
     landing = _landing(outcomes)
     for count in range(1, REOPENS_MAX + 1):
-        guard.restart_chain(target)
+        before, held = guard.signs_started(target), False
         try:
             # A sign whose result is in the URL opens that URL once (the guard judged
             # it for this tab); every other re-open opens the URL the agent asked for.
@@ -171,13 +176,20 @@ async def _reopen(
             )
         except asyncio.TimeoutError:
             result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
+        except Exception:
+            # As for the op itself: a bounce held for the signer outlasted the
+            # helper's wait. Another re-open follows, within the cap and budget.
+            if guard.signs_started(target) <= before:
+                raise
+            result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
+            held = True
         loaded, started = loop.time(), guard.signs_started(target)
         await guard.settle(target, max(0.0, deadline - loop.time()))
         await _late_signs(guard, target, loaded, started, deadline)
         got = guard.take(target)
         fresh = _reruns(got) - seen
         again = (
-            bool(fresh)
+            (bool(fresh) or held)
             and count < REOPENS_MAX
             # A re-open the new host's own bounce aborted is the one to run again.
             and deadline - loop.time() >= SIGN_IN_NAV_S

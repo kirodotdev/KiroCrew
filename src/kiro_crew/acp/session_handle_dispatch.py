@@ -344,6 +344,7 @@ async def _dispatch_events(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
                             _silent.silence,
+                            req_id=req_id,
                             stalled=_silent.state,
                         ):
                             yield ev
@@ -646,7 +647,7 @@ async def _dispatch_events(
                         window=_cancel_window,
                     )
                     async for ev in self._end_stalled_tool(
-                        verdict, evidence, _tool_idle, status=_input_wait
+                        verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
                         yield ev
                     return
@@ -1182,13 +1183,24 @@ async def _dispatch_events(
                     self._release_settled_tool_call(
                         _upd, str((msg.params or {}).get("sessionId") or self._session_id)
                     )
+                    _interrupted = ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(
+                        ev.text
+                    )
+                    if _interrupted:
+                        # The engine waits for the next prompt and will not answer
+                        # this one, so it stops counting as owed (a Stop then reads
+                        # the session idle). Before the yield: a consumer that
+                        # closes the stream on this chunk must not leave it owed.
+                        _forget = getattr(self._runtime, "forget_routed_request", None)
+                        if _forget is not None:
+                            _forget(req_id)
                     yield ev
                     # kiro-cli's built-in security filter can abort a turn's
                     # tools and emit ONLY this text marker — never a `complete`
                     # response. Synthesize one so the caller exits instead of
                     # hanging until the 2h prompt timeout. Mirrors
                     # AcpClient._dispatch_events.
-                    if ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(ev.text):
+                    if _interrupted:
                         self._emit_tool_interrupted_sel("_dispatch_events")
                         self._tool_dispatched = False
                         self._turn_done.set()

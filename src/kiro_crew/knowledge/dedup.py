@@ -173,6 +173,7 @@ class DocRef:
     resident_since: float   # earliest item created_at epoch (tiebreak)
     file_path: str | None = None  # set only for folder-file docs
     inlines: bool = False  # a folder file with an AsciiDoc include record
+    edited: bool = False  # an item was edited or archived; never a loser (_has_edited_item)
     embedding: list[float] | None = field(default=None, repr=False)
     _norm_stem: str | None = field(default=None, repr=False, compare=False)
 
@@ -423,23 +424,25 @@ def _doc_embedding(store, doc: DocRef) -> list[float] | None:
     return pooled
 
 
-ItemMeta = dict[str, tuple[str | None, str | None, str]]
+ItemMeta = dict[str, tuple[str | None, str | None, str, bool]]
 
 
 def _item_meta(store, item_ids: list[str] | None = None) -> ItemMeta:
-    """``item_id -> (content_hash, embedding_sig, created_at)`` in one read.
+    """``item_id -> (content_hash, embedding_sig, created_at, edited)`` in one read.
 
     With no *item_ids* it covers every item, which is what ``enumerate_docs``
     needs: one query for the whole Library instead of one per document.
     """
-    sql = "SELECT id, content_hash, embedding_sig, created_at FROM items"
+    sql = ("SELECT id, content_hash, embedding_sig, created_at, "
+           "created_at <> updated_at AS edited FROM items")
     args: list[str] = []
     if item_ids is not None:
         if not item_ids:
             return {}
         sql += f" WHERE id IN ({','.join('?' * len(item_ids))})"
         args = list(item_ids)
-    return {r["id"]: (r["content_hash"], r["embedding_sig"], r["created_at"])
+    return {r["id"]: (r["content_hash"], r["embedding_sig"], r["created_at"],
+                      bool(r["edited"]))
             for r in store.db.execute(sql, args)}
 
 
@@ -452,14 +455,14 @@ def _build_doc(*, source_id, source_type, filename, item_ids, file_path,
     rows = [meta[i] for i in sorted(set(item_ids)) if i in meta]
     if not rows:
         return None
-    content_hash = next((h for h, _, _ in rows if h), None)
-    embedding_sig = next((s for _, s, _ in rows if s), None)
-    resident_since = min((_iso_to_epoch(c) for _, _, c in rows), default=0.0)
+    content_hash = next((h for h, _, _, _ in rows if h), None)
+    embedding_sig = next((s for _, s, _, _ in rows if s), None)
+    resident_since = min((_iso_to_epoch(c) for _, _, c, _ in rows), default=0.0)
     return DocRef(
         source_id=source_id, source_type=source_type, filename=filename,
         item_ids=list(item_ids), content_hash=content_hash, embedding_sig=embedding_sig,
         recency=recency or 0.0, resident_since=resident_since, file_path=file_path,
-        inlines=inlines)
+        inlines=inlines, edited=any(e for _, _, _, e in rows))
 
 
 def _includers(store, source_id: str | None = None) -> set[tuple[str, str]]:
@@ -721,7 +724,8 @@ def find_duplicates(store, docs: list[DocRef], threshold: float,
     """Greedy pairwise collapse. Each loser is removed from further consideration, and a
     document that has already won a collapse is protected from later becoming a loser --
     so a deleted document's designated survivor is never itself deleted, and content
-    always survives in exactly one copy.
+    always survives in exactly one copy. A document with an edited item is never a
+    loser either; it stays in play, so a plain copy can still collapse onto another.
 
     Candidates are generated per document and consumed immediately, instead of
     comparing (or storing) every one of the ``n*(n-1)/2`` pairs. A ``_CandidateIndex``
@@ -759,6 +763,8 @@ def find_duplicates(store, docs: list[DocRef], threshold: float,
                 # is. Leave the pair uncollapsed (a stray duplicate is far better than
                 # deleting every copy).
                 continue
+            if loser.edited:
+                continue  # the winner does not carry the person's edit
             actions.append(DedupAction(winner=winner, loser=loser, reason=reason))
             removed.add(loser.key)
             survivors.add(winner.key)
@@ -969,7 +975,58 @@ def _source_is_now_empty(store, source_id: str) -> bool:
     return True
 
 
-def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
+def _has_edited_item(store, doc: DocRef) -> bool:
+    """Whether the person edited or archived an item of *doc*, read from the store now.
+
+    ``update_item`` (the dashboard's item PATCH) is the only writer that moves an
+    item's ``updated_at`` after insert, so a stamp apart from ``created_at`` is
+    the person's change. ``DocRef.edited`` is the same test taken when the corpus
+    was read; this one runs under the collapse's write lock, for an edit since.
+    """
+    if not doc.item_ids:
+        return False
+    marks = ",".join("?" * len(doc.item_ids))
+    row = store.db.execute(
+        f"SELECT 1 FROM items WHERE id IN ({marks}) "  # noqa: S608
+        "AND created_at <> updated_at LIMIT 1", doc.item_ids).fetchone()
+    return row is not None
+
+
+def _move_holders_and_delete_in_txn(store, loser: DocRef, winner: DocRef) -> None:
+    """Point every holder of *loser*'s copy at *winner*'s items, then drop that copy.
+
+    The caller holds the write lock and commits. Attach and delete are one unit, so
+    no crash or concurrent writer sees the document reachable from neither copy.
+    """
+    # EVERY source that can reach the loser's copy has to be moved onto the winner's
+    # items, not just the loser itself. Collapses chain: a third source that lost an
+    # earlier round to this loser is still a location of the loser's items, and if it
+    # is left behind the delete below sees a remaining holder and DETACHES instead of
+    # destroying -- leaving a second live copy of the same text, searchable, with the
+    # sweep reporting the duplicate as collapsed.
+    holders = {loser.source_id}
+    for item_id in loser.item_ids:
+        holders.update(store.sources_holding_item(item_id))
+
+    # Attach BEFORE deleting: the winner's items must already be reachable from every
+    # one of those sources when the loser's copy goes. The location insert is OR
+    # IGNORE, so re-attaching a pair that already exists (commonly the winner's own
+    # source) is a no-op.
+    for item_id in winner.item_ids:
+        for holder in holders:
+            store.add_source_location_in_txn(item_id, holder)
+
+    # No owner_source_id: every holder now points at the winner, so there is nothing
+    # left to preserve these items for and they are destroyed outright. Passing an
+    # owner here is what caused the co-owned case to survive -- it means "this ONE
+    # source's copy is gone" and degrades to a detach whenever anyone else still
+    # holds the item. Safe to delete unconditionally because item_ids means "the
+    # items this row owns" and no second state row may name them, so the only other
+    # references were the location claims just migrated.
+    store.delete_items_batch_in_txn(loser.item_ids)
+
+
+def _collapse_doc(store, loser: DocRef, winner: DocRef) -> bool:
     """Collapse a duplicate DOCUMENT onto the copy that won. Never a file on disk.
 
     One document, several locations. The winner's items are the single stored copy;
@@ -992,40 +1049,33 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
     A source is still removed once provably empty -- no items and no document-state
     rows -- which keeps a one-shot upload from lingering as an empty row in the
     Sources UI. A source that still holds documents is never touched.
+
+    A loser holding an item the person edited is left whole and the call answers
+    False: the winner does not carry the edit. The check, the attach and the delete
+    share one write lock (``update_item`` takes it too), so an edit made after the
+    sweep chose its pairs is kept as well.
     """
-    # EVERY source that can reach the loser's copy has to be moved onto the winner's
-    # items, not just the loser itself. Collapses chain: a third source that lost an
-    # earlier round to this loser is still a location of the loser's items, and if it
-    # is left behind the delete below sees a remaining holder and DETACHES instead of
-    # destroying -- leaving a second live copy of the same text, searchable, with the
-    # sweep reporting the duplicate as collapsed.
-    holders = {loser.source_id}
-    for item_id in loser.item_ids:
-        holders.update(store.sources_holding_item(item_id))
-
-    # Attach BEFORE deleting: the winner's items must already be reachable from every
-    # one of those sources when the loser's copy goes, or a crash between the two
-    # steps loses the document. add_source_location is OR IGNORE, so re-attaching a
-    # pair that already exists (commonly the winner's own source) is a no-op.
-    for item_id in winner.item_ids:
-        for holder in holders:
-            store.add_source_location(item_id, holder)
-
-    # No owner_source_id: every holder now points at the winner, so there is nothing
-    # left to preserve these items for and they are destroyed outright. Passing an
-    # owner here is what caused the co-owned case to survive -- it means "this ONE
-    # source's copy is gone" and degrades to a detach whenever anyone else still
-    # holds the item. Safe to delete unconditionally because item_ids means "the
-    # items this row owns" and no second state row may name them, so the only other
-    # references were the location claims just migrated.
-    store.delete_items_batch(loser.item_ids)
+    store.db.execute("BEGIN IMMEDIATE")
+    try:
+        edited = _has_edited_item(store, loser)
+        if not edited:
+            _move_holders_and_delete_in_txn(store, loser, winner)
+        store.db.execute("COMMIT")
+    except Exception:
+        store.db.execute("ROLLBACK")
+        raise
+    if edited:
+        logger.info("dedup: kept %r, an item of it was edited (duplicate of %r)",
+                    loser.filename, winner.filename)
+        return False
+    store.mark_graph_stale()
     if loser.file_path is not None:
         store.db.execute(
             "UPDATE folder_file_state SET status = 'deduped', item_ids = '[]', "
             "merged_into_source_id = ? WHERE source_id = ? AND file_path = ?",
             (winner.source_id, loser.source_id, loser.file_path))
         store.db.commit()
-        return
+        return True
     for table in ("artifact_item_state", "agent_item_state"):
         try:
             rows = store.db.execute(
@@ -1055,6 +1105,7 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
     store.db.commit()
     if _source_is_now_empty(store, loser.source_id):
         store.delete_source_cascade(loser.source_id)
+    return True
 
 
 def _action_dict(action: DedupAction) -> dict:
@@ -1117,13 +1168,13 @@ def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
     """
     docs = enumerate_docs(store)
     actions = find_duplicates(store, docs, threshold, max_fuzzy_bucket=max_fuzzy_bucket)
-    results = [_action_dict(a) for a in actions]
-    if apply:
-        for action in actions:
-            if certain_only and not action.reason.startswith("exact"):
-                continue
-            _collapse_doc(store, action.loser, action.winner)
+    results: list[dict] = []
+    for action in actions:
+        if apply and not (certain_only and not action.reason.startswith("exact")):
+            if not _collapse_doc(store, action.loser, action.winner):
+                continue  # edited after the pairs were chosen, so it was kept
             _audit_collapse(action)
+        results.append(_action_dict(action))
     return results
 
 
@@ -1209,11 +1260,14 @@ def dedup_document(store, source_id: str, *, file_path: str | None = None,
             # The new doc already absorbed an earlier duplicate; deleting it now would
             # orphan that copy. Leave this pair uncollapsed.
             continue
+        if loser.edited:
+            continue  # the winner does not carry the person's edit
         action = DedupAction(winner=winner, loser=loser, reason=reason)
-        results.append(_action_dict(action))
         if apply:
-            _collapse_doc(store, loser, winner)
+            if not _collapse_doc(store, loser, winner):
+                continue  # edited since it was read, so it was kept
             _audit_collapse(action)
+        results.append(_action_dict(action))
         if loser.key == new_doc.key:
             break  # the new document itself was collapsed; stop comparing
         new_doc_won = True

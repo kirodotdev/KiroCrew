@@ -5,6 +5,7 @@ import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
 import type { RootState } from '../store'
 import { api } from '../api/client'
+import { readThroughRestart } from '../api/queryClient'
 import { ApiError } from '../api/apiError'
 import ApprovalCard from '../components/ApprovalCard'
 import ErrorNotice from '../components/ErrorNotice'
@@ -836,7 +837,9 @@ export default function ChannelPage() {
   // Load channels on mount
   const reload = useCallback(async () => {
     try {
-      const res = await api.channelsList()
+      // A page opened while the gateway boots gets 503 until channels load:
+      // ride that out on the shared restart ladder before reporting a failure.
+      const res = await readThroughRestart(() => api.channelsList())
       const mapped = (res.channels || []).map(mapChannel)
       setChannels(mapped)
       setListFailed(false)

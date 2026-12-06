@@ -39,7 +39,12 @@ vi.mock('../app-sdk/ChatMessageList', () => ({
   }),
 }))
 
-import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
+import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedMissingOutageMs, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
+import { ApiError } from '../api/apiError'
+
+/** What the app API client throws for the slot route's 404 and a 500. */
+const slotNotFound = () => new ApiError(404, 'API 404: {"error":"slot not found","code":"slot_not_found"}')
+const serverError = () => new ApiError(500, 'API 500: {"error":"internal error"}')
 
 const RUNNING_PAGE = {
   messages: [{ role: 'user', content: 'hi', ts: 1 }],
@@ -219,6 +224,47 @@ describe('ChatEmbed stalled poll', () => {
     expect(screen.getByTestId('chat-message-list').dataset.announcement).toBe('You: are you there')
   })
 
+  it('stops the timed poll of a slot that answers 404 once the stall is reported', async () => {
+    mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(slotNotFound())
+    await mount()
+    // Up to the stall point, counted from the first 404 a second in, the run
+    // keeps the running cadence...
+    await advance(EMBED_STALL_MS)
+    // One read a second from mount: the page, then a 404 each second after.
+    expect(mockGet.mock.calls.length).toBe(EMBED_STALL_MS / 1000 + 1)
+    expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
+    await advance(2000)
+    expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+    // ...then no timed read follows, over several back-off ceilings.
+    const atStall = mockGet.mock.calls.length
+    await advance(EMBED_STALL_POLL_MAX_MS * 5)
+    expect(mockGet.mock.calls.length).toBe(atStall)
+    expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+  })
+
+  it('keeps backing a 500 run off up to the ceiling, without stopping', async () => {
+    mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(serverError())
+    await mount()
+    await advance(EMBED_STALL_POLL_MAX_MS * 2)
+    const atCeiling = mockGet.mock.calls.length
+    await advance(EMBED_STALL_POLL_MAX_MS * 4 + 100)
+    expect(mockGet.mock.calls.length).toBe(atCeiling + 4)
+  })
+
+  it('polls again on its cadence after Reconnect reads a slot that answered 404', async () => {
+    mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(slotNotFound())
+    await mount()
+    await advance(EMBED_STALL_MS + 2000)
+    const stopped = mockGet.mock.calls.length
+    mockGet.mockResolvedValue(RUNNING_PAGE)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })) })
+    await advance(100)
+    expect(mockGet.mock.calls.length).toBe(stopped + 1)
+    expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
+    await advance(1000)
+    expect(mockGet.mock.calls.length).toBe(stopped + 2)
+  })
+
   it('clears the notice when Reconnect succeeds', async () => {
     mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(new Error('gateway down'))
     await mount()
@@ -245,6 +291,41 @@ describe('embedPollInterval', () => {
     expect(embedPollInterval(failing, EMBED_STALL_MS - 1)).toBe(1000)
     expect(embedPollInterval(failing, 12_000)).toBe(12_000)
     expect(embedPollInterval(failing, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
+  })
+
+  it('stops for a 404 when its stop clock reaches the stall, without changing the cadence clock', () => {
+    const missing = { ...failing, error: slotNotFound() }
+    expect(embedPollInterval(missing, 0)).toBe(1000)
+    expect(embedPollInterval(missing, EMBED_STALL_MS - 1)).toBe(1000)
+    expect(embedPollInterval(missing, 0, false, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval(missing, 0, true, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval({ ...missing, data: undefined }, 0, false, EMBED_STALL_MS)).toBe(false)
+  })
+
+  it('backs a 500 off past the stall as before, and a success after a 404 polls again', () => {
+    const broken = { ...failing, error: serverError() }
+    expect(embedPollInterval(broken, 0, false, EMBED_STALL_MS)).toBe(1000)
+    expect(embedPollInterval(broken, 12_000)).toBe(12_000)
+    expect(embedPollInterval(broken, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
+    expect(embedPollInterval({ ...ok(true), error: slotNotFound() }, 0)).toBe(1000)
+    expect(embedPollInterval({ ...ok(false), error: slotNotFound() }, 0, true)).toBe(15_000)
+  })
+})
+
+describe('embedMissingOutageMs', () => {
+  const at = (status: string, error: unknown, errorUpdatedAt: number) => ({ status, error, dataUpdatedAt: 0, errorUpdatedAt })
+
+  it('counts only a run of 404s, kept through a retry pending and ended by another failure or a success', () => {
+    const runs = new Map()
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 1000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 20_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 25_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('pending', slotNotFound(), 25_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 35_000))).toBe(EMBED_STALL_MS)
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 40_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 45_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', { status: 'success', dataUpdatedAt: 46_000, errorUpdatedAt: 45_000 })).toBe(0)
+    expect(runs.size).toBe(0)
   })
 })
 

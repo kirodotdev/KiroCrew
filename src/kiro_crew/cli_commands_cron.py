@@ -803,6 +803,23 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
         return
+    # Local for the facade reason ``trigger`` gives below.
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+    store_writing = ("adopt", "add", "update", "remove", "pause", "resume")
+    # The store is read-only to every sandboxed process (``sandbox_leaves``).
+    refusal = (
+        sandbox_store_refusal(
+            f"kirocrew cron {action}",
+            "Use the cron tools (cron_add, cron_update, cron_remove, cron_pause, "
+            "cron_resume), which go through the gateway, or run this from your own terminal.",
+        )
+        if action in store_writing
+        else None
+    )
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
     svc = CronService(base_dir=config_dir())
 

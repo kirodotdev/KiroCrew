@@ -1460,6 +1460,7 @@ class AutoNudgeService:
     _apply_staged_monitor = _monitor_records._apply_staged_monitor
     _persist_staged_monitor_locked = _monitor_records._persist_staged_monitor_locked
     apply_monitor_probe = _monitor_records.apply_monitor_probe
+    align_monitor_budget_clock = _monitor_records.align_monitor_budget_clock
     stop_monitor_if_budget_exhausted = _monitor_records.stop_monitor_if_budget_exhausted
     _set_monitor_deadline = _monitor_records._set_monitor_deadline
     stop_monitor = _monitor_records.stop_monitor

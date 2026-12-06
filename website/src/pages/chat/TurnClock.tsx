@@ -55,7 +55,8 @@ const TurnClock = memo(function TurnClock({ slot }: { slot: string | null }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const startedTs = useAppSelector(s => {
     const row = slotRowByKey(s.dashboard.slots ?? [], slot)
-    return row?.running && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
+    // A turn still waiting in fair admission has not started: no clock counts it.
+    return row?.running && !row.admission_queued && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
   })
   const notifyOn = useChatCompleteNotify()
   const dismissed = useChatCompleteOfferDismissed()

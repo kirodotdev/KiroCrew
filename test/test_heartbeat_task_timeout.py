@@ -244,6 +244,52 @@ class TestHeartbeatTaskKeptWhenNotFinished:
         assert "HEARTBEAT_KEEP" not in delivered
 
     @pytest.mark.asyncio()
+    @pytest.mark.parametrize("stop", ["max_turn_requests", "max_tokens", "refusal", "cancelled"])
+    async def test_turn_cut_short_with_text_is_kept_and_delivers_the_text(self, monkeypatch, stop):
+        from types import SimpleNamespace
+
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _cut(*args, on_complete=None, **kwargs):
+            on_complete(SimpleNamespace(stop_reason=stop))
+            return "half an answer"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _cut)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is True
+        orch._deliver_result.assert_awaited_once()
+        delivered = orch._deliver_result.await_args.args[2]
+        assert f"stopped early ({stop})" in delivered
+        assert "runs again next beat" in delivered
+        assert "half an answer" in delivered
+        assert "HEARTBEAT_KEEP" not in delivered
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("stop", ["end_turn", "", None])
+    async def test_turn_without_a_failed_stop_is_still_removed(self, monkeypatch, stop):
+        from types import SimpleNamespace
+
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _finish(*args, on_complete=None, **kwargs):
+            if stop is not None:
+                on_complete(SimpleNamespace(stop_reason=stop))
+            return "all clear"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _finish)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is False
+        assert "stopped early" not in orch._deliver_result.await_args.args[2]
+
+    @pytest.mark.asyncio()
     async def test_finished_task_is_still_removed(self, monkeypatch):
         from kiro_crew.heartbeat import _should_keep
 

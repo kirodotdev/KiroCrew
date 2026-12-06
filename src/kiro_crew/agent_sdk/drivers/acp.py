@@ -428,6 +428,20 @@ def advertised_model_ids(entries: object) -> list[str]:
     return _impl(entries)
 
 
+def pick_served_default(current: str, advertised: object) -> str:
+    """The served model a session on *current* must switch to, or ``""``.
+
+    Thin delegation to :func:`kiro_crew.acp.client.pick_served_default`, so the
+    Knowledge extraction pool (``knowledge/extraction_backend.py``) reaches it
+    through the SDK surface instead of importing the ACP layer (the
+    agent-sdk-boundary gate refuses a new edge). Function-local import for the
+    same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.client import pick_served_default as _impl
+
+    return _impl(current, advertised)  # type: ignore[arg-type]
+
+
 def model_is_unusable(model_id: str, advertised: object) -> bool:
     """Whether *advertised* is known and excludes *model_id*.
 
@@ -1293,10 +1307,10 @@ def antigravity_cached_negative() -> bool:
 
 
 def antigravity_install_hint() -> str:
-    """The registry/version guidance shared with the spawn failure."""
-    from kiro_crew.acp.harness.antigravity import ANTIGRAVITY_INSTALL_HINT
+    """The install steps for this host's archive, with the verified-version rule."""
+    from kiro_crew.acp.harness.antigravity import antigravity_install_hint as _hint
 
-    return ANTIGRAVITY_INSTALL_HINT
+    return _hint()
 
 
 def self_served_cached_negative(backend: str) -> bool:

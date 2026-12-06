@@ -622,21 +622,34 @@ def _session_computer_use_gate(self, session_key: str, *, refresh: bool) -> bool
 
 
 def _live_browser_gate() -> bool:
-    """Whether browsing is set up on this host now, as the ``browser`` tool reads it.
+    """Whether browsing is set up on this host now, or will be once the first op repairs it.
 
     ``browser_harness.ops.browsing_available`` is the predicate the gateway's op
     route answers ``not_installed`` by: while it is False the tool refuses every
     op. Unlike that check this fails OPEN. An unreadable state keeps the whole
     section, because a section kept by mistake costs tokens while one dropped by
     mistake leaves a working browser without its loopback and takeover rules.
+    An install an update broke keeps it too: the first op reinstalls it
+    (``repair_browser_harness``), and a session told that the tool refuses every
+    op would never make that op.
+
+    shortcut: a repair that failed and left the marker still reads as repairable
+    here, because the job's outcome lives only in the gateway's memory; that op
+    then answers ``not_installed``. A session started while the repair rebuilds the
+    venv (marker removed) reads not installed and gets the pointer. Read the job
+    here once its outcome is on disk.
     """
     try:
         # Function-local: an owner takes no Kiro Crew import at module scope, so
         # loading the context does not load the browser plane.
+        from kiro_crew.browser_harness import install as harness_install
         from kiro_crew.browser_harness import ops as browser_ops
         from kiro_crew.config.paths import config_dir
 
-        return bool(browser_ops.browsing_available(config_dir()))
+        home = config_dir()
+        if browser_ops.browsing_available(home):
+            return True
+        return harness_install.broke_after_install(home)
     except Exception:
         logger.debug("browse gate unreadable; prompt keeps the Browser section", exc_info=True)
         return True

@@ -292,6 +292,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
                 "Auto-approve was kept after a restart",
                 kept_yolo.describe(_kept),
                 meta={"source": _kept.source, "remaining_secs": _kept.remaining_secs},
+                i18n=kept_yolo.note_copy(_kept),
             )
     except Exception:
         logger.warning("Could not restore a kept safety override", exc_info=True)

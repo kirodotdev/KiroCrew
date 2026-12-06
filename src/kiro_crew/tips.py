@@ -125,7 +125,7 @@ Respond with ONLY a JSON array. No explanation, no markdown fences.
 # Filled into the ``{language}`` slot of ``_PROMPT_TEMPLATE`` when the workspace has
 # an explicit UI language. A tip renders beside chrome in that language, so it
 # follows the configured tag and not the language of the user context
-# (``chat_title._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
+# (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
 # given: ``doc`` is matched against the catalog and doubles as the dismissal
 # identity. The tag is shape- and catalog-validated by ``context.ui_language_tag``
 # before it reaches the prompt.

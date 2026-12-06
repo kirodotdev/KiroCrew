@@ -461,7 +461,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
     owner_denied = await require_owner_dashboard_request(request, "file_diff")
     if owner_denied is not None:
         return owner_denied
-    raw_path = request.query.get("path", "").strip()
+    raw_path = request.query.get("path", "")
     if not raw_path:
         _sel().log_api_access(
             caller=request.get("user", "dashboard"),

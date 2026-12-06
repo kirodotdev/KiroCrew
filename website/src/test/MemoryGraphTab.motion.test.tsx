@@ -561,3 +561,59 @@ describe('a re-read that holds the last picture', () => {
     expect(before).not.toEqual(zoomSizes(g, NODES))
   })
 })
+
+describe('the names through a re-read morph', () => {
+  it('takes the names of moving memories down for the move and places them where it ends; the others stay', async () => {
+    const { g, frame, client } = await open()
+    await flyIn(g, frame)
+    await finish(g, frame)
+    for (let i = 0; i < 20; i++) await frame(50)
+    const layer = screen.getByTestId('memory-graph-labels')
+    // A name the last placement dropped may still be leaving (jsdom never ends its fade); it is hidden.
+    const shown = () => ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
+    const name = (text: string) => shown().find(el => el.textContent === text)
+    // A fact is named by its record id; cc stands below the view at this zoom, unnamed.
+    expect(shown().map(el => el.textContent).sort()).toEqual(['aa', 'bb text'])
+    const aa = name('aa')!, aaAt = [aa.style.left, aa.style.top, aa.style.translate], bbLeft = parseFloat(name('bb text')!.style.left)
+    // A re-read moves bb toward the middle, where its name still fits; aa keeps its place.
+    const moved = NODES.map(n => (n.id === 'bb' ? { ...n, x: n.x - 8 } : n))
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await started(g, frame, MORPH_MS)
+    // Every frame of the move: only aa is named, by the same name in the same place.
+    for (let i = 0; i < Math.floor(MORPH_MS / 16) - 2; i++) {
+      expect(shown()).toHaveLength(1)
+      expect(shown()[0]).toBe(aa)
+      expect([aa.style.left, aa.style.top, aa.style.translate]).toEqual(aaAt)
+      await frame()
+    }
+    await finish(g, frame, MORPH_MS)
+    for (let i = 0; i < 5; i++) await frame()
+    expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
+    expect(shown().map(el => el.textContent).sort()).toEqual(['aa', 'bb text'])
+    expect(name('aa')).toBe(aa)
+    expect(parseFloat(name('bb text')!.style.left)).toBeLessThan(bbLeft)
+  })
+  it('gives a name it took down its place back where a fresh pick would name a heavier neighbour', async () => {
+    // aa and dd stand on one spot, so only one of them is named: aa, the heavier.
+    const pair = [{ ...node('aa', -50, 0), weight: 2 }, node('bb', 50, 0, 'lesson'), { ...node('dd', -50, 0.5), weight: 1 }]
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: pair, cursor: null } as never)
+    const { g, frame, client } = await open()
+    await flyIn(g, frame)
+    await finish(g, frame)
+    for (let i = 0; i < 20; i++) await frame(50)
+    const layer = screen.getByTestId('memory-graph-labels')
+    const shown = () => ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)').map(el => el.textContent).sort()
+    expect(shown()).toEqual(['aa', 'bb text'])
+    // A re-read moves aa a little and makes dd the heavier; dd keeps its place.
+    const moved = [{ ...pair[0], x: -49.5, weight: 1 }, pair[1], { ...pair[2], weight: 2 }]
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await started(g, frame, MORPH_MS)
+    expect(shown()).toEqual(['bb text'])
+    await finish(g, frame, MORPH_MS)
+    for (let i = 0; i < 5; i++) await frame()
+    // The name on screen before the move keeps its priority, as a name on screen does.
+    expect(shown()).toEqual(['aa', 'bb text'])
+  })
+})

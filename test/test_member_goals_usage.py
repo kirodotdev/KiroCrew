@@ -16,6 +16,9 @@ What these tests pin:
   job id reaches the answer;
 * ``last_used`` is the newest counted row's time, chosen by the parsed epoch and
   sent as UTC, ``None`` when the period counts no row;
+* ``models`` sums the same counted rows per canonical model id (a blank model is
+  one ``""`` entry), each pair decided as the totals are, credit models first by
+  credits, then dollar-only ones by cost, then by id;
 * the route keeps the goals GET's gate: another Bot's binding, an app caller and
   an unknown period all get no figures.
 """
@@ -41,6 +44,7 @@ from member_memory_helpers import declare_v2_store
 
 from kiro_crew import cron as cron_mod
 from kiro_crew import members as members_mod
+from kiro_crew import model_registry
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.crew_log import projection, slot_prime
@@ -79,14 +83,22 @@ def _midday_today(now: float) -> float:
     return midnight.timestamp() + (now - midnight.timestamp()) / 2
 
 
-def _row(slot: str, at: float, tz: timezone | None = None, **usage: Any) -> None:
+def _row(
+    slot: str,
+    at: float,
+    tz: timezone | None = None,
+    *,
+    model: str = "auto",
+    provider: str = "acp",
+    **usage: Any,
+) -> None:
     """One per-turn row through the product's writer, stamped *at* (in *tz*, else local).
 
     Keyed by the bare slot key, as ``turn_stats`` writes a dashboard turn
     (``persist_token_record_async(slot.key, ...)``), a worker session's included.
     """
     when = datetime.fromtimestamp(at, tz) if tz else datetime.fromtimestamp(at).astimezone()
-    record = usage_rows._build_token_record(slot, "auto", TurnUsage(**usage), "acp", when)
+    record = usage_rows._build_token_record(slot, model, TurnUsage(**usage), provider, when)
     usage_rows._write_token_record(record, when)
 
 
@@ -198,6 +210,7 @@ def test_a_worker_bound_on_the_fold_is_counted_by_its_key(_floor_monkeypatch, _n
         "input_tokens": None,
         "output_tokens": None,
         "last_used": _utc(_now - DAY),
+        "models": [{"model": "auto", "credits": 4.5, "cost": None}],
     }
     # The request path never folds cold, and reads the Bot's own thread fold.
     assert asked == [(slot, "workstreams", False)]
@@ -232,6 +245,7 @@ def test_a_dollar_billed_period_reports_cost_and_no_credits(_floor_monkeypatch, 
         "input_tokens": 1200,
         "output_tokens": 300,
         "last_used": _utc(_now - DAY),
+        "models": [{"model": "auto", "credits": None, "cost": 0.42}],
     }
 
 
@@ -549,3 +563,107 @@ def test_last_used_is_null_when_the_period_counts_no_row(_floor_monkeypatch, _no
         _row(OTHER, _now - 60, credits=1.0)
     usage = _get(slug, days)[2]["usage"]
     assert usage["status"] == "reported" and usage["last_used"] is None
+
+
+def _models_usage(_floor_monkeypatch, _now) -> tuple[str, str]:
+    """The Bot bound three days ago with a warm fold and no row yet."""
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    return slug, slot
+
+
+def test_each_model_sums_its_own_rows_and_the_models_add_up_to_the_totals(_floor_monkeypatch, _now):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - DAY, model="model-a", credits=1.25, cost_usd=0.1)
+    _row(slot, _now - DAY, model="model-a", credits=0.75, cost_usd=0.2)
+    _row(slot, _now - DAY, model="model-b", credits=0.1, cost_usd=0.3)
+    usage = _get(slug)[2]["usage"]
+    assert usage["models"] == [
+        {"model": "model-a", "credits": 2.0, "cost": pytest.approx(0.3)},
+        {"model": "model-b", "credits": 0.1, "cost": 0.3},
+    ]
+    assert sum(m["credits"] for m in usage["models"]) == pytest.approx(usage["credits"])
+    assert sum(m["cost"] for m in usage["models"]) == pytest.approx(usage["cost"])
+
+
+def test_a_claude_code_id_and_its_migrated_alias_are_one_entry(_floor_monkeypatch, _now):
+    alias, key = next(
+        (alias, key)
+        for key, entry in model_registry._REGISTRY.items()
+        for alias in entry.get("aliases") or ()
+        if alias != key and model_registry.canonicalize_for_provider(alias, "claude_code") == key
+    )
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - DAY, model=key, provider="claude_code", cost_usd=0.5)
+    _row(slot, _now - DAY, model=alias, provider="claude_code", cost_usd=0.25)
+    assert _get(slug)[2]["usage"]["models"] == [{"model": key, "credits": None, "cost": 0.75}]
+
+
+def test_a_blank_model_is_one_entry_keyed_by_the_empty_id(_floor_monkeypatch, _now):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - DAY, model="", credits=1.0)
+    _row(slot, _now - DAY, model="", cost_usd=0.04)
+    assert _get(slug)[2]["usage"]["models"] == [{"model": "", "credits": 1.0, "cost": 0.04}]
+
+
+def test_models_are_ordered_by_credits_then_dollar_only_by_cost_then_by_id(
+    _floor_monkeypatch, _now
+):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - DAY, model="usd-small", cost_usd=0.5)
+    _row(slot, _now - DAY, model="usd-big", cost_usd=9.0)
+    _row(slot, _now - DAY, model="credits-b", credits=1.0)
+    _row(slot, _now - DAY, model="credits-a", credits=1.0)
+    _row(slot, _now - DAY, model="credits-top", credits=3.0)
+    models = [m["model"] for m in _get(slug)[2]["usage"]["models"]]
+    assert models == ["credits-top", "credits-a", "credits-b", "usd-big", "usd-small"]
+
+
+def test_a_dollar_billed_model_reports_cost_and_no_credits(_floor_monkeypatch, _now):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - DAY, model="model-a", credits=2.0)
+    _row(slot, _now - DAY, model="model-c", cost_usd=0.042)
+    models = _get(slug)[2]["usage"]["models"]
+    assert models[1] == {"model": "model-c", "credits": None, "cost": 0.042}
+
+
+@pytest.mark.parametrize("seed", ["another-bot", "before-the-binding", "before-the-period"])
+def test_a_row_the_period_does_not_count_adds_no_model(_floor_monkeypatch, _now, seed: str):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _midday_today(_now), model="counted", credits=1.0)
+    if seed == "another-bot":
+        _row(members_mod.DM_SLOT_KEY_PREFIX + "someone-else", _now - 60, model="x", credits=5.0)
+        _row(OTHER, _now - 60, model="y", credits=5.0)
+    elif seed == "before-the-binding":
+        _row(slot, _now - 5 * DAY, model="x", credits=5.0)
+    else:
+        # Before local midnight, in a shard the Today scan still reads.
+        midnight = datetime.fromtimestamp(_now).replace(hour=0, minute=0, second=0, microsecond=0)
+        _row(slot, midnight.timestamp() - 60, model="x", credits=5.0)
+    days = 30 if seed == "before-the-binding" else 1 if seed == "before-the-period" else 7
+    models = _get(slug, days)[2]["usage"]["models"]
+    assert [m["model"] for m in models] == ["counted"]
+
+
+def test_a_period_with_no_counted_row_lists_no_model(_floor_monkeypatch, _now):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(slot, _now - 2 * DAY, model="model-a", credits=1.0)
+    assert _get(slug, 1)[2]["usage"]["models"] == []
+
+
+def test_a_model_entry_carries_only_its_id_credits_and_cost(_floor_monkeypatch, _now):
+    slug, slot = _models_usage(_floor_monkeypatch, _now)
+    _row(
+        slot,
+        _now - DAY,
+        model="model-a",
+        credits=1.0,
+        cost_usd=0.1,
+        input_tokens=10,
+        output_tokens=5,
+        num_turns=2,
+    )
+    _status, text, body = _get(slug)
+    assert [set(m) for m in body["usage"]["models"]] == [{"model", "credits", "cost"}]
+    assert slot not in text
