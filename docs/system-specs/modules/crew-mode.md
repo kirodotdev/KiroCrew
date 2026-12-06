@@ -3745,11 +3745,22 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   chat sends from that bot's store while its configuration binds it, an ordinary
   chat on Global memory sends from Global, and a worker, an incognito or temporary
   chat, or a chat on another store is refused. `cards.propose` already admits only a
-  turn the person sent. The target is the store `to`'s configuration binds
+  turn the person sent. `to` is resolved to the bot's key before the card is built
+  (`memory_send_caller.resolve_bot`): an exact key, else the one bot whose key or
+  shown name matches without case or extra spaces ("headless crew" is Headless
+  Crew); no match is refused `unknown_bot` and two `ambiguous_bot`, each naming the
+  bots by shown name and key so the agent can propose again. The target is the store `to`'s configuration binds
   (`member_memory_records.own_store`), so Global is never a target, and the source
   never is. Every row is shown ticked, grouped by kind, its text clipped to 240
   characters as the Memory page shows it (redacted); `skip` is the only editable
-  field. The snapshot (`memory_send_records.memory_send_state`) holds each row's
+  field. The rows flow in the chat and scroll with it, with no scroller of their
+  own: a list scrolling inside the chat's scroller stuck under a finger on a phone.
+  Once applied, the card's Details shows the rows (ticked ones sent, unticked ones
+  not, read-only) and the copy job's counts and stop reason, read live from the job
+  its undo step names and read again every 2 s while it copies
+  (`cards/MemorySendOutcome.tsx`); the job keeps counts, not each row's outcome, so
+  Details says how many failed, not which. A finished card whose Details would be
+  empty (no change rows, no memory rows, no result details) has no Details control. The snapshot (`memory_send_records.memory_send_state`) holds each row's
   revision and the target's copy epoch, so a row edited or a store restored since the
   card was shown refuses Send (`changed_since_preview`). Send is one step,
   `POST /api/memory/copy-jobs/start` with the ticked rows as hand picks and an
@@ -3764,7 +3775,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   reviewed. When
   the job ends (`done` or `ended`), the scheduler takes that note once and
   `dashboard/memory_send_notice.py` appends one `memory_received` notice row to the
-  receiving bot's own chat and queues a `[MEMORY RECEIVED]` block for its next turn
+  receiving bot's own chat, loading that chat from its transcript first when no slot
+  holds it (after a restart, an idle sweep or a ✕), as a goal check-in does
+  (`goal_reminder._load_thread`), and queues a `[MEMORY RECEIVED]` block for its next turn
   (`context_blocks.render_memory_received`): the sender's display name and counts,
   no memory text, no wake. The copies themselves are recalled as every memory is.
   Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run

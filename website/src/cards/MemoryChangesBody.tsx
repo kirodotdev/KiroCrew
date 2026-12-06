@@ -1,26 +1,14 @@
 /**
  * A `crewmate.memory` card's rows (each memory the bot asks to delete or edit)
  * and a `memory.send` card's rows (each memory proposed for another bot), with a
- * checkbox. A send card's rows are grouped by kind and its list scrolls. Unticking a row re-previews the card with that row in `skip`,
+ * checkbox. A send card's rows are grouped by kind. Both lists flow in the chat
+ * and scroll with it: a list with its own scroller inside the chat's scroller
+ * sticks under a finger on a phone. Unticking a row re-previews the card with that row in `skip`,
  * so the plan the gateway runs is always the rows that are ticked. The last
  * ticked row cannot be unticked: declining the card is how to change nothing.
  */
 
-/** The checkbox column the fade leaves untouched, so a box the person can still
- *  tick is never dimmed: the row's 8px gap plus its 16px box, with room. */
-const BOX_COLUMN_PX = 32
-
-/** A mask, never a colour, so it reads the same on every theme: the list fades
- *  to its bottom edge while more is below, except over the checkbox column. */
-function bottomFade(more: boolean): CSSProperties | undefined {
-  if (!more) return undefined
-  // The fade is 24px tall, as tall as the avatar library's scroll-edge fade. One
-  // whole literal, so the copy gate reads it as a CSS value, not words.
-  const image = 'linear-gradient(#000, #000), linear-gradient(to bottom, #000 calc(100% - 24px), transparent)'
-  const size = `${BOX_COLUMN_PX}px 100%, 100% 100%`
-  return { maskImage: image, WebkitMaskImage: image, maskSize: size, WebkitMaskSize: size, maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat' }
-}
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react'
+import { useId } from 'react'
 import { Checkbox } from '../components/ui'
 import { i18nT } from '../i18n/t'
 import type { Card, CardChange } from '../api/cards'
@@ -74,14 +62,6 @@ const text = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.
 export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
   const id = useId()
   const rows = memoryRows(card)
-  const scrolls = card.kind === 'memory.send'
-  // Whether the send list has more below its bottom edge (the fade shows only then).
-  const listRef = useRef<HTMLUListElement | null>(null)
-  const [more, setMore] = useState(false)
-  // 2px, not 0: a fractional scroll offset otherwise leaves the fade at the end.
-  const readMore = useCallback((el: HTMLElement | null) => { if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 2) }, [])
-  // Measured after layout and again when the rows change, not in the ref callback.
-  useEffect(() => { if (scrolls) readMore(listRef.current) }, [scrolls, readMore, rows.length])
   if (rows.length === 0) return null
   const sendTo = card.scope?.members?.[0] || String(card.params.to ?? '')
   const editable = card.status === 'pending' || card.status === 'failed'
@@ -92,9 +72,7 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
     void preview?.({ ...card.params, skip: next.sort((a, b) => a - b) })
   }
   return (
-    <ul ref={scrolls ? listRef : undefined} onScroll={scrolls ? e => readMore(e.currentTarget) : undefined}
-      style={scrolls ? bottomFade(more) : undefined} data-fade={scrolls && more ? 'bottom' : undefined}
-      className={`m-0 list-none p-0 py-1${scrolls ? ' max-h-[60vh] overflow-y-auto overscroll-contain' : ''}`} data-testid="change-card-memory-rows">
+    <ul className="m-0 list-none p-0 py-1" data-testid="change-card-memory-rows">
       {rows.map(row => {
         const index = row.index as number
         const on = row.included !== false

@@ -63,13 +63,53 @@ async def memory_send_params(
         store, sender = DEFAULT_MEMORY_STORE, ""
     else:
         raise CardError(403, "not_own_store", "this chat's memory cannot send to a bot")
+    to = params.get("to")
+    if isinstance(to, str):
+        to = await asyncio.to_thread(resolve_bot, to)
     return {
         **params,
+        "to": to,
         "items": _scrubbed_reasons(params.get("items")),
         "source": store,
         "sender": sender,
         "nonce": secrets.token_hex(16),
     }
+
+
+#: How many bots an unknown-name refusal lists.
+_NAMED_BOTS_MAX = 20
+
+
+def resolve_bot(name: str) -> str:
+    """The configuration key of the bot *name* means, or raise ``CardError``. Blocking.
+
+    An agent may name the receiver by its key (``headless-crew``) or by the name the
+    person sees (``Headless Crew``), in any case. An exact key wins; otherwise the
+    one bot whose key or shown name matches without case. No match, or two, is
+    refused with the bots there are, so the agent can propose again.
+    """
+    from kiro_crew.agent_files import member_label
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    agents = KiroCrewConfig.load().agents
+    bots = {key: member_label(key, entry) for key, entry in agents.items() if entry.member_id}
+    if name in bots:
+        return name
+    want = " ".join(name.split()).casefold()
+    found = [key for key, label in bots.items() if want in (key.casefold(), label.casefold())]
+    if len(found) == 1:
+        return found[0]
+    shown = sorted(f"{bots[key]} ({key})" for key in (found or bots))
+    listed = ", ".join(shown[:_NAMED_BOTS_MAX])
+    if len(shown) > _NAMED_BOTS_MAX:
+        listed += f", and {len(shown) - _NAMED_BOTS_MAX} more"
+    if found:
+        raise CardError(
+            400, "ambiguous_bot", f"more than one bot is called '{name}'; name it by key: {listed}"
+        )
+    raise CardError(
+        404, "unknown_bot", f"no bot is called '{name}'; the bots are: {listed or 'none'}"
+    )
 
 
 def _scrubbed_reasons(items: Any) -> Any:

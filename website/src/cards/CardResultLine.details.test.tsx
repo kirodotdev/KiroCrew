@@ -1,0 +1,102 @@
+/**
+ * A finished card's Details shows what changed, or the card has no Details.
+ * A memory card's rows are drawn by its body, not by `cardChanges`, so Details
+ * on an applied send or memory card opened onto nothing before (Ray, 12-06).
+ */
+import { describe, it, expect, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import type { ReactNode } from 'react'
+import type { Card, CardChange } from '../api/cards'
+
+const jobs = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }))
+vi.mock('../api/client', async importOriginal => {
+  const mod = await importOriginal<typeof import('../api/client')>()
+  return { ...mod, api: { ...mod.api, memoryCopyJobs: vi.fn(async () => ({ jobs: jobs.list, epoch: 'e1' })) } }
+})
+
+import CardResultLine from './CardResultLine'
+import { MemoryChangesBody } from './MemoryChangesBody'
+import { CARD_REGISTRY } from './cardRegistry'
+
+const row = (index: number, over: Partial<CardChange> = {}): CardChange => ({
+  field: 'memory_change', index, memory_kind: 'directive', action: 'send', label: `why ${index}`, before: `lesson ${index}`, included: true, ...over,
+})
+
+const sendCard = (over: Partial<Card> = {}): Card => ({
+  id: 'cc1', slot_key: 'slot-A', kind: 'memory.send', revision: 2, status: 'applied', risk: 'normal',
+  title: 'Send 2 memories to Headless Crew',
+  changes: [row(0), row(1), row(2, { included: false })],
+  scope: { members: ['Headless Crew'], count: 1, only_this_member: true },
+  editable: ['skip'],
+  params: { to: 'headless-crew', items: [], skip: [2] },
+  plan: { apply: [], undo: [{ method: 'POST', path: '/api/memory/copy-jobs/undo', body: { store: 'member-hc', job_id: 'j1', run: 1, epoch: 'e1' } }] },
+  result: { summary: 'Done: Send 2 memories to Headless Crew' },
+  created_at: 1_700_000_000, expires_at: 4_000_000_000_000,
+  ...over,
+})
+
+const job = (over: Record<string, unknown> = {}) => ({
+  job_id: 'j1', target_store: 'member-hc', source_store: 'member-slack', phase: 'done', state: 'done', reason: null,
+  copied: 2, existing: 0, kept_own: 0, deleted: 0, failed: 0, ...over,
+})
+
+function show(card: Card) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrap = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider>
+  )
+  return render(
+    <CardResultLine card={card} spec={CARD_REGISTRY[card.kind] ?? null} headingId="h" undoing={false} statusText=""
+      problem={null} onUndo={() => {}} onRecover={() => {}} onClearError={() => {}} />,
+    { wrapper: wrap },
+  )
+}
+
+describe('an applied card’s Details', () => {
+  it('a send card shows the rows it sent and what its copy did', async () => {
+    jobs.list = [job({ copied: 1, existing: 1 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    const rows = screen.getAllByTestId('change-card-memory-row')
+    expect(rows.map(r => r.dataset.included)).toEqual(['true', 'true', 'false'])
+    expect(rows[0].textContent).toContain('lesson 0')
+    // Read-only once applied: nothing can be unticked any more.
+    for (const box of screen.getAllByTestId('change-card-memory-box')) expect((box as HTMLInputElement).disabled).toBe(true)
+    const outcome = await screen.findByTestId('change-card-send-outcome')
+    expect(outcome.textContent).toContain('Copied 1')
+    expect(outcome.textContent).toContain('Already there 1')
+  })
+
+  it('a send whose copy failed rows says so', async () => {
+    jobs.list = [job({ copied: 1, failed: 1 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-failed')).textContent).toContain('1')
+  })
+
+  it('a memory cleanup card shows its rows too', () => {
+    show(sendCard({
+      kind: 'crewmate.memory', title: 'Delete 1 of Scout’s memories',
+      changes: [row(0, { action: 'delete', memory_kind: 'fact' })], params: { member: 'scout', store: 'member-scout', changes: [] }, plan: { apply: [], undo: null },
+    }))
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect(screen.getAllByTestId('change-card-memory-row')).toHaveLength(1)
+  })
+
+  it('a card with nothing to show has no Details', () => {
+    show(sendCard({ kind: 'setting.change', changes: [], params: {}, plan: { apply: [], undo: null }, result: { summary: 'Done' } }))
+    expect(screen.queryByTestId('change-card-details')).toBeNull()
+  })
+})
+
+describe('a send card’s rows on a phone', () => {
+  it('flow in the chat: the list has no scroller of its own', () => {
+    const pending = sendCard({ status: 'pending', changes: Array.from({ length: 8 }, (_, i) => row(i)) })
+    render(<MemoryChangesBody card={pending} disabled={false} preview={vi.fn()} />)
+    const list = screen.getByTestId('change-card-memory-rows')
+    expect(list.className).not.toMatch(/overflow|max-h|overscroll/)
+    expect(list.getAttribute('style')).toBeNull()
+  })
+})

@@ -25,6 +25,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, X } from 'lucide-react'
 import { api } from '../../../api/client'
+import { REASON_KEYS } from './memoryCopyReasons'
 import { Btn } from '../../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { Progress } from '../../../components/ui/progress'
@@ -186,19 +187,6 @@ type Starting = { target: MemoryStoreSummary; what: CopyWhat; actionId: string; 
 const COPY_JOBS_KEY = 'memory-copy-jobs'
 const OUTGOING_KEY = 'memory-copy-jobs-out'
 type Outgoing = { store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string }[] }
-/** Why a copy or an undo ended before its end, as the row says it. Each line that a new
- *  copy can get past says so: that copy finds what this one copied already there. */
-const REASON_KEYS: Record<MemoryCopyReason, string> = {
-  source_gone: 'memoryPage.copy_reason_unreadable',
-  source_unavailable: 'memoryPage.copy_reason_unreadable',
-  source_restored: 'memoryPage.copy_reason_restored',
-  target_unavailable: 'memoryPage.copy_reason_unreadable',
-  provider_active: 'memoryPage.copy_reason_provider_active',
-  bot_deleted: 'memoryPage.copy_reason_bot_deleted',
-  restored: 'memoryPage.copy_reason_restored',
-  disk_full: 'memoryPage.copy_reason_disk_full',
-  repeated_error: 'memoryPage.copy_reason_repeated_error',
-}
 /** Why Undo is missing now from a finished row that still holds copies. */
 const BLOCKED_KEYS: Partial<Record<MemoryCopyReason, string>> = {
   bot_deleted: 'memoryPage.copy_reason_bot_deleted',

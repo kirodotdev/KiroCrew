@@ -8,7 +8,9 @@ the receiving bot. No memory text is in either, so nothing the sender wrote can 
 the receiver as an instruction; the copies themselves are recalled the way every
 memory is.
 
-Nothing here starts a turn. The block waits in this gateway process until the bot's
+A thread that is not loaded (after a restart, an idle sweep or a ✕) is loaded
+from its transcript first, the way a goal check-in loads it, so the row lands
+there. Nothing here starts a turn. The block waits in this gateway process until the bot's
 next turn, the way change-card outcomes do; a gateway that restarts first loses the
 block, and the row in the chat stays.
 """
@@ -118,6 +120,15 @@ async def post(state: Any, note: dict, job: dict) -> None:
             evicted = _pending[key]
             evicted["dropped"] += len(evicted["sets"])
             evicted["sets"] = []
+    if state is not None and slot_for_session(state, slot_key) is None:
+        # A restart, an idle sweep or a ✕ leaves the bot's thread unloaded until
+        # someone opens it: load it from its transcript, as a check-in does, so
+        # the row is written now and not only to a thread nobody has opened.
+        from kiro_crew.dashboard.goal_reminder import _load_thread
+
+        if await _load_thread(state, slot_key):
+            logger.info("memory received notice: the thread %s could not be loaded", slot_key)
+            return
     slot = slot_for_session(state, slot_key)
     if slot is None:
         return

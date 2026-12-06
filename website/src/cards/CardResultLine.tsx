@@ -2,7 +2,9 @@
  * A finished change card, collapsed to one line in the conversation: icon,
  * summary, actions.
  *
- * Details expands what changed; Undo replays the gateway's undo plan and is
+ * Details expands what changed (a memory card's rows, which its body draws, and
+ * for a send what its copy did); a card with nothing to show has no Details.
+ * Undo replays the gateway's undo plan and is
  * named for what it actually does (Disconnect, Delete secret). An undone or
  * cancelled card reads muted and says so. The line takes focus when the card
  * collapses into it, and its summary is announced. It has no close control:
@@ -18,6 +20,8 @@ import type { Card } from '../api/cards'
 import { cardChanges, cardTitle, undoLabelFor, type CardKindSpec } from './cardRegistry'
 import { problemText, wantsRefresh, type CardProblem } from './refusals'
 import { CardChanges, changeLabel } from './CardChanges'
+import { MemoryChangesBody, memoryRows } from './MemoryChangesBody'
+import { MemorySendOutcome } from './MemorySendOutcome'
 import { isOneShot, oneShotWhen } from './oneShot'
 import { fmtCardCron } from './scheduleText'
 
@@ -76,6 +80,10 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
   const undoable = (card.status === 'applied' || card.status === 'partial') && !!card.plan.undo?.length
   const Icon = card.status === 'partial' ? AlertTriangle : settled ? (card.status === 'undone' ? RotateCcw : X) : CheckCircle2
   const tone = card.status === 'partial' ? 'text-warn' : settled ? 'text-muted' : 'text-ok'
+  const changes = cardChanges(card)
+  // A memory card's rows are left out of `cardChanges`: its body draws them.
+  const bodyRows = memoryRows(card).length > 0
+  const hasDetails = changes.length > 0 || bodyRows || !!card.result?.details
 
   return (
     <div className="px-4 py-1.5" data-testid="change-card-result-body">
@@ -96,16 +104,18 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
               {spec.resultLink.label()}
             </Link>
           )}
-          <Btn
-            className="min-h-11 border-transparent hover:border-transparent"
-            aria-expanded={open}
-            aria-controls={detailsId}
-            onClick={() => setOpen(o => !o)}
-            data-testid="change-card-details"
-          >
-            {i18nT('components.changeCards.details')}
-            <ChevronDown size={14} aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`} />
-          </Btn>
+          {hasDetails && (
+            <Btn
+              className="min-h-11 border-transparent hover:border-transparent"
+              aria-expanded={open}
+              aria-controls={detailsId}
+              onClick={() => setOpen(o => !o)}
+              data-testid="change-card-details"
+            >
+              {i18nT('components.changeCards.details')}
+              <ChevronDown size={14} aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+            </Btn>
+          )}
           {undoable && spec && (
             <Btn className="min-h-11 border-transparent hover:border-transparent" onClick={onUndo} disabled={undoing} data-testid="change-card-undo">
               {undoing && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
@@ -137,7 +147,9 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
         </Btn>
       )}
       <div id={detailsId} hidden={!open} className="pb-2 [&>[data-card-row]+[data-card-row]]:border-t [&>[data-card-row]+[data-card-row]]:border-border">
-        {open && <CardChanges changes={cardChanges(card)} />}
+        {open && <CardChanges changes={changes} />}
+        {open && bodyRows && <MemoryChangesBody card={card} disabled />}
+        {open && card.kind === 'memory.send' && <MemorySendOutcome card={card} />}
         {open && card.result?.details && <p className="m-0 pt-2 text-[12px] text-muted whitespace-pre-wrap break-words">{card.result.details}</p>}
       </div>
     </div>

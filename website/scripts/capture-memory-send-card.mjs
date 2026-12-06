@@ -41,6 +41,14 @@ for (const lang of ['en', 'zh-CN']) {
         const file = `${OUT}/${scene}-${device}-${theme}-${lang}.png`
         await page.locator('[data-capture-root]').screenshot({ path: file })
         console.log(file)
+        if (scene === 'applied') {
+          // Details opens onto the rows sent and what the copy did.
+          await page.getByTestId('change-card-details').click()
+          await page.waitForSelector('[data-testid="change-card-send-outcome"]', { timeout: 30000 })
+          const open = `${OUT}/applied-details-${device}-${theme}-${lang}.png`
+          await page.locator('[data-capture-root]').screenshot({ path: open })
+          console.log(open)
+        }
       }
       if (errors.length) { failures++; console.log('PAGE ERRORS', errors) }
       await ctx.close()

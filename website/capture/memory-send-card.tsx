@@ -9,6 +9,8 @@
  * gateway's own catalog and card store from a synthetic bot's memory.
  *
  * Scene from the query string: ?scene=all|unticked|applied|refused|notice&theme=dark|light&width=720|360&lang=en|zh-CN
+ * `&chat=1` puts the card inside a scroller as tall as the window, between other
+ * rows, the way the chat holds it, to show its rows scroll with the chat.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -29,6 +31,7 @@ const theme = params.get('theme') || 'dark'
 const scene = params.get('scene') || 'all'
 const width = Number(params.get('width') || 720)
 const lang = params.get('lang') || 'en'
+const inChat = params.get('chat') === '1'
 
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
@@ -61,6 +64,15 @@ if (scene === 'refused') {
     status: records.refusal.status, headers: { 'Content-Type': 'application/json' },
   })
 }
+// After Send, Details reads the copy job the Send started: it finished, all copied.
+if (scene === 'applied') {
+  const step = (undoPlan ?? [])[0]?.body as { store: string; job_id: string }
+  const sent = all.changes.length
+  window.fetch = async () => new Response(JSON.stringify({ epoch: 'e', jobs: [{
+    job_id: step.job_id, target_store: step.store, source_store: 'member-bob', phase: 'done', state: 'done', reason: null,
+    copied: sent, existing: 0, kept_own: 0, deleted: 0, failed: 0,
+  }] }), { headers: { 'Content-Type': 'application/json' } })
+}
 const notices = [records.notice, records.notice_global] as unknown as ChatMessage[]
 
 initI18n(lang)
@@ -69,10 +81,14 @@ createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <div data-capture-root style={{ width, margin: '16px auto', background: 'var(--bg)', padding: 16 }}>
+        <div data-capture-root data-capture-chat={inChat ? 'scroller' : undefined}
+          className={inChat ? 'overflow-y-auto overscroll-contain' : undefined}
+          style={{ width, margin: inChat ? '0 auto' : '16px auto', background: 'var(--bg)', padding: 16, ...(inChat ? { height: '100vh', boxSizing: 'border-box' } : {}) }}>
+          {inChat && <p className="m-0 mb-3 text-[13px] text-muted">{all.title}</p>}
           {scene === 'notice'
             ? <div className="space-y-3">{notices.map((m, i) => <SystemNoticeRow key={i} message={m} />)}</div>
             : <ChangeCard card={card} store={() => {}} refresh={() => {}} remove={() => {}} />}
+          {inChat && <div style={{ height: '60vh' }} aria-hidden="true" />}
         </div>
       </MemoryRouter>
     </QueryClientProvider>

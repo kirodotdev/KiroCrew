@@ -118,6 +118,72 @@ async def test_a_chat_that_is_not_the_bots_own_or_on_global_cannot_send(env, slo
     assert caught.value.code == code
 
 
+def _roster(monkeypatch, **agents: tuple[str, str]) -> None:
+    """Config agents as ``key=(member_id, display_name)``; an empty id is not a bot."""
+    config = SimpleNamespace(
+        agents={
+            key: SimpleNamespace(member_id=mid, display_name=shown)
+            for key, (mid, shown) in agents.items()
+        }
+    )
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda *a, **k: config)
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["headless-crew", "Headless Crew", "headless crew", "HEADLESS-CREW", " Headless  Crew "],
+)
+def test_the_receiver_is_found_by_its_key_or_shown_name_in_any_case(monkeypatch, named):
+    _roster(monkeypatch, **{"headless-crew": ("hc", "Headless Crew"), "slack": ("s", "")})
+    assert memory_send_caller.resolve_bot(named) == "headless-crew"
+
+
+def test_an_unknown_receiver_is_refused_with_the_bots_there_are(monkeypatch):
+    _roster(
+        monkeypatch,
+        **{"headless-crew": ("hc", "Headless Crew"), "slack": ("s", ""), "helper": ("", "")},
+    )
+    with pytest.raises(CardError) as caught:
+        memory_send_caller.resolve_bot("headless")
+    assert caught.value.code == "unknown_bot"
+    assert "'headless'" in caught.value.message
+    assert "Headless Crew (headless-crew)" in caught.value.message
+    assert "slack (slack)" in caught.value.message
+    # An agent with no member identity is not a bot, so it is not offered.
+    assert "helper" not in caught.value.message
+    assert "store" not in caught.value.message
+
+
+def test_a_name_two_bots_share_is_refused_with_only_those_two(monkeypatch):
+    _roster(
+        monkeypatch,
+        **{"ops": ("o", "Ops"), "ops-2": ("o2", "ops"), "slack": ("s", "")},
+    )
+    with pytest.raises(CardError) as caught:
+        memory_send_caller.resolve_bot("OPS")
+    assert caught.value.code == "ambiguous_bot"
+    assert "Ops (ops)" in caught.value.message and "ops (ops-2)" in caught.value.message
+    assert "slack" not in caught.value.message
+    # The exact key still names one bot.
+    assert memory_send_caller.resolve_bot("ops") == "ops"
+
+
+@pytest.mark.asyncio
+async def test_the_card_keeps_the_receivers_key_whatever_name_the_agent_used(env, monkeypatch):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    real = KiroCrewConfig.load()
+    real.agents["alice"].display_name = "Alice Smith"
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda *a, **k: real)
+    bob = SimpleNamespace(
+        mode=DM_SLOT_MODE, agent="bob", memory_store="member-bob", memory_mode="persistent"
+    )
+    request = _caller({"bob": bob})
+    sent = {"to": "alice smith", "items": [{"kind": "fact", "id": "k"}]}
+    got = await memory_send_caller.memory_send_params(request, "bob", "dashboard:bob", sent)
+    assert got["to"] == "alice"
+
+
 # ── the card ──
 
 
@@ -557,6 +623,40 @@ def test_a_restored_chat_reads_its_transcript_off_the_loop_before_the_notice(mon
     job = {"copied": 1, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
     asyncio.run(memory_send_notice.post(None, {"to": "alice", "sender": "bob"}, job))
     assert order == ["load", "append"]
+    memory_send_notice.reset()
+
+
+def test_a_bot_thread_that_is_not_loaded_is_loaded_and_gets_the_row(monkeypatch):
+    # After a restart a bot's thread stays unloaded until someone opens it; the
+    # row must still be written, not dropped with the note already marked told.
+    memory_send_notice.reset()
+    rows: list[str] = []
+
+    class Thread:
+        key = "alice-thread"
+        window_pending = False
+
+        def append(self, role, content, *args, **kwargs):
+            rows.append(content)
+
+    state = SimpleNamespace(_slots={})
+    loaded: list[str] = []
+
+    async def load(target_state, slot_key):
+        loaded.append(slot_key)
+        target_state._slots[slot_key] = Thread()
+        return ""
+
+    monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda member: "alice-thread")
+    monkeypatch.setattr(memory_send_notice, "_sender_label", lambda member: "Bob")
+    monkeypatch.setattr("kiro_crew.dashboard.goal_reminder._load_thread", load)
+    job = {"copied": 8, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
+    asyncio.run(memory_send_notice.post(state, {"to": "alice", "sender": "bob"}, job))
+    assert loaded == ["alice-thread"]
+    assert rows == ["8 memories arrived here from Bob."]
+    # A loaded thread is not loaded again.
+    asyncio.run(memory_send_notice.post(state, {"to": "alice", "sender": "bob"}, job))
+    assert loaded == ["alice-thread"] and len(rows) == 2
     memory_send_notice.reset()
 
 
