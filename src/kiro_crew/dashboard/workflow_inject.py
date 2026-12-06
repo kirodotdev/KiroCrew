@@ -69,14 +69,15 @@ _PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})
 # Windows, so `notes.md. Next see docs\x.md` ends at `notes.md`. The cost:
 # `C:\a\x.py and test\y.py` reads as one path, since it has a folder's shape. A file
 # name with a space is not read: it cannot be told from prose that names a file
-# further on. The POSIX branch never starts right after a drive colon, so a drive
-# path this grammar rejects (or `https://host/C:/x/y.md`) is not listed as the
-# `/x/y.md` that opens nothing.
+# further on. The POSIX branch never starts right after a drive colon (a lone
+# letter, not the end of a word such as `Output:`), so a drive path this grammar
+# rejects (or `https://host/C:/x/y.md`) is not listed as the `/x/y.md` that opens
+# nothing.
 _WINDOWS_PATH_RE = re.compile(
     r"(?<![\w./\\])([A-Za-z]:[\\/]"
     r"(?:[\w.+\-~()]*[\w+\-~()](?: [\w.+\-~()]*[\w+\-~()])*[\\/])*"
     r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w+\-~\\/]|\.[\w+\-~])"
-    r"|(?<![A-Za-z]:)" + _PATH_RE.pattern
+    r"|(?<!\b[A-Za-z]:)" + _PATH_RE.pattern
 )
 
 

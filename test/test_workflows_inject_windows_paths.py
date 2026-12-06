@@ -84,6 +84,10 @@ def test_a_posix_file_is_still_listed_beside_a_drive_letter_file(windows_gateway
     assert _paths("C:\\a\\x.md and /mnt/c/b/y.md") == ["C:\\a\\x.md", "/mnt/c/b/y.md"]
 
 
+def test_a_posix_file_after_a_labelling_word_is_still_listed(windows_gateway: None) -> None:
+    assert _paths("Output:/work/out/r.md") == ["/work/out/r.md"]
+
+
 @pytest.mark.parametrize(
     "text",
     [
