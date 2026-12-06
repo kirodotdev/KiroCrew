@@ -363,6 +363,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'display.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
 
+  // Display: the Bot status mark on avatars.
+  'display.bot-status-mark': ['spinning dot', 'orbit dot', 'bot animation', 'avatar dot', 'status dot color', 'stop the moving dot'],
+
   // Instances
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
