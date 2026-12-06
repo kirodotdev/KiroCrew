@@ -497,8 +497,11 @@ added after it. An idle scan, or one that raised before charging, starves no one
 is not stamped: an idle folder's sources row is left untouched, so its `updated_at`,
 which orders the sources list and the Library's by-source listing, does not move on
 every sweep. Paused and `pending_confirmation` rows are skipped before the scan and
-keep their place. A key later than the sweep's start (a bundle imported from another
-clock) counts as never attempted, so it cannot hold a row at the back for good.
+keep their place. A `paused` column is also kept when a scan, ingest or dashboard
+sync (local file, web page, agent-submitted text) succeeds after the pause: its
+`synced` stamp leaves the row alone, so finishing the work does not end the pause.
+A key later than the sweep's start (a bundle imported from another clock) counts
+as never attempted, so it cannot hold a row at the back for good.
 
 The watcher's **single-file `local_file` loop draws from the same global counter**,
 and the two populations **alternate which spends the budget first** on the sweep

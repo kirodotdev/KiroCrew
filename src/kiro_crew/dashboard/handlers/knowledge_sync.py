@@ -137,7 +137,18 @@ def _set_sync_status(store, source_id: str, status: str) -> None:
     and to stay correct if that ever changes. What one take buys is that the
     statements of ONE logical write cannot interleave with another caller's.
     ``store.db`` is thread-local, so the worker gets its own connection.
+
+    A ``'synced'`` is not stamped over a row that reads ``'paused'``: a sync
+    that finishes is not the person's Resume, so a pause clicked while it ran
+    keeps the row reading paused.
     """
+    if status == "synced":
+        store.db.execute(
+            "UPDATE sources SET sync_status = ? WHERE id = ? AND sync_status IS NOT 'paused'",
+            (status, source_id),
+        )
+        store.db.commit()
+        return
     if status != "syncing":
         store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
         store.db.commit()
