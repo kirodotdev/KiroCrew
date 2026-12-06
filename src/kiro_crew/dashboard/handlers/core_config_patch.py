@@ -606,8 +606,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
 
     # A harness every session start refuses on this host (an enforced harness whose
     # credential mask cannot apply here) is refused with the launch's own sentence,
-    # so a save cannot store a choice that fails only at the next session.
-    if path_key == "agent.acp_backend" and value:
+    # so a save cannot store a choice that fails only at the next session (or, for
+    # the extraction harness, at every extraction worker's start).
+    if path_key in ("agent.acp_backend", "knowledge.extraction_backend") and value:
         refusal = await asyncio.to_thread(_acp_backend_sandbox_refusal, value)
         if refusal:
             _log_sel("denied", f"{path_key}={value}")
