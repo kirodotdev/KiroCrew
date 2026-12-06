@@ -246,7 +246,7 @@ describe('the retry beside the stale-values band', () => {
      *  update the request makes. Used where the band stays up, so the button is there
      *  to read; where it clears, the band going is the barrier instead. */
     const settled = async () =>
-      waitFor(() => expect(getByTestId('crew-dashboard-refetch-retry')).not.toBeDisabled())
+      waitFor(() => expect(getByTestId('crew-dashboard-refetch-retry')).not.toHaveAttribute('aria-disabled'))
     return { frame, posted, press, settled, getByTestId, queryByTestId }
   }
 
@@ -394,6 +394,49 @@ describe('the stale-values band after a later page read', () => {
     const endRead = await startRead()
     await endRead({ error: new Error('offline') })
 
+    expect(queryByTestId('crew-dashboard-refetch-error-band')).not.toBeNull()
+  })
+
+  it('clears when a read that replaces the one out at the failure lands', async () => {
+    const { posted, startRead, getByTestId, queryByTestId, ask } = await pageUp()
+    let failAsk: (reason: unknown) => void = () => {}
+    memberDashboardRefetch.mockReturnValue(new Promise((_resolve, reject) => { failAsk = reject }))
+    await ask()
+    await startRead()
+    await act(async () => {
+      failAsk(new Error('no_live_page'))
+      await drain()
+    })
+    await waitFor(() => getByTestId('crew-dashboard-refetch-error-band'))
+
+    // An invalidation (a write frame, a navigation) cancels the read still out and
+    // starts its replacement, which began after the failure.
+    const endReplacement = await startRead()
+    await endReplacement({ value: withValues(3, 'gen-c') })
+
+    await waitFor(() =>
+      expect(posted.some((m) => m.type === DATA_MESSAGE_TYPE && m.read?.fields?.boards === 3)).toBe(true),
+    )
+    await waitFor(() => expect(queryByTestId('crew-dashboard-refetch-error-band')).toBeNull())
+  })
+
+  it('stays for a read that was out when a second ask failed', async () => {
+    const { posted, startRead, ask, getByTestId, queryByTestId } = await pageUp()
+    memberDashboardRefetch.mockRejectedValue(new Error('no_live_page'))
+    await ask()
+    await waitFor(() => getByTestId('crew-dashboard-refetch-error-band'))
+
+    // A read starts after the first failure; a newer gap's ask fails while it is out.
+    const endRead = await startRead()
+    const asks = memberDashboardRefetch.mock.calls.length
+    await ask()
+    await waitFor(() => expect(memberDashboardRefetch.mock.calls.length).toBe(asks + 1))
+    await waitFor(() => expect(getByTestId('crew-dashboard-refetch-retry')).not.toHaveAttribute('aria-disabled'))
+    await endRead({ value: withValues(4, 'gen-d') })
+
+    await waitFor(() =>
+      expect(posted.some((m) => m.type === DATA_MESSAGE_TYPE && m.read?.fields?.boards === 4)).toBe(true),
+    )
     expect(queryByTestId('crew-dashboard-refetch-error-band')).not.toBeNull()
   })
 

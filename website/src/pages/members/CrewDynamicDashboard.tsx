@@ -341,6 +341,9 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
    *  or by a page read that started after it was set and succeeded
    *  (`useClearOnLaterRead`). */
   const [refetchError, setRefetchError] = useState<string | null>(null)
+  /** How many whole-read asks have failed. Each one restarts the later-read check,
+   *  since a read already out when it failed may predate its gap. */
+  const [refetchFailures, setRefetchFailures] = useState(0)
   /** A whole-read request is in flight. The notice's Retry is disabled on it, which is
    *  what acknowledges the press: the notice itself stays up until the read arrives, so
    *  without this nothing on screen changes and the button reads as dead. */
@@ -498,10 +501,11 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
         // never arrived leaves nothing on the page saying so. The notice sits beside
         // the page rather than over it, and a retry that fails again leaves it there.
         setRefetchError(apiErrorCode(err) || 'refetch_failed')
+        setRefetchFailures(n => n + 1)
       })
       .finally(() => setRefetchPending(false))
   }, [memberSlug, memberName])
-  useClearOnLaterRead(Boolean(refetchError), queryKey, setRefetchError)
+  useClearOnLaterRead(refetchError ? refetchFailures : 0, queryKey, setRefetchError)
 
   // The page's options, and its request for a whole read. Only a message from THIS
   // frame's window counts: any other window posting the same shape is ignored.
