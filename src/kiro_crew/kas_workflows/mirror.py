@@ -348,6 +348,13 @@ class RunMirror:
                     return run.workflow_id, node_id
         return None
 
+    def step_agent(self, workflow_id: str, node_id: str) -> str | None:
+        """The agent the run's plan names for step *node_id*, or None when not known."""
+        run = self._runs.get(workflow_id)
+        if run is None:
+            return None
+        return next((s.agent for s in wire.iter_steps(run.plan) if s.id == node_id), None)
+
     def row(
         self, workflow_id: str, *, plan_waiting: bool = False, held_ask: str | None = None
     ) -> dict[str, Any] | None:
