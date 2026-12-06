@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -89,9 +90,10 @@ def _quarantine_unreadable_locked(self: CronService) -> Path | None:
             moved = quarantine_unreadable_store(self._path)
             if moved is not None:
                 self._load()
-    except (CronStoreBusy, OSError):
-        # The startup this exists to rescue must not fail on the lock itself
-        # (busy, or an unwritable lock file): keep the refusing store as-is.
+    except (CronStoreBusy, OSError, CronStoreMigrationError):
+        # The startup this exists to rescue must not fail on the lock itself (busy, or an
+        # unwritable lock file) or on an old-location store that could not be moved yet:
+        # keep the refusing store as-is.
         logger.warning("Could not lock the cron store; leaving the unreadable store in place")
         return None
     if moved is not None:

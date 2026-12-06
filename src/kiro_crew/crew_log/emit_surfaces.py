@@ -1,10 +1,10 @@
 """Surface facts: the records a session keeps of its ledgers, boards, panels and dashboards.
 
-A session's own ledger updates (``ledger/recorded``, ``radar/recorded``), an outside object's
-state as a producer observed it, a work-board mutation, a published crew webview, an accepted or
-refused dashboard value and a dashboard's instance history, and the change cards and guides the
-agent offered in the conversation, and an app's own guest entries in the session of its own chat
-slot -- with the ``*_entry_fits`` checks a caller runs before it asks for one of them.
+A session's own ledger updates (``ledger/recorded``), an outside object's state as a producer
+observed it, a work-board mutation, a published crew webview, an accepted or refused dashboard
+value and a dashboard's instance history, and the change cards and guides the agent offered in
+the conversation, and an app's own guest entries in the session of its own chat slot -- with
+the ``*_entry_fits`` checks a caller runs before it asks for one of them.
 """
 
 from __future__ import annotations
@@ -241,40 +241,6 @@ def on_object_observed(
     # notes the slot on the writer instead of a header read here (``from_loop``); the
     # warm brief's call, which already runs off the loop, takes the same path.
     _append_dashboard(session_id, "object/observed", data, on_settled=on_settled, from_loop=True)
-
-
-def on_radar_recorded(session_id: str, data: dict[str, Any]) -> None:
-    """Append ONE ``radar/recorded`` entry -- an Issue Radar crew's own ledger update.
-
-    The write half of the crew ledger. Every field the caller set rides on this single
-    entry, including the event that explains a phase change and the skip row that
-    indexes a pass, so the rules that a phase never moves without a logged reason and
-    that an issue is never skipped without being indexed are properties of one append
-    rather than of three writes a crash can separate.
-
-    Queued through the same writer as every other entry, for the reason the session
-    ledger gives: an append takes the unit's WRITE OWNERSHIP, and while the emitter
-    holds a running session's handle a second handle in this process is refused, so a
-    ledger that wrote around the emitter would fail for exactly the crews that are
-    working. Going through the writer also keeps the entry ordered against the turn
-    it was recorded inside.
-
-    The caller establishes that the crew's session has a crew log to write to; this
-    is the ordinary ``_write``, so a session without one is a policy no-op here and the
-    refusal belongs where the crew can be told about it.
-    """
-    _write(session_id, "radar/recorded", data, src=_SRC_GATEWAY)
-
-
-def radar_entry_fits(data: dict[str, Any]) -> bool:
-    """Whether *data* would fit one ``radar/recorded`` entry.
-
-    Asked beside the write rather than inside it, because the caller can act on the
-    answer and ``_write`` cannot: an entry over the ceiling by construction can never
-    land, so the update it would report as taken never exists. Same serializer, same
-    entry type and src as the append, so the two cannot disagree about what fits.
-    """
-    return _entry_line_fits("radar/recorded", data, src=_SRC_GATEWAY)
 
 
 def on_app_recorded(

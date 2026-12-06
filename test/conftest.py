@@ -523,6 +523,9 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_pod_host_lend_cache,
+)
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
@@ -538,6 +541,9 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+)
+from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_git_config_walks,
 )
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,

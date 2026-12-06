@@ -16,20 +16,6 @@
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  2 apps/builtins/dev_fleet/fleet_state.py
- 1 apps/builtins/issue_radar/backend/agent_tools.py
- 3 apps/builtins/issue_radar/backend/azure_client_pr_actions.py
- 2 apps/builtins/issue_radar/backend/azure_client_pulls.py
- 1 apps/builtins/issue_radar/backend/azure_normalization.py
- 1 apps/builtins/issue_radar/backend/azure_transport.py
- 1 apps/builtins/issue_radar/backend/comment_batch.py
- 2 apps/builtins/issue_radar/backend/crew_store_records.py
- 3 apps/builtins/issue_radar/backend/github_client_ci.py
- 1 apps/builtins/issue_radar/backend/github_client_pulls.py
- 3 apps/builtins/issue_radar/backend/github_client_writes.py
- 1 apps/builtins/issue_radar/backend/github_normalization.py
- 1 apps/builtins/issue_radar/backend/github_queries.py
- 5 apps/builtins/issue_radar/backend/gitlab_client.py
- 2 apps/builtins/issue_radar/backend/http_routes/pr_actions.py
  1 apps/builtins/ops_mission_control/backend/providers/cloudwatch.py
  1 apps/manager_builtins.py
  2 apps/manifest.py

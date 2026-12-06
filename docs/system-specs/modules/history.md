@@ -400,7 +400,11 @@ When a chain member after the first has rotated-archive segments, the archived
 block sits between rows the page serves, so slot detail serves that page through
 `read_messages_chained_full` rather than leaving the block unreachable. A
 rotated-archive read that fails answers the retryable `503 history_corpus_unreadable`
-instead of a page that silently omits the archive.
+instead of a page that silently omits the archive. The transfer bundle (send and file
+export) reads the same full chain (`derive_messages_chained_full_with_keys`), so a chat
+past the rotation size travels with its archived rows, oldest first. An archive that
+will not read sends nothing: the send answers the retryable `503
+transfer_snapshot_unstable` and the export its `500 export_failed`, both audited.
 A transcript whose metadata line carries a `display_floor` (a row `ts`;
 `dashboard/display_floor.py`) is served without the rows stamped at or before it:
 every slot-detail route's composed page, the no-limit one included, and the resume
@@ -665,7 +669,12 @@ a JSON-`cls` row's meta from that `cls` and so drops its `meta.mid`; such a row 
 only when it is a stop card the page does not hold by `meta.id` (inject rows keep their
 `mid`), and any other one is left to the page. An idle page
 that lacks such a row was read before the turn that wrote it, so the chat keeps the
-run state that turn set.
+run state that turn set. `refreshSlot` keeps the same rows over its own page (the
+re-read a chunk watch's catch-up, a return to the tab or a Regenerate swap starts
+mid-turn), each after the row it followed on screen and below any page row the tab
+had missed, and drops the page's streaming row when a live segment has finalized that
+text. When such a row shows an idle page was read before its turn, `refreshSlot`
+also keeps the run state and the tab's own trailing reply.
 
 **A failed open keeps what the pane showed.** When `switchSlot`'s read fails with
 anything but a 404, the chat stays selected (`slotOpenFailed`) and the rows already
@@ -3045,7 +3054,15 @@ archived instead of being permanently deleted:
   `foreign-dedup`, and rewrite drops are content the product DISCARDED and never
   resurface. The no-limit slot-detail branch advertises an archived head via
   `has_more=true` / `next_before=<collapsed rotated-row count>` instead of
-  retiring the affordance. Plain `read_messages_chained` keeps its
+  retiring the affordance. The resume route's first page, and its answer for an
+  already-open chat, carry the same cursor: `next_before` and `total` count the
+  rotated rows ahead of the live window, so the next older page is the one slot
+  detail serves. The count is `archived_prefix.count` while its record vouches
+  and the window loaded after the newest rotation; an open slot's window, or an
+  unvouched count, is placed in the full reader's deduplicated corpus instead
+  (`archived_prefix.live_offset`). A chain whose later member rotated keeps the
+  live-row cursor: its archive sits between live rows, so no flat offset places
+  the page. Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'

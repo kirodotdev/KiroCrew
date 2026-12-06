@@ -545,23 +545,20 @@ class TestRepeatToolCallReads:
 
 
 class TestDateFilter:
-    def test_after_filter_excludes_old_sessions(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "bound, date",
+        [
+            # a future 'after' date drops today's freshly-written sessions
+            pytest.param("after", "2099-01-01", id="after_filter_excludes_old_sessions"),
+            # a past 'before' date drops today's sessions (modified now)
+            pytest.param("before", "2000-01-01", id="before_filter_excludes_recent_sessions"),
+        ],
+    )
+    def test_filter_excludes_sessions(self, tmp_path, monkeypatch, bound, date):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         _seed_sessions(tmp_path)
-        # A future 'after' date should drop today's freshly-written sessions.
-        out = mcp_core._call_tool_inner(
-            "search_chat_history", {"query": "redis", "after": "2099-01-01"}
-        )
-        assert "No matching conversations" in out  # EB-7
-
-    def test_before_filter_excludes_recent_sessions(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        _seed_sessions(tmp_path)
-        # A past 'before' date should drop today's sessions (modified now).
-        out = mcp_core._call_tool_inner(
-            "search_chat_history", {"query": "redis", "before": "2000-01-01"}
-        )
-        assert "No matching conversations" in out  # EB-7
+        out = mcp_core._call_tool_inner("search_chat_history", {"query": "redis", bound: date})
+        assert "No matching conversations" in out
 
     def test_wide_window_includes_match(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))

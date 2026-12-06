@@ -178,6 +178,14 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # timeout's own message, for the log and the channel mirrors.
 GATEWAY_NOTICE_TOOLS_NOT_READY = "tools_not_ready"
 
+# A harness's credentials refused by the model provider, and cloud credentials
+# still unloadable after the agent was restarted to reload them. Composed cards:
+# the copy is localized, and the provider's own text (Claude Code's sentence,
+# ``AcpError.harness_failure_text``) rides verbatim in ``notice_args["detail"]``.
+# The row's English stays the gateway's, for the log and the channel mirrors.
+GATEWAY_NOTICE_CREDENTIALS_REFUSED = "credentials_refused"
+GATEWAY_NOTICE_CREDENTIALS_RELOAD_FAILED = "credentials_reload_failed"
+
 # The permission mode a harness's session moved to mid-session
 # (``harness_notice_rows``). ``notice_args["mode"]`` is the name the session
 # advertised for the mode, carried verbatim.

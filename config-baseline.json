@@ -2411,7 +2411,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent CWD Allowed Roots",
-      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides.",
+      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned without a cwd still continues in its own run directory.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [
@@ -12059,6 +12059,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.pod_host_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: pod_host_sign_in",
+      "help": "Turn on the 'pod_host_sign_in' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.remote_crew_chat",
       "kind": "core",
       "type": "boolean",
@@ -12308,7 +12322,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Title Instructions",
-      "help": "How the auto-generated title of a dashboard chat should read, in your own words, for example \"Start with the repo name, then a verb\". It replaces only the built-in style (a short title of 3-6 words, no quotes, no punctuation), for the first title and every refresh. The rules around it stay fixed: the conversation is never a task, no tools, SKIP and KEEP, and the title language. A title longer than 12 words (24 characters in Chinese, Japanese or Thai) or written as a sentence is not used, and one longer than 80 characters is cut. Slack and Telegram conversations keep their built-in naming. Empty (default) keeps the built-in style. Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you renamed by hand is never changed. Takes effect on the next title; no restart.",
+      "help": "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation should read, in your own words, for example \"Start with the repo name, then a verb\". It replaces only the built-in style (a short title of 3-6 words, no quotes, no punctuation), for a dashboard chat's first title and every refresh and for a Slack or Telegram conversation's name. The rules around it stay fixed: the conversation is never a task, no tools, and SKIP, plus KEEP and the title language for a dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. Empty (default) keeps the built-in style. Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you renamed by hand is never changed. Takes effect on the next title; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

@@ -54,7 +54,7 @@ The design and its parts are recorded in
 A crew is not a *Remote Crew* — that is another machine running its own Kiro Crew
 gateway, which this one reaches through a tunnel (see [instances.md](instances.md))
 — and not an Issue Radar *crew*, which is that app's own repository work crew
-(see [issue-radar.md](issue-radar.md)).
+(the app runs from its own repository).
 
 See also: [context management § 5](../../architecture/context-management.md#5-crew-mode-crew-page),
 which restates what a member's DM session carries in its context.
@@ -5501,9 +5501,15 @@ in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
 How each conductor replies to a patrol wake is NOT shared: conductor mode,
-watched live, gets one line (`_CONDUCTOR_PATROL_REPLY`, also in the team lead's
-`_SHARED_CONDUCTOR_RULES_BLOCK`), while a Bot, read once or twice a day, says
-nothing unless there is news (its own rule in `conductor.patrol`). The shared
+watched live, gets one line that names an open ask without restating it and keeps
+its `[OPTIONS:]` row unchanged (`_CONDUCTOR_PATROL_REPLY`,
+also in the team lead's `_SHARED_CONDUCTOR_RULES_BLOCK`), while a Bot, read once or
+twice a day, says nothing unless there is news (its own rule in `conductor.patrol`).
+A Slack Conductor thread, where each reply is a new thread message, gets the quiet
+rule too: `_CONDUCTOR_THREAD_REPLY`, picked per turn by surface (the dashboard
+turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
+`conductor_thread`) into the turn's guidance, so it is sent again after a compaction.
+The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
@@ -5530,8 +5536,8 @@ skill drops one of its pointers (`SKILL_POINTERS`), and when `goal-conductor` or
 both work one item for a conductor through `work_brief` and `work_report`, from
 different prompt sources. The work protocol both need (brief first, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
-opens no pull request, a false premise and a `budget:` as `question`, the
-statuses and `reason`, which reports wake the conductor and `progress` before
+opens no pull request, a false premise as `question`, a `budget:` overrun as
+`progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before
 parking, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
 field, dependent calls in a later step) is written once, in
 `agent_parts/spec_prompts.py` `_LEDGER_WORKER_RULES`: `_WORKER_SYSTEM_PROMPT` is

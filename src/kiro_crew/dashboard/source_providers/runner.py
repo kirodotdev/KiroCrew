@@ -30,8 +30,8 @@ from kiro_crew.dashboard.source_providers.contract import SourceProviderError
 # owned by the shared hardened runner (kiro_crew.github_runner) so every
 # gh/glab-spawning surface applies exactly the same trust policy and never
 # drifts. Bound under the historical private names because the source-provider
-# handler is their long-standing import location (issue_radar's glab resolution
-# and the provider tests reach them there).
+# handler is their long-standing import location (the provider tests reach them
+# there).
 from kiro_crew.github_runner import GH_ENV_PASSTHROUGH as _GH_ENV_PASSTHROUGH
 from kiro_crew.github_runner import (
     PROVIDER_EXECUTABLE_CANDIDATES as _PROVIDER_EXECUTABLE_CANDIDATES,

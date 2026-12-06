@@ -144,6 +144,8 @@ const SYSTEM_NOTE_TITLE_KEY = {
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_title',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -184,6 +186,8 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_until_stop_body',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_timed_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway

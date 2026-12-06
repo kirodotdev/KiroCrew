@@ -107,9 +107,9 @@ _STABLE_TEXT = {
 _STABLE_TEXT_SHA256 = {
     "aws_access_note": "d4581a727e2b41ef84f0d8a30221ec5463aa2a77f727e71829e06c3bcb62b390",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
-    "critical_rules": "86e5fd053883ef37d4bffc8702bb8af2b860ad882469405b7df8507a296fb393",
-    "critical_rules_channel": "09f3af0400ec4b690f13edb1941c5df2ccfa483c436fdb4f705e365aff607997",
-    "critical_rules_subagent": "c7e168b1beae6908674fa9d8ce9b605c27928e28ad6c17e89aa496615cb19504",
+    "critical_rules": "f11e1a96e8aa3a942407b313ab1e15365007f389c9abd71c3afe5b1b4d6e06c7",
+    "critical_rules_channel": "50ed60271b0deeaaecef8614f1d3b27ca2b69443363e6f34b598ac18495ecb6e",
+    "critical_rules_subagent": "65872c4bcdf6a0f140c7e41383226605210eb304e5216f418f4d1c1b1d7879c3",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
     "member_how_you_work": "f0e7cb96c704aca40a3b4a7c386d65591698eb48fa718563bbd16c77a2d7d227",
     "member_how_you_work_unavailable": "238b04903bf3021556dea3ea0af603d2e4e97eaabb49475a357402258d8165ca",

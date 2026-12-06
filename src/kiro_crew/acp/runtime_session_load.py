@@ -62,6 +62,7 @@ from kiro_crew.acp.mcp_start_wait import (
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
+from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
@@ -140,6 +141,7 @@ async def load_session(
     harness_options: Mapping[str, Any] | None = None,
     harness_state: Any = None,
     crew_web_port: int = 0,
+    phases: dict[str, float] | None = None,
 ) -> AcpSessionHandle:
     """Resume a prior session via session/load — mirrors AcpClient.
 
@@ -190,6 +192,10 @@ async def load_session(
     :func:`_park_in_start_agent`, so Kiro Crew's servers connect ahead of the
     agent's own and the first prompt does not wait behind them. Every other
     resume sends the one load it always sent.
+
+    ``phases`` takes this load's steps as ``create_session`` takes its own, inside
+    the provider's ``session_load``: ``session_load.compose``, ``.rpc``, ``.mode`` and
+    ``.mcp_ready``. A load has no start gate, and the park above is in none of them.
     """
     if self._harness.per_session_state and harness_state is None:
         # A host whose sessions each carry their own setup; see create_session.
@@ -208,6 +214,7 @@ async def load_session(
             focus_resume=focus_resume,
             harness_options=harness_options,
             crew_web_port=crew_web_port,
+            phases=phases,
         )
     if self.acp_backend == ACP_BACKEND_KAS and resume_sid not in getattr(
         self, "_record_keeping_sessions", ()
@@ -238,6 +245,7 @@ async def load_session(
                 harness_options=harness_options,
                 harness_state=harness_state,
                 crew_web_port=crew_web_port,
+                phases=phases,
             )
     if not self._initialized:
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
@@ -256,6 +264,7 @@ async def load_session(
         raise AcpResumeNotRestored(
             f"session/load of {resume_sid} refused: a Bot-chat close of it is still pending"
         )
+    compose_t0 = time.monotonic()
     agent = await self._source_agent(agent)
     # The effective agent, checked before anything is acquired, as create_session()
     # does: a resume that names no agent inherits the spawn agent.
@@ -627,6 +636,7 @@ async def load_session(
 
         load_params = await hold_session_params(self.acp_backend, active_agent, load_params)
     budget = await self._session_start_budget()
+    _add_start_phase(phases, "session_load.compose", compose_t0)
     if parking is not None:
         await self._park_in_start_agent(resume_sid, parking, budget)
     # Before the request, as on session/new, and after the park, whose release
@@ -658,6 +668,7 @@ async def load_session(
     loaded_session_id = ""
     if require_replay:
         self._load_replay_frames[resume_sid] = 0
+    rpc_t0 = time.monotonic()
     try:
         # session/load is gated by the SAME MCP (re-)initialization as
         # session/new — kiro-cli re-initializes the session's servers on
@@ -699,6 +710,7 @@ async def load_session(
         # Read the staged MCP reports before the finally below clears them.
         raise self._session_start_stalled(exc, restore_method, wire_servers) from exc
     finally:
+        _add_start_phase(phases, "session_load.rpc", rpc_t0)
         buffered_init = self._finish_session_init(loaded_session_id)
         replayed_turn_frames = self._load_replay_frames.pop(resume_sid, 0)
         if not loaded_session_id:
@@ -923,14 +935,18 @@ async def load_session(
         staged_before_switch = handle.queued_frame_count()
         reported_before_switch = handle.mcp_session_report().fold_mark()
         self._switched_model_record().pop(resume_sid, None)
-        activated_alias = await self._activate_mode_bracketed(
-            resume_sid,
-            mode_agent,
-            budget=budget,
-            payload_snapshot=payload_snapshot,
-            wire_registered=kas_agents is not None,
-            mode_id=mode_wire,
-        )
+        mode_t0 = time.monotonic()
+        try:
+            activated_alias = await self._activate_mode_bracketed(
+                resume_sid,
+                mode_agent,
+                budget=budget,
+                payload_snapshot=payload_snapshot,
+                wire_registered=kas_agents is not None,
+                mode_id=mode_wire,
+            )
+        finally:
+            _add_start_phase(phases, "session_load.mode", mode_t0)
         set_mode_ran = True
         handle.active_agent = mode_agent
         await self._served_default_after_mode(handle, resume_sid)
@@ -970,23 +986,29 @@ async def load_session(
     # before the queue was registered above, so only genuine init frames
     # remain to drain here. MCP-free runtimes skip the no-report ceiling.
     # After a real mode SWITCH, staged reports are pre-switch — don't arm.
-    if self._harness.notification_aliases.mcp_readiness:
-        await self._wait_managed_mcp(
-            handle,
-            load_params,
-            active_agent,
-            budget,
-            staged_before_switch if mode_switched else 0,
-            start_priority,
-            focus_resume=focus_resume,
-        )
-    elif self._expect_mcp_reports and self._host_sends_mcp_init:
-        await handle.drain_init(stale_report_frames=staged_before_switch if mode_switched else 0)
-        from kiro_crew.acp.crew_servers_wait import wait_crew_servers  # call-time: facade
+    mcp_t0 = time.monotonic()
+    try:
+        if self._harness.notification_aliases.mcp_readiness:
+            await self._wait_managed_mcp(
+                handle,
+                load_params,
+                active_agent,
+                budget,
+                staged_before_switch if mode_switched else 0,
+                start_priority,
+                focus_resume=focus_resume,
+            )
+        elif self._expect_mcp_reports and self._host_sends_mcp_init:
+            await handle.drain_init(
+                stale_report_frames=staged_before_switch if mode_switched else 0
+            )
+            from kiro_crew.acp.crew_servers_wait import wait_crew_servers  # call-time: facade
 
-        await wait_crew_servers(handle)
-    else:
-        await handle.drain_init(no_report_ceiling=0.0)
+            await wait_crew_servers(handle)
+        else:
+            await handle.drain_init(no_report_ceiling=0.0)
+    finally:
+        _add_start_phase(phases, "session_load.mcp_ready", mcp_t0)
     # The load has read every frame it counts: the queue now waits for a turn.
     # No turn can be running yet, since the handle has not been handed out.
     set_parked(self._session_queues.get(resume_sid), True)
@@ -1180,7 +1202,10 @@ async def _wait_managed_mcp(
                 # is a sign-in problem, not a transient one: say so now rather
                 # than let the retry ladder meet the same wall. Only Crew-owned
                 # auth can be checked here; kiro-cli owns a cli-owned relay's.
-                if self._kas_host_auth and await sign_in_refused(self._kas_served_token_digest):
+                if self._kas_host_auth and await sign_in_refused(
+                    self._kas_served_token_digest,
+                    bundle=bool(getattr(self.kas_spawn_route, "bundle", False)),
+                ):
                     raise AcpAuthRequired(
                         host_auth.signed_out_message(self.acp_backend, route=self.kas_spawn_route),
                         backend=self.acp_backend,

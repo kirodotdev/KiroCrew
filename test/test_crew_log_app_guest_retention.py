@@ -1,11 +1,11 @@
-"""An app's own crew-log entries are kept the way the owner-served fold's are.
+"""An app's own crew-log entries are kept the way a retired type's are.
 
 An installed app appends its own ``app:<name>/<action>`` entries into the session crew log
 of a chat slot it owns and reads them back over every unit of that slot
 (``apps/chat_slot_crew_log.py``). No carry holds them, so once the slot moves to a new
 session a unit holding one is not closed ``superseded`` (``emit_session._uncarried_holders``)
 and the sweep does not collect a ``superseded`` unit holding one
-(``store_retention._still_expired``), exactly as for a ``radar/recorded`` entry. A unit
+(``store_retention._still_expired``), exactly as for a retired ``radar/recorded`` entry. A unit
 that cannot be read for that is kept the same way, and a unit holding no such entry still
 expires. The entry is recognized by the schema's guest namespace, so a turn's text that
 spells a guest type keeps nothing.
@@ -18,6 +18,7 @@ import time
 
 import pytest
 from crew_log_drain import assert_drained, settle
+from crew_log_retired_entries import RADAR_RECORDED, earlier_build_owning_retired_types
 from crew_log_type_helpers import minimal_data
 
 from kiro_crew import crew_log as lg
@@ -36,16 +37,6 @@ SLOT = "chat-guest"
 #: The session key SLOT's own dashboard turns run under; its ledger spelling is SLOT.
 SLOT_SESSION_KEY = f"dashboard:{SLOT}"
 DAY_MS = 86_400_000
-#: One ``radar/recorded`` entry, the owner-served fold's type, shaped as the Issue Radar
-#: crew store writes it: the case an app's entry must match.
-_RADAR = {
-    "crew_id": "c_0a1b2c3d",
-    "owner": "kirodotdev",
-    "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-    "number": 2251,
-    "event": "investigating",
-    "event_kind": "investigate",
-}
 
 
 @pytest.fixture(autouse=True)
@@ -196,7 +187,7 @@ def test_a_superseded_unit_with_no_app_entry_still_expires(split, memory):
 
 @pytest.mark.parametrize("held", ["radar", "app"])
 def test_a_unit_that_cannot_be_read_for_it_is_kept_by_the_close_and_the_sweep(held):
-    """An app's entry fails closed exactly as the owner-served fold's does.
+    """An app's entry fails closed exactly as a retired type's does.
 
     The older segment holds an over-cap record before the entry, so neither the emitter's
     keep nor the sweep's guard can see the entry or prove the unit holds nothing to keep.
@@ -204,7 +195,8 @@ def test_a_unit_that_cannot_be_read_for_it_is_kept_by_the_close_and_the_sweep(he
     log = CrewLog.create(lg.KIND_SESSION, UNIT, owner="default", agent="kirocrew")
     log.append("session/opened", _opened(), src="gateway")
     if held == "radar":
-        log.append("radar/recorded", _RADAR, src="gateway")
+        with earlier_build_owning_retired_types():
+            log.append("radar/recorded", RADAR_RECORDED, src="gateway")
     else:
         _guest(log)
     _close_superseded_long_ago(log)

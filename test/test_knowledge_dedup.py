@@ -33,8 +33,8 @@ def _add_upload(store, name, content_hash, vec, sig="sig1",
         title=name, content="body", item_type="document", source_id=sid,
         content_hash=content_hash, embedding=floats_to_bytes(vec))
     store.db.execute(
-        "UPDATE items SET embedding_sig = ?, created_at = ? WHERE id = ?",
-        (sig, created_at, iid))
+        "UPDATE items SET embedding_sig = ?, created_at = ?, updated_at = ? WHERE id = ?",
+        (sig, created_at, created_at, iid))
     store.db.execute("UPDATE sources SET updated_at = ? WHERE id = ?", (created_at, sid))
     store.db.commit()
     return sid, iid
@@ -57,8 +57,8 @@ def _add_folder_file(store, file_path, content_hash, vec, sig="sig1", mtime=1000
         title=file_path.rsplit("/", 1)[-1], content="body", item_type="document",
         source_id=sid, content_hash=content_hash, embedding=floats_to_bytes(vec))
     store.db.execute(
-        "UPDATE items SET embedding_sig = ?, created_at = ? WHERE id = ?",
-        (sig, created_at, iid))
+        "UPDATE items SET embedding_sig = ?, created_at = ?, updated_at = ? WHERE id = ?",
+        (sig, created_at, created_at, iid))
     store.db.execute(
         "INSERT INTO folder_file_state "
         "(source_id, file_path, content_hash, mtime, item_ids, last_seen, status) "
@@ -301,21 +301,20 @@ class TestPriority:
         assert winner.source_id == "f"
         assert loser.source_id == "u"
 
-    def test_newest_wins_within_class(self):
+    @pytest.mark.parametrize(
+        "recency, resident_since, want",
+        [
+            pytest.param(2.0, 1.0, "b", id="newest_wins_within_class"),
+            pytest.param(1.0, 5.0, "a", id="oldest_resident_breaks_mtime_tie"),
+        ],
+    )
+    def test_pick_winner(self, recency, resident_since, want):
         a = self._doc(source_id="a", source_type="local_file", filename="x",
                       recency=1.0, resident_since=1.0)
         b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=2.0, resident_since=1.0)
+                      recency=recency, resident_since=resident_since)
         winner, _ = pick_winner(a, b)
-        assert winner.source_id == "b"
-
-    def test_oldest_resident_breaks_mtime_tie(self):
-        a = self._doc(source_id="a", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=1.0)
-        b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=5.0)
-        winner, _ = pick_winner(a, b)
-        assert winner.source_id == "a"
+        assert winner.source_id == want
 
     def test_cross_format_prefers_better_recall_format(self):
         # Same doc as docx + pdf, both in folders (persistent); the pdf is NEWER.
@@ -709,8 +708,8 @@ class TestDedupDocument:
         for iid, sig, created in zip(ids, (None, "s1", "s2"),
                                      ("2026-03-01T00:00:00", "2026-02-01T00:00:00",
                                       "2026-04-01T00:00:00")):
-            store.db.execute("UPDATE items SET embedding_sig = ?, created_at = ? "
-                             "WHERE id = ?", (sig, created, iid))
+            store.db.execute("UPDATE items SET embedding_sig = ?, created_at = ?, "
+                             "updated_at = ? WHERE id = ?", (sig, created, created, iid))
         store.db.execute(
             "INSERT INTO folder_file_state (source_id, file_path, content_hash, mtime, "
             "item_ids, last_seen, status) VALUES (?, '/p/multi.md', 'b', 1.0, ?, "
@@ -1197,7 +1196,8 @@ class TestOneDocumentManyLocations:
                  patch.object(dd, "find_duplicates", return_value=fake), \
                  patch.object(dd, "_audit_collapse"), \
                  patch.object(dd, "_collapse_doc",
-                              side_effect=lambda st, lo, wi: collapsed.append(lo.source_id)):
+                              side_effect=lambda st, lo, wi: (
+                                  collapsed.append(lo.source_id) or True)):
                 results = dedup_sweep(store, apply=True, certain_only=True)
 
             assert collapsed == ["l1"], "only the exact match may be applied"

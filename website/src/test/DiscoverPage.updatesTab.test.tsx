@@ -17,6 +17,9 @@
  *   every row.
  * - The zero-updates state: check-mark empty state with a back-to-Featured
  *   action, and no count badge on the tab.
+ * - The "Permissions waiting for approval" list: only enabled, available apps
+ *   with an entry waiting, each row's button opening that app's detail page,
+ *   and no count on the tab.
  *
  * `useAppsData` is mocked (data derivation is pinned in its own tests);
  * `useAppUpdates` runs REAL against a deferred `api.updateApp` so the
@@ -428,5 +431,46 @@ describe('Updates sub-page — empty state', () => {
     renderDiscover('/apps/-/updates')
     expect(rowUpdateButtons()).toHaveLength(2)
     expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
+  })
+})
+
+describe('Updates sub-page — permissions waiting', () => {
+  // An installed app whose update declared one api entry outside its approved
+  // set: its detail page shows the approve banner (`hasPermissionsWaiting`).
+  const waiting = (over: Record<string, unknown> = {}) => ({
+    name: 'weather', displayName: 'Weather', version: '1.1.0', origin: 'local', enabled: true,
+    manifest: { permissions: { api: ['/api/sessions', '/api/chat'] } },
+    approvedGrants: { api: ['/api/sessions'] },
+    ...over,
+  }) as unknown as AppsData['apps'][number]
+
+  it("lists each enabled app with permissions waiting, below the all-current state, and opens that app's detail page", () => {
+    mocks.appsData.mockReturnValue(baseData({
+      apps: [
+        waiting(),
+        waiting({ name: 'maps', displayName: 'Maps', enabled: false }),
+        waiting({ name: 'clock', displayName: 'Clock', approvedGrants: { api: ['/api/sessions', '/api/chat'] } }),
+        waiting({ name: 'radio', displayName: 'Radio', unavailable: { reason: 'missing' } }),
+      ],
+      installedApps: [], updatables: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
+    const list = screen.getByRole('region', { name: 'app.app_permissions_waiting' })
+    const open = within(list).getAllByRole('button')
+    // Only the enabled app with an entry waiting: not the disabled, approved or unavailable one.
+    // Its button reads the bell note's words, named with the row's app.
+    expect(open).toHaveLength(1)
+    expect(open[0]).toHaveAccessibleName('components.notifications.systemNote.app_permissions_waiting_link Weather')
+    fireEvent.click(open[0])
+    expect(mocks.openDetail).toHaveBeenCalledWith('weather', expect.anything())
+    // The list is not a count: the tab still wears none.
+    expect(within(updatesTab()).queryByText('1')).not.toBeInTheDocument()
+  })
+
+  it('shows no list while nothing waits', () => {
+    renderDiscover('/apps/-/updates')
+    expect(rowUpdateButtons()).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: 'app.app_permissions_waiting' })).not.toBeInTheDocument()
   })
 })

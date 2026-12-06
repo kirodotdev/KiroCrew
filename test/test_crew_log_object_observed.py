@@ -387,6 +387,9 @@ class _DecliningService:
         self.loop = loop
         self.publish = publish
 
+    async def align_monitor_budget_clock(self, monitor_id):
+        return None
+
     async def stop_monitor_if_budget_exhausted(self, monitor_id, *, now):
         return False
 

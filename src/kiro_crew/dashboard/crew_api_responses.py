@@ -656,7 +656,7 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
         return None
     harness_turn, turn_session = turn_gate_target(state, slot.key)
     blocked = await reject_if_kiro_unverified(
-        request, harness_turn=harness_turn, session_key=turn_session
+        request, harness_turn=harness_turn, session_key=turn_session, rewrites_history=False
     )
     if blocked is None:
         return None

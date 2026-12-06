@@ -181,25 +181,21 @@ class TestDispatch:
 
 
 class TestResolve:
-    def test_resolve_prefers_args(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "profile, region, want",
+        [
+            pytest.param("cliprof", "eu-west-1", ("cliprof", "eu-west-1"), id="prefers_args"),
+            pytest.param("", "", ("saved", "us-west-2"), id="falls_back_to_config"),
+        ],
+    )
+    def test_resolve(self, monkeypatch, profile, region, want):
         monkeypatch.setattr(
             CloudConfig,
             "load",
             classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
         )
-        p, r = cli_cloud._resolve(_args(profile="cliprof", region="eu-west-1"))
-        assert p == "cliprof"
-        assert r == "eu-west-1"
-
-    def test_resolve_falls_back_to_config(self, monkeypatch):
-        monkeypatch.setattr(
-            CloudConfig,
-            "load",
-            classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
-        )
-        p, r = cli_cloud._resolve(_args(profile="", region=""))
-        assert p == "saved"
-        assert r == "us-west-2"
+        p, r = cli_cloud._resolve(_args(profile=profile, region=region))
+        assert (p, r) == want
 
     def test_resolve_tag_uses_last(self, monkeypatch):
         monkeypatch.setattr(

@@ -71,6 +71,7 @@ from kiro_crew.discord.attachments import (
 )
 from kiro_crew.discord.commands import (
     ConversationState,
+    after_bot_mention,
     build_help_text,
     is_bare_mid_turn_override,
     parse_command,
@@ -533,6 +534,8 @@ class DiscordDispatcher:
         thread_id = msg.thread_id or ""
         scope_id = self._scope_id(user_id, thread_id)
         text = msg.text
+        if interpret_commands:
+            text = after_bot_mention(text, getattr(self.client, "bot_user_id", ""))
         native_session_key = self._session_key(user_id, thread_id)
 
         async def _resolve_refused_route() -> RoutingDecision:
@@ -575,7 +578,7 @@ class DiscordDispatcher:
                 True
                 if monitor_completion is not None
                 or reply is not None
-                or (interpret_commands and _commands.is_privacy_message(msg.text))
+                or (interpret_commands and _commands.is_privacy_message(text))
                 else _refused_turn_restricted
             ),
         ):

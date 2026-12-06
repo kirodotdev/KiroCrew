@@ -554,6 +554,7 @@ def test_timeouts_on_two_servers_still_cut_the_execution_cap() -> None:
             running=10,
             healthy_in_flight=6,
             attributable_timeout_rate=0.4,
+            attributable_timeouts=4,
             slow_or_failing_keys=2,
         )
     )

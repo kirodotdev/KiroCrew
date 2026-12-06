@@ -4448,8 +4448,8 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every first-party app's agent tools — Design Tweak's (whose pin row froze them when its
-wheel copy was deleted), Issue Radar's, Dev Fleet's and Ops Mission Control's — are
+Every first-party app's agent tools (Design Tweak's and Issue Radar's, whose pin rows
+froze them when their wheel copies were deleted, Dev Fleet's and Ops Mission Control's) are
 declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
@@ -6694,6 +6694,11 @@ publisher (`messaging/identity.py`, the same boundary that rewrites
 `session_pid_<pid>.txt`) covers each surface that drives a user turn, and
 `AcpSessionProvider.stream` covers the sessions no surface publishes for — which
 is where a subagent's turns live, the session type the token exists to protect.
+A KAS process spawned for a tool-less agent (`kirocrew-lite`) is the exception:
+it switched MCP off (`AcpRuntime._mcp_switched_off`), so no stub of any session on
+it ever registers, and `AcpSessionProvider.reclaim` and `rekey` send it no claim
+(`acp/session_provider_claim._starts_no_mcp_server`). `rekey` still moves the
+token's signed mapping, which is read with no daemon.
 
 **And replayed when the gateway spawns a daemon.** A turn can run for a long time,
 and a daemon restarted in the middle of it would leave every identity-bound tool
@@ -7666,8 +7671,7 @@ whichever caller's stub left last.
   the description: `cron_update` `clear_skip_dates: true`, `cron_secret_request`
   `withdraw: true`, `monitor_update` `judge: {"wake_when": "", "quiet_when": ""}`,
   `propose_change` `clear: true` (`folder.steering`) and `clear: [<field>]`
-  (`template.update`), `artifact_update` `clear_tags: true`,
-  `issue_radar_crew_record` `clear: ["labels_applied"]`.
+  (`template.update`) and `artifact_update` `clear_tags: true`.
 
 ## Troubleshooting
 

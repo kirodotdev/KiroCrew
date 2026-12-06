@@ -116,6 +116,7 @@ def build_message(
     include_channel_history: bool = True,
     quick_prompts: bool = True,
     shared_crew: bool = False,
+    conductor_thread: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
 ) -> tuple[str, HookResult]:
@@ -140,6 +141,9 @@ def build_message(
     says, before the request (after the ``[CURRENT USER]`` line when
     *user_display_name* is passed), that a stored fact about a person may be
     about someone else (``shared_crew.speaker.TURN_NOTE``).
+
+    Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
+    guidance then carries that surface's patrol-reply rule.
 
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
@@ -1224,6 +1228,7 @@ def build_message(
         agent=agent,
         minimal_context=minimal_context,
         producer_is_user_facing=directive_user_origin,
+        conductor_thread=conductor_thread,
     )
 
     # A warm session (or a cold ``session/load`` resume) carries prior context

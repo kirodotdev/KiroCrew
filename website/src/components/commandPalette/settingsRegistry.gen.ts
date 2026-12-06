@@ -2292,7 +2292,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.title-instructions",
     "label": "Title Instructions",
     "labelKey": "pages.settings.chatPanel.title_instructions",
-    "hint": "How a dashboard chat title should read, in your own words, for example “Start with the repo name, then a verb”. It replaces only the built-in style, for the first title and every refresh. A title longer than 12 words (24 characters in Chinese, Japanese or Thai) or written as a sentence is not used, and one longer than 80 characters is cut. The rules shown under See the full prompt stay fixed, and a title you renamed yourself never changes.",
+    "hint": "How an auto-generated title should read, in your own words, for example “Start with the repo name, then a verb”. It replaces only the built-in style, for a dashboard chat's first title and every refresh and for the name of a Slack or Telegram conversation. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 in a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. The rules shown under See the full prompt stay fixed, and a title you renamed yourself never changes.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -2771,6 +2771,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "agent.session_control"
+  },
+  {
+    "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+    "label": "Let Dev Fleet test machines use this computer's sign-in",
+    "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
+    "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+    "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.mark-out-of-date-dashboard-fields",

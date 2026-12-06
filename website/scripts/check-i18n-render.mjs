@@ -884,7 +884,7 @@ async function main() {
   }
 
   const partial = !!(ONLY_SURFACE || ONLY_LOCALE)
-  process.exit(reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces }))
+  process.exitCode = reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces })
 }
 
 /**

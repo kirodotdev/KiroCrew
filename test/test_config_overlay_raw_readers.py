@@ -130,3 +130,52 @@ def test_the_voice_fallback_reads_the_overlay(tmp_path: Path, monkeypatch) -> No
     handler_mod.load_voice_reply_config(None)
 
     assert handler_mod._vc.auto_speak is True
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "expected"),
+    [
+        pytest.param(None, 7, 7, id="overlay-only"),
+        pytest.param(5, 7, 7, id="overlay-wins"),
+        pytest.param(5, None, 5, id="base-only"),
+        pytest.param(None, None, 3, id="default"),
+    ],
+)
+def test_the_background_turn_cap_reads_the_overlay(
+    tmp_path: Path, monkeypatch, base, local, expected
+) -> None:
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"dashboard": {"max_background_turns": value}})
+
+    class _State:
+        MAX_BACKGROUND_TURNS = 3
+        MAX_BACKGROUND_TURNS_CEIL = 16
+        _log = __import__("logging").getLogger("test")
+
+    assert dashboard_services.effective_max_background_turns(_State()) == expected
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "expected"),
+    [
+        pytest.param(None, 2, 2, id="overlay-only"),
+        pytest.param(4, 2, 2, id="overlay-wins"),
+        pytest.param(4, None, 4, id="base-only"),
+        pytest.param(None, None, -1, id="default"),
+    ],
+)
+def test_the_xdist_auto_cap_reads_the_overlay(
+    tmp_path: Path, monkeypatch, base, local, expected
+) -> None:
+    from kiro_crew import resource_status
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"resource_limits": {"xdist_auto_cap": value}})
+
+    assert resource_status._xdist_cap_config() == expected

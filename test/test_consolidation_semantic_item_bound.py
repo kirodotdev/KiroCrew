@@ -1522,7 +1522,7 @@ def _v1_summary(*, written: int = 0, deleted: int = 0, skipped: int = 0, refused
     return (
         f"Semantic consolidation: {written} written, {deleted} deleted, {skipped} skipped "
         "(no value), "
-        f"{refused} refused, 0 protected (standing rule), 0 absent, 0 unreadable, "
+        f"{refused} refused, 0 protected (standing or person-saved), 0 absent, 0 unreadable, "
         "0 stale-skipped (compare-and-delete no-op), "
         "0 withheld (delete of a key not in the rendered table)"
     )

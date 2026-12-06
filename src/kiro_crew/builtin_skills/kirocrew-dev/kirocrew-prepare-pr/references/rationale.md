@@ -164,8 +164,24 @@ from reading shared state:
   handled as bytes: cleaned like `git commit -F`, passed through the
   prepare-commit-msg and commit-msg hooks (`git hook run`, with an index of the
   squash's tree and `GIT_EDITOR=:`), cleaned again as `commit.cleanup` says, and
-  refused if that leaves it empty. A git older than 2.36 cannot run hooks by
-  name, so it refuses when such a hook exists instead of skipping it.
+  refused if that leaves it empty. A git older than 2.36 has no `git hook run`,
+  so the guard starts each hook as that command does: the executable file
+  `git rev-parse --git-path hooks/<name>` names, from the top of the worktree,
+  stdin from the null device, its output on stderr, and the variables git adds
+  for a hook (`GIT_EXEC_PATH`, `GIT_PREFIX`, the exec path first on `PATH`, and
+  `GIT_DIR` where the worktree's `.git` is a file, as in a linked worktree). A
+  hook name with no slash (`core.hooksPath=.`) is looked up on `PATH`, as git
+  looks it up, so neither runs the file at the top of the worktree unless an
+  empty `PATH` entry names that directory, and a file found with no `#!` line
+  goes to the shell by the name found. Each hook
+  is found right before it runs, as each `git hook run` finds it, so a
+  prepare-commit-msg that installs commit-msg or moves `core.hooksPath` is
+  seen. Each stays in the guard's process group and is stopped like every other
+  child, so a child it started in the background can outlive a squash refused at
+  the bound, as with a stopped `git hook run`. On
+  Windows a hook is a `#!` script that only git's own launcher starts, so there
+  it refuses when such a hook, or the `<name>.exe` Git for Windows runs when the
+  hook file is absent, exists instead of skipping it.
   Pre-commit hooks do not run, because they ran when the squashed commits were
   made. The branch ref (named once, never HEAD) then moves exactly once, by
   compare-and-swap from the vetted tip, and the outcome is read back from the

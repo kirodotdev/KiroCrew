@@ -89,9 +89,7 @@ def _read(**fields: Any) -> dict[str, Any]:
     return dashboard_frame.read_payload(fields or {"open_prs": 7}, agentic=[], seq=1)
 
 
-# --------------------------------------------------------------------------- #
 # 1. Where an error lands in the agent's own page
-# --------------------------------------------------------------------------- #
 
 
 def test_a_position_in_the_composed_document_maps_to_the_pages_own_line():
@@ -128,9 +126,7 @@ def test_a_page_whose_text_also_appears_in_the_frame_is_still_found_where_it_sit
     assert doc.html.splitlines()[doc.first_line] == "html"
 
 
-# --------------------------------------------------------------------------- #
 # 2. Which events are errors
-# --------------------------------------------------------------------------- #
 
 
 def _exception(
@@ -434,9 +430,7 @@ def test_only_the_load_of_the_page_document_counts():
     assert c.loaded
 
 
-# --------------------------------------------------------------------------- #
 # 2b. The pipe
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -464,9 +458,7 @@ def test_an_oversize_message_is_dropped_whole_and_the_stream_stays_in_step(monke
             os.close(fd)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The verdict
-# --------------------------------------------------------------------------- #
 
 
 def _verdict(collector: _Collector, page: str = "x") -> dashboard_verify.Verification:
@@ -602,9 +594,7 @@ def test_a_query_after_a_redacted_credential_is_still_cut():
     assert "PAGEDATA" not in _verdict(c).notes[0]
 
 
-# --------------------------------------------------------------------------- #
 # 3b. A library the run could not fetch
-# --------------------------------------------------------------------------- #
 
 
 _CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4"
@@ -819,9 +809,7 @@ def test_the_wire_form_is_plain_json():
     }
 
 
-# --------------------------------------------------------------------------- #
 # 3b. What the dashboard's secret filter did to the page
-# --------------------------------------------------------------------------- #
 
 #: What the filter writes in place of what it takes out.
 MARK = "[REDACTED: credential]"
@@ -912,9 +900,7 @@ def test_the_first_difference_is_where_the_texts_part(before, after, expected):
     assert dashboard_verify._first_difference(before, after) == expected
 
 
-# --------------------------------------------------------------------------- #
 # 4. Which browser
-# --------------------------------------------------------------------------- #
 
 
 def _executable(path: Path) -> Path:
@@ -1062,9 +1048,7 @@ def test_no_browser_is_none(monkeypatch):
     assert dashboard_verify.find_browser() is None
 
 
-# --------------------------------------------------------------------------- #
 # 5. Every way a run is skipped
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -1282,9 +1266,7 @@ def test_an_exit_message_loses_its_paths_and_its_log_prefix():
     )
 
 
-# --------------------------------------------------------------------------- #
 # 6. The whole pipeline, against a fake browser
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1816,9 +1798,7 @@ def test_a_browser_that_never_answers_is_killed_and_timed_out(monkeypatch, tmp_p
     assert dashboard_verify._UNUSABLE == {}, "a slow browser was written off for good"
 
 
-# --------------------------------------------------------------------------- #
 # 7. A real browser
-# --------------------------------------------------------------------------- #
 
 _CLEAN = (
     '<div data-dashboard-field="open_prs"></div>\n'

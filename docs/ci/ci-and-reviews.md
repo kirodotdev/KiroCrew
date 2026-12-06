@@ -901,12 +901,18 @@ Turning selection off on them is safe.
   watcher's main-red issue was open and named its file when the row was
   recorded (`main_red`); the file failed on another branch within three days
   (`shared`); another branch failed the file and passed it on a rerun within 14
-  days (`flake`); or a main-red issue the watcher wrote named the file while the
-  run was created, open or closed since (`from_main`). The last two are decided
-  at report time by `scripts/ci_test_selection_ledger_causes.py`, from the
-  ledger and from `notes.jsonl`, where each pass writes the spans of the
-  main-red issues it listed in its one issues request. A rerun on the failure's
-  own branch is no flake, and notes that do not read as notes label nothing. A
+  days, or, of a Windows failure, the shard retry passed a test of its file on
+  another branch at another head within 14 days (`flake`); or a main-red issue
+  the watcher wrote named the file while the run was created, open or closed
+  since (`from_main`). The last two are decided at report time by
+  `scripts/ci_test_selection_ledger_causes.py`, from the ledger and from
+  `notes.jsonl`, where each pass writes the spans of the main-red issues it
+  listed in its one issues request. Before the pass reads, the night script
+  writes each restored `retries.jsonl` row that passed its retry there as a
+  `retried` note, kept 90 days like a span where the rows are kept seven, so a
+  flake stays one after its record is gone. A rerun or a retry on the failure's
+  own branch, or a retry at its head or on a fork, is no flake, a retry clears
+  no Linux failure, and notes that do not read as notes label nothing. A
   poisoned shard's rows stay in the ledger and are no evidence that their files
   fail elsewhere, and the summary's miss tables and Windows-only failure count
   show the shard as one event. A Windows miss that stays counted, was never

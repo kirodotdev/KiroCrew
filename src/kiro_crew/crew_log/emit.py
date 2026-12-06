@@ -256,11 +256,9 @@ from kiro_crew.crew_log.emit_surfaces import (  # noqa: F401
     on_ledger_recorded,
     on_object_observed,
     on_panel_published,
-    on_radar_recorded,
     on_waiting_changed,
     on_work_recorded,
     panel_entry_fits,
-    radar_entry_fits,
     work_entry_fits,
 )
 from kiro_crew.crew_log.emit_text import (  # noqa: F401
@@ -351,7 +349,7 @@ from kiro_crew.crew_log.emit_turn import (  # noqa: F401
 #   ``emit_turn`` -- a turn's start and end, messages, request, context, steps, tools,
 #       approvals, plan, model, compaction, and background model calls
 #   ``emit_children`` -- subagent entries on the dispatching session's log
-#   ``emit_surfaces`` -- ledger, object, radar, work, panel, dashboard, card and guide
+#   ``emit_surfaces`` -- ledger, object, work, panel, dashboard, card and guide
 #       entries, and an app's own guest entries
 #   ``emit_crew`` -- the crew kind's dispatch and report entries
 

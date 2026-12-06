@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from crew_log_drain import assert_drained
+from crew_log_retired_entries import RADAR_RECORDED, earlier_build_owning_retired_types
 from crew_log_type_helpers import minimal_data
 from off_loop_helpers import off_loop
 
@@ -1208,18 +1209,6 @@ def test_a_superseded_close_inside_the_window_is_kept():
     assert CrewLog.exists(lg.KIND_SESSION, SESSION)
 
 
-#: One ``radar/recorded`` entry, the type the owner-served fold reads, shaped as the
-#: Issue Radar crew store writes it.
-_RADAR = {
-    "crew_id": "c_0a1b2c3d",
-    "owner": "kirodotdev",
-    "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-    "number": 2251,
-    "event": "investigating",
-    "event_kind": "investigate",
-}
-
-
 def _split_before_last_entry(unit_id: str = SESSION) -> None:
     """Move *unit_id*'s newest entry into a segment of its own, the header with it.
 
@@ -1236,7 +1225,7 @@ def _split_before_last_entry(unit_id: str = SESSION) -> None:
 
 
 def test_a_superseded_unit_whose_radar_entry_sits_in_a_small_older_segment_is_kept():
-    """The owner-served fold is never carried, so its entries have no other record.
+    """No fold carries a retired entry, and the legacy read hands it back, so it is kept.
 
     The radar entry sits in the older segment, no larger than the tail window, and the
     close alone in the newest one, so neither the window nor a scan that skips a small
@@ -1244,7 +1233,8 @@ def test_a_superseded_unit_whose_radar_entry_sits_in_a_small_older_segment_is_ke
     """
     log = CrewLog.create(lg.KIND_SESSION, SESSION, owner=CREW, agent="kirocrew")
     log.append("session/opened", _opened(resumed=False), src="gateway")
-    log.append("radar/recorded", _RADAR, src="gateway")
+    with earlier_build_owning_retired_types():
+        log.append("radar/recorded", RADAR_RECORDED, src="gateway")
     _append_at(log, "session/closed", {"reason": "superseded"}, store.now_ms() - int(90 * DAY_MS))
     del log
     _split_before_last_entry()
@@ -1260,9 +1250,13 @@ def test_a_superseded_unit_whose_radar_entry_sits_in_a_small_older_segment_is_ke
 
 
 def test_a_superseded_unit_that_gains_a_radar_entry_after_its_close_is_kept():
-    """A radar write names no slot, so nothing hands one aimed at a closed unit on."""
+    """The sweep reads the entry, not the close: one an earlier build appended later is kept.
+
+    An earlier build, run after this one closed the unit, writes it where it named.
+    """
     log = _closed_session(closed_days_ago=90, reason="superseded")
-    log.append("radar/recorded", _RADAR, src="gateway")
+    with earlier_build_owning_retired_types():
+        log.append("radar/recorded", RADAR_RECORDED, src="gateway")
     del log
 
     assert store.sweep_expired(30) == (0, 0)
@@ -1278,7 +1272,8 @@ def test_a_radar_entry_landing_between_the_listing_and_the_removal_keeps_the_uni
 
     def _radar_then_remove(kind: str, unit_id: str, **kwargs):
         late = CrewLog.open(lg.KIND_SESSION, unit_id)
-        late.append("radar/recorded", _RADAR, src="gateway")
+        with earlier_build_owning_retired_types():
+            late.append("radar/recorded", RADAR_RECORDED, src="gateway")
         del late
         landed.append(unit_id)
         return real_remove(kind, unit_id, **kwargs)

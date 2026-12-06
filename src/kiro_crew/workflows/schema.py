@@ -16,10 +16,8 @@ Leaf module within the workflows package (no intra-package sibling imports) so
 it sits at the bottom of the layering (GATE F1); ``runner`` imports it. Prose
 recovery is delegated to the shared ``kiro_crew.llm_helpers`` extractor — an
 external import, like the optional adapters' — the same scanner the spine and
-task-planner call sites use (a few bespoke span-scans remain elsewhere, e.g.
-dashboard/chat_summary and knowledge/extractor; consolidating them is tracked
-separately). Pure functions + one async retry helper, all unit-testable against
-a stub text producer (never a real agent).
+task-planner call sites use. Pure functions + one async retry helper, all
+unit-testable against a stub text producer (never a real agent).
 
 Gates: C1 valid object returned · C2 malformed→retry→success, all-malformed→None ·
 C3 schema-violating object rejected. See ``docs/system-specs/modules/workflows.md``.
@@ -129,10 +127,10 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
     Handles the common cases of a fenced ```json block or surrounding prose.
     Prose recovery delegates to the shared ``llm_helpers._extract_json_of_type``
     scanner (stdlib ``raw_decode`` over successive ``{`` / ``[`` offsets), which
-    skips stray braces/brackets in the prose — the previous outermost-span
-    (``find``/``rfind``) approach corrupted the whole span on any stray
-    delimiter. Positional scanning preserves the old guarantee that a
-    prose-wrapped array yields the outer array, not an inner object.
+    skips stray braces/brackets in the prose, where an outermost-span
+    (``find``/``rfind``) slice would corrupt the whole span on any stray
+    delimiter. Positional scanning means a prose-wrapped array yields the outer
+    array, not an inner object.
 
     *prefer* narrows prose recovery when the caller knows the expected shape
     (see ``coerce_and_validate``); it is a disambiguator among prose-embedded
@@ -182,9 +180,9 @@ def _shape_preference(expected: Any) -> Callable[[Any], bool] | None:
     """The prefer predicate a schema ``type`` implies: the single container shape
     it admits. A union list counts only its container members — ``"null"`` and
     scalar members add no prose-recoverable shape, so ``["object", "null"]``
-    still prefers the object (GPT review: routing unions to no-preference let a
-    worked example win first-match instead of triggering ambiguity refusal). A
-    union admitting BOTH containers has no single shape to prefer."""
+    still prefers the object (with no preference, a worked example earlier in
+    the prose would win first-match instead of triggering the ambiguity
+    refusal). A union admitting BOTH containers has no single shape to prefer."""
     if isinstance(expected, str):
         return _SHAPE_PREFERENCE.get(expected)
     if isinstance(expected, list):

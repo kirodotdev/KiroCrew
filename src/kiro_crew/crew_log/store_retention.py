@@ -5,8 +5,8 @@
 finished (``_TERMINAL_CLOSE_REASONS``) and that close is older than the window
 (``_expired_unit_id``), and it decides again under the unit's lease (``_still_expired``).
 A ``superseded`` unit another slot's work ledger read still folds is kept
-(``retention_joins.LedgerJoins``), and so is one that holds an entry no carry holds (one the
-owner-served fold reads, or an app's own guest entry: ``uncarried_entry_types``), or a
+(``retention_joins.LedgerJoins``), and so is one that holds an entry no carry holds (a
+retired type's, or an app's own guest entry: ``uncarried_entry_types``), or a
 session-tree or creation record, which the tree and the ownership checks read
 (``holds_uncarried_entry``). ``closed_for_good`` asks the same question of a unit
 without the age, for the writer that decides whether a unit still needs its ``superseded``
@@ -231,9 +231,9 @@ def _still_expired(cutoff_ms: int, expected: str, directory: Path) -> bool:
     so the removal can only proceed against the unit the scan actually chose.
 
     A unit closed ``superseded`` that holds an entry no carry holds is kept
-    (:func:`uncarried_entry_types`, :func:`holds_uncarried_entry`): one the owner-served
-    fold reads, a fold that is never carried, or an app's own guest entry, which only the
-    app reads back, so such an entry has no other record. So is one that holds a
+    (:func:`uncarried_entry_types`, :func:`holds_uncarried_entry`): a retired type's,
+    which the legacy read hands back to the app that owned it, or an app's own guest
+    entry, which only the app reads back, so such an entry has no other record. So is one that holds a
     session-tree or creation record (``session/spawned``, ``session/adopted``,
     ``session/released``, ``emit_session._TREE_RECORD_TYPES``): the tree is not carried
     either, and the tree, the created-session roster and the ownership checks read it.
@@ -260,20 +260,21 @@ def _still_expired(cutoff_ms: int, expected: str, directory: Path) -> bool:
 def uncarried_entry_types(also: "frozenset[str]" = frozenset()) -> "frozenset[str]":
     """The entry types no carry holds, and *also*: a unit holding one is kept.
 
-    The owner-served slot fold's, off the fold registry, and every app guest type
-    (``app:<name>/<action>``), held by membership through the schema's own guest
-    namespace (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): no fold carries an
-    app's entry, and the app reads its own entries back over every unit of its slot
-    (``apps/chat_slot_crew_log.py``). Hand the answer on as it is, since a set rebuilt
-    from it holds the declared types alone; *also* is how a caller adds to it.
+    Every retired type (``entry_types.RETIRED_SESSION_ENTRY_TYPES``), which no writer
+    appends now but a log an earlier build wrote still holds and the legacy read hands
+    back to the app that owned it (``apps/chat_slot_crew_log.py``), and every app guest
+    type (``app:<name>/<action>``), held by membership through the schema's own guest
+    namespace (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): no fold carries
+    either, and the app reads its own entries back over every unit of its slot. Hand the
+    answer on as it is, since a set rebuilt from it holds the declared types alone; *also*
+    is how a caller adds to it.
 
-    Imported lazily: the registry imports the store, and this module is part of it.
+    Imported lazily, as the store's other reads of the crew-log vocabulary are.
     """
-    from kiro_crew.crew_log.projection_catalogue import OWNER_SERVED_SLOT_PROJECTION
-    from kiro_crew.crew_log.projection_registry import _FOLDS
+    from kiro_crew.crew_log.entry_types import RETIRED_SESSION_ENTRY_TYPES
     from kiro_crew.crew_log.schema import GuestAwareTypes
 
-    return GuestAwareTypes(frozenset(_FOLDS[OWNER_SERVED_SLOT_PROJECTION].affects or ()) | also)
+    return GuestAwareTypes(RETIRED_SESSION_ENTRY_TYPES | also)
 
 
 def holds_uncarried_entry(directory: Path, types: "frozenset[str] | None" = None) -> bool:

@@ -49,6 +49,7 @@ from kiro_crew.llm_helpers import (
     acp_error_needs_fresh_credentials,
     connection_recovery_open,
     connection_retry_delay,
+    credential_give_up_detail,
     credential_give_up_text,
 )
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
@@ -628,15 +629,18 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     elif _creds:
         # The fresh process failed too, so the helper itself is broken
         # and a new chat would fail the same way: the provider's own
-        # instruction is the only actionable line.
-        # Stays English: ``credential_give_up_text(exc)`` is the provider
-        # helper's own instruction, carried verbatim; a token would localize
-        # only the surrounding "Then send your message again." fragment and
-        # drop that instruction.
+        # instruction is the only actionable line. The token words the card in
+        # the reader's language and carries that instruction verbatim as its
+        # detail; the English stays for the log and the channel mirrors.
+        _give_up = f"Error: {credential_give_up_text(exc)} Then send your message again."
         slot.append(
             "error",
-            f"Error: {credential_give_up_text(exc)} Then send your message again.",
+            _give_up,
             "msg msg-err",
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_CREDENTIALS_RELOAD_FAILED,
+                detail=credential_give_up_detail(exc),
+            ),
         )
     else:
         slot.append(

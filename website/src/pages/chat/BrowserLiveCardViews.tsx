@@ -1,7 +1,7 @@
 import { useRef, useState, type RefObject } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
-  Check, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
+  ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
 } from 'lucide-react'
 
@@ -12,14 +12,14 @@ import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
 import { isLoopbackHost } from '../../lib/loopbackHost'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import type { BrowserKind, BrowserLiveStep, BrowserLiveTurn } from '../../hooks/useBrowserLive'
+import type { BrowserKind, BrowserLiveTurn } from '../../hooks/useBrowserLive'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { useRecordedThumb } from '../../hooks/useBrowserLive.replay'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { frameBoxStyle, useFrameMaxHeight } from './browserLiveFit'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
-import { BrowserLiveLoopLine, FoldedSteps, foldLoopRuns, useOpenRuns } from './BrowserLiveLoop'
+import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
 import { useQuickAsk } from './quickAsk/useQuickAsk'
 
@@ -145,7 +145,6 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const boxRef = useRef<HTMLDivElement>(null)
   const [frameSize, setFrameSize] = useState<FrameSize | null>(null)
   const maxHeight = useFrameMaxHeight(rootRef, boxRef)
-  const [openRuns, toggleRun] = useOpenRuns()
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
 
   // Two controls per row in either header: the primary (Take over or Hand back),
@@ -182,8 +181,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
 
   // Narrow-first: one column at every width. The header's address pill is the
   // only flexible item (min-w-0 + truncate), the browser chip leaves below `sm`,
-  // the Take over label collapses to its icon below `sm`, and the step strip
-  // wraps. The frame box takes the frame's own ratio and fits the visible
+  // and the Take over label collapses to its icon below `sm`. The frame box takes the frame's own ratio and fits the visible
   // transcript height (`browserLiveFit`), so the whole page shows without scrolling.
   return (
     <div ref={rootRef} data-testid="browser-live-live">
@@ -303,32 +301,9 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
 
       {!inControl && turn.loop && <BrowserLiveLoopLine loop={turn.loop} className="px-3 py-2 border-t border-border" />}
 
-      {/* Step strip */}
-      {!inControl && turn.steps.length > 0 && (
-        <ol className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-t border-border" aria-label={i18nT('pages.chat.browserLiveCard.steps')}>
-          {foldLoopRuns(turn.steps, st => !!st.loop, openRuns).map(entry => entry.kind === 'folded'
-            ? <li key={`f${entry.run}`}><FoldedSteps count={entry.count} onOpen={() => toggleRun(entry.run)} /></li>
-            : <StepChip key={`${entry.index}-${entry.item.label}`} step={entry.item} />)}
-        </ol>
-      )}
+      {/* No step list here: the card shows only the current action on the
+          frame, and the side panel's big view lists every step. */}
     </div>
-  )
-}
-
-function StepChip({ step: s }: { step: BrowserLiveStep }) {
-  return (
-    <li
-      aria-current={s.status === 'active' ? 'step' : undefined}
-      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-4 ${
-        s.status === 'done' ? 'border-border text-text'
-        : s.status === 'active' ? 'border-accent text-accent bg-accent-subtle'
-        : 'border-border text-muted'
-      }`}
-    >
-      {s.status === 'done' && <Check size={11} aria-hidden="true" className="text-ok" />}
-      {s.status === 'active' && <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-accent" />}
-      <span className="truncate max-w-[180px]">{sanitizeLlmOutput(s.label).slice(0, 60)}</span>
-    </li>
   )
 }
 
