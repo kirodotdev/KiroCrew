@@ -183,6 +183,8 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     TASK_KINDS,
     YOLO_UNTIL_SHUTDOWN,
     _bot_name_char,
+    _coerce_keyed_efforts,
+    _coerce_keyed_models,
     _normalize_acp_backend,
     _normalize_jail,
     _normalize_yolo_duration,
@@ -209,6 +211,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     validate_acp_failover,
     worker_session_defaults,
 )
+from kiro_crew.config.sections_agent_task_kind import TaskKindDefaults  # noqa: F401
 from kiro_crew.config.sections_browser import (  # noqa: F401
     _WARNED_BROWSER_VALUES,
     BROWSER_CHOICE_AUTO,
@@ -611,6 +614,7 @@ _OWNERS = (
     "kiro_crew.config.sections_defaults",
     "kiro_crew.config.sections_agent_env",
     "kiro_crew.config.sections_agent_fields",
+    "kiro_crew.config.sections_agent_task_kind",
     "kiro_crew.config.sections_agent",
     "kiro_crew.config.sections_session",
     "kiro_crew.config.sections_limits",
