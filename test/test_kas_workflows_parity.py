@@ -845,12 +845,12 @@ async def test_launch_options_reach_workflow_new(tmp_path):
     router = make_router()
     chat_rt = FakeRuntime()
     chat_rt.answers[wire.METHOD_NEW] = {"workflowId": "w5", "initialState": {"status": "running"}}
-    launch = router.prepare_launch(
-        "chat-1", str(tmp_path), "bundled://x", {}, model="claude-x", effort="high"
+    launch = router.launch_request(
+        str(tmp_path), "bundled://x", {}, model="claude-x", effort="high"
     )
     await router.start_in_session(chat_rt, "acp-parent", launch)
     params = chat_rt.calls[0][1]
     assert (params["modelId"], params["effortLevel"]) == ("claude-x", "high")
-    bare = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
+    bare = router.launch_request(str(tmp_path), "bundled://x", {})
     await router.start_in_session(chat_rt, "acp-parent", bare)
     assert "modelId" not in chat_rt.calls[2][1] and "effortLevel" not in chat_rt.calls[2][1]
