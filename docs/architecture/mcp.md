@@ -888,7 +888,10 @@ is stdio.
   for a local server as described above. Results
   are cached for `_PROBE_TTL_SECS` (1800s), after which status reads as
   "outdated" — with `probedAt` preserved, because *when it was last true* is
-  the most useful thing an outdated row can say.
+  the most useful thing an outdated row can say. A started server that then
+  fails is cached the same way, whether it exits, refuses `initialize` or
+  fails `tools/list`, so the row reads `error` (with the last good tool list
+  beside it) instead of the earlier `ok`.
 - The cache is keyed by server name, and each entry also records a fingerprint
   of the config it was probed under (`_probe_identity`: command, args as the
   probe spawns them, and non-secret env for a local server; url and header
