@@ -14,10 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn() } }))
 
 import { api } from '../api/client'
-import { resetApiMocks } from './resetApiMocks'
+import { captureMockDefaults } from './mockDefaults'
 import { ApiError } from '../api/apiError'
 import { REFRESH_WAIT_MS, namesFor, readPicture } from '../pages/overview/memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const gid = (i: number) => `m${i.toString(16).padStart(16, '0')}`
 const A = gid(1), B = gid(2)
@@ -35,7 +38,7 @@ function wrapper() {
 const stage = (r: { current: ReturnType<typeof useGraphPicture> }) => r.current.steps?.stages.map(s => `${s.label} | ${s.count ?? ''}`)
 
 // First of this file's hooks: every later one sets its answers on clean api mocks.
-beforeEach(() => { resetApiMocks(api) })
+beforeEach(() => { restoreApi() })
 beforeEach(() => {
   __resetGraphPicturesForTests()
   vi.clearAllMocks()
