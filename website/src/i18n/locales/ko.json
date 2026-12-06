@@ -14223,6 +14223,7 @@
         "retry": "다시 시도",
         "canvas_unavailable": "이 브라우저에서는 그래프를 그릴 수 없습니다. 검색과 기억 탭은 계속 사용할 수 있습니다.",
         "fit_view": "전체 보기",
+        "select_area": "영역 선택",
         "keyboard_hint": "화살표 키로 메모리 사이를 이동하고 Enter 키로 엽니다.",
         "hold_space_to_pan": "Space 키를 누른 채 이동",
         "build_title_other": "메모리 {{formatted}}개 배치 중",

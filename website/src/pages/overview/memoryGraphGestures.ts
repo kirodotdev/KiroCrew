@@ -6,7 +6,8 @@
  * - press and drag on empty canvas draws a selection box;
  * - Space + drag, or a middle-button drag, pans (the cursor shows a grab hand);
  * - on a touch screen, one finger pans and two fingers pinch to zoom (and pan
- *   with their midpoint). Touch has no box select; a tap still clicks.
+ *   with their midpoint); a tap still clicks. While `touchBox` says so, one finger
+ *   draws the selection box instead, and a second finger drops it and pinches.
  *
  * The canvas's own pan and zoom are off, so nothing else reacts. Every wheel is a
  * non-passive listener that calls preventDefault, so the page never scrolls under
@@ -45,6 +46,8 @@ export type GestureHandlers = {
   onBoxStart?: () => void
   onSelect: (box: Box) => void
   onClear: () => void
+  /** Whether one finger draws a box now, where it would pan. */
+  touchBox?: () => boolean
 }
 
 /** Wire the gestures to `container`; returns cleanup and gesture cancellation. */
@@ -64,7 +67,19 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     else target.panBy(delta)
   }
   const down = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') { if (!touches.size) target.hold?.(true); touches.set(event.pointerId, local(event)); return }
+    if (event.pointerType === 'touch') {
+      const at = local(event)
+      if (!touches.size && !drag && handlers.touchBox?.()) {
+        drag = { mode: 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
+        handlers.onBox(rectOf(at, at))
+      } else if (drag?.mode === 'box' && touches.has(drag.pointerId)) {
+        // A second finger drops the box: two fingers zoom and move the map.
+        cancel()
+        target.hold?.(true)
+      } else if (!touches.size) target.hold?.(true)
+      touches.set(event.pointerId, at)
+      return
+    }
     const pan = event.button === 1 || (event.button === 0 && space)
     if (!pan && (event.button !== 0 || handlers.overNode())) return
     event.preventDefault()
@@ -79,7 +94,9 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     const before = touches.get(event.pointerId)
     if (!before) return
     const at = local(event)
-    if (touches.size === 1) {
+    if (drag?.mode === 'box' && drag.pointerId === event.pointerId) {
+      if (drag.moved || Math.hypot(at.x - drag.start.x, at.y - drag.start.y) >= DRAG_SLOP) { drag.moved = true; handlers.onBox(rectOf(drag.start, at)) }
+    } else if (touches.size === 1) {
       target.panBy({ x: before.x - at.x, y: before.y - at.y })
     } else if (touches.size === 2) {
       const [other] = [...touches.entries()].filter(([id]) => id !== event.pointerId).map(([, p]) => p)
@@ -103,7 +120,16 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     drag.last = at
   }
   const up = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') { if (touches.delete(event.pointerId) && !touches.size) target.hold?.(false); return }
+    if (event.pointerType === 'touch') {
+      if (!touches.delete(event.pointerId)) return
+      if (drag?.mode !== 'box' || drag.pointerId !== event.pointerId) { if (!touches.size) target.hold?.(false); return }
+      // A finger that only tapped selects nothing, and one the browser took away drops its box.
+      const done = drag
+      drag = null
+      handlers.onBox(null)
+      if (done.moved && event.type === 'pointerup') handlers.onSelect(rectOf(done.start, local(event)))
+      return
+    }
     if (!drag) return
     const done = drag
     drag = null

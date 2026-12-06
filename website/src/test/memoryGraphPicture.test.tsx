@@ -20,7 +20,7 @@ import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { ApiError } from '../api/apiError'
-import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
+import { PICTURE_VERSION, barValue, boxHoldsDot, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
 import { REFRESH_EVERY_MS, __resetGraphPicturesForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
@@ -52,6 +52,26 @@ const picture = (store: string, over: Partial<Picture> = {}): Picture => ({
   totals: { fact: 2 }, topics: [{ id: 0, x: 0, y: 0, r: 1, count: 2 }], ids: [A, B],
   kinds: Uint8Array.from([1, 1]), xs: Float64Array.from([0, 0.5]), ys: Float64Array.from([0, 0.5]),
   clusters: Int32Array.from([0, 0]), weights: Float64Array.from([1, 1]), shifts: Float64Array.from([0, 0]), ...over,
+})
+
+describe('whether a box took a drawn memory', () => {
+  // A at (0, 0) and B at (0.5, 0.5), both facts.
+  const p = picture('s')
+  it('takes a memory on the box edge and none outside it', () => {
+    expect(boxHoldsDot(p, [0.5, 0.5, 1, 1])).toBe(true)
+    expect(boxHoldsDot(p, [0.51, 0.51, 1, 1])).toBe(false)
+    expect(boxHoldsDot(p, [-1, -1, -0.01, 1])).toBe(false)
+    expect(boxHoldsDot(p, [-1, 0.6, 1, 1])).toBe(false)
+    expect(boxHoldsDot(p, [NaN, NaN, NaN, NaN])).toBe(false)
+    expect(boxHoldsDot({ ...p, ids: [], kinds: new Uint8Array(0), xs: new Float64Array(0), ys: new Float64Array(0) }, [-1, -1, 1, 1])).toBe(false)
+  })
+  it('takes only the kinds asked for, and with a search only what it lit', () => {
+    expect(boxHoldsDot(p, [-1, -1, 1, 1], ['fact'])).toBe(true)
+    expect(boxHoldsDot(p, [-1, -1, 1, 1], ['lesson'])).toBe(false)
+    expect(boxHoldsDot(p, [-0.1, -0.1, 0.1, 0.1], undefined, new Set([B]))).toBe(false)
+    expect(boxHoldsDot(p, [0.4, 0.4, 0.6, 0.6], undefined, new Set([B]))).toBe(true)
+    expect(boxHoldsDot(p, [-1, -1, 1, 1], ['lesson'], new Set([B]))).toBe(false)
+  })
 })
 
 describe('what is read back from the browser is checked', () => {

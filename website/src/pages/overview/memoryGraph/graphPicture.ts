@@ -260,6 +260,19 @@ export function dotsInBox(p: Picture, box: GraphBbox | null, kinds?: string[]): 
   return out
 }
 
+/** Whether the picture draws a dot of `kinds` (all when none) inside `box` (edges
+ *  included), among `among` only when given (the ids a search lit). A box that
+ *  is not a number holds nothing. */
+export function boxHoldsDot(p: Picture, box: GraphBbox, kinds?: string[], among?: { has(id: string): boolean }): boolean {
+  for (let i = 0; i < p.ids.length; i++) {
+    const x = p.xs[i], y = p.ys[i]
+    if (!(x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])) continue
+    if (kinds && !kinds.includes(KINDS[p.kinds[i]])) continue
+    if (!among || among.has(p.ids[i])) return true
+  }
+  return false
+}
+
 const sameLinks = (a: [string, number][] | undefined, b: [string, number][] | undefined) =>
   (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every(([id, sim], i) => b![i][0] === id && b![i][1] === sim)
 

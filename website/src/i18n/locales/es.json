@@ -14949,6 +14949,7 @@
         "retry": "Reintentar",
         "canvas_unavailable": "Este navegador no puede dibujar el gráfico. La búsqueda y la pestaña Recuerdos siguen funcionando.",
         "fit_view": "Ajustar a la vista",
+        "select_area": "Seleccionar un área",
         "keyboard_hint": "Las flechas te mueven entre memorias; Intro abre una.",
         "hold_space_to_pan": "Mantén Espacio para desplazar",
         "build_title_one": "Organizando {{formatted}} memoria",

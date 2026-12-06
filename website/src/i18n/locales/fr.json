@@ -14949,6 +14949,7 @@
         "retry": "Réessayer",
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La recherche et l’onglet Souvenirs fonctionnent toujours.",
         "fit_view": "Tout afficher",
+        "select_area": "Sélectionner une zone",
         "keyboard_hint": "Les flèches passent d’une mémoire à l’autre, Entrée en ouvre une.",
         "hold_space_to_pan": "Maintiens Espace pour déplacer",
         "build_title_one": "Disposition de {{formatted}} mémoire",

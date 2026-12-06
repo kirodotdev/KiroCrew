@@ -14949,6 +14949,7 @@
         "retry": "Riprova",
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La ricerca e la scheda Ricordi funzionano ancora.",
         "fit_view": "Adatta alla vista",
+        "select_area": "Seleziona un'area",
         "keyboard_hint": "Le frecce ti spostano tra le memorie, Invio ne apre una.",
         "hold_space_to_pan": "Tieni premuto Spazio per spostare",
         "build_title_one": "Disposizione di {{formatted}} memoria",

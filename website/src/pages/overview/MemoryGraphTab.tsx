@@ -31,7 +31,9 @@ import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors }
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
-import { buildPlace, discBoxes, dotsInBox, openedIn, picturedMatches, reach, readDetails, readDrawnDetails, type OpenedMemory } from './memoryGraph/graphPicture'
+import { GraphViewControls } from './memoryGraph/GraphViewControls'
+import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
+import { boxHoldsDot, buildPlace, discBoxes, dotsInBox, openedIn, picturedMatches, reach, readDetails, readDrawnDetails, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -39,8 +41,8 @@ import { useGoneCheck } from './memoryGraph/useGoneCheck'
 import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
-import { GraphBoxStatus, GraphZoomControls } from './memoryGraph/GraphOverlay'
-import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
+import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
+import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -162,6 +164,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const boxPickRef = useRef(picked)
   boxPickRef.current = picked
   const [selectPending, setSelectPending] = useState(false)
+  const [touchSelect, setTouchSelect] = useState(false) // On a touch screen: one finger draws a box where it would pan, until a lifted box holds a drawn memory.
+  const [liftTook, setLiftTook] = useState(false) // The last box held a drawn memory when it was lifted: known before its count.
+  const touchSelectRef = useRef(touchSelect), dimSink = useRef<DimSink>(NO_DIM)
+  touchSelectRef.current = touchSelect
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
@@ -210,6 +216,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
+  useEscapeLayer(touchSelect, () => setTouchSelect(false))
   // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
   useEffect(() => {
     if (!selectPending) return
@@ -375,6 +382,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
     handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
+    dimSink.current.place(viewRef.current, sizeRef.current)
   }, [])
 
   const measureRef = useRef<{ ctx: CanvasRenderingContext2D | null; family: string; widths: Map<string, number> } | null>(null)
@@ -455,7 +463,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const budget = marks.length === 0 ? MAX_LABELS : labelBudget(zoom)
     // Topic names: one per cell of a grid about 2 names wide by 3 names tall.
     const nameH = Math.round(topicPx(size.width) * TOPIC_LINE_HEIGHT * 2 + topicPx(size.width) * 0.5)
-    const avoid = touchRef.current ? [CONTROLS_BOX(size)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+    const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
@@ -1108,7 +1116,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const topicLines = title && topic ? fit(topic) : null
         const lines = title && (topicLines ? [...title, ...topicLines] : title)
         const text = topicLines ? `${label} · ${topic}` : label
-        const avoid = touchRef.current ? [CONTROLS_BOX(size)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+        const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
         const placed = lines ? placeLabels([{ id: 'hover', at, text, lines, rank: 1, centred: true }], size, 1, widthOf, [], undefined, avoid)[0] : undefined
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
@@ -1215,11 +1223,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A drag begun while the marks move means no picture; one begun at rest means the drawn one.
       onBoxStart: () => { const p = picRef.current.picture; boxOn.current = { shifts: p?.shifts, layout: drawnLayoutRef.current }; if (marksMove()) cancelGesture.current?.() },
       onClear: clearSelection,
+      touchBox: () => touchSelectRef.current,
       onSelect: area => {
         // Marks that moved since the drag began, or another picture drawn: the box means neither.
         const on = boxOn.current, p0 = picRef.current.picture
         if (marksMove() || !on || on.shifts !== p0?.shifts || on.layout !== drawnLayoutRef.current) { clearSelection(); return }
-        const b = screenRectToBox(viewRef.current, sizeRef.current, area)
+        const b = screenRectToBox(viewRef.current, sizeRef.current, area); dimSink.current.mark(b)
+        // A fresh box drops the standing pick at the lift, through the one clear: the dim, the chip and its actions all name this box.
+        clearSelection()
+        // The box took a drawn memory: the switch goes off here, at the lift, never when the count
+        // is back, and the finger pans again. A box over nothing leaves it drawing, and dims nothing
+        // while it is counted.
+        const drawnDots = picRef.current.picture
+        const took = !!drawnDots && boxHoldsDot(drawnDots, b, kindsRef.current, searchRef.current ? litRef.current?.set.glow : undefined)
+        setLiftTook(took)
+        if (touchSelectRef.current && took) setTouchSelect(false)
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
         const drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current, askMode = modeRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
@@ -1313,7 +1331,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     while (page && !/(auto|scroll)/.test(getComputedStyle(page).overflowY)) page = page.parentElement
     const fit = () => {
       const bottom = page ? page.getBoundingClientRect().bottom : window.innerHeight
-      setHeight(Math.max(MIN_CANVAS, Math.floor(bottom - el.getBoundingClientRect().top - 32)))
+      setHeight(Math.max(canvasFloor(page ? page.clientHeight : window.innerHeight), Math.floor(bottom - el.getBoundingClientRect().top - 32)))
     }
     fit()
     window.addEventListener('resize', fit)
@@ -1624,7 +1642,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
-        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />}
+        className={`relative w-full overflow-hidden rounded-md border ${touchSelect ? 'border-accent' : 'border-border'} bg-bg-elevated focus-ring`}
+        style={touch ? { height, transition: 'none' } : { height }} />}
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
           {...noticeText(i18nT('pages.overview.memoryGraphTab.canvas_unavailable'), canvasError)} />
@@ -1634,17 +1653,18 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-px overflow-hidden">
         {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} />}
+        <SelectionDim sink={dimSink} on={!box && (picked !== null || (selectPending && liftTook))} view={viewRef} size={sizeRef} />
         {hover && <GraphLabel label={hover} reduced testId="memory-graph-hover" />}
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && !touch && <p data-testid="memory-graph-pan-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.hold_space_to_pan')}</p>}
-      {drawn && canvasError == null && <GraphZoomControls onFit={fitAll} onZoomIn={() => zoomBy(1 / ZOOM_STEP)} onZoomOut={() => zoomBy(ZOOM_STEP)} />}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} select={touch ? { on: touchSelect, toggle: () => setTouchSelect(on => !on) } : undefined} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
-        <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending}
+        <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending} touch={touch} onClear={clearSelection}
           onShow={jump ? pick => jump([], undefined, pick) : undefined} copying={copy.running} onCopy={(target, pick) => {
             clearSelection()
             void copy.start(target, { selection: boxSelection(pick), count: pick.count })
