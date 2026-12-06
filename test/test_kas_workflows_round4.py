@@ -572,7 +572,7 @@ async def _started(tmp_path, chat_rt: FakeRuntime, router: KasWorkflowRouter):
         },
     }
     sink = router.sink_for(chat_rt)
-    name_chat_session(router)  # the launch turn named the chat's session first
+    name_chat_session(router)  # the launch route names the chat's session first
     launch = router.launch_request(str(tmp_path), "bundled://investigate", {})
     await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(

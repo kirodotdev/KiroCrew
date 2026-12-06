@@ -220,7 +220,7 @@ render; each move calls `DashboardHooks.changed`, which must return at once) and
 Every run has a visible parent, the chat it belongs to:
 
 - **Launch.** `launch_request` checks a launch against its bounds (the source
-  against `MAX_DEFINITION_BYTES`, each field against 4,096 characters, the inputs
+  against `MAX_DEFINITION_BYTES`, each field against `_MAX_LAUNCH_FIELD_CHARS`, the inputs
   against `MAX_LAUNCH_INPUTS`) and returns a `WorkflowLaunch`, or refuses with a
   `KasWorkflowError` whose text is safe to show. `start_in_session` sends
   `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
@@ -575,7 +575,12 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   chat Pause all holds is refused with 409 `crew_paused` and the send's text,
   `bot_pause.paused_text(slot, "send")`. The route then loads the chat's transcript
   window off the loop (`load_window_off_loop`), since the Started row is written
-  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It reads the
+  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It first runs
+  what a chat turn runs before its claim: the session reset the chat owes
+  (`_consume_pending_reset`, only while no turn holds the chat) and the Kiro account
+  check (`_retire_sessions_on_identity_change`); a session that still owes a reset
+  or a retirement counts as no session, since the chat's next turn would stop a
+  run started on it. It reads the
   chat's live provider without claiming it (`state.sessions.get_provider` on
   `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
   chat's background start still in flight, else starts one at once
@@ -586,7 +591,14 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   session came up ("The workflow could not start: this chat has no running
   session. Send a message first, then run `/workflow-run` again."), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
-  500 `kas_workflow_failed`. A started run writes the chat one assistant row
+  500 `kas_workflow_failed`. Once the run starts, the route takes the session's
+  first-turn observation (`SessionManager.take_first_turn`), as the claim of the
+  chat turn that started a run did: the session then reads as claimed, so the
+  resume pre-warm's 600 s limit and the pre-warm eviction (`remove_if_unclaimed`)
+  keep it, and the run-end observe turn reads it as the session the run lives on. The session-start context goes to the chat's next turn as for a
+  turn that sends no prompt (a history replay for a fresh session, the member's
+  reinjection for a resumed one), with a first claim's member activity row and Bot
+  harness notice. A started run writes the chat one assistant row
   ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
   approvals appear in the run view. Kiro Agent posts a summary here when the run
   ends."), records `workflow.kas.start allowed` and answers 200
