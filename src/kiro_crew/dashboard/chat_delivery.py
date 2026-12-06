@@ -25,6 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.chat_delivery_turn_probes import (
+    _engine_has_no_prompt,
+    _native_turn_running,
+)
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
@@ -386,39 +390,6 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
         int(getattr(slot, "_stop_generation", 0) or 0),
         "preserved" if preserved else "discarded",
     )
-
-
-def _engine_has_no_prompt(client: Any) -> bool:
-    """True only when *client* says plainly that no prompt is in flight.
-
-    Reads ``has_active_turn()``, which every ACP client and session provider
-    implements. A client that cannot answer keeps the steer path it had.
-    """
-    probe = getattr(client, "has_active_turn", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is False
-    except Exception:  # noqa: BLE001 - an unreadable probe keeps the prior behavior
-        logger.debug("has_active_turn probe failed", exc_info=True)
-        return False
-
-
-def _native_turn_running(client: Any) -> bool:
-    """True only when *client* says the engine still owes its prompt an answer.
-
-    The signal a Stop's cancel reads (``AcpSessionProvider.native_turn_running``),
-    so steer and Stop agree on whether a turn runs. A client that cannot answer
-    reads False.
-    """
-    probe = getattr(client, "native_turn_running", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is True
-    except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
-        logger.debug("native_turn_running probe failed", exc_info=True)
-        return False
 
 
 def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
