@@ -3861,6 +3861,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Resolve why this app is not running, then approve it in a terminal outside the dashboard on the machine hosting {{productName}} and select Check again.",
+      "unsafe_name_hint": "This app name cannot be shown in a copyable command; review it in a terminal outside the dashboard on the machine hosting {{productName}} before approving startup.",
       "title": "Run on dashboard load",
       "on": "Enabled",
       "needs_approval": "Approval needed",

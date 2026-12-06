@@ -8910,6 +8910,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Risolvi ciò che impedisce l’esecuzione dell’app, poi approvala in un terminale esterno alla dashboard sul computer che ospita {{productName}} e seleziona Verifica di nuovo.",
+      "unsafe_name_hint": "Questo nome dell’app non può comparire in un comando da copiare; esamina l’app in un terminale esterno alla dashboard sul computer che ospita {{productName}} prima di approvarne l’avvio.",
       "title": "Esegui al caricamento della dashboard",
       "on": "Attivo",
       "needs_approval": "Approvazione necessaria",

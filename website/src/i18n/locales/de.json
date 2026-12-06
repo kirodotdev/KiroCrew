@@ -8740,6 +8740,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Behebe die Ursache, die diese App am Ausführen hindert, genehmige sie dann in einem Terminal außerhalb des Dashboards auf dem Rechner, auf dem {{productName}} läuft, und wähle „Erneut prüfen“.",
+      "unsafe_name_hint": "Dieser App-Name kann nicht in einem kopierbaren Befehl stehen; prüfe die App in einem Terminal außerhalb des Dashboards auf dem Rechner, auf dem {{productName}} läuft, bevor du ihren Start genehmigst.",
       "title": "Beim Laden des Dashboards ausführen",
       "on": "Aktiv",
       "needs_approval": "Genehmigung erforderlich",

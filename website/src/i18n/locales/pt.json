@@ -8910,6 +8910,8 @@
       }
     },
     "appDetailStartup": {
+      "denied_hint": "Resolva o que impede a execução deste aplicativo, depois aprove-o em um terminal fora do painel, no computador que hospeda o {{productName}}, e selecione Verificar novamente.",
+      "unsafe_name_hint": "Este nome de aplicativo não pode aparecer em um comando para copiar; revise o aplicativo em um terminal fora do painel, no computador que hospeda o {{productName}}, antes de aprovar sua inicialização.",
       "title": "Executar ao carregar o painel",
       "on": "Ativado",
       "needs_approval": "Aprovação necessária",
