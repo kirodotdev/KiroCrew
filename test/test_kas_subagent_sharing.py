@@ -12,10 +12,13 @@ Every case that cannot share stays on the dedicated arm; each has a test here.
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_subagent_sharing as kss
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -28,7 +31,9 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_CLOSE,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SESSION_SHARING
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.session import SessionManager, _Session
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.run_start import KAS_SHARED_CHILDREN_PER_PARENT
 
@@ -277,6 +282,116 @@ class TestSharingPlanOnKas:
         cfg.agent.sandbox = "strict"
         parent = _KasParent(tmp_path, sandbox_mode="standard")
         assert parent.shared(parent.info()) is False
+
+
+class TestPlacementReason:
+    """A dedicated start's placement reason names the sharing check that said no.
+
+    A real session manager, provider and runtime sit under the plan, so each
+    reason is the one the run's ``session dedicated: <reason>`` log line prints.
+    """
+
+    @pytest.mark.parametrize(
+        "arrange, reason",
+        [
+            pytest.param(lambda p: None, "", id="shares"),
+            pytest.param(
+                lambda p: setattr(p.runtime, "_agent_capabilities", {"sessionCapabilities": {}}),
+                "the parent's KAS engine cannot close a session",
+                id="no-close",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103"),
+                "the parent's KAS engine is below the sharing floor",
+                id="old-engine",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "relay_engine_version", ""),
+                "the parent's KAS engine version is unknown",
+                id="unknown-engine",
+            ),
+            pytest.param(
+                lambda p: setattr(p.runtime._harness, "spawn_machine_auth", object()),
+                "the parent's KAS process runs in machine mode",
+                id="machine-mode",
+            ),
+            pytest.param(
+                lambda p: setattr(p.cfg.agent, "sandbox", "strict"),
+                "agent.sandbox is tighter than the parent's KAS process",
+                id="sandbox",
+            ),
+            pytest.param(
+                lambda p: setattr(
+                    p.session, "provider", _started_provider(p.runtime, chat_shared=True)
+                ),
+                "the parent's KAS process serves other chats",
+                id="chat-shared",
+            ),
+            pytest.param(
+                lambda p: kas_registry_loopback.set_listening(True),
+                "this gateway serves the MCP registry loopback site",
+                id="registry",
+            ),
+            pytest.param(
+                lambda p: p.stack.enter_context(
+                    patch(
+                        "kiro_crew.session_allocation_parts.companions.sandbox_tier_tightened",
+                        side_effect=RuntimeError("sandbox tier unreadable"),
+                    )
+                ),
+                "the parent's KAS process could not be checked",
+                id="check-raised",
+            ),
+            pytest.param(
+                lambda p: p.sessions._sessions.clear(),
+                "the parent session is not open",
+                id="no-session",
+            ),
+            pytest.param(
+                lambda p: setattr(p.session, "loaded_capabilities", object()),
+                "the parent session loaded member capabilities",
+                id="member-capabilities",
+            ),
+            pytest.param(
+                lambda p: setattr(
+                    p.session, "provider", AcpProvider(acp_backend=ACP_BACKEND_CLAUDE)
+                ),
+                "the parent's claude harness hosts no sub-agent sessions",
+                id="claude",
+            ),
+        ],
+    )
+    def test_it_names_the_failed_check(self, tmp_path, cfg, arrange, reason):
+        plan = self._plan(tmp_path, cfg, arrange)
+
+        assert (plan.shared, plan.reason) == (not reason, reason)
+
+    def test_the_engine_floor_is_logged_once_per_plan(self, tmp_path, cfg, caplog):
+        caplog.set_level("INFO", logger=kss.__name__)
+
+        self._plan(
+            tmp_path, cfg, lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103")
+        )
+
+        said = [r.getMessage() for r in caplog.records if r.name == kss.__name__]
+        assert len(said) == 1 and "below the sharing floor" in said[0]
+
+    @staticmethod
+    def _plan(tmp_path, cfg, arrange):
+        runtime = _runtime(tmp_path)
+        sessions = SessionManager(KiroCrewConfig())
+        session = _Session(provider=_started_provider(runtime))
+        sessions._sessions[_PARENT] = session
+        manager = SubagentManager(sessions=sessions, ctx_builder=MagicMock(), is_yolo=lambda: True)
+        info = SubagentInfo(id="child", task="t", parent_session_key=_PARENT, agent="kirocrew")
+        manager._agents[info.id] = info
+        with ExitStack() as stack:
+            arrange(
+                SimpleNamespace(
+                    runtime=runtime, cfg=cfg, session=session, sessions=sessions, stack=stack
+                )
+            )
+            return manager._sharing_plan(info)
 
 
 class TestPerParentCap:

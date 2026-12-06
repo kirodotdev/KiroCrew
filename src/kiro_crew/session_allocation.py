@@ -848,6 +848,7 @@ class SessionAllocationService:
     _get_session_agent = _sa_companions._get_session_agent
     _parent_runtime_kwargs = _sa_companions._parent_runtime_kwargs
     is_session_sharing_eligible = _sa_companions.is_session_sharing_eligible
+    session_sharing_refusal = _sa_companions.session_sharing_refusal
     _parent_aws_profile = _sa_companions._parent_aws_profile
     aws_profile_split_possible = _sa_companions.aws_profile_split_possible
     project_aws_profile = _sa_companions.project_aws_profile

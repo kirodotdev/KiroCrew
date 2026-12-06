@@ -103,7 +103,12 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         return False
     eligible = self._manager._sessions.is_session_sharing_eligible(info.parent_session_key)
     if eligible is not True:
-        info._placement_reason = "the parent session cannot share its runtime"
+        # Which check said no, when the session manager can name it.
+        explain = getattr(self._manager._sessions, "session_sharing_refusal", None)
+        said = explain(info.parent_session_key) if explain is not None else ""
+        if not isinstance(said, str) or not said:
+            said = "the parent session cannot share its runtime"
+        info._placement_reason = said
         return eligible
     # Imported here: a rebound ``_impl`` resolves globals in ``kiro_crew.subagent``.
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX

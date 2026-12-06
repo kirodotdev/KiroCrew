@@ -865,6 +865,21 @@ class AcpProvider(LLMProvider):
         return backend in ACP_BACKENDS_SESSION_SHARING
 
     @property
+    def session_sharing_refusal(self) -> str:
+        """Why :attr:`is_session_sharing_eligible` is False, in a few words; ``""`` if True."""
+        backend = self._client.backend
+        if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
+            from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
+
+            return subagent_host_refusal(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
+        if backend in ACP_BACKENDS_SESSION_SHARING:
+            return ""
+        return f"the parent's {backend} harness hosts no sub-agent sessions"
+
+    @property
     def manual_compact_unsupported_backend(self) -> str | None:
         """Backend id when a manual ``/compact`` cannot be served, else ``None``.
 
