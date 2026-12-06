@@ -39,6 +39,8 @@ from kiro_crew.metrics.events import CRON_FIRES
 from kiro_crew.tracing import surfaces as trace_surfaces
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.cron import CronService
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
@@ -116,6 +118,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
     prior_error_kind = job.last_error_kind
     being_cancelled = False
     marker_write: "asyncio.Future[None] | None" = None
+    # The phase of the marker last written, which a cut run's rewrite keeps.
+    marker_phase = cron_inflight.JITTER_PHASE
     # The finally below is the claim's only release (the timer path never
     # awaits this task). An exception raised before the try leaves the claim
     # stored, and the job reads as running until something meets the finished
@@ -194,6 +198,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 run=claim.marker_run,
             )
         )
+        marker_phase = "running"
         await asyncio.shield(marker_write)
         # Shows the dashboard's running badge without a reload.
         try:
@@ -208,20 +213,15 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         being_cancelled = True
         raise
     finally:
+        claim.settling = True
         finished_at = seams.time.time()
-        # Only a hard exit may leave the marker, so clear it first, after the
-        # write that may still be publishing it.
+        # The write that may still be publishing the marker lands before the
+        # rewrite and the clear below.
         try:
             if marker_write is not None and not marker_write.done():
                 await asyncio.shield(marker_write)
         except (asyncio.CancelledError, Exception):
             pass  # the write is best-effort; the clear below still runs
-        try:
-            # This run's file only: a replacement run accepted while this one
-            # unwound has its own marker, which the breaker needs.
-            await asyncio.to_thread(cron_inflight.clear_marker, self._dir, job.id, claim.marker_run)
-        except Exception:
-            logger.debug("in-flight marker not cleared for %s", job.id, exc_info=True)
         # Off this run's own claim: cancel() and the reaper flag the claim
         # they took, never another run's.
         reaped = claim.reaped
@@ -243,6 +243,14 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 prior_error_kind=prior_error_kind,
                 dispatched=claim.outcome_reset,
             )
+        interrupted = terminal is not None and being_cancelled and status == "cancelled"
+        if not interrupted:
+            # A run that ended on its own, or that cancel() or the reaper filed:
+            # only a hard exit may leave its marker, so it goes first.
+            await _clear_run_marker(self._dir, job.id, claim.marker_run)
+            if claim.taken:
+                # A teardown that took the claim during the clear owns its outcome.
+                terminal = None
         # The release removes the claim only while it is still this run's
         # (RunClaims.holds): a manual Run accepted after cancel() or the reaper
         # took this one holds a claim of its own.
@@ -257,6 +265,31 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         except Exception:
             logger.debug("push_refresh failed on job end", exc_info=True)
         if terminal is not None:
+            if interrupted and terminal.delete_after_run and marker_write is not None:
+                # The merge below may delete this one-shot, and with it all a
+                # next start could file this run from. The marker carries that,
+                # for a process that ends before the row below is written.
+                try:
+                    await asyncio.to_thread(
+                        cron_inflight.write_marker,
+                        self._dir,
+                        job.id,
+                        job.name,
+                        exec_started_at,
+                        run=claim.marker_run,
+                        phase=marker_phase,
+                        notice=cron_inflight.CutRunNotice(
+                            dispatched=claim.outcome_reset,
+                            silent=terminal.silent,
+                            channel=terminal.channel or "",
+                            channel_type=terminal.channel_type,
+                            target_id=terminal.target_id,
+                            session_key=terminal.session_key,
+                            created_by=terminal.created_by,
+                        ),
+                    )
+                except Exception:
+                    logger.debug("cut run's notice not written for %s", job.id, exc_info=True)
             try:
                 # In a thread: _file_lock sleeps for up to _FILE_LOCK_TIMEOUT_SECS
                 # under contention, which would park the gateway loop. flock on
@@ -290,7 +323,6 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # outcome carries the previous run's last_error (close_run),
             # so it gets the interruption note instead; a skipped one, none.
             row_error = "" if terminal.run_skipped else terminal.last_error or ""
-            interrupted = being_cancelled and status == "cancelled"
             if interrupted:
                 row_error = interruption_note(dispatched=claim.outcome_reset)
             try:
@@ -329,11 +361,28 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 # wrote during the run shows only there. A merge skipped on
                 # CronStoreBusy leaves the cache as of the last sync.
                 self._alert_interrupt(self.get_job(job.id) or job, row_error)
+        if interrupted:
+            # Cleared only now, after the row: a process that ends while a cut
+            # run settles keeps the marker, so the next start files the run
+            # (_file_cut_run), and one whose row landed is found by its token.
+            await _clear_run_marker(self._dir, job.id, claim.marker_run)
         # Re-arm last, after this run's outcome is settled: _next_wake_secs()
         # skipped this job while it was claimed, so the armed delay may be
         # stale by up to _TIMER_POLL_SECS. _arm_timer() guards a concurrent sweep.
         if self._running:
             self._arm_timer()
+
+
+async def _clear_run_marker(base_dir: Path, job_id: str, run: str) -> None:
+    """Remove one run's in-flight marker. Best-effort.
+
+    This run's file only: a replacement run accepted while this one unwound has
+    its own marker, which the breaker needs.
+    """
+    try:
+        await asyncio.to_thread(cron_inflight.clear_marker, base_dir, job_id, run)
+    except Exception:
+        logger.debug("in-flight marker not cleared for %s", job_id, exc_info=True)
 
 
 async def _execute_with_timeout(

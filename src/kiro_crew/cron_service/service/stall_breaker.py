@@ -239,6 +239,28 @@ def _pause_for_loop_stall(
     return (True, job.id)
 
 
+def _consumed_one_shot(
+    marker: cron_inflight.RunningMarker, notice: cron_inflight.CutRunNotice
+) -> CronJob:
+    """The fields of a consumed one-shot its cut run's row and notice read."""
+    from kiro_crew.cron_service.model import CronJob, CronSchedule
+
+    return CronJob(
+        id=marker.job_id,
+        name=marker.name,
+        message="",
+        schedule=CronSchedule(kind="at"),
+        enabled=False,
+        delete_after_run=True,
+        silent=notice.silent,
+        channel=notice.channel or None,
+        channel_type=notice.channel_type,
+        target_id=notice.target_id,
+        session_key=notice.session_key,
+        created_by=notice.created_by,
+    )
+
+
 def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> bool:
     """File the run *marker* names, which a hard exit cut short. WORKER-THREAD ONLY.
 
@@ -262,6 +284,12 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
     marker stays and the in-memory pause keeps this boot from firing it; the
     next boot retries from disk. A jitter-phase marker ran nothing, so that
     one-shot stays enabled and due.
+
+    A job gone from the store was removed, and its history with it, so there is
+    nothing to file, unless a token-bearing marker carries a
+    :class:`~kiro_crew.cron_inflight.CutRunNotice`: then a run ``stop()`` cut
+    had its one-shot consumed by its own merge and its process ended before the
+    row, and the row and the notice are filed from the marker, once.
     """
     run = marker.run_token
     note = interruption_note(dispatched=marker.phase != cron_inflight.JITTER_PHASE)
@@ -271,11 +299,18 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
         if self._load_failed or self.quarantined_store is not None:
             return False
         job = next((j for j in self._jobs if j.id == marker.job_id), None)
+        consumed = job is None
         if job is None:
-            # Nothing to file into: a removed job's history went with it.
-            return True
+            if run is None or marker.notice is None:
+                # Nothing to file into: a removed job's history went with it.
+                return True
+            # A one-shot the cut run's own merge consumed before its row landed:
+            # the marker carries what the row and the notice read from the job.
+            job = _consumed_one_shot(marker, marker.notice)
+            note = interruption_note(dispatched=marker.notice.dispatched)
         parks_one_shot = (
-            job.schedule.kind == "at"
+            not consumed
+            and job.schedule.kind == "at"
             and job.delete_after_run
             and marker.phase != cron_inflight.JITTER_PHASE
         )
