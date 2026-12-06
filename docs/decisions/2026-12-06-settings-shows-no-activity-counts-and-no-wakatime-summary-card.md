@@ -30,6 +30,8 @@ address.
 
 ## Evidence
 
+- https://github.com/kirodotdev/KiroCrew/pull/47987#issuecomment-7451995759 --
+  the maintainer's restatement on the pull request that adds this entry.
 - https://github.com/kirodotdev/KiroCrew/issues/47941 -- the issue.
 - https://github.com/kirodotdev/KiroCrew/pull/47957 -- the pull request that
   removes the four tiles and the card.
