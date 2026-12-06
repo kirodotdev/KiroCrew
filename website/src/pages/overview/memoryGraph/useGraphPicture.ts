@@ -83,7 +83,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); checking.clear(); pictures.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear()
+  stopJobs(); checking.clear(); pictures.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear()
 }
 
 /** The server refused this store's graph (its owner gate answered 403; not a lapsed
@@ -91,7 +91,13 @@ export function __resetGraphPicturesForTests(): void {
  *  drawn again and goes, and the refusal shows as a first read's failure does. A
  *  later session the server lets in reads it anew. */
 const refused = (error: unknown) => error instanceof ApiError && error.status === 403 && !error.authRequired && !error.edgeChallenge
+/** Per key, how many times the picture was dropped (a gone check that could not
+ *  answer, a refusal): the tab's new-picture path runs on each, even when the next
+ *  picture is swapped in before anything was drawn without one. */
+const drops = new Map<string, number>()
+const dropCount = (key: string) => drops.get(key) ?? 0
 function dropRefused(store: string, error: unknown): void {
+  drops.set(store, dropCount(store) + 1)
   // A read of this store still in flight was answered before the refusal: it ends
   // here, so its late answer cannot draw or store the picture again.
   jobs.get(store)?.stop.abort()
@@ -227,11 +233,28 @@ function forgetIn(store: string, id: string): void {
 /** Keys whose gone check is in flight: one at a time. */
 const checking = new Set<string>()
 
+/** The picture can no longer be trusted to hold no forgotten memory: it goes, here
+ *  and in the browser's store, and a fresh read starts (its bar shows, since
+ *  nothing is drawn). Only when that read fails too does the load error show,
+ *  with its Retry. */
+function untrusted(store: string, now: () => number): null {
+  drops.set(store, dropCount(store) + 1)
+  pictures.delete(store)
+  void dropPicture(store)
+  notify()
+  start(store, now, false)
+  return null
+}
+
 /** Ask which memories left the store's layout since the picture's token, wherever
- *  they were forgotten, and take each out at once. Gives the ids taken out; null
- *  when the server cannot tell (the picture is dropped and read again, never a
- *  guess); undefined when nothing was asked or the answer came for a picture since
- *  replaced. A picture from an older gateway has no token and asks nothing. */
+ *  they were forgotten, and take each out at once. Gives the ids taken out, or
+ *  null when the check could not answer and the picture was dropped to read again:
+ *  it fails CLOSED. A failed request, an answer that is not a ready overview with
+ *  a gone list, and a token the server cannot answer (`gone: null`) all drop the
+ *  picture. A refusal ends as any refused read does. An answer for a picture since
+ *  replaced is checked again for the new one at once. Undefined when nothing was
+ *  asked: no picture, a check of it already in flight, or a picture from a gateway
+ *  that sends no token (none ships with this page). */
 async function checkGone(store: string, now: () => number): Promise<string[] | null | undefined> {
   const key = store
   const entry = pictures.get(key)
@@ -239,21 +262,24 @@ async function checkGone(store: string, now: () => number): Promise<string[] | n
   checking.add(key)
   const asked = entry.picture
   let o: GraphOverview
-  try { o = await api.memoryGraphOverview(store, { goneSince: asked.goneAt }) } catch { return undefined } finally { checking.delete(key) }
-  const e = pictures.get(key)
-  // A read swapped in a new picture meanwhile: it carries its own token.
-  if (o.status !== 'ready' || !e || e.picture.layout !== asked.layout || e.picture.savedAt !== asked.savedAt) return undefined
-  if (o.gone === null) {
-    pictures.delete(key)
-    void dropPicture(store)
-    notify()
-    start(store, now, false)
-    return null
+  try {
+    o = await api.memoryGraphOverview(store, { goneSince: asked.goneAt })
+  } catch (error) {
+    checking.delete(key)
+    if (refused(error)) { dropRefused(store, error); return null }
+    const e = pictures.get(key)
+    return e && e.picture === asked ? untrusted(store, now) : checkGone(store, now)
   }
-  if (!Array.isArray(o.gone)) return undefined
+  checking.delete(key)
+  const e = pictures.get(key)
+  if (!e) return undefined
+  // Another picture meanwhile (a read swapped one in, or a forget took a dot out):
+  // check that one from its own token.
+  if (e.picture !== asked) return checkGone(store, now)
+  if (o?.status !== 'ready' || !Array.isArray(o.gone) || !o.gone.every(id => typeof id === 'string')) return untrusted(store, now)
   for (const id of o.gone) forgetIn(store, id)
   const cur = pictures.get(key)
-  if (cur && o.gone_at) cur.picture.goneAt = o.gone_at
+  if (cur && typeof o.gone_at === 'string' && o.gone_at) cur.picture.goneAt = o.gone_at
   return o.gone
 }
 
@@ -281,6 +307,8 @@ export type GraphPicture = {
   refresh: (o?: { reconcile?: boolean }) => void
   /** A memory gone (forgotten here, or found gone): out of the picture at once. */
   forget: (id: string) => void
+  /** How many times the picture was dropped: the tab's new-picture path runs on each. */
+  drops: number
   /** Ask which memories left the store anywhere since the picture was read, and take
    *  them out (`checkGone`): their ids, null when the picture was dropped to read again. */
   checkGone: () => Promise<string[] | null | undefined>
@@ -378,7 +406,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,
-    refresh, forget, checkGone: gone, edited, addDetails,
+    refresh, forget, checkGone: gone, edited, addDetails, drops: dropCount(key),
     forgetStamp: () => forgetCount(key),
     swapStamp: () => swapCount(key),
     forgets: forgetCount(key),
