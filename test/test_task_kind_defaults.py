@@ -418,15 +418,41 @@ class TestSettingsWriteGate:
 
 # ── sub-agent placement: an owner-pinned kind is a pin ───────────────────────
 class TestSubagentPlacement:
-    def test_pinned_kind_rules_out_the_shared_runtime(self) -> None:
-        from kiro_crew.subagent_manager import run_start
+    @staticmethod
+    def _manager():
+        from kiro_crew.subagent import SubagentManager
 
+        return SubagentManager(
+            sessions=unittest.mock.MagicMock(),
+            ctx_builder=unittest.mock.MagicMock(),
+            is_yolo=lambda: True,
+        )
+
+    def test_pinned_kind_rules_out_the_shared_runtime(self) -> None:
+        pinned = self._manager()._run_events._task_kind_pinned
         cfg = KiroCrewConfig(agent=AgentConfig(task_kind_efforts={"coding": "high"}))
-        assert run_start._task_kind_pinned("coding", cfg) is True
-        assert run_start._task_kind_pinned("writing", cfg) is False
+        assert pinned("coding", cfg) is True
+        assert pinned("writing", cfg) is False
         cfg2 = KiroCrewConfig(agent=AgentConfig(task_kind_models={"review": KIND_MODEL}))
-        assert run_start._task_kind_pinned("review", cfg2) is True
-        assert run_start._task_kind_pinned("review", KiroCrewConfig(agent=AgentConfig())) is False
+        assert pinned("review", cfg2) is True
+        assert pinned("review", KiroCrewConfig(agent=AgentConfig())) is False
+
+    def test_a_spawn_naming_a_pinned_kind_plans_a_dedicated_start(self) -> None:
+        """Through the manager's ``_sharing_plan``, as a spawn reaches it: the plan's body
+        runs on ``kiro_crew.subagent``'s globals, so a helper it reads unqualified that
+        is not bound there raises ``NameError`` here."""
+        from kiro_crew.subagent import SubagentInfo
+
+        cfg = KiroCrewConfig(agent=AgentConfig(task_kind_models={"coding": KIND_MODEL}))
+        info = SubagentInfo(
+            id="k1",
+            task="t",
+            agent="kirocrew",
+            parent_session_key="dashboard:slot1",
+            task_kind="coding",
+        )
+        plan = self._manager()._sharing_plan(info, cfg=cfg)
+        assert (plan.shared, plan.reason) == (False, "the owner's default for 'coding' work")
 
     def test_the_run_record_carries_the_kind(self) -> None:
         from kiro_crew.subagent import SubagentInfo

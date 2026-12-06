@@ -204,7 +204,7 @@ def _kas_shared_places_left(
     return None
 
 
-def _task_kind_pinned(task_kind: str, cfg: Any) -> bool:
+def _task_kind_pinned(self: RunEventCoordinator, task_kind: str, cfg: Any) -> bool:
     """Whether the owner pinned a model or an effort for *task_kind*. Never raises."""
     try:
         if cfg is None:
@@ -258,7 +258,7 @@ def _sharing_plan_impl(
     # resolves INSIDE the provider factory, below every pin above, so it is
     # never an override here; but like a pin it cannot reach the parent's
     # already-started runtime, so a kind the owner pinned starts dedicated.
-    kind_pinned = bool(info.task_kind) and _task_kind_pinned(info.task_kind, cfg)
+    kind_pinned = bool(info.task_kind) and self._task_kind_pinned(info.task_kind, cfg)
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
