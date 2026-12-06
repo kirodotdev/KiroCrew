@@ -7,8 +7,9 @@ stalled on a dead link never reaches its "timed out" message.
 ``platform_compat.run_killing_tree_on_timeout`` kills the tree instead; its own arms are
 proved in ``test_run_killing_tree_on_timeout.py``. These tests pin that both network
 calls go through it with their timeouts, and that its ``TimeoutExpired`` still ends the
-update with the timed-out message. Only ``cli_server_update``'s own ``subprocess`` and
-``platform_compat`` names are replaced, so no other code in the worker sees a stand-in.
+update with the timed-out message. Only the ``subprocess`` and ``platform_compat`` names
+the ``cli_server`` modules bind are replaced, through that facade, so the stdlib modules
+every other caller in the worker reads are never touched.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_server_update, git_tmp_packs, platform_compat
+from kiro_crew import cli_server, cli_server_update, git_tmp_packs, platform_compat
 
 _NETWORK = ("fetch", "ls-remote")
 
@@ -64,9 +65,10 @@ class _Git:
 @pytest.fixture
 def git(monkeypatch: pytest.MonkeyPatch) -> _Git:
     fake = _Git()
-    monkeypatch.setattr(cli_server_update, "subprocess", _module_with(subprocess, run=fake.run))
+    # Through the facade: it rebinds each name in every cli_server module holding it.
+    monkeypatch.setattr(cli_server, "subprocess", _module_with(subprocess, run=fake.run))
     monkeypatch.setattr(
-        cli_server_update,
+        cli_server,
         "platform_compat",
         _module_with(
             platform_compat,
