@@ -284,6 +284,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _launch_approved_from_snapshot,
     _load_env_sidecar,
     _note_owner_port_unknown,
+    _off_loop_keeping_alive,
     _owner_label,
     _owner_port_pending,
     _read_declared_env_sidecar,
@@ -1509,10 +1510,13 @@ async def _acquire_backend(
         # Resolve secret:// URIs in env values — ephemeral, in-memory only.
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
-        spawn_env, _secret_keys = await asyncio.to_thread(
+        # A password manager may wait for an approval in its app: keep the stub told.
+        spawn_env, _secret_keys = await _off_loop_keeping_alive(
             resolve_secret_uris,
             spawn_env,
             Path(_config_dir()),
+            admission=admission,
+            on_queued=on_queued,
         )
         if pool_key.server_name in CONTROL_PLANE_BACKENDS:
             # Bound again after the gate's wait: the owner may have announced a

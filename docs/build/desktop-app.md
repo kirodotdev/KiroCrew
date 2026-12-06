@@ -863,6 +863,16 @@ same way). Key details:
   the SDK is missing gets it installed in the background at gateway start and
   is then started (`feishu.gateway._schedule_sdk_install`), so updating from a
   bundled build keeps Feishu working.
+- **1Password SDK installed on first use, not bundled** — the same installer as
+  Feishu. Settings > Secrets > 1Password shows **Install** in the connect pane
+  (`POST /api/secrets/backends/1password/install`, `kiro_crew.sdk_extras`), which
+  lays down the locked wheels of `sdk_extras_locks/1password.txt` (`onepassword-sdk`
+  and the four distributions of its closure core lacks: `pydantic`,
+  `pydantic-core`, `annotated-types`, `typing-inspection`) into
+  `<data home>/extras/1password/<cpXY-platform-machine>/`. The gateway and the MCP
+  gateway put that directory on `sys.path` before they import the SDK
+  (`secrets.onepassword._activate_installed`), so Connect works right after, with
+  no restart.
 - **Dashboard bundled** — the SPA is staged into
   `lib/python3.12/site-packages/kiro_crew/static/dist/` inside the bundle.
 - **Pruned** — `__pycache__`, test dirs, and unused stdlib (tkinter, idlelib,

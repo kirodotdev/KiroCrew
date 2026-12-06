@@ -121,6 +121,24 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Owner dashboard only (handlers/secret_backends.py _gate): 403 for an app token.
+    # Connect checks the values with the provider, then stores the connection.
+    ("POST", "/api/secrets/backends/{backend_id}"): RouteAccess(
+        "secrets.backend.connect", UNSTABLE
+    ),
+    # Owner dashboard only: asks the provider's app to approve again; stores no token.
+    ("POST", "/api/secrets/backends/{backend_id}/approve"): RouteAccess(
+        "secrets.backend.approve", UNSTABLE
+    ),
+    # Owner dashboard on this computer only: installs the backend's locked SDK wheels into
+    # the data home on the desktop app (kiro_crew.sdk_extras).
+    ("POST", "/api/secrets/backends/{backend_id}/install"): RouteAccess(
+        "secrets.backend.install", UNSTABLE
+    ),
+    # Owner dashboard only: forgets the stored connection; nothing at the provider changes.
+    ("DELETE", "/api/secrets/backends/{backend_id}"): RouteAccess(
+        "secrets.backend.disconnect", UNSTABLE
+    ),
     # Internal secret plus session_status's caller gates (handlers/worker_capabilities.py);
     # reads the server names of the worker that caller would dispatch, writes nothing.
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(

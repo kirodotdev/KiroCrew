@@ -1,4 +1,4 @@
-"""Optional channel SDKs the desktop app installs on first use.
+"""Optional SDKs (a channel's, a password manager's) the desktop app installs on first use.
 
 The desktop app's backend is a code-signed bundle: nothing may be written inside
 it, and every app update replaces it whole. So an optional SDK is not shipped in
@@ -66,7 +66,7 @@ MARKER_FILE = "kirocrew-extra.json"
 MARKER_LOCK_KEY = "lock_sha256"
 
 #: The extras this installer may lay down. Each has a lock in ``LOCKS_DIR``.
-INSTALLABLE: frozenset[str] = frozenset({"feishu"})
+INSTALLABLE: frozenset[str] = frozenset({"1password", "feishu"})
 
 #: A cold download of the locked wheels over a slow link.
 _PIP_TIMEOUT_SECS = 10 * 60.0
