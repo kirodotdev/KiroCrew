@@ -8239,12 +8239,14 @@ unattended run (the app's cron) is refused when the card expires. The tool gate'
 the call when three facts name one first-party app: the gateway's stamp on the run (the
 slot's `_app`, or a cron job's host-written `created_by`, which the cron turn hands the
 gate as `app_run` beside the agent its client was started on), the agent that actually
-ran (a shipped manifest of that app declares it), and the app that declares the tool
-here. The declared set is the one this section defines, read at each call, so the row
-adds no second rule for a changed manifest: a tool an installed tree adds beyond its
-wheel copy is not declared and asks. Another app's tool, a core tool, a shell call, an
-agent the app does not ship (the owner's agent that an alias such as `default` resolves
-to included), a person's session and a job an agent made with `cron_add` keep the card.
+ran (a shipped manifest of that app declares it; for a former built-in adopted from its
+pin, its wheel copy's agent, or once a release deleted the copy the `agentNames` its pin
+row froze), and the app that declares the tool here. The declared set is the one this
+section defines, read at each call, so the row adds no second rule for a changed
+manifest: a tool an installed tree adds beyond its wheel copy is not declared and asks.
+Another app's tool, a core tool, a shell call, an agent the app does not ship (the
+owner's agent that an alias such as `default` resolves to included), a person's session
+and a job an agent made with `cron_add` keep the card.
 The row runs after every deny row and governance, and a `confirm_tools` pattern still
 asks.
 
@@ -10090,14 +10092,16 @@ block, and the import budget counts it.
 | Frozen key | Read from the copy by | Read from the row by |
 |---|---|---|
 | `mcpServers` | the parsed manifest's servers | E10 (`_tree_checks`, `adoption_pin.py`: `pinned_tree_refusal(frozen_servers=...)`) and the own-server grant (`builtin_adoption_gate._server_ceiling`), both through `carried_server` |
-| `agentNames` | `execution.declared_agent_names`, beside `mcpServers` only | the gate's agent-to-app map (`builtin_app_agents(adopted)`), for an adopted app with a kept server, the only one the map names |
+| `agentNames` | `execution.declared_agent_names`, beside `mcpServers` or `agentTools` only | the gate's agent-to-app map (`builtin_app_agents(adopted)`), for an adopted app with a kept server or with tools its copy declared (`app_agent_tools.adopted_first_party_apps`), the only ones the map names |
 | `agentTools` | the parsed block | `app_agent_tools.shipped_tools` (`_frozen_copy_manifests`), so the listing's ceiling (`_within_wheel_copy`), the adopted-name candidates and the deny universe all hold it |
 | `credentialMasks`, `agentReadOnlyDirs` | `credential_masks.builtin_package_entries` (the built-in leg's read, name from the directory) | the built-in leg (`credential_masks._frozen_builtin_declarations`), so the sandbox masks and seals and the tool gate's static rows hold them; never the backend lift (`declared_crew_leaves_for`), as no code of the deleted copy runs |
 
 The `app-own-tools` row (4) needs no reader of its own: it asks the agent map and
-`declared_tools`, both above. A copy with agents but no server freezes no names (the map
-names an adopted app's agents only beside a server it keeps), which is why Personal
-Shopper's row, frozen before these keys, re-derives unchanged. Rows 2 and 4 are
+`declared_tools`, both above. A copy with agents but neither a server nor a tool freezes
+no names (the map names an adopted app's agents only beside a server it keeps or a tool
+its copy declared), which is why Personal Shopper's row, frozen before these keys,
+re-derives unchanged. Issue Radar's and Design Tweak's copies declared tools and no
+agents, so their rows freeze no names either and re-derive unchanged. Rows 2 and 4 are
 auto-approval grants: the frozen value is the last copy's own declaration, reviewed and
 shipped in the same wheel as the copy, so it keeps the built-in's auto-approval and
 grants nothing past it (a server, launch, `autoApprove` verb, `env` value, tool, route or
@@ -10187,8 +10191,8 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 |---|---|---|---|---|
 | 1 | E10's stdio server ceiling (`builtin_adoption_apply._shipped_manifest` into `builtin_adoption_mcp.adopted_mcp_servers_refusal`; `adoption_pin.py` asks the same) | **handled**: the row's frozen `mcpServers` is the ceiling (`no_copy_limit_input`, "The row freezes the limit inputs too" above); a row without them refuses a pinned tree that declares `mcpServers` `pinned_feature_unsupported`, a never-retried code, and `adoption_pin.py verify` refuses it | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 3 | the `agentTools` ceiling (`app_agent_tools._adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through rows 2 and 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"): it registers aws-control's `crew_runtime` and `aws_account_policy` in every process; without such a record or hook they answer None, so their core callers degrade or refuse. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until its pinned tree ships the hook and the deletion PR removes its line |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
@@ -10309,7 +10313,15 @@ governed host (where the `autoApprove` strip removes the local list) and on a ha
 that relies on the gate. The refresh therefore adds, for every server
 `adopted_app_own_mcp_servers` names, its `<app>:<server>`, its app, and the agents the
 WHEEL manifest declares for that app (`builtin_app_agents(adopted)`; once a release
-deletes the copy, the `agentNames` its pin row froze). A server is named
+deletes the copy, the `agentNames` its pin row froze). It adds the same agents, to the
+agent map and to nothing else, for every app `app_agent_tools.adopted_first_party_apps`
+names: a former built-in adopted under pin trust (the first three conditions below)
+whose wheel copy, or the block its pin row froze, declares agent tools. So the
+`app-own-tools` row knows that app's own agent as it knew the built-in's, and its other
+facts are unchanged: the run's own app stamp, and a tool the app lists within its wheel
+copy's ceiling, read at each call. An App Store update that keeps a tool identical keeps
+its grant; a tool it adds, renames or re-describes asks, and so does every tool of a
+block it re-routes (the route is the block's). A server is named
 only when all of these hold: the wheel pins the app; the active record is adopted from
 the pin's repository (`record_is_adopted_from`); the operator's execution grant for the
 app is bound to that same repository and covers the installed code
@@ -10327,7 +10339,7 @@ adopted record. The tier, its place in the table and `POLICY ∩ PROFILE` ahead 
 unchanged. Pinned by `test/test_builtin_adoption_gate.py`, end to end through STAGE and
 APPLY included.
 
-**Agent tools through adoption** (`apps/app_agent_tools.py`, `_adopted_first_party_apps`).
+**Agent tools through adoption** (`apps/app_agent_tools.py`, `adopted_first_party_apps`).
 A built-in's `agentTools` (section 30.1) are listed from its shipped `app.json` while the
 builtin owns the record; adoption releases that copy, so on their own the tools would
 leave `kirocrew-core` with it and the agent would lose them. The reader therefore also

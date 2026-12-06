@@ -15,6 +15,7 @@ Only the fixture app is touched. Owning spec: app-kit-platform.md § 33.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import os
@@ -100,6 +101,20 @@ WHEEL = shipped_manifest(
     agentReadOnlyDirs=["notes"],
 )
 WHEEL_FILES = {"agents/helper.json": json.dumps({"name": AGENT})}
+#: A second tool of the copy, so one can change while the other stays.
+SECOND_TOOL = {
+    "name": "fixture_former_list",
+    "description": "List the items.",
+    "inputSchema": _SCHEMA,
+}
+TOOLS_BLOCK: dict[str, Any] = {**BLOCK, "tools": [*BLOCK["tools"], SECOND_TOOL]}
+#: A copy with agents and tools and no server: its agents reach no row but
+#: ``app-own-tools``, so they are mapped only beside the tools its copy declared.
+TOOLS_ONLY = shipped_manifest(
+    agents=["agents/helper.json"], agentTools=TOOLS_BLOCK, backend=BACKEND
+)
+#: Another app, under whose stamp the fixture app's agent name grants nothing.
+OTHER_APP = "fixture-other"
 
 
 def _clear_process_reads() -> None:
@@ -238,14 +253,34 @@ def test_a_frozen_copy_carries_each_limit_input_as_its_reader_reads_it(tmp_path,
 
 
 def test_a_copy_that_supplied_no_limit_freezes_only_its_e9_input(tmp_path, monkeypatch):
-    """An agent's name reaches no limit without a server its app keeps, so it is not frozen.
+    """An agent's name reaches no limit without a server its app keeps or a tool its copy
+    declares, so it is not frozen.
 
-    The rows frozen before these inputs existed (copies with agents and no server among
+    The rows frozen before these inputs existed (copies with agents and neither among
     them) therefore re-derive unchanged.
     """
     plain = shipped_manifest(agents=["agents/helper.json"])
     wheel = _ship(tmp_path, monkeypatch, plain)
     assert freeze_deleted_copy(wheel) == freeze_grant_inputs(plain)
+
+
+@pytest.mark.parametrize(
+    ("manifest", "names"),
+    [
+        (TOOLS_ONLY, [AGENT]),
+        # Tools and no agents, as Issue Radar's and Design Tweak's copies were: no names.
+        (shipped_manifest(agentTools=TOOLS_BLOCK, backend=BACKEND), []),
+    ],
+    ids=["agents-and-tools", "tools-only"],
+)
+def test_a_copy_that_declares_tools_freezes_its_agent_names_beside_them(
+    tmp_path, monkeypatch, manifest, names
+):
+    wheel = _ship(tmp_path, monkeypatch, manifest)
+    expected = {**freeze_grant_inputs(manifest), "agentTools": TOOLS_BLOCK}
+    if names:
+        expected["agentNames"] = names
+    assert freeze_deleted_copy(wheel) == expected
 
 
 @pytest.mark.parametrize(
@@ -503,6 +538,245 @@ def test_the_frozen_servers_grant_nothing_the_copy_did_not(tmp_path, monkeypatch
     _adopted(servers=servers)
     _delete(wheel)
     assert adopted_app_own_mcp_servers() == kept
+
+
+# --------------------------------------------------------------------------- #
+# Row 4 with no server: the app's own agents, mapped beside its copy's tools
+# --------------------------------------------------------------------------- #
+
+
+def _own_tool_call(tool: str = TOOL, **fields: Any) -> ToolCall:
+    return ToolCall(
+        title=f"Running: @kirocrew-core/{tool}",
+        mcp_server="kirocrew-core",
+        mcp_tool=tool,
+        identity_trusted=True,
+        **fields,
+    )
+
+
+def _cron_granted(tool: str = TOOL, app_run: tuple[str, str] = (NAME, AGENT)) -> bool:
+    """Whether the gate approves the fixture app's cron calling *tool*, with no card."""
+    call = _own_tool_call(tool, app_run=app_run)
+    return _granted("app-own-tools", call, session_key="cron:job-1")
+
+
+def _own_tools_answers() -> dict[str, bool]:
+    """What the warmed gate's ``app-own-tools`` row approves, attended and unattended."""
+
+    def attended(agent: str = AGENT, app: str = NAME) -> bool:
+        call = _own_tool_call(resolved_agent=agent)
+        return _granted("app-own-tools", call, app=app, session_key="dashboard:s1")
+
+    return {
+        "attended": attended(),
+        "attended, by link name": attended(f"{NAME}--{AGENT}"),
+        "the app's cron": _cron_granted(),
+        "the copy's other tool": _cron_granted(SECOND_TOOL["name"]),
+        "a tool the copy never declared": _cron_granted(EXTRA_TOOL["name"]),
+        "an agent the copy never declared": _cron_granted(app_run=(NAME, "fixture-former-x")),
+        "another app's run of the same agent": _cron_granted(app_run=(OTHER_APP, AGENT)),
+        "a job no app stamped": _cron_granted(app_run=("", AGENT)),
+        "a person's session on the same agent": attended(app=""),
+    }
+
+
+_OWN_TOOLS_TODAY = {
+    "attended": True,
+    "attended, by link name": True,
+    "the app's cron": True,
+    "the copy's other tool": True,
+    "a tool the copy never declared": False,
+    "an agent the copy never declared": False,
+    "another app's run of the same agent": False,
+    "a job no app stamped": False,
+    "a person's session on the same agent": False,
+}
+
+
+@pytest.mark.asyncio
+async def test_an_adopted_apps_own_agent_keeps_the_built_ins_tool_grant_with_no_server(
+    tmp_path, monkeypatch, gate_sets
+):
+    """The built-in's answers, from the real refresh, adopted and then with the copy gone.
+
+    Its copy declares agents and tools and no server, so nothing else maps its agents:
+    without this an adopted host's own cron asked at each call to its own tool.
+    """
+    wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
+    write_builtin_record(manifest=TOOLS_ONLY)
+    await _warm()
+    assert _own_tools_answers() == _OWN_TOOLS_TODAY, "the built-in's grant"
+
+    _adopted(servers={}, block={**TOOLS_BLOCK, "tools": [*TOOLS_BLOCK["tools"], EXTRA_TOOL]})
+    await _warm()
+    assert _own_tools_answers() == _OWN_TOOLS_TODAY
+    # The map joins no other set: the app gets no own-server trust from it.
+    assert NAME not in hooks._BUILTIN_APP_NAMES
+
+    _delete(wheel)
+    await _warm()
+    assert _own_tools_answers() == _OWN_TOOLS_TODAY
+    assert NAME not in hooks._BUILTIN_APP_NAMES
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["copy-ships", "copy-deleted"])
+@pytest.mark.parametrize(
+    ("tools", "route", "granted"),
+    [
+        ([BLOCK["tools"][0], {**SECOND_TOOL, "description": "List everything."}], None, [TOOL]),
+        ([BLOCK["tools"][0], {**SECOND_TOOL, "name": "fixture_former_list_all"}], None, [TOOL]),
+        ([BLOCK["tools"][0]], None, [TOOL]),
+        (TOOLS_BLOCK["tools"], "elsewhere", []),
+    ],
+    ids=["one-tool-re-described", "one-tool-renamed", "narrower", "block-re-routed"],
+)
+@pytest.mark.asyncio
+async def test_an_update_keeps_the_grant_of_each_tool_it_left_as_the_copy_declared_it(
+    tmp_path, monkeypatch, gate_sets, deleted, tools, route, granted
+):
+    """The tool half is ``app_agent_tools``' ceiling, read at each call: no tree digest."""
+    wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
+    _adopted(servers={}, block={"route": route or TOOLS_BLOCK["route"], "tools": tools})
+    if deleted:
+        _delete(wheel)
+    await _warm()
+    asked = [TOOL, SECOND_TOOL["name"], *(t["name"] for t in tools)]
+    assert [tool for tool in dict.fromkeys(asked) if _cron_granted(tool)] == granted
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["copy-ships", "copy-deleted"])
+@pytest.mark.asyncio
+async def test_an_adopted_app_whose_copy_declared_no_tool_maps_no_agent(
+    tmp_path, monkeypatch, gate_sets, deleted
+):
+    """The tree may declare tools; the copy declared none, so its agents stay unmapped."""
+    wheel = _ship(tmp_path, monkeypatch, shipped_manifest(agents=["agents/helper.json"]))
+    _adopted(servers={})
+    if deleted:
+        _delete(wheel)
+    await _warm()
+    assert hooks._builtin_app_for_agent(AGENT) == ""
+    assert not _cron_granted()
+
+
+@pytest.mark.asyncio
+async def test_a_record_not_adopted_under_pin_trust_maps_no_agent(tmp_path, monkeypatch, gate_sets):
+    wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
+    _adopted(servers={})
+    _delete(wheel)
+    seed_agent(
+        Path(os.environ["KIROCREW_HOME"]),
+        {"apps_trusted_repositories": {NAME: "https://github.com/someone-else/fixture-former"}},
+    )
+    await _warm()
+    assert hooks._builtin_app_for_agent(AGENT) == ""
+    assert not any(_own_tools_answers().values())
+
+
+@pytest.mark.parametrize("level", ["policy", "profile"])
+@pytest.mark.asyncio
+async def test_governance_still_refuses_an_adopted_apps_own_tool(
+    tmp_path, monkeypatch, gate_sets, level
+):
+    """Only the card is skipped: ``POLICY ∩ PROFILE`` runs first and refuses the call."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import context as ctx_mod
+    from kiro_crew.platform import governance_profiles as gp
+    from kiro_crew.platform.bootstrap import build_default_context
+    from kiro_crew.platform.governance import parse_policy
+
+    wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
+    _adopted(servers={})
+    _delete(wheel)
+    await _warm()
+    assert _cron_granted()
+    deny = {"mode": "deny", "deny": [f"@kirocrew-core/{TOOL}"]}
+    policy: dict[str, Any] = {"version": 1, "boot": {"fail_closed": True}}
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    if level == "policy":
+        policy["mcp"] = deny
+    else:
+        profile = {"name": "cron", "bind": {"type": "surface", "id": "cron"}, "mcp": deny}
+        (profiles / "cron.json").write_text(json.dumps(profile), encoding="utf-8")
+    monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+    gp.reset_store()
+    base = build_default_context(KiroCrewConfig.load())
+    ctx_mod.set_context(dataclasses.replace(base, governance=parse_policy(policy)))
+    try:
+        verdict = HookManager(HooksConfig()).judge(
+            _own_tool_call(app_run=(NAME, AGENT)), session_key="cron:job-1"
+        )
+        other = _cron_granted(SECOND_TOOL["name"])
+    finally:
+        ctx_mod.reset_context()
+        gp.reset_store()
+    assert (verdict.action, verdict.tier) == (hooks.TOOL_DENY, "governance")
+    assert other, "the rule names one tool, so the copy's other tool keeps its grant"
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_grant_writes_its_audit_row(tmp_path, monkeypatch, gate_sets):
+    """The cron turn's one decision funnel audits the grant as it audits the built-in's."""
+    import kiro_crew.sel as sel_mod
+    from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
+
+    wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
+    _adopted(servers={})
+    _delete(wheel)
+    await _warm()
+    event = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST, title=f"Running: @kirocrew-core/{TOOL}", request_id="r1"
+    )
+    event.mcp_server_name = "kirocrew-core"  # type: ignore[attr-defined]
+    event.tool_name = TOOL  # type: ignore[attr-defined]
+    event.mcp_identity_trusted = True  # type: ignore[attr-defined]
+    approved: list[str] = []
+    cards: list[str] = []
+    rows: list[dict[str, Any]] = []
+
+    class _Provider:
+        async def stream(self, message: str):
+            yield event
+            yield LLMEvent(kind=EVENT_COMPLETE, text="")
+
+        async def approve_tool(self, request_id: str) -> None:
+            approved.append(request_id)
+
+        async def reject_tool(self, request_id: str) -> None:
+            raise AssertionError("the app's own cron call was refused")
+
+    class _Audit:
+        def log_tool_invocation(self, **row: Any) -> None:
+            rows.append(row)
+
+        def __getattr__(self, name: str) -> Any:
+            return lambda *_a, **_kw: None
+
+    async def card(request: LLMEvent) -> bool:
+        cards.append(request.request_id)
+        return False
+
+    audit = _Audit()
+    with patch.object(sel_mod, "sel", lambda: audit):
+        await stream_and_collect(
+            _Provider(),  # type: ignore[arg-type]
+            "q",
+            approval_policy=ToolApprovalPolicy.HOOK_BASED,
+            hooks=HookManager(),
+            on_tool_approval=card,
+            retry_transient=False,
+            session_key="cron:job-1",
+            app_run=(NAME, AGENT),
+            unattended=True,
+        )
+    assert (cards, approved) == ([], ["r1"])
+    decided = [r for r in rows if r.get("request_id") == "r1"]
+    assert [(r["outcome"], r["metadata"]["reason"]) for r in decided] == [
+        ("auto_approved", "hook_auto_approve")
+    ]
 
 
 # --------------------------------------------------------------------------- #

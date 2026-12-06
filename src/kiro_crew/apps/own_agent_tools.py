@@ -19,10 +19,11 @@ agent or the model chose:
   ``ToolCall.app_run`` (:func:`app_run_of`: a cron job's host-written ``created_by``
   stamp);
 * the agent that ACTUALLY ran is one that same app's shipped manifest declares
-  (``hooks._builtin_app_for_agent`` on the resolved agent; for an adopted app whose
-  wheel copy a release deleted, one its pin row froze from that copy). The slot's or
-  job's agent NAME is an alias that may resolve to the owner's own agent, so it is
-  never read;
+  (``hooks._builtin_app_for_agent`` on the resolved agent). For a former built-in
+  adopted from its pin whose wheel copy declares tools, that is its wheel copy's
+  agent, or once a release deleted the copy one its pin row froze from it
+  (``builtin_adoption_gate._publish``). The slot's or job's agent NAME is an alias
+  that may resolve to the owner's own agent, so it is never read;
 * the call is ``@kirocrew-core/<tool>`` by its VERIFIED identity, never by title;
 * that same app declares the tool (``app_agent_tools.declared_tools``, minus any name a
   core tool has), read fresh, so a tool another app declares, a core tool, a built-in

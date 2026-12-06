@@ -354,9 +354,10 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
 
     For every first-party manifest (the SAME sources and builtin-owned-install
     narrowing as :func:`builtin_app_names`, plus each app in *adopted*: a former
-    built-in whose adopted record keeps the gate's own-server trust, named by
-    ``builtin_adoption_gate``), read each entry of its ``agents``
-    list and map that agent's declared ``name`` to the app that ships it. Both
+    built-in adopted from its pin whose record keeps the gate's own-server trust or
+    whose wheel copy declares agent tools, named by ``builtin_adoption_gate``), read
+    each entry of its ``agents`` list and map that agent's declared ``name`` to the
+    app that ships it. Both
     the bare name and the ``f"{app}--{agent}"`` link form (the filename
     ``bridges._safe_link_name`` registers it under) are emitted, because a chat
     slot may carry either spelling depending on which surface bound it; both are
@@ -369,7 +370,9 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
     empty ``_app`` and its calls to its OWN MCP server never satisfy the
     app-own-server auto-approve. Deriving the owner from the agent restores that
     intra-app UX without trusting anything the client sent: the mapping comes
-    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`.
+    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`. The
+    gate's ``app-own-tools`` row reads the same map to know an app's own agent
+    (``own_agent_tools.gate_grants``).
 
     An agent name declared by MORE than one app is dropped entirely rather than
     resolved arbitrarily — ambiguous provenance must not grant either app's
