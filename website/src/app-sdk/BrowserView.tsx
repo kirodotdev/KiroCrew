@@ -13,8 +13,8 @@
  * never enter the page. `useBrowserCoords(slot)` converts to and from the page's
  * frame pixels.
  *
- * Below the picture it lists what the Bot did this turn, from the same `steps` the
- * chat card's step strip reads, so it shows only this slot's own browsing.
+ * Below the picture it lists what the Bot did this turn, from the turn's own `steps`
+ * (`browser_live`), so it shows only this slot's own browsing.
  *
  * Shows a placeholder instead of the page when the `app_browser_sdk` preview is
  * off (`not enabled`) or the slot is not this app's (`denied`); see
@@ -75,7 +75,7 @@ const LIVE = new Set(['live', 'in_control', 'waiting_allow', 'login_needed'])
 const BROWSER_VIEW_ACTIONS_SHOWN = 5
 
 /**
- * What the Bot did on the page this turn: the same step strip the chat card shows
+ * What the Bot did on the page this turn: the turn's step list
  * (`browser_live` `steps`), newest last, the latest few only. Folded or open by the
  * person; the labels are agent text and go through `sanitizeLlmOutput`.
  */

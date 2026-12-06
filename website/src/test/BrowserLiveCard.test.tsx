@@ -97,7 +97,7 @@ describe('BrowserLiveCard faces', () => {
     expect(writes.open).not.toHaveBeenCalled()
   })
 
-  it('live: address, browser chip, step strip, current action, Take over', () => {
+  it('live: address, browser chip, current action, Take over, and no step list', () => {
     act(() => browserLiveStore.applyEvent(ev()))
     render(card())
     // The header row holds Take over and one overflow menu trigger: two controls.
@@ -108,9 +108,9 @@ describe('BrowserLiveCard faces', () => {
     expect(screen.getByText('· untitled - Paint')).toBeInTheDocument()
     expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.browser_user_chrome'))).toBeInTheDocument()
     expect(screen.getByText('click · polygon tool')).toBeInTheDocument()
-    const steps = screen.getByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })
-    expect(steps.querySelectorAll('li')).toHaveLength(3)
-    expect(steps.querySelector('[aria-current="step"]')).toHaveTextContent('draw roof')
+    // The steps live in the big view; the card shows only the current action.
+    expect(screen.getByTestId('browser-live-live').querySelector('ol')).toBeNull()
+    expect(screen.queryByText('draw roof')).toBeNull()
     // No frame yet: the placeholder, not a canvas.
     expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.waiting_for_first_frame'))).toBeInTheDocument()
     expect(screen.queryByTestId('browser-live-canvas')).toBeNull()

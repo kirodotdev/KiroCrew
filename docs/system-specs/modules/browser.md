@@ -995,7 +995,7 @@ redactor. A redactor failure drops the event rather than sending raw text. This
 changes neither browser state nor pixel frames.
 
 **The hub and the turn.** `live_hub.LiveHub` holds one `LiveSession` per slot
-key: turn id, step strip, state (`waiting_allow | live | in_control | done |
+key: turn id, step list, state (`waiting_allow | live | in_control | done |
 login_needed | error`), input lock and stream. The glue is in the op route
 (`dashboard/handlers/browser_ops.py`), the one place that knows both the session
 and the browser: the FIRST `browser` op of a turn opens the hub's turn with a
@@ -1296,8 +1296,8 @@ loop, so the next op and a new turn clear it. The card and the big view show
 and `seconds/max_seconds`, and once stopped one short sentence per token
 (`pages.chat.browserLiveLoop.stop_*`, `stop_other` for any other). Stopping it
 early is Take over (the loop checks for the person at every step). A step
-reported while a loop runs carries `loop: true`; a run of them in the step strip
-and the big view's step list shows its newest three behind one "N earlier steps
+reported while a loop runs carries `loop: true`; a run of them in the big view's
+step list shows its newest three behind one "N earlier steps
 folded" control that opens the run, and a run never folds the step the replay is
 on. The card renders these fields only: no loop-specific copy or op name lives in
 the card.
@@ -1340,7 +1340,7 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, live dot, which browser, Take over, frame, current action, step strip |
+| Live | address, live dot, which browser, Take over, frame, current action; no step list (the big view lists the steps, so a long turn does not fill the transcript) |
 | Hover | "Click to take over" |
 | In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
@@ -1397,7 +1397,7 @@ view already holds for its Show the live page button; the route and its checks
 are unchanged. A view reports on screen for each new turn in one write, never
 off and on again: the gateway may take two such writes in either order, and an
 off taken last stops the cast under a view that is on screen. Below the picture
-the view lists the turn's `steps` (the chat card's step strip), the latest five,
+the view lists the turn's `steps` (the live hub's step list), the latest five,
 newest last, behind a toggle that counts them all; nothing is listed while the
 person is in control.
 
