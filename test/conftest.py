@@ -542,6 +542,9 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
 )
+from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_git_config_walks,
+)
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
 )
