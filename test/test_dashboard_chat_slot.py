@@ -688,7 +688,15 @@ class TestHasReaderFlag:
         assert len(received) == 1
         assert received[0]["role"] == "assistant"
 
-    def test_chunk_never_broadcast(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "role, text",
+        [
+            pytest.param("chunk", "text", id="chunk"),
+            # user messages are added optimistically by the frontend: no SSE broadcast
+            pytest.param("user", "hello", id="user"),
+        ],
+    )
+    def test_never_broadcast(self, tmp_path, monkeypatch, role, text):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         slot = state.get_or_create_slot("s1")
@@ -696,19 +704,7 @@ class TestHasReaderFlag:
         slot._on_message = lambda key, msg: received.append(msg)
 
         slot._has_reader = False
-        slot.append("chunk", "text")
-        assert len(received) == 0
-
-    def test_user_never_broadcast(self, tmp_path, monkeypatch):
-        """User messages are added optimistically by frontend — no SSE broadcast."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = state.get_or_create_slot("s1")
-        received: list[dict] = []
-        slot._on_message = lambda key, msg: received.append(msg)
-
-        slot._has_reader = False
-        slot.append("user", "hello")
+        slot.append(role, text)
         assert len(received) == 0
 
     def test_tool_and_permission_broadcast(self, tmp_path, monkeypatch):
