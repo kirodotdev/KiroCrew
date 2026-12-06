@@ -303,8 +303,8 @@ def crew_log_enabled() -> bool:
 # Four hours is the longest turn the shipped budgets can produce (the task runner's
 # 90-minute test command plus a fix and a re-run, or a blocking subagent wave at its
 # 2h wait cap plus synthesis); longer work belongs to the loop mechanisms. Wedged
-# sessions are caught by ``_STALE_TURN_TIMEOUT`` (90s); this is only the ceiling
-# for runaway work.
+# sessions are caught by the backend's configured stale-turn window (90s by default,
+# 600s for Antigravity); this is only the ceiling for runaway work.
 CHAT_TURN_TIMEOUT = 14400.0
 
 # How long the dashboard chat path parks a turn waiting for a human to answer a
