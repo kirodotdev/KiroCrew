@@ -3260,7 +3260,6 @@
         "launch_name": "Nome de exibição",
         "launch_options": "Opções de início",
         "launch_step_default": "Padrão da etapa",
-        "launched": "Iniciado em um novo chat.",
         "loading_recipes": "Carregando fluxos de trabalho…",
         "loading_step": "Carregando a etapa…",
         "loop_exhausted_group": "{{loop}}: sem iterações restantes",

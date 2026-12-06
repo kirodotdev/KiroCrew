@@ -3078,7 +3078,6 @@
         "launch_name": "显示名称",
         "launch_options": "启动选项",
         "launch_step_default": "步骤默认值",
-        "launched": "已在新对话中启动。",
         "loading_recipes": "正在加载工作流…",
         "loading_step": "正在加载步骤…",
         "loop_exhausted_group": "{{loop}}：轮数已用完",

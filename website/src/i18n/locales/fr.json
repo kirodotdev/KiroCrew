@@ -3344,7 +3344,6 @@
         "launch_name": "Nom affiché",
         "launch_options": "Options de lancement",
         "launch_step_default": "Valeur par défaut de l'étape",
-        "launched": "Démarré dans un nouveau chat.",
         "loading_recipes": "Chargement des workflows…",
         "loading_step": "Chargement de l’étape…",
         "loop_exhausted_group": "{{loop}} : plus d'itérations",
