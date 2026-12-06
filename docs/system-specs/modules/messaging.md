@@ -4533,6 +4533,27 @@ eligible list (a `!bot` key binds at once, a `!sessions` key offers that one
 session) and never echo it. A suggestion only fills the option in: the command
 that is then sent runs every gate below.
 
+**Message command.** The payload ends with one MESSAGE command (type 3),
+`MESSAGE_COMMAND_NAME` ("Ask Kiro about this"), Slack's message shortcut. It is its
+own row because a message command's name is its menu label (capitals and spaces,
+no description), which the slash-name rule drops; `register_application_commands`
+validates it by that rule instead. The gateway reads its target from
+`data.resolved.messages[data.target_id]` into `DiscordTargetMessage`: the text, the
+author's id, whether a bot or a webhook posted it, and only COUNTS of its
+attachments and embeds, so nothing it carries is ever fetched. `on_interaction`
+gates it as a slash command (roster, approved thread or DM, the inbound ceiling;
+it never claims `/stop`'s exemption). A caller off the roster gets no reply, as
+for every interaction, and the attempt is SEL-audited as denied, since the entry
+shows on every message in every server. `_on_message_command` refuses privately when there is no text to
+quote, reads the outbound ceiling and then the rosters, answers with a VISIBLE
+callback 4 linking the message by ids (the turn's answer follows it in the
+conversation), reads the rosters again, and dispatches the quote with
+`interpret_commands=False` and `resume_routing=True`: commands off because anyone
+can have written the text, routing on because the caller asked from this
+conversation and a resumed binding owns it. The turn text is a request line, then
+the text inside `UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN`/`_CLOSE` with every untrusted
+fence neutralized and credentials and exfiltration URLs redacted.
+
 Every command reply is
 private, because a slash command is invocable from an approved thread every member
 can read, and these replies carry runtime state or a model list. The first response
@@ -4628,7 +4649,7 @@ to it:
 | `discord/transport_dispatch_origin.py` | `_QueuedOrigin`, its sender key, owner token and queue-entry spelling, `_CHANNEL` and `_CHAT_TYPE_THREAD` |
 | `discord/transport_dispatch_model_picker.py` | the `!model` picker: `_model_choices`, the `_ModelPicker` record and its prune, `_handle_model` and `_apply_model` (the tables stay on the dispatcher) |
 | `discord/transport_dispatch_commands.py` | `!link`, `!unlink`, `!compact` and `!status`, the step that applies `!temporary` / `!incognito` through `privacy_mode` (`_apply_privacy_mode`, which refuses a mode that would tighten the execution record of a conversation that ran in its dashboard tab) and its refusals, the channel reply sink and the single-reply command router |
-| `discord/transport_dispatch_interactions.py` | `on_interaction` (every button prefix and the slash-command gate), `_interaction_actionable`, `_on_command_interaction` and its ephemeral reply sink, `_on_autocomplete_interaction` (slash-option type-ahead, answered with callback 8 before every other gate): every interaction response, and the one DM-pairing write |
+| `discord/transport_dispatch_interactions.py` | `on_interaction` (every button prefix and the slash-command gate), `_interaction_actionable`, `_on_command_interaction` and its ephemeral reply sink, `_on_message_command` ("Ask Kiro about this"), `_on_autocomplete_interaction` (slash-option type-ahead, answered with callback 8 before every other gate): every interaction response, and the one DM-pairing write |
 | `discord/transport_dispatch_midturn.py` | `_handle_busy`: steer or queue a mid-turn message; `_handle_resumed_busy`: hand a message into a busy RESUMED dashboard session to that slot's own machinery |
 | `discord/transport_dispatch_spawn_approval.py` | `deliver_spawn_approval` and its destination and actionability checks |
 | `discord/transport_dispatch_ledger.py` | `_record_turn` and `_persist_turn` (the shared pipeline's `record` adapter), `_session_restricted` (its `restricted` adapter), `_blocks_memory_reads` (its `blocks_reads` adapter) and `_uploads_restricted` (the upload ceiling `handle_message`'s renderer reads) |
