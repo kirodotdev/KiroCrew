@@ -1119,7 +1119,8 @@ board means the header names it, which is true of every type that carries none.
 
 **The wake carries the HOME too.** `note_commit` records the data home the committing
 thread resolved (`data_home()`, a memo hit right after the append; a wake whose home
-cannot be resolved carries none and folds as before), the coalesced key leads with it,
+cannot be resolved carries none, and the worker folds it under the home its own thread
+resolves), the coalesced key leads with it,
 and `_fold_coalesced` folds each home's share through `config.paths.run_with_data_home`.
 So nothing the fold calls reads `KIROCREW_HOME` on the worker's thread, which a test body
 that clears the variable would otherwise send to the default home (#41332). A cold cell's
