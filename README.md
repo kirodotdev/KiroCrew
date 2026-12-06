@@ -847,6 +847,7 @@ make this tool possible:
 <a href="https://github.com/gmealy1" title="Gavin Mealy"><img src="https://github.com/gmealy1.png?size=64" width="64" height="64" alt="Gavin Mealy" /></a>
 <a href="https://github.com/Godivamasterpiece" title="Vivek Teja Sayyaparaju"><img src="https://github.com/Godivamasterpiece.png?size=64" width="64" height="64" alt="Vivek Teja Sayyaparaju" /></a> <!-- wokeignore:rule=master -->
 <a href="https://github.com/gogakoreli" title="Goga Koreli"><img src="https://github.com/gogakoreli.png?size=64" width="64" height="64" alt="Goga Koreli" /></a>
+<a href="https://github.com/gohabsgo2142" title="Jarvis_D.bolduc"><img src="https://github.com/gohabsgo2142.png?size=64" width="64" height="64" alt="Jarvis_D.bolduc" /></a>
 <a href="https://github.com/goldjo-grmc" title="goldjo-grmc"><img src="https://github.com/goldjo-grmc.png?size=64" width="64" height="64" alt="goldjo-grmc" /></a>
 <a href="https://github.com/goldmar" title="Mark"><img src="https://github.com/goldmar.png?size=64" width="64" height="64" alt="Mark" /></a>
 <a href="https://github.com/goretkin-amzn" title="goretkin-amzn"><img src="https://github.com/goretkin-amzn.png?size=64" width="64" height="64" alt="goretkin-amzn" /></a>
@@ -1091,6 +1092,7 @@ make this tool possible:
 <a href="https://github.com/kseamaws" title="kseamaws"><img src="https://github.com/kseamaws.png?size=64" width="64" height="64" alt="kseamaws" /></a>
 <a href="https://github.com/ktreharrison" title="Ken Harrison"><img src="https://github.com/ktreharrison.png?size=64" width="64" height="64" alt="Ken Harrison" /></a>
 <a href="https://github.com/kumardushyant" title="Dushyant Kumar"><img src="https://github.com/kumardushyant.png?size=64" width="64" height="64" alt="Dushyant Kumar" /></a>
+<a href="https://github.com/kur0ry07" title="kur0ry07"><img src="https://github.com/kur0ry07.png?size=64" width="64" height="64" alt="kur0ry07" /></a>
 <a href="https://github.com/kvzz42" title="KV.ZZ"><img src="https://github.com/kvzz42.png?size=64" width="64" height="64" alt="KV.ZZ" /></a>
 <a href="https://github.com/Ky3e" title="Ky3e"><img src="https://github.com/Ky3e.png?size=64" width="64" height="64" alt="Ky3e" /></a>
 <a href="https://github.com/Kyle-Helmick" title="Kyle Helmick"><img src="https://github.com/Kyle-Helmick.png?size=64" width="64" height="64" alt="Kyle Helmick" /></a>
