@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Circle, Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw, Square, Triangle } from 'lucide-react'
+import { Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
@@ -16,8 +16,8 @@ import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
 import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
-import { KindPills } from './memoryPage/KindPills'
-import { SearchModeSwitch } from './memoryPage/MemoryListParts'
+import { GraphControls } from './memoryGraph/GraphControls'
+import { GraphRereading } from './memoryGraph/GraphRereading'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
@@ -53,15 +53,6 @@ export const loadD3 = () => import('d3')
 export { MOTION_MS, MORPH_MS, MOTION_GRACE_MS, SEARCH_DEBOUNCE_MS }
 
 const TAB_KIND: Record<Exclude<KindTab, 'all'>, GraphKind> = { fact: 'fact', directive: 'lesson', episode: 'episode' }
-/** Each kind pill's mark: the shape its memories are drawn as, so the pills are the key. */
-// Filled, with a round stroke join, so the square and triangle corners are rounded
-// like the canvas marks (scripts/cosmos-rounded-marks.mjs).
-const MARK = { size: 10, strokeWidth: 3, fill: 'currentColor', strokeLinejoin: 'round', className: 'shrink-0 text-muted', 'aria-hidden': true } as const
-const KIND_MARKS: Partial<Record<KindTab, React.ReactNode>> = {
-  fact: <Circle {...MARK} />,
-  directive: <Square {...MARK} />,
-  episode: <Triangle {...MARK} />,
-}
 /** A topic's name size, the same for every topic: 13 px on a phone-wide canvas, 15 wider. */
 const topicPx = (width: number) => (width < 600 ? 13 : 15)
 
@@ -120,6 +111,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cacheRef = useRef(new NodeCache())
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
+  /** A hover a stored copy held back before its first check answered: taken once it answers. */
+  const heldHoverRef = useRef<(() => void) | null>(null)
   /** The shown set cosmos.gl last picked a point against: at a press, and at each new
    *  hover. Its click passes that pick's index, so a set that changes between the
    *  press and the click must not be read with it. */
@@ -291,6 +284,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const total = (totals.episode || 0) + (totals.fact || 0) + (totals.lesson || 0)
   const selectedTotal = kinds ? kinds.reduce((n, k) => n + (totals[k] || 0), 0) : total
   const ready = overview?.status === 'ready' && total > 0
+  /** The kind counts of the last graph shown here: the controls keep them while a dropped picture is read again. */
+  const shownTotals = useRef<typeof totals | null>(null)
+  if (ready) shownTotals.current = totals
   const boundsRef = useRef(overview?.bounds)
   boundsRef.current = overview?.bounds
   const totalRef = useRef(selectedTotal)
@@ -410,7 +406,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Only what is on screen is counted and named: cutting a label for each of
     // tens of thousands of memories cost a settle hundreds of ms on a phone.
     // While a set is lit, only its hits are named; a mark whose memory left is never named.
-    const pic = picRef.current.picture
+    const pic = picRef.current.answering
     const scan = scanOnScreen(shown.items, view, size, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current, DENSE_LABELS + 1, n => !liveMark(pic, n) || (!!lit && !lit.glow.has(n.id)))
     const anchors = scan.anchors
     // A dense view names its topics; single memories get names once few are on screen.
@@ -1052,15 +1048,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       },
       onPointMouseOver: function hoverOn(index) {
         // A mark whose memory left the picture is draw-only: it is not hovered at all.
-        const item = liveMark(picRef.current.picture, shownRef.current.items[index])
+        const item = liveMark(picRef.current.answering, shownRef.current.items[index])
         hoveredRef.current = item ? index : null
+        const under = shownRef.current.items[index]
+        heldHoverRef.current = !item && under && !picRef.current.answering ? () => { if (shownRef.current.items[index]?.id === under.id) hoverOn(index) } : null
         pickedShownRef.current = shownRef.current
         // A finger has no hover: a mark under it while panning names nothing.
         if (!item || touchInputRef.current) return
         // A dot no view read a title for (a far view): its own title is read, and
         // shown when it lands if the pointer is still on it.
-        const label = item.label || picRef.current.details?.get(item.id)?.label || ''
-        if (!label) liveFns.current.nameDot(item, () => { if (hoveredRef.current === index && shownRef.current.items[index]?.id === item.id && picRef.current.details?.get(item.id)?.label) hoverOn(index) })
+        const label = item.label || picRef.current.detail(item.id)?.label || ''
+        if (!label) liveFns.current.nameDot(item, () => { if (hoveredRef.current === index && shownRef.current.items[index]?.id === item.id && picRef.current.detail(item.id)?.label) hoverOn(index) })
         const at = toScreen(viewRef.current, sizeRef.current, item)
         const size = sizeRef.current
         const fit = (t: string) => memoryLines(t, line => widthOf(line, LABEL_PX, true), Math.min(320, size.width))
@@ -1086,14 +1084,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         m.deadline = window.setTimeout(() => endMotion(m.final), m.ms + MOTION_GRACE_MS)
       },
       onTransitionEnd: () => endMotion(null),
-      onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
+      onPointMouseOut: () => { hoveredRef.current = null; heldHoverRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
       onPointClick: (index, _at, event) => {
         // A topic's name is drawn over its memories: a press on the name flies into the topic.
         if (event && flyIntoTopicAt(event)) return
         // The index is cosmos.gl's pick at the press (or a later hover), so it names a
         // memory of the set shown then, even when the set changed before the click.
         const shown = pickedShownRef.current ?? shownRef.current
-        const node = liveMark(picRef.current.picture, shown.items[index])
+        const node = liveMark(picRef.current.answering, shown.items[index])
         if (node) openRef.current(node)
       },
       onBackgroundClick: (event) => { flyIntoTopicAt(event) },
@@ -1374,8 +1372,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const onKey = (e: React.KeyboardEvent) => {
     const dirs: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
-    // Only a dot a person may act on takes keyboard focus (and has its title announced).
-    const items = shown.items.filter(n => liveMark(picRef.current.picture, n)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
+    const items = shown.items.filter(n => liveMark(picRef.current.answering, n)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
     const onScreen = items.filter(p => p.at.x >= 0 && p.at.y >= 0 && p.at.x <= size.width && p.at.y <= size.height)
     if (e.key in dirs) {
       e.preventDefault()
@@ -1384,7 +1381,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (next) setFocusId(next)
     } else if (e.key === 'Enter' && focusId) {
       e.preventDefault()
-      const node = liveMark(picRef.current.picture, shown.items.find(x => x.id === focusId))
+      const node = liveMark(picRef.current.answering, shown.items.find(x => x.id === focusId))
       if (node) openNode(node)
     } else if (e.key === 'Escape') { setFocusId(null); clearSelection() }
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1 / ZOOM_STEP) }
@@ -1396,9 +1393,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [focusNamed, setFocusNamed] = useState(0)
   const focusedText = useMemo(() => {
     if (!focusId) return ''
-    const node = liveMark(picRef.current.picture, shownRef.current.items.find(n => n.id === focusId))
+    const node = liveMark(picRef.current.answering, shownRef.current.items.find(n => n.id === focusId))
     if (!node) return ''
-    const label = node.label || picRef.current.details?.get(node.id)?.label || ''
+    const label = node.label || picRef.current.detail(node.id)?.label || ''
     // No view read its title (a far view): its own is read, and said when it lands.
     if (!label) nameDot(node, () => setFocusNamed(n => n + 1))
     const topic = topicLine(node.cluster)
@@ -1414,7 +1411,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A memory gone since the picture was read leaves it, here and in what is stored. */
   const gone = useCallback((id: string) => { forgotten(id); picRef.current.forget(id) }, [forgotten])
   // A memory forgotten anywhere leaves at the next check; an opened detail of one closes.
-  useGoneCheck(pic.picture !== null, store, () => picRef.current.checkGone(), ids => { for (const id of ids) forgotten(id); setOpened(o => (o && ids.includes(o.id) ? null : o)) })
+  useEffect(() => { if (pic.answering) { const held = heldHoverRef.current; heldHoverRef.current = null; held?.() } }, [pic.answering])
+  useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { for (const id of ids) forgotten(id); setOpened(o => (o && ids.includes(o.id) ? null : o)) })
   /** The opened memory as the drawn picture names it: its id under the build it was
    *  opened at (`at`); after a rebuild named every memory anew, the row with its record
    *  (`ref`). Null: the picture holds no row of it with its record read. */
@@ -1492,16 +1490,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setReloads(n => n + 1)
   }
   const failed = !overview && !!pic.error
+  const controls = (counts: Record<string, number>, o: { hidden?: boolean; off?: boolean }) => <GraphControls phone={phone} {...o}
+    mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); setPicked(null) }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
     title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
     actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself; on a narrow screen the age and Refresh
   // wrap below it as one group, and the bar sits under them.
+  const name = <span className="inline-flex items-center gap-2 whitespace-nowrap"><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
   const title = <CardTitle className="flex-wrap gap-y-1">
-    <span className="inline-flex items-center gap-2 whitespace-nowrap"><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
-    {/* With the first frame of dots (or with no canvas to wait for): never an age over an empty canvas. */}
-    {overview && (drawn || !ready || canvasError != null) && <GraphAge savedAt={pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} />}
+    {name}
+    {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
+    {overview && <span className={drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} /></span>}
   </CardTitle>
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
   if (failed) return <Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
@@ -1509,6 +1510,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
+  // A dropped picture read again: the frame and the controls stay, off; only the canvas is cleared.
+  if (!overview && pic.drops > 0 && pic.refreshing && shownTotals.current) {
+    const t = shownTotals.current
+    return <Card className="mb-0 max-w-none"><GraphRereading name={name} controls={controls({ fact: t.fact || 0, directive: t.lesson || 0, episode: t.episode || 0 }, { off: true })} height={height} bar={pic.bar} steps={pic.steps} /></Card>
+  }
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
   if (!overview) return <Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}</Card>
@@ -1520,19 +1526,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const held = !drawn && canvasError == null
   return <Card className="mb-0 max-w-none">
     {title}
-    <div className={`mb-3 flex flex-wrap items-center gap-2 ${held ? 'invisible' : ''}`} data-testid="memory-graph-controls">
-      {/* The Memories list's mode switch, in the same place: flush at the box's end, or on its own row on a phone. */}
-      {/* 22rem, as the list keeps: room for the typed words beside the switch; the kind pills wrap below instead. */}
-      <div className={`relative flex-1 ${phone ? 'min-w-0 basis-full' : 'min-w-[22rem]'}`}>
-        {/* type=search: the browser's own clear button and Escape empty it, and the graph fades back. */}
-        <input type="search" aria-label={i18nT('pages.overview.memoryGraphTab.search_memory_nodes')}
-          className={`w-full bg-bg-elevated border border-border rounded-md px-3 py-1.5 text-text text-sm font-body outline-hidden transition-colors focus-ring ${phone ? '' : 'pr-[188px]'}`}
-          placeholder={i18nT(mode === 'meaning' ? 'memoryPage.meaning_placeholder' : 'pages.overview.memoryGraphTab.search_nodes')} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
-        {!phone && <div className="absolute right-1 top-1/2 -translate-y-1/2"><SearchModeSwitch mode={mode} onChange={setMode} /></div>}
-      </div>
-      {phone && <div className="basis-full"><SearchModeSwitch wide mode={mode} onChange={setMode} /></div>}
-      <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); clearSelection() }} />
-    </div>
+    {controls(counts, { hidden: held })}
     {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
         through Retry too, while the bar under Refresh shows that read. */}
     {!!pic.error && loadError}

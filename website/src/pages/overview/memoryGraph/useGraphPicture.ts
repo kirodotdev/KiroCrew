@@ -30,18 +30,74 @@ import { dropPicture, loadPicture, savePicture } from './pictureStore'
  *  6 MB an hour of an open tab. */
 export const REFRESH_EVERY_MS = 10 * 60_000
 
-type Entry = { picture: Picture; names: Map<number, string> | null; details: Map<string, GraphNodeRow> }
+/** What is drawn for a store. Never changed in place: `commit` sets a new one.
+ *  `token` is the gone check's `gone_at` the picture is current to (it moves on
+ *  with each check, while the picture object stays). */
+type Entry = Readonly<{ picture: Readonly<Picture>; names: ReadonlyMap<number, string> | null; details: ReadonlyMap<string, GraphNodeRow>; token: string }>
 /** `asked`: a person asked for this read (Refresh, Retry), so it shows its bar;
  *  a timed read over a drawn picture runs unseen. */
 type Job = {
   progress: ReadProgress | null; bar: number | null; asked: boolean; reconcile: boolean; stop: AbortController
-  /** The store's forget count when it started (`forgetCount`). */
-  stamp: number
+  /** The store's generation when it started (`generationOf`). */
+  gen: number
+  /** The fresh read a drop started (`untrusted`): a failed check on its picture ends with the load error. */
+  afterDrop?: boolean
 }
 /** Give up every read in flight (the tests). */
 const stopJobs = () => { for (const job of jobs.values()) job.stop.abort(); jobs.clear() }
 
 const pictures = new Map<string, Entry>()
+/** Per key, moved by everything after which an answer begun before may hold a
+ *  memory that must not be drawn: a forget or an edit here, a memory a gone check
+ *  names, a check that cannot answer, a refusal. Every writer takes it when it
+ *  starts, and `commit` drops an answer begun under an older one. */
+const generations = new Map<string, number>()
+const generationOf = (key: string) => generations.get(key) ?? 0
+const bumpGeneration = (key: string) => { generations.set(key, generationOf(key) + 1) }
+/** Per key, every memory known gone on this page (forgotten here, or named by a
+ *  gone check, held by the picture or not): no committed picture holds one.
+ *  shortcut: kept for the page's life; bounded by the server's kept removals (20,000). */
+const goneIds = new Map<string, Set<string>>()
+const goneOf = (key: string) => { let g = goneIds.get(key); if (!g) { g = new Set(); goneIds.set(key, g) } return g }
+/** Keys whose picture came from the browser's store and has no answered check yet:
+ *  drawn only, it answers no input (`answers`). */
+const unchecked = new Set<string>()
+/** Keys whose picture is the fresh read a drop started: a check on it that cannot
+ *  answer ends with the load error and its Retry, not another read. */
+const afterDrop = new Set<string>()
+
+/** The one writer of what is drawn. Drops an answer begun under an older
+ *  generation (false), takes every memory known gone out of the picture, and sets it. */
+function commit(key: string, gen: number, next: Entry): boolean {
+  if (gen !== generationOf(key)) return false
+  const gone = goneOf(key)
+  let picture = next.picture as Picture
+  let details = next.details
+  if (gone.size) {
+    const held = picture.ids.filter(id => gone.has(id))
+    if (held.length) {
+      for (const id of held) picture = withoutDot(picture, id)
+      const kept = new Map(details)
+      for (const id of held) kept.delete(id)
+      details = kept
+    }
+  }
+  pictures.set(key, picture === next.picture && details === next.details ? next : { ...next, picture, details })
+  return true
+}
+
+/** The one place a picture is dropped: what is drawn and stored goes, every read in
+ *  flight stops, and every answer begun before is not taken (a new generation). */
+function invalidate(key: string): void {
+  bumpGeneration(key)
+  drops.set(key, dropCount(key) + 1)
+  jobs.get(key)?.stop.abort()
+  jobs.delete(key)
+  pictures.delete(key)
+  unchecked.delete(key)
+  afterDrop.delete(key)
+  void dropPicture(key)
+}
 /** Per key, how many memories were forgotten on this page. Everything that can put
  *  a topic name, a title or a dot on the graph takes the count when it starts, and
  *  an answer that started under an older count is dropped whole and asked again
@@ -92,7 +148,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); checking.clear(); pictures.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear()
+  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear()
 }
 
 /** The server refused this store's graph (its owner gate answered 403; not a lapsed
@@ -106,13 +162,9 @@ const refused = (error: unknown) => error instanceof ApiError && error.status ==
 const drops = new Map<string, number>()
 const dropCount = (key: string) => drops.get(key) ?? 0
 function dropRefused(store: string, error: unknown): void {
-  drops.set(store, dropCount(store) + 1)
   // A read of this store still in flight was answered before the refusal: it ends
   // here, so its late answer cannot draw or store the picture again.
-  jobs.get(store)?.stop.abort()
-  jobs.delete(store)
-  pictures.delete(store)
-  void dropPicture(store)
+  invalidate(store)
   failures.set(store, error)
   notify()
 }
@@ -125,7 +177,7 @@ export function __startTimedForTests(store: string): void {
 /** Start the read of `store`'s picture unless one runs; swapped in whole when done.
  *  A person's ask during a timed read makes that read show its bar, or, when
  *  they asked for a reconcile the timed read does not do, replaces it. */
-function start(store: string, now: () => number, asked: boolean, reconcile = false): void {
+function start(store: string, now: () => number, asked: boolean, reconcile = false, fresh = false): void {
   const key = store
   const running = jobs.get(key)
   if (running) {
@@ -134,7 +186,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     running.stop.abort()
     jobs.delete(key)
   }
-  const job: Job = { progress: null, bar: null, asked, reconcile, stop: new AbortController(), stamp: forgetCount(key) }
+  const job: Job = { progress: null, bar: null, asked, reconcile, stop: new AbortController(), gen: generationOf(key), afterDrop: fresh }
   jobs.set(key, job)
   // A failure stays until a read succeeds: the failed card keeps its Retry while it reads again.
   notify()
@@ -150,24 +202,27 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
   }).then(({ picture: read, overview, details }) => {
     if (jobs.get(key) !== job) return
     // A memory was forgotten while it ran: the whole answer goes, and the read starts again.
-    if (startedBeforeForget(key, job.stamp)) { jobs.delete(key); start(store, now, job.asked, job.reconcile); return }
+    if (job.gen !== generationOf(key)) { jobs.delete(key); start(store, now, job.asked, job.reconcile, job.afterDrop); return }
     const picture = read
     const old = pictures.get(key)
     // Titles and links read for views stay only while nothing a node page shows
     // could differ (same build and revision) and nobody asked for a fresh read:
     // after a Refresh or a moved revision only the current view is read again.
     const same = old && !job.asked && layoutBuild(old.picture.layout) === layoutBuild(picture.layout) && old.picture.revision === picture.revision
-    const kept = same ? old.details : new Map<string, GraphNodeRow>()
+    const kept = new Map<string, GraphNodeRow>(same ? old.details : [])
     for (const row of details) kept.set(row.id, row)
-    applyDetails(picture, kept.values())
-    pictures.set(key, { picture, names: namesFor(picture, overview), details: kept })
+    commit(key, job.gen, { picture, names: namesFor(picture, overview), details: kept, token: picture.goneAt })
+    const took = pictures.get(key)!
+    applyDetails(took.picture as Picture, took.details.values())
     swaps.set(key, swapCount(key) + 1)
+    unchecked.delete(key)
+    if (job.afterDrop) afterDrop.add(key); else afterDrop.delete(key)
     jobs.delete(key)
     failures.delete(key)
     namesFailures.delete(key)
     failedAt.delete(key)
     looked.add(key)
-    void savePicture(picture)
+    void savePicture(took.picture as Picture)
     notify()
   }, (error: unknown) => {
     if (jobs.get(key) !== job) return
@@ -190,10 +245,10 @@ function askNames(store: string, now: () => number): void {
   const entry = pictures.get(key)
   if (!entry || entry.names || jobs.has(key) || naming.has(key)) return
   naming.add(key)
-  const stamp = forgetCount(key)
+  const gen = generationOf(key)
   void api.memoryGraphOverview(store).finally(() => naming.delete(key)).then(o => {
     // Asked before a forget: these names may hold its words; ask again.
-    if (startedBeforeForget(key, stamp)) { askNames(store, now); return }
+    if (gen !== generationOf(key)) { askNames(store, now); return }
     const e = pictures.get(key)
     // Module state, not a component's: a remount in between still takes the names.
     if (!e || e.picture !== entry.picture) return
@@ -201,12 +256,12 @@ function askNames(store: string, now: () => number): void {
     if (names) {
       if (namesFailures.has(key) && failures.get(key) === namesFailures.get(key)) failures.delete(key)
       namesFailures.delete(key)
-      pictures.set(key, { ...e, names }); notify()
+      commit(key, gen, { ...e, names }); notify()
     } else if (o.status === 'ready') start(store, now, false)
   }, (error: unknown) => {
     if (refused(error)) { dropRefused(store, error); return }
     // Asked before a forget: dropped whole, as an answer would be; asked again.
-    if (startedBeforeForget(key, stamp)) { askNames(store, now); return }
+    if (gen !== generationOf(key)) { askNames(store, now); return }
     // Asked for a picture since replaced: the new one brought its own names.
     if (pictures.get(key)?.picture !== entry.picture) return
     // The names stay missing, and the page says so with Retry (a read of the picture).
@@ -222,20 +277,23 @@ function forgetIn(store: string, id: string): void {
   const key = store
   // What the browser kept for this store may hold the memory: it goes.
   forgets.set(key, forgetCount(key) + 1)
+  bumpGeneration(key)
+  goneOf(key).add(id)
   notify()
   void dropPicture(store)
   const e = pictures.get(key)
   if (!e) return
   const at = e.picture.ids.indexOf(id)
-  const picture = withoutDot(e.picture, id)
+  const picture = withoutDot(e.picture as Picture, id)
   if (picture === e.picture) return
-  e.details.delete(id)
-  applyDetails(picture, e.details.values())
+  const details = new Map(e.details)
+  details.delete(id)
+  applyDetails(picture, details.values())
   // Its topic's name may carry its words: the topic goes unnamed until the next read,
   // as the server clears that name on a forget.
   let names = e.names
-  if (names && names.has(e.picture.clusters[at])) { names = new Map(names); names.delete(e.picture.clusters[at]) }
-  pictures.set(key, { ...e, picture, names })
+  if (names && names.has(e.picture.clusters[at])) { const n = new Map(names); n.delete(e.picture.clusters[at]); names = n }
+  commit(key, generationOf(key), { ...e, picture, names, details })
   notify()
 }
 
@@ -246,12 +304,16 @@ const checking = new Set<string>()
  *  and in the browser's store, and a fresh read starts (its bar shows, since
  *  nothing is drawn). Only when that read fails too does the load error show,
  *  with its Retry. */
-function untrusted(store: string, now: () => number): null {
-  drops.set(store, dropCount(store) + 1)
-  pictures.delete(store)
-  void dropPicture(store)
+function untrusted(store: string, now: () => number, error: unknown): null {
+  const running = jobs.get(store)
+  const again = afterDrop.has(store)
+  // A read begun before the check is not trusted either: it stops, and a fresh one starts,
+  // as asked as the stopped one was.
+  invalidate(store)
+  // The fresh read a drop started failed its own check: the load error with Retry, no more reads.
+  if (again) { failures.set(store, error); notify(); return null }
   notify()
-  start(store, now, false)
+  start(store, now, running?.asked ?? false, running?.reconcile ?? false, true)
   return null
 }
 
@@ -267,18 +329,18 @@ function untrusted(store: string, now: () => number): null {
 async function checkGone(store: string, now: () => number): Promise<string[] | null | undefined> {
   const key = store
   const entry = pictures.get(key)
-  if (!entry?.picture.goneAt || checking.has(key)) return undefined
+  if (!entry?.token || checking.has(key)) return undefined
   checking.add(key)
   const asked = entry.picture
   let o: GraphOverview
   try {
-    o = await api.memoryGraphOverview(store, { goneSince: asked.goneAt })
-  } catch {
+    o = await api.memoryGraphOverview(store, { goneSince: entry.token })
+  } catch (error) {
     checking.delete(key)
     // A refusal is not told apart here: the fresh read meets it too and ends as
     // any refused read does (dropRefused).
     const e = pictures.get(key)
-    return e && e.picture === asked ? untrusted(store, now) : checkGone(store, now)
+    return e && e.picture === asked ? untrusted(store, now, error) : checkGone(store, now)
   }
   checking.delete(key)
   const e = pictures.get(key)
@@ -286,10 +348,14 @@ async function checkGone(store: string, now: () => number): Promise<string[] | n
   // Another picture meanwhile (a read swapped one in, or a forget took a dot out):
   // check that one from its own token.
   if (e.picture !== asked) return checkGone(store, now)
-  if (o?.status !== 'ready' || !Array.isArray(o.gone) || !o.gone.every(id => typeof id === 'string')) return untrusted(store, now)
+  if (o?.status !== 'ready' || !Array.isArray(o.gone) || !o.gone.every(id => typeof id === 'string')) return untrusted(store, now, new Error(''))
   for (const id of o.gone) forgetIn(store, id)
   const cur = pictures.get(key)
-  if (cur && typeof o.gone_at === 'string' && o.gone_at) cur.picture.goneAt = o.gone_at
+  if (cur && typeof o.gone_at === 'string' && o.gone_at) commit(key, generationOf(key), { ...cur, token: o.gone_at })
+  // Answered: a stored copy now takes input, and a later failed check reads again.
+  if (unchecked.delete(key)) performance.mark('memory-graph:answering')
+  afterDrop.delete(key)
+  notify()
   return o.gone
 }
 
@@ -298,7 +364,9 @@ export type GraphPicture = {
   overview: GraphOverview | undefined
   picture: Picture | null
   /** Titles, links and records read for views, by graph id (memory only). */
-  details: Map<string, GraphNodeRow> | null
+  details: ReadonlyMap<string, GraphNodeRow> | null
+  /** One memory's row read for a view, from what is committed now (not this render's). */
+  detail: (id: string) => GraphNodeRow | undefined
   /** A read a person asked for runs, or the first one with nothing to draw; a
    *  timed read over a drawn picture is not shown. */
   refreshing: boolean
@@ -319,6 +387,11 @@ export type GraphPicture = {
   forget: (id: string) => void
   /** How many times the picture was dropped: the tab's new-picture path runs on each. */
   drops: number
+  /** Moves with each picture a read swapped in or a drop: the gone check runs at once on each. */
+  checks: number
+  /** The picture to answer input from (hover, tap, keys): none while a stored copy
+   *  waits for its first answered gone check, when it is drawn only. */
+  answering: Picture | null
   /** Ask which memories left the store anywhere since the picture was read, and take
    *  them out (`checkGone`): their ids, null when the picture was dropped to read again. */
   checkGone: () => Promise<string[] | null | undefined>
@@ -359,12 +432,12 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     }
     if (pictures.has(key) || looked.has(key)) { looked.add(key); afterLook() }
     else {
-      const stamp = forgetCount(key)
+      const gen = generationOf(key)
       void loadPicture(store).then(p => {
         performance.mark('memory-graph:stored')
         looked.add(key)
         // Kept before a forget on this page: not drawn; a read brings the store as it is.
-        if (p && !pictures.has(key) && !startedBeforeForget(key, stamp)) pictures.set(key, { picture: p, names: null, details: new Map() })
+        if (p && !pictures.has(key) && commit(key, gen, { picture: p, names: null, details: new Map(), token: p.goneAt })) unchecked.add(key)
         notify()
         afterLook()
       }, () => { looked.add(key); afterLook() })
@@ -389,6 +462,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
   const refresh = useCallback((o: { reconcile?: boolean } = {}) => { start(store, now, true, o.reconcile) }, [store, now])
   const edited = useCallback(() => {
     forgets.set(key, forgetCount(key) + 1)
+    bumpGeneration(key)
     notify()
   }, [key])
   const forget = useCallback((id: string) => { forgetIn(store, id) }, [store])
@@ -399,8 +473,10 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     if (swapCount(key) !== swap) return null
     const e = pictures.get(key)
     if (!e) return false
-    for (const row of rows) e.details.set(row.id, row)
-    return applyDetails(e.picture, rows)
+    const details = new Map(e.details)
+    for (const row of rows) details.set(row.id, row)
+    commit(key, generationOf(key), { ...e, details })
+    return applyDetails(e.picture as Picture, rows)
   }, [key])
 
   const job = jobs.get(key)
@@ -410,6 +486,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     overview: entry ? overviewOf(key, entry) : undefined,
     picture: entry?.picture ?? null,
     details: entry?.details ?? null,
+    detail: (id: string) => pictures.get(key)?.details.get(id),
     refreshing: shown,
     bar: shown ? job.bar : null,
     steps: shown ? graphBuildSteps(job.progress?.building ?? undefined) ?? readingSteps(job.progress) : null,
@@ -417,6 +494,8 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,
     refresh, forget, checkGone: gone, edited, addDetails, drops: dropCount(key),
+    checks: swapCount(key) + dropCount(key),
+    answering: entry && !unchecked.has(key) ? entry.picture as Picture : null,
     forgetStamp: () => forgetCount(key),
     swapStamp: () => swapCount(key),
     forgets: forgetCount(key),

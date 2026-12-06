@@ -10,64 +10,24 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn() } }))
 
 import { api } from '../api/client'
+import { resetApiMocks } from './resetApiMocks'
+import { fakeIndexedDb } from './fakeIndexedDb'
 import { ApiError } from '../api/apiError'
 import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
 import { __resetGraphPicturesForTests, __startTimedForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
 
-type Handler = (() => void) | null
-function fakeIndexedDb() {
-  const data = new Map<IDBValidKey, unknown>()
-  const later = (fn: () => void) => setTimeout(fn, 0)
-  // As IndexedDB does, transactions on the store run one after another: a
-  // transaction's requests wait until the one before it has completed.
-  let queue: Promise<void> = Promise.resolve()
-  const db = {
-    createObjectStore: vi.fn(),
-    transaction: () => {
-      const tx = { oncomplete: null as Handler, onerror: null as Handler, onabort: null as Handler, objectStore: null as unknown }
-      const turn = queue
-      let finished!: () => void
-      const mine = new Promise<void>(r => { finished = r })
-      queue = turn.then(() => mine)
-      // The transaction completes once no request is pending after the last
-      // answer, so requests chained in success handlers share it.
-      let pending = 0
-      let done = false
-      const settle = () => later(() => { if (!pending && !done) { done = true; tx.oncomplete?.(); finished() } })
-      const request = (apply: () => unknown) => {
-        const req = { result: undefined as unknown, onsuccess: null as Handler, onerror: null as Handler }
-        pending++
-        void turn.then(() => later(() => { req.result = apply(); pending--; req.onsuccess?.(); settle() }))
-        return req
-      }
-      void turn.then(settle)
-      tx.objectStore = () => ({
-        put: (v: unknown, k: IDBValidKey) => request(() => { data.set(k, structuredClone(v)); return k }),
-        get: (k: IDBValidKey) => request(() => structuredClone(data.get(k))),
-        delete: (k: IDBValidKey) => request(() => { data.delete(k) }),
-        clear: () => request(() => { data.clear() }),
-      })
-      return tx
-    },
-  }
-  const factory = {
-    open: () => {
-      const req = { result: db, onsuccess: null as Handler, onerror: null as Handler, onupgradeneeded: null as Handler, onblocked: null as Handler }
-      later(() => { req.onupgradeneeded?.(); req.onsuccess?.() })
-      return req
-    },
-  }
-  return { factory, data }
-}
-
 const original = globalThis.indexedDB
 let idb: ReturnType<typeof fakeIndexedDb>
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { resetApiMocks(api) })
 beforeEach(() => {
   idb = fakeIndexedDb()
   ;(globalThis as { indexedDB?: unknown }).indexedDB = idb.factory
@@ -597,6 +557,10 @@ describe('the picture hook', () => {
 })
 
 describe('a memory forgotten anywhere leaves the picture at the next gone check', () => {
+  // A read in this block answers the picture's two memories unless a test says otherwise.
+  beforeEach(() => {
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null } as never)
+  })
   const ready = (over: Record<string, unknown> = {}) => ({ status: 'ready', layout: 'B1.0', revision: 'R1', bounds: [-1, -1, 1, 1], totals: { fact: 2 }, clusters: [{ id: 0, x: 0, y: 0, r: 1, count: 2, label: 'topic' }], gone_at: 'G1', ...over })
   /** Holds every tile read of this test open, and only of this test. */
   function holdTiles() {
@@ -680,6 +644,92 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     expect(vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length).toBe(plain + 1)
   })
 
+  it('a failed check while a read runs stops that read and starts a fresh one; the old answer draws nothing', async () => {
+    const { result } = await drawn()
+    // A read begun before the check: its overview came before the check, so its answer is not trusted either.
+    let land: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
+    act(() => { __startTimedForTests('s') })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    holdTiles()
+    const plain = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length
+    const before = plain()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(async () => { expect(await result.current.checkGone()).toBeNull() })
+    expect(plain()).toBe(before + 1)
+    await act(async () => { land({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+    expect(result.current.picture).toBeNull()
+  })
+
+  it('a person\'s Refresh stopped by a failed check goes on as theirs: reconciled first, its bar shown', async () => {
+    const { result } = await drawn()
+    holdTiles()
+    act(() => { result.current.refresh({ reconcile: true }) })
+    await waitFor(() => expect(result.current.refreshing).toBe(true))
+    const reconciles = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => (c[1] as { reconcile?: boolean } | undefined)?.reconcile).length
+    const before = reconciles()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(async () => { expect(await result.current.checkGone()).toBeNull() })
+    expect(result.current.picture).toBeNull()
+    expect(result.current.refreshing).toBe(true)
+    await waitFor(() => expect(reconciles()).toBe(before + 1))
+  })
+
+  it('a memory a check names that the picture does not hold is kept out of every later picture', async () => {
+    const C = gid(3)
+    const { result } = await drawn()
+    // A read begun before the check, whose answer holds C.
+    let land: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
+    act(() => { __startTimedForTests('s') })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(ready({ gone: [C], gone_at: 'G2' }) as never)
+    await act(async () => { await result.current.checkGone() })
+    const rows = { status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5), NODE(C, 0.7)], cursor: null }
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(rows as never)
+    await act(async () => { land(rows) })
+    await waitFor(() => expect(result.current.swapStamp()).toBeGreaterThan(0))
+    expect(result.current.picture?.ids).toEqual([A, B])
+    expect(await loadPicture('s').then(p => p?.ids)).toEqual([A, B])
+  })
+
+  it('a stored copy is drawn but answers no input until its first check answers', async () => {
+    await savePicture(picture('s', { savedAt: 5000, goneAt: 'G0' }))
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(new Promise(r => { answer = r }) as never)
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    expect(result.current.answering).toBeNull()
+    const check = act(async () => { await result.current.checkGone() })
+    await act(async () => { answer(ready({ gone: [], gone_at: 'G1' })) })
+    await check
+    expect(result.current.answering?.ids).toEqual([A, B])
+  })
+
+  it('a second failed check in a row, on the fresh read a drop started, ends with the load error: no third read', async () => {
+    const { result } = await drawn()
+    const plain = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length
+    const before = plain()
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      o?.goneSince ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(ready())) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null } as never)
+    await act(async () => { expect(await result.current.checkGone()).toBeNull() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    expect(plain()).toBe(before + 1)
+    await act(async () => { expect(await result.current.checkGone()).toBeNull() })
+    expect(result.current.picture).toBeNull()
+    expect(result.current.error).toBeTruthy()
+    expect(result.current.refreshing).toBe(false)
+    expect(plain()).toBe(before + 1)
+  })
+
+  it('moves `checks` on each picture a read swaps in, so the tab checks it at once', async () => {
+    const { result } = await drawn()
+    const checks = result.current.checks
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(result.current.checks).toBe(checks + 1))
+  })
+
   it('shows the load error with Retry only when the fresh read after a failed check fails too', async () => {
     const { result } = await drawn()
     vi.mocked(api.memoryGraphOverview).mockRejectedValue(new TypeError('Failed to fetch'))
@@ -731,3 +781,20 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   })
 })
 
+describe('one writer of what is drawn', () => {
+  it('sets and deletes a picture only in commit and invalidate (the test reset aside)', () => {
+    const src = readFileSync(join(process.cwd(), 'src', 'pages', 'overview', 'memoryGraph', 'useGraphPicture.ts'), 'utf8')
+    const body = (name: string) => {
+      const at = src.indexOf(`function ${name}(`)
+      expect(at).toBeGreaterThan(-1)
+      return src.slice(at, src.indexOf('\n}\n', at))
+    }
+    const writes = (text: string) => (text.match(/\bpictures\s*\.\s*(set|delete)\s*\(/g) ?? []).length
+    expect(writes(src)).toBe(writes(body('commit')) + writes(body('invalidate')))
+    expect(writes(body('commit'))).toBe(1)
+    expect(writes(body('invalidate'))).toBe(1)
+    // No other name for the map, and no clear outside the test reset.
+    expect(src.match(/=\s*pictures\b(?!\.)/g)).toBeNull()
+    expect((src.match(/\bpictures\s*\.\s*clear\s*\(/g) ?? []).length).toBe((body('__resetGraphPicturesForTests').match(/pictures\.clear\(/g) ?? []).length)
+  })
+})

@@ -127,8 +127,13 @@ vi.mock('../pages/overview/memoryGraph/liveMarks', async importOriginal => {
 })
 
 import { api } from '../api/client'
+import { resetApiMocks } from './resetApiMocks'
+import { fakeIndexedDb } from './fakeIndexedDb'
+import { __resetPictureStoreForTests } from '../pages/overview/memoryGraph/pictureStore'
 
 // The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { resetApiMocks(api) })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
@@ -419,19 +424,20 @@ describe('the stored picture fix pass', () => {
     expect(g.view).toEqual(camera)
   })
 
-  it('S14: the age, Refresh and the controls show with the first frame of dots, not over an empty canvas', async () => {
+  it('S14: the age, Refresh and the controls show with the first frame of dots, not over an empty canvas, and hold their place until then', async () => {
     // The canvas takes the dots but paints no frame yet.
     cosmos.frameless = true
     onTestFinished(() => { cosmos.frameless = false })
     renderTab()
     const g = await drawn()
     expect(screen.getByTestId('memory-graph-controls').className).toContain('invisible')
-    expect(screen.queryByTestId('memory-graph-age')).toBeNull()
+    // The age and Refresh keep their place, unseen, so the title row does not move when they show.
+    expect(screen.getByTestId('memory-graph-age').parentElement!.className).toContain('invisible')
     expect(screen.queryByRole('button', { name: i18nT('components.canvas.zoom_in') })).toBeNull()
     // Its first frame with the dots.
     cosmos.frameless = false
     act(() => g.drew())
-    expect(screen.getByTestId('memory-graph-age')).toBeTruthy()
+    expect(screen.getByTestId('memory-graph-age').parentElement!.className).not.toContain('invisible')
     expect(screen.getByTestId('memory-graph-controls').className).not.toContain('invisible')
   })
 })
@@ -953,6 +959,62 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
       fireEvent.click(screen.getByTestId('memory-graph-refresh'))
     },
   } as const
+
+  it('a hover on a stored copy before its first check answers shows its title once the check answers, with no second move', async () => {
+    const original = globalThis.indexedDB
+    const idb = fakeIndexedDb()
+    ;(globalThis as { indexedDB?: unknown }).indexedDB = idb.factory
+    __resetPictureStoreForTests()
+    onTestFinished(() => { (globalThis as { indexedDB?: unknown }).indexedDB = original; __resetPictureStoreForTests() })
+    // The browser keeps only opaque graph ids ("m" and sixteen hex digits).
+    const opaque = NODES.map((n, i) => ({ ...n, id: `m${(i + 1).toString(16).padStart(16, '0')}` }))
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: opaque, cursor: null } as never)
+    // A first open reads and keeps the picture; a reload draws that kept copy.
+    const first = render(<QueryClientProvider client={graphClient()}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    await drawn()
+    await waitFor(() => expect(idb.data.size).toBeGreaterThan(1))
+    first.unmount()
+    dropKeptTiles()
+    cosmos.instances.length = 0
+    let answer: (v: unknown) => void = () => {}
+    check = () => new Promise(r => { answer = r })
+    // A whole-store read the reload starts of its own, if any, is held, so the drawn copy
+    // stays the kept one; a read at one dot (its title) answers.
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => (box[2] - box[0] < 100
+      ? Promise.resolve({ status: 'ready', layout: 'L1', nodes: opaque, cursor: null })
+      : new Promise(() => {}))) as never)
+    renderTab()
+    const g = await drawn()
+    const at = [...g.positions].findIndex((v, i) => i % 2 === 0 && v === 50) / 2
+    act(() => g.config.onPointMouseOver!(at))
+    expect(screen.queryByTestId('memory-graph-hover')).toBeNull()
+    await act(async () => { answer({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] }) })
+    expect((await screen.findByTestId('memory-graph-hover')).textContent).toContain('bb text')
+  })
+
+  it('while a dropped picture is read again, the controls stay in place and off, and only the canvas is cleared', async () => {
+    renderTab()
+    await drawn()
+    const controls = screen.getByTestId('memory-graph-controls')
+    // The card the graph is drawn in: the same element through the re-read, so it does not mount (and rise) again.
+    const card = controls.closest('.animate-rise')
+    expect(card).toBeTruthy()
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    await PATHS['a gone check that failed']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
+    const kept = screen.getByTestId('memory-graph-controls')
+    expect(kept.tagName).toBe('FIELDSET')
+    expect((kept as HTMLFieldSetElement).disabled).toBe(true)
+    expect(controls.className.includes('invisible')).toBe(false)
+    expect((screen.getByRole('searchbox') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByTestId('memory-graph-canvas-cleared')).toBeTruthy()
+    expect(kept.closest('.animate-rise')).toBe(card)
+    // Refresh keeps its place in the title row, off while the read runs.
+    expect((screen.getByTestId('memory-graph-refresh') as HTMLButtonElement).disabled).toBe(true)
+    // The step shows inside the cleared canvas once the tiles are read (it enters after 300 ms, in CSS).
+    const step = await within(screen.getByTestId('memory-graph-rereading')).findByTestId('memory-graph-build', {}, LAZY_INIT)
+    expect(step.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read')
+  })
 
   it.each(Object.keys(PATHS))('after %s: the box selection and its count go', async path => {
     renderTab()
