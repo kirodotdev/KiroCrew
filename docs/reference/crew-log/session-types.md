@@ -1828,7 +1828,9 @@ The agent proposed a change card, at this point in the conversation.
 
 **Kind and `src`** — `session`; `src` is `gateway`.
 
-**When written** — Once per card, when `POST /api/cards/agent/propose` lands, beside
+**When written** — Once per card, when a card is proposed (`propose_change`,
+`request_server`, `propose_hook` and the other card routes, all through
+`change_cards_propose.propose_in_slot`), beside
 the append of the card's transcript row. The propose call is a tool call of the
 running turn, so `seq` orders the entry after that call's `tool/called`.
 
