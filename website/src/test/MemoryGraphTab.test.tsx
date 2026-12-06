@@ -1216,7 +1216,10 @@ describe('the memory graph over every memory', () => {
   })
 
   it('keeps Show in Memories and Copy to off while a box is counted again, on again with its count', async () => {
-    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 7 } as never)
+    const at = (layout: string) => ({ status: 'ready', layout, nodes: NODES, cursor: null })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.0') as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 7 } as never)
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
@@ -1225,15 +1228,17 @@ describe('the memory graph over every memory', () => {
     pointer('pointerup', window, { clientX: 200, clientY: 150 })
     const status = (await screen.findByText(/7 selected/)).closest('[role="status"]') as HTMLElement
     expect((within(status).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(false)
+    // A write elsewhere placed a row: the same build, so the kept box is counted again
+    // and its chip stays. (A new box drops the selection at its lift, chip and all.)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1') as never)
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-    pointer('pointerdown', canvas, { button: 0, clientX: 20, clientY: 20 })
-    pointer('pointermove', window, { clientX: 210, clientY: 160 })
-    pointer('pointerup', window, { clientX: 210, clientY: 160 })
-    expect(await within(status).findByTestId('memory-graph-counting')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    expect(await within(status).findByTestId('memory-graph-counting', {}, LAZY_INIT)).toBeTruthy()
     expect((within(status).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(true)
     expect((within(status).getByRole('button', { name: /^Copy to…/ }) as HTMLButtonElement).disabled).toBe(true)
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 5 }) })
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 5 }) })
     expect(await screen.findByText(/5 selected/)).toBeTruthy()
     expect((within((screen.getByText(/5 selected/)).closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Show in Memories' }) as HTMLButtonElement).disabled).toBe(false)
   })

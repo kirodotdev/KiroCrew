@@ -4,6 +4,12 @@ import type { Size } from './graphView'
 
 /** Smallest canvas height; otherwise it fills the window below its toolbar. */
 export const MIN_CANVAS = 420
+/** Smallest canvas height on a screen too short to show MIN_CANVAS at once. */
+export const SHORT_CANVAS = 240
+/** The least the canvas is tall where `inView` px of the page show at once: on a short
+ *  screen the whole canvas fits in view, so the count at its top and the controls at its
+ *  bottom show together. An unknown height (0) is MIN_CANVAS. */
+export const canvasFloor = (inView: number) => inView > 0 ? Math.min(MIN_CANVAS, Math.max(SHORT_CANVAS, inView - 32)) : MIN_CANVAS
 export const SEARCH_DEBOUNCE_MS = 300
 /** Past this many nodes on screen, labels name topics rather than memories. */
 export const DENSE_LABELS = 300
@@ -32,9 +38,10 @@ export const FETCH_LANES = 4
 export const DETAIL_ROWS = PAGE_ROWS
 /** The share of the view's size around it whose titles are read with it. */
 export const DETAIL_MARGIN = 0.5
-/** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
- *  kept clear of labels so none is drawn under a button. */
-export const CONTROLS_BOX = (size: Size) => ({ x: size.width - 60, y: size.height - 160, width: 60, height: 160 })
+/** The controls' corner (bottom-3 right-3, Fit above a vertical +/− group; on a touch
+ *  screen one 2x2 group of 44 px buttons, 90 px a side with its border), kept clear of
+ *  labels so none is drawn under a button. */
+export const CONTROLS_BOX = (size: Size, touch = false) => { const width = touch ? 114 : 60, height = touch ? 114 : 160; return { x: size.width - width, y: size.height - height, width, height } }
 /** The "Hold Space to pan" line's corner (bottom-3 left-3), kept clear of labels too. */
 export const PAN_HINT_BOX = (size: Size) => ({ x: 0, y: size.height - 44, width: 200, height: 44 })
 /** Zoom step of the + and − buttons and keys. */

@@ -5,7 +5,7 @@ import { panBy, toLayout, toScreen, zoomAt, type View } from '../pages/overview/
 const SIZE = { width: 400, height: 300 }
 
 /** The real view maths behind the gestures, one layout unit per pixel at the start. */
-function mount(overNode = false) {
+function mount(overNode = false, touchBox = false) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const view: { current: View } = { current: { cx: 0, cy: 0, k: 1 } }
@@ -13,7 +13,7 @@ function mount(overNode = false) {
     panBy: d => { view.current = panBy(view.current, d) },
     zoomAt: (at, f) => { view.current = zoomAt(view.current, SIZE, at, f) },
   }
-  const handlers = { overNode: () => overNode, onBox: vi.fn(), onSelect: vi.fn(), onClear: vi.fn() }
+  const handlers = { overNode: () => overNode, onBox: vi.fn(), onSelect: vi.fn(), onClear: vi.fn(), touchBox: () => touchBox }
   const { detach, cancel } = attachGraphGestures(container, target, handlers)
   return { container, view, handlers, detach, cancel }
 }
@@ -190,5 +190,66 @@ describe('the memory graph gestures (Figma model)', () => {
     expect(container.style.touchAction).toBe('none')
     detach()
     expect(container.style.touchAction).toBe('pan-y')
+  })
+})
+
+describe('one finger while the touch select switch is on', () => {
+  it('draws a box where it would pan and hands it over, over a memory too', () => {
+    const { container, view, handlers, detach } = mount(true, true)
+    try {
+      pointer('pointerdown', container, { clientX: 40, clientY: 30 }, 'touch', 7)
+      pointer('pointermove', window, { clientX: 140, clientY: 80 }, 'touch', 7)
+      expect(handlers.onBox).toHaveBeenLastCalledWith({ x: 40, y: 30, width: 100, height: 50 })
+      pointer('pointerup', window, { clientX: 140, clientY: 80 }, 'touch', 7)
+      expect(handlers.onBox).toHaveBeenLastCalledWith(null)
+      expect(handlers.onSelect).toHaveBeenCalledWith({ x: 40, y: 30, width: 100, height: 50 })
+      expect(view.current).toEqual({ cx: 0, cy: 0, k: 1 })
+    } finally { detach() }
+  })
+
+  it('selects nothing and clears nothing on a tap, which stays a click', () => {
+    const { container, handlers, detach } = mount(false, true)
+    try {
+      const down = pointer('pointerdown', container, { clientX: 40, clientY: 30 }, 'touch', 7)
+      pointer('pointermove', window, { clientX: 42, clientY: 31 }, 'touch', 7)
+      pointer('pointerup', window, { clientX: 42, clientY: 31 }, 'touch', 7)
+      expect(down.defaultPrevented).toBe(false)
+      expect(handlers.onSelect).not.toHaveBeenCalled()
+      expect(handlers.onClear).not.toHaveBeenCalled()
+      expect(handlers.onBox).toHaveBeenLastCalledWith(null)
+    } finally { detach() }
+  })
+
+  it('drops the box when a second finger lands, and the two fingers zoom', () => {
+    const { container, view, handlers, detach } = mount(false, true)
+    try {
+      pointer('pointerdown', container, { clientX: 100, clientY: 100 }, 'touch', 1)
+      pointer('pointermove', window, { clientX: 70, clientY: 100 }, 'touch', 1)
+      expect(view.current.cx).toBe(0)
+      pointer('pointerdown', container, { clientX: 170, clientY: 100 }, 'touch', 2)
+      expect(handlers.onBox).toHaveBeenLastCalledWith(null)
+      // The fingers spread from 100 px apart to 200 px: twice the zoom.
+      pointer('pointermove', window, { clientX: 270, clientY: 100 }, 'touch', 2)
+      expect(view.current.k).toBeCloseTo(2)
+      pointer('pointerup', window, { clientX: 270, clientY: 100 }, 'touch', 2)
+      pointer('pointerup', window, { clientX: 70, clientY: 100 }, 'touch', 1)
+      expect(handlers.onSelect).not.toHaveBeenCalled()
+    } finally { detach() }
+  })
+
+  it('drops the box of a finger the browser took away', () => {
+    const { container, handlers, detach } = mount(false, true)
+    try {
+      pointer('pointerdown', container, { clientX: 40, clientY: 30 }, 'touch', 7)
+      pointer('pointermove', window, { clientX: 140, clientY: 80 }, 'touch', 7)
+      pointer('pointercancel', window, { clientX: 140, clientY: 80 }, 'touch', 7)
+      expect(handlers.onBox).toHaveBeenLastCalledWith(null)
+      expect(handlers.onSelect).not.toHaveBeenCalled()
+      // The next finger draws again.
+      pointer('pointerdown', container, { clientX: 10, clientY: 10 }, 'touch', 8)
+      pointer('pointermove', window, { clientX: 60, clientY: 60 }, 'touch', 8)
+      pointer('pointerup', window, { clientX: 60, clientY: 60 }, 'touch', 8)
+      expect(handlers.onSelect).toHaveBeenCalledTimes(1)
+    } finally { detach() }
   })
 })

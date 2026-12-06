@@ -2287,14 +2287,53 @@ The graph stays mounted behind it, so closing (or
 Escape) returns to the same zoom and place. A box drawn on empty canvas offers "N selected" (`/api/memory/graph/select`)
 and Show in Memories, which replaces the list's search, kind and filters with
 one removable chip. The Graph fills the content width and the window height
-below it (at least 420 px) and re-fits on resize. On desktop it follows the
+below it (at least 420 px; where less than that shows at once, as on a phone held
+sideways, the height in view less a margin, never under 240 px, so the count chip
+at the canvas's top and the controls at its bottom show together: `canvasFloor`)
+and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
 the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
 (Space is taken only while focus is on the page body or inside the graph, so a
 focused control elsewhere keeps it), and one line at the graph's bottom left says
 "Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
 no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A pinch zooms around the previous finger midpoint,
+two (`memoryGraphGestures.ts`). A finger cannot both pan and draw a box, so on a
+touch screen a switch sits beside the fit and zoom buttons (`GraphViewControls`, named
+"Select an area", `aria-pressed`): while it is on, one finger draws the box, two
+fingers still zoom and move the map, and a second finger drops a box being drawn.
+It turns itself off when the finger lifts from a box that took a drawn memory
+(`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
+lit), since the next move is a pan or a tap on the count's actions. That is
+decided in the lift's own handler, never by the count, which takes a few tenths
+of a second on a large store. Only the person's press, Escape and the lift write
+the switch; no reply does (a count, a recount, a search's lit set, a new picture).
+A count the picture did not show leaves it on with the selection standing, and
+the person presses it to pan; a box the count finds empty after the lift took
+something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
+Pressing it again or Escape also turns it off. While it is
+on the button is filled and the canvas border takes the accent colour, both with
+no transition on a touch screen, so the switch reads off in the frame the finger
+lifts; it adds no text. On a touch screen the four buttons are one 2x2 group of 44 px targets (the
+switch and fit on top, zoom in and zoom out below) that touch each other, so a
+tap between two buttons lands on one, and nothing outside the group's border
+takes a touch; the glyphs keep their mouse size. With a mouse there is no switch,
+and fit sits above a vertical zoom group at the usual size.
+The selection's count chip ends with a close button ("Clear selection"),
+the way to drop a selection where no empty canvas is left to tap. The close stands
+in its own region behind a thin divider at the chip's right end
+(`memoryGraph/SelectionChip.tsx`), so the group with Show in Memories and Copy to…
+keeps two buttons; on a touch screen it is a 44 px target. While a selection
+stands (from the lift when the box took a drawn memory, while it is counted,
+until the chip goes; a box over empty canvas dims nothing until its count finds
+a memory; a new box drops the standing selection at its lift, so while it is
+counted the chip offers no actions and a count that gives up leaves nothing
+selected), everything
+outside the selected area is dimmed, so the selected memories are the ones in
+full colour: four strips of the canvas's colour lie around the area
+(`memoryGraph/SelectionDim.tsx`), the same after a mouse box and a touch box. The
+box's outline is not kept. The area is held in the layout's coordinates and the
+strips are placed again at each camera move, so they stay on the graph through a
+pan or a zoom; nothing fades in or out. A pinch zooms around the previous finger midpoint,
 then pans by the midpoint's movement, keeping the same layout point under it
 unless the pan reaches the layout bounds. These gestures are the camera's only
 owner: cosmos.gl's own d3-zoom stays on its canvas even with `enableZoom: false`

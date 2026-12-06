@@ -280,8 +280,10 @@ describe('the box selection: one clear, one writer', () => {
     let late: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { late = r }) as never)
     drawBox(20)
-    // Copy to is off while the newer box is counted: the count it would act on is not in.
-    expect((within(status).getByRole('button', { name: /^Copy to…/ }) as HTMLButtonElement).disabled).toBe(true)
+    // The newer box dropped the old selection at its lift: while it is counted no Copy to
+    // is on the page, so nothing can act on a count that is not in.
+    expect(status.isConnected).toBe(false)
+    expect(screen.queryByRole('button', { name: /^Copy to…/ })).toBeNull()
     await act(async () => { late({ status: 'ready', layout: 'L1', count: 5 }) })
     const now = (await screen.findByText(/5 selected/)).closest('[role="status"]') as HTMLElement
     fireEvent.pointerDown(within(now).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
