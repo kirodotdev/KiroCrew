@@ -1,8 +1,10 @@
 """Every graph route that answers with memories passes its rows through one exit
 last (``memory_graph_forgotten.only_live``), so a memory forgotten while the
 route read the layout file is not returned: not its dot, its opaque id, a link
-to it, its search hit or its count in a box. The overview's topic names take
-the forgotten rows read again after the names, so that topic goes unnamed."""
+to it, its search hit or its count in a box. The overview's topic names are the
+one exception: they take the forgotten rows read before and again after the
+names, bracketed by the layout file's removals counter, so a topic that held a
+forgotten memory goes unnamed."""
 
 from __future__ import annotations
 
@@ -146,6 +148,87 @@ async def test_the_overview_unnames_the_topic_of_a_memory_forgotten_while_names_
     _forget_after(monkeypatch, sidecar_mod.LayoutSidecar, "clusters", env)
     body = await _get(env, api.api_memory_graph_overview)
     assert next(c for c in body["clusters"] if c["id"] == topic)["label"] is None
+
+
+def _name_late_topic(env) -> int:
+    """LATE's topic is named after its words: its id."""
+    graph = memory_graph_service.graph_for(Path(_tier(env)._db_path))
+    db = sqlite3.connect(graph.sidecar.path)
+    try:
+        (topic,) = db.execute("SELECT cluster FROM nodes WHERE id = ?", (LATE,)).fetchone()
+        db.execute("UPDATE clusters SET label = 'Zebra notes' WHERE id = ?", (topic,))
+        db.commit()
+    finally:
+        db.close()
+    return topic
+
+
+def _count_names_reads(monkeypatch, after=None) -> list[int]:
+    """Count the overview's reads of the names; *after* runs after each one."""
+    calls: list[int] = []
+    real = sidecar_mod.LayoutSidecar.clusters
+
+    def clusters(self):
+        out = real(self)
+        calls.append(1)
+        if after:
+            after(self, len(calls))
+        return out
+
+    monkeypatch.setattr(sidecar_mod.LayoutSidecar, "clusters", clusters)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_removal_completed_between_the_names_reads_leaves_no_forgotten_word(
+    env, monkeypatch
+):
+    """LATE is live at the first forgotten read; its forget and its removal from the
+    layout file complete while the names are read, so the second forgotten read no
+    longer sees it. The removals counter moved: the names are read again."""
+    await _ready(env)
+    topic = _name_late_topic(env)
+
+    def forget_and_remove(side, n):
+        if n == 1:
+            _tier(env).delete_semantic(LATE, "user_explicit")
+            side.remove([LATE])
+
+    calls = _count_names_reads(monkeypatch, forget_and_remove)
+    body = await _get(env, api.api_memory_graph_overview)
+    assert "Zebra notes" not in json.dumps(body)
+    assert next(c for c in body["clusters"] if c["id"] == topic)["label"] is None
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_overview_names_no_topic_when_removals_keep_landing(env, monkeypatch):
+    await _ready(env)
+    _name_late_topic(env)
+    real = sidecar_mod.LayoutSidecar.removed_since
+    moved = [0]
+
+    def removed_since(self, since):
+        built_at, removals, ids = real(self, since)
+        moved[0] += 1
+        return built_at, removals + moved[0], ids
+
+    monkeypatch.setattr(sidecar_mod.LayoutSidecar, "removed_since", removed_since)
+    calls = _count_names_reads(monkeypatch)
+    body = await _get(env, api.api_memory_graph_overview)
+    assert len(calls) == api.NAMES_TRIES
+    assert [c["label"] for c in body["clusters"] if c["id"] >= 0] == [None] * sum(
+        1 for c in body["clusters"] if c["id"] >= 0
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_overview_reads_the_names_once_when_nothing_is_removed(env, monkeypatch):
+    await _ready(env)
+    calls = _count_names_reads(monkeypatch)
+    body = await _get(env, api.api_memory_graph_overview)
+    assert len(calls) == 1
+    assert any(c["label"] for c in body["clusters"] if c["id"] >= 0)
 
 
 @pytest.mark.asyncio

@@ -59,6 +59,11 @@ _SELECT_TRIES = 3
 SELECT_WAIT_SECS = 10.0
 
 
+#: How many times the overview reads its topic names while removals land among
+#: the reads (see ``api_memory_graph_overview``), before it names no topic.
+NAMES_TRIES = 3
+
+
 def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
     """``read()``'s reply with the ``layout`` revision it was read at.
 
@@ -237,9 +242,19 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
         # between the two reads has already cleared its topics' names. Read again
         # after the names, last, the topics' exit: a row placed and forgotten while
         # they were read is named by the second read, and its topic goes unnamed.
-        hidden = forgotten.forgotten_in(graph)
-        clusters = graph.sidecar.clusters()
-        hidden.update(forgotten.forgotten_in(graph))
+        # The file's removals counter brackets the three reads: a removal that
+        # completed among them (a memory live at the first read, gone from the file
+        # by the last) may have left its words in the names copied, so they are read
+        # again; when removals keep landing, this reply names no topic.
+        for _ in range(NAMES_TRIES):
+            removals = graph.sidecar.removed_since(None)[1]
+            hidden = forgotten.forgotten_in(graph)
+            clusters = graph.sidecar.clusters()
+            hidden.update(forgotten.forgotten_in(graph))
+            if graph.sidecar.removed_since(None)[1] == removals:
+                break
+        else:
+            clusters = [{**c, "label": None} if c["id"] >= 0 else c for c in clusters]
         gone = set(hidden.values())
         if isinstance(left.get("gone"), list) and hidden:
             # Forgotten in the store, not yet out of the layout file: every reply

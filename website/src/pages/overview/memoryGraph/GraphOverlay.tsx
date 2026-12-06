@@ -57,8 +57,9 @@ export function GraphBoxStatus({ store, litTotal, picked, pending, onShow, copyi
     {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
     {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
       <span className="tabular-nums" data-testid={pending ? 'memory-graph-counting' : undefined}>{pending ? counting : i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
-      {onShow && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => onShow(picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
-      <CopyToMenu store={store} count={picked.count} disabled={copying} className="min-h-8 whitespace-nowrap" onPick={target => onCopy(target, picked)} />
+      {/* Off while "Counting selection…" shows: the count they would act on is not in yet. */}
+      {onShow && <Btn primary className="min-h-8 whitespace-nowrap" disabled={pending} onClick={() => onShow(picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
+      <CopyToMenu store={store} count={picked.count} disabled={copying || pending} className="min-h-8 whitespace-nowrap" onPick={target => onCopy(target, picked)} />
     </div>}
   </>
 }
