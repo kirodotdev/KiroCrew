@@ -6509,6 +6509,34 @@ where it is off is not told to pin anything.
   transcript the channel file, `slot_history_key`) is refused first as
   `unsupported_chat`, with nothing read or written. Modes are those of *Mode, right
   before each write and send* above; with `off` every call answers `off`.
+- **A starter's pins** (the pinned-memory RFC,
+  section 11). With `chat`, the tool's `list`, `pin` and `unpin` act on a chat the
+  caller started (`handlers/pinned_memory._worker_of`): the attested caller's slot
+  must be the worker slot's creator (`caller_access._created_by_other`, the fence
+  `session_create` stamps and a handoff never moves); a worker not held in memory is
+  reached when the crew log's creation record names the caller
+  (`session_status._creation_parent`). Both chats must be bound to one store. The
+  whole check runs again once the worker's lock is held, and the starter's binding is
+  checked again before anything is read out or written. Every refusal of that kind answers
+  `not_your_worker` and names no record or chat. Each call with `chat` that passes the
+  input checks leaves one SEL event (`caller_access._audit`, operation
+  `pinned_memory_<op>`, the target slot): `denied` on `not_your_worker`, else `allowed`
+  (`_audit_reach`). `remember_and_pin` does not take
+  `chat`. A starter's pin carries `by`, the starter's slot key, which only the route
+  writes; a chat's own pin has none, so its stored line is unchanged. The starter
+  lists and unpins only its own pins there; the worker's own `unpin` of one answers
+  `pinned_by_starter` unless a person opened the worker's running turn or steered a
+  message into it (`_person_in_turn` of `cron_lesson_autopin.py`, the check auto-pin
+  uses), so a person removes a starter's pin by asking the worker; a starter pin of a record the worker pinned first takes it
+  over. The worker's block tags each with `, from your starter` and opens with
+  "Memories pinned for this chat"; `_fit` sends a starter's pins first; the left-out
+  line and the upkeep reminder's left-out names (`measure`, `_measured`) name only the
+  chat's own pins, and the starter's `pin` answer carries `fits`
+  (`starter_pins_fit`, which settles the list as the next send would; it writes
+  no list and gives no notice). A takeover of a record saved again since the worker pinned it pins the
+  life it has now. A replaced lesson keeps `by`, and a lesson dropped because its
+  successor was pinned already hands `by` to that pin (`_hand_over`). A fork copies
+  `by` with the list. The chat line for a starter's pin is still `Pinned: ...`.
 - **Limits.** A mid-turn steer whose text was already written to kiro-cli cannot be
   recalled: a mode change stops every send that starts after it, not one already
   delivered.
