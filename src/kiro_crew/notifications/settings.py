@@ -216,7 +216,15 @@ def _move_unreadable_aside() -> None:
 
 
 def _seeded(settings: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """*settings* with the one-time ``system.agent`` seed of each seeded channel applied."""
+    """*settings* with the one-time ``system.agent`` seed of each seeded channel applied.
+
+    The seeded channels are ``system.monitor`` and ``system.update``. Each one
+    with no key receives a copy of the stored ``system.agent`` entry; a stored
+    key for one of them, including an empty entry, records that its seed is
+    complete. The copy is made in memory on every load, so a boot never writes
+    the file, and until an update persists the entry every load derives the
+    same seed from the same file.
+    """
     source = settings.get(_SEED_SOURCE_CHANNEL)
     if source is None:
         return settings
@@ -320,7 +328,6 @@ class ChannelSettings:
         # cannot) before its first write, instead of writing defaults over it.
         self._loaded = False
         self._load()
-        self._seed_monitor_from_agent()
 
     def _load(self) -> None:
         """Bind memory to the file, or to defaults when it cannot be read."""
@@ -343,17 +350,6 @@ class ChannelSettings:
         except Exception:
             _move_unreadable_aside()
         self._loaded = True
-
-    def _seed_monitor_from_agent(self) -> None:
-        """Copy a stored ``system.agent`` entry to each seeded channel once.
-
-        The seeded channels are ``system.monitor`` and ``system.update``. A stored
-        key for one of them, including an empty entry, records that its seed is
-        complete. Otherwise the copy happens only in memory, so a boot never
-        writes the file. Until an update persists the entry, every load derives
-        the same seed from the same file.
-        """
-        self._settings = _seeded(self._settings)
 
     @contextmanager
     def replacing_file(self, installed: dict[str, dict[str, Any]] | None = None) -> Iterator[None]:
@@ -476,7 +472,7 @@ class ChannelSettings:
             else:
                 candidate.pop(channel, None)
             # Every write keeps a key for each seeded channel ({} when unset) as
-            # the record that _seed_monitor_from_agent ran; see that docstring.
+            # the record that its seed ran; see _seeded.
             for seeded in _SEEDED_CHANNELS:
                 candidate.setdefault(seeded, {})
             payload = self._payload(candidate)
@@ -502,7 +498,7 @@ class ChannelSettings:
                 return False
             candidate = {channel: dict(entry) for channel, entry in incoming.items()}
             # Every write keeps a key for each seeded channel ({} when unset), as
-            # update() does: the record that _seed_monitor_from_agent ran.
+            # update() does: the record that its seed ran (see _seeded).
             for seeded in _SEEDED_CHANNELS:
                 candidate.setdefault(seeded, {})
             atomic_write(path, self._payload(candidate))
