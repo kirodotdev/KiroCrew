@@ -38,9 +38,18 @@ const context = await browser.newContext({ viewport: { width: 1500, height: 950 
 const page = await context.newPage()
 
 /** Each branch AWAITS `json()` then returns true; a falsy return means "not handled". */
+// Held open so the third shot catches the decline while it is still saving.
+let releaseAdopt = () => {}
+const adoptHeld = new Promise(resolve => { releaseAdopt = resolve })
+
 const extra = async (path, route) => {
   if (path === '/api/chat/tags' && route.request().method() === 'GET') {
     await json(route, TAGS)
+    return true
+  }
+  if (/^\/api\/chat\/tags\/[^/]+\/adopt$/.test(path) && route.request().method() === 'POST') {
+    await adoptHeld
+    await json(route, { ...TAGS[0], agent_carried: null, agent_provenanced: true })
     return true
   }
   return false
@@ -70,6 +79,17 @@ await page.getByRole('button', { name: 'Allow on this computer' }).first()
 const dialog = join(OUT, 'after-02-carried-grant-confirm.png')
 await page.screenshot({ path: dialog })
 console.log('wrote', dialog)
+
+// Close the dialog without confirming, then decline: the adopt request is held,
+// so the button shows its saving label.
+await page.getByRole('button', { name: 'Cancel' }).first().click()
+await page.getByRole('button', { name: 'Keep human only' }).first().click()
+await page.getByRole('button', { name: 'Keeping human only…' }).first()
+  .waitFor({ state: 'visible', timeout: 5000 })
+const declining = join(OUT, 'after-03-carried-grant-declining.png')
+await page.screenshot({ path: declining })
+console.log('wrote', declining)
+releaseAdopt()
 
 await browser.close()
 srv.close()
