@@ -2056,9 +2056,6 @@
       "api.browseDirs",
       "api.createWorkspace"
     ],
-    "src/test/adoptionApiRows.test.tsx": [
-      "getApp"
-    ],
     "src/test/agentSwitchNotice.pairedSurfaces.test.tsx": [
       "api.chatSlotModel",
       "api.setChatSlotAutocompact"

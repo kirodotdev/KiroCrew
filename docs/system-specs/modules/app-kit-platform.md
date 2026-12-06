@@ -5166,6 +5166,23 @@ approval (`needs-approval`). The eight permits bound concurrent reads, hashes an
 checked buffers; the file-count cap bounds per-entry map validation
 ([security](security.md), *App startup-module approvals*).
 
+The installed app's detail page shows this state in `AppDetailStartup`, reading
+through the shared `GET /api/apps` query rather than inferring approval from the
+manifest. An admitted row offers the withdrawal command; a row needing approval
+explains that changed app files require approval again and offers the approval
+command. A denied row shows the gateway's reason, and a missing startup row
+shows no section. **Check again** refreshes the same query the startup mounts
+observe, including after an owner runs the command or updates the app.
+Commands are copyable only for plain alphanumeric, hyphen and underscore app
+names starting with an alphanumeric character, so shell syntax cannot enter
+these examples. They must run in the owner's terminal on the gateway machine,
+not in the dashboard terminal. This surface exposes no approval write endpoint
+and never launches a terminal command. Approval and withdrawal still enter
+`startup_modules.set_approval` and its existing confinement check. App pages
+share the dashboard's origin and authority; this guidance does not isolate them
+or remove the existing terminal-origin exposure described in the
+[app trust model](../../architecture/app-platform-trust-model.md).
+
 **Text files go gzip-encoded.** A `_GZIP_EXTENSIONS` file (`.mjs`/`.js`/`.css`/`.json`/
 `.svg`/`.map`) of at least `_GZIP_MIN_BYTES` is sent `Content-Encoding: gzip` when
 `Accept-Encoding` admits gzip with a non-zero weight (`_accepts_gzip`): an explicit

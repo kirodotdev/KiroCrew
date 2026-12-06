@@ -8809,6 +8809,17 @@
         "this_gate_blocks_force_approval_true": "Ce point de contrôle bloque. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "Exécuter au chargement du tableau de bord",
+      "on": "Activé",
+      "needs_approval": "Approbation requise",
+      "denied": "Non exécuté",
+      "approve": "Approuver ou réapprouver dans un terminal",
+      "withdraw": "Retirer l’approbation dans un terminal",
+      "terminal_hint": "Exécute cette commande sur la machine qui héberge {{productName}}, dans un terminal extérieur au tableau de bord. Sélectionne ensuite « Vérifier à nouveau ».",
+      "update_note": "L’approbation porte sur les fichiers installés de l’application. Approuve à nouveau après une mise à jour qui les modifie.",
+      "check_again": "Vérifier à nouveau"
+    },
     "appDetailPage": {
       "after_installation_run": "Après l'installation, exécutez :",
       "api_access": "Accès API",

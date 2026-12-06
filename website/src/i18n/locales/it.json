@@ -8809,6 +8809,17 @@
         "this_gate_blocks_force_approval_true": "Questo gate blocca. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "Esegui al caricamento della dashboard",
+      "on": "Attivo",
+      "needs_approval": "Approvazione necessaria",
+      "denied": "Non in esecuzione",
+      "approve": "Approva o riapprova in un terminale",
+      "withdraw": "Revoca l’approvazione in un terminale",
+      "terminal_hint": "Esegui questo comando sul computer che ospita {{productName}}, in un terminale esterno alla dashboard. Poi seleziona Verifica di nuovo.",
+      "update_note": "L’approvazione riguarda i file installati dell’app. Approvali di nuovo dopo un aggiornamento che li modifica.",
+      "check_again": "Verifica di nuovo"
+    },
     "appDetailPage": {
       "after_installation_run": "Dopo l'installazione, esegui:",
       "api_access": "Accesso API",

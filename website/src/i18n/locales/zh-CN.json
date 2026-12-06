@@ -8489,6 +8489,17 @@
         "this_gate_blocks_force_approval_true": "此关卡会阻断。force_approval=true。"
       }
     },
+    "appDetailStartup": {
+      "title": "加载仪表板时运行",
+      "on": "已开启",
+      "needs_approval": "需要批准",
+      "denied": "未运行",
+      "approve": "在终端中批准或重新批准",
+      "withdraw": "在终端中撤回批准",
+      "terminal_hint": "请在运行 {{productName}} 的机器上，使用仪表板以外的终端执行此命令。然后选择“重新检查”。",
+      "update_note": "批准仅适用于已安装的应用文件。更新改变这些文件后，请重新批准。",
+      "check_again": "重新检查"
+    },
     "appDetailPage": {
       "use_cases": "使用场景",
       "configuration": "配置",
