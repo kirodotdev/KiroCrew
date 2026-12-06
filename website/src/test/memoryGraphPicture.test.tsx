@@ -360,6 +360,58 @@ describe('the picture hook', () => {
     expect([...result.current.picture!.xs]).toEqual([0.25, 0.5])
   })
 
+  describe('coming back to the Graph tab is an open', () => {
+    const reads = () => vi.mocked(api.memoryGraphNodes).mock.calls.length
+    const reconciles = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => (c[1] as { reconcile?: boolean } | undefined)?.reconcile).length
+    async function opened(clock: { t: number }) {
+      const now = () => clock.t
+      const hook = renderHook(({ shown }) => useGraphPicture('s', { now, shown }), { wrapper: wrapper(), initialProps: { shown: true } })
+      await waitFor(() => expect(hook.result.current.picture?.savedAt).toBe(0))
+      return hook
+    }
+
+    it('hidden, then shown past the age bound: one reconciled read, unseen', async () => {
+      const clock = { t: 0 }
+      const hook = await opened(clock)
+      const read0 = reads(), rec0 = reconciles()
+      hook.rerender({ shown: false })
+      clock.t = REFRESH_EVERY_MS + 60_000
+      hook.rerender({ shown: true })
+      await waitFor(() => expect(reads()).toBe(read0 + 1))
+      expect(reconciles()).toBe(rec0 + 1)
+      expect(hook.result.current.refreshing).toBe(false)
+      await waitFor(() => expect(hook.result.current.picture?.savedAt).toBe(clock.t))
+      hook.rerender({ shown: true })
+      await act(async () => { await loadPicture('u1', 's') })
+      expect(reads()).toBe(read0 + 1)
+    })
+
+    it('hidden, then shown within the age bound: no read', async () => {
+      const clock = { t: 0 }
+      const hook = await opened(clock)
+      const read0 = reads()
+      hook.rerender({ shown: false })
+      clock.t = REFRESH_EVERY_MS / 2
+      hook.rerender({ shown: true })
+      hook.rerender({ shown: false })
+      hook.rerender({ shown: true })
+      await act(async () => { await loadPicture('u1', 's') })
+      expect(reads()).toBe(read0)
+    })
+
+    it('while hidden, never: leaving past the bound, or staying hidden, reads nothing', async () => {
+      const clock = { t: 0 }
+      const hook = await opened(clock)
+      const read0 = reads()
+      clock.t = REFRESH_EVERY_MS * 2
+      hook.rerender({ shown: false })
+      clock.t = REFRESH_EVERY_MS * 3
+      hook.rerender({ shown: false })
+      await act(async () => { await loadPicture('u1', 's') })
+      expect(reads()).toBe(read0)
+    })
+  })
+
   it('entering the tab with a kept picture older than ten minutes reads it once; a younger one, or staying, reads nothing', async () => {
     let clock = 0
     const now = () => clock

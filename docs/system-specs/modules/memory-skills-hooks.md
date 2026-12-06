@@ -2803,7 +2803,10 @@ and the wait shows over the canvas (entering after 300 ms). The picture is read
 again once, in the background and unseen, when the tab is entered with a stored
 one this page has not read yet or with one older than 10 minutes
 (`REFRESH_EVERY_MS`; that read reconciles first, as Refresh does), and on
-Refresh, never on a timer: while the tab stays open it changes only on Refresh. Refresh
+Refresh, never on a timer: while the tab stays open it changes only on Refresh.
+Coming back to the Graph tab from another Memory tab is an open: it makes the
+same age check against the same bound (`GraphTabShown`), a hidden tab never
+checks, and a return within the bound does nothing. Refresh
 asks the server to reconcile first (`reconcile=1`) and takes the layout once the
 server's catch-up is done, so the picture is swapped once; a first read, and the
 one over a stored picture, take the file as it is and never wait for the
