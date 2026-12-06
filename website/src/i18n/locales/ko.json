@@ -21817,7 +21817,7 @@
         "label": "알림"
       },
       "overview": {
-        "description": "시스템 상태, 활동, 사용량과 메모리를 한눈에 확인",
+        "description": "시스템 상태, 활동, 사용량을 한눈에 확인",
         "label": "개요"
       },
       "security": {

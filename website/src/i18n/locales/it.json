@@ -22911,7 +22911,7 @@
         "label": "Notifiche"
       },
       "overview": {
-        "description": "Stato del sistema, attività, utilizzo e memoria a colpo d'occhio",
+        "description": "Stato del sistema, attività e utilizzo a colpo d'occhio",
         "label": "Panoramica"
       },
       "security": {
