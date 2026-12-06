@@ -3592,6 +3592,13 @@ the one-time import first, so the import's lock is the only lock needed.
   (`/apps/-/updates`) lists the same apps under "Permissions waiting for
   approval", below its updates, each row's "Review permissions" opening this
   page; the list approves nothing either and adds nothing to the tab's count.
+  For a script, each `GET /api/apps` row carries `permissionsWaiting`, true when
+  an entry waits on an enabled app (`has_permissions_waiting`, read from the bell
+  note's set below) and absent when that read raises an error, and
+  `kirocrew app list` prints it as its PERMISSIONS column (`waiting`, `-`, or `?`
+  when it cannot tell, as in an agent's sandbox, which hides the approved set),
+  with lines on stderr saying where to approve or, for `?`, that the Library
+  shows it; neither approves anything.
   An update that leaves an enabled app with an entry waiting that did not wait
   before it (the update route, a store install over an installed app, and a
   self-managed app's re-registration, each reading what waits before it writes)
