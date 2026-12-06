@@ -17764,6 +17764,7 @@
         "theme_schedule_sun_kept_here": "La ubicación y esta elección se guardan solo en este navegador o app, en esta dirección; en cualquier otro lugar se aplican las dos horas fijas hasta que se escriba una ubicación allí.",
         "color_mode_solid_tint": "Tinte sólido",
         "color_mode_gradient": "Degradado",
+        "color_mode_row_fill": "Relleno de fila",
         "intensity_soft": "Suave",
         "intensity_clear": "Clara",
         "intensity_vivid": "Viva",

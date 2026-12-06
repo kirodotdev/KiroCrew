@@ -16896,6 +16896,7 @@
         "theme_schedule_sun_kept_here": "位置和这个选择只保存在此浏览器或应用中、此地址下；在其他地方，在那里输入位置之前都使用两个固定时间。",
         "color_mode_solid_tint": "纯色着色",
         "color_mode_gradient": "渐变",
+        "color_mode_row_fill": "整行填充",
         "intensity_soft": "柔和",
         "intensity_clear": "清晰",
         "intensity_vivid": "鲜艳",

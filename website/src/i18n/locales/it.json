@@ -17764,6 +17764,7 @@
         "theme_schedule_sun_kept_here": "La posizione e questa scelta restano solo in questo browser o app, a questo indirizzo; altrove valgono i due orari fissi finché non vi si inserisce una posizione.",
         "color_mode_solid_tint": "Tinta unita",
         "color_mode_gradient": "Sfumatura",
+        "color_mode_row_fill": "Riempimento riga",
         "intensity_soft": "Tenue",
         "intensity_clear": "Nitida",
         "intensity_vivid": "Vivace",

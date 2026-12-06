@@ -16896,6 +16896,7 @@
         "theme_schedule_sun_kept_here": "場所とこの選択は、このブラウザーまたはアプリのこのアドレスにのみ保存されます。それ以外の場所では、そこで場所を入力するまで2つの固定時刻が使われます。",
         "color_mode_solid_tint": "単色",
         "color_mode_gradient": "グラデーション",
+        "color_mode_row_fill": "行の塗りつぶし",
         "intensity_soft": "ソフト",
         "intensity_clear": "クリア",
         "intensity_vivid": "ビビッド",
