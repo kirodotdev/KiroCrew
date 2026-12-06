@@ -29,6 +29,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
 from kiro_crew.cron_service.auto_vouch import (
+    VouchWriteFailed,
+    ensure_baseline,
     publish_store,
     strip_unvouched_jobs,
     vouch_loaded_jobs,
@@ -386,6 +388,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     if not self._path.exists():
         self._jobs = []
         self._reset_fingerprint()
+        # A store written later starts from a recorded empty vouch (auto_vouch).
+        ensure_baseline(self._path.parent)
         return
     try:
         st = self._path.stat()
@@ -426,7 +430,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
         # A grant only a sandboxed writer could have put there is not honoured.
         stripped = strip_unvouched_jobs(self._path.parent, raw, document.jobs)
-        vouch_loaded_jobs(self._path.parent, document.jobs, stripped, document.unknown_fields)
+        vouch_loaded_jobs(self._path.parent, raw, document.jobs, stripped, document.unknown_fields)
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
@@ -566,7 +570,13 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Deferred import to avoid a circular dependency.
     from kiro_crew.atomic_write import fsync_dir
 
-    publish_store(self._dir, self._path, document)
+    try:
+        publish_store(self._dir, self._path, document)
+    except VouchWriteFailed as exc:
+        if exc.published:
+            # The store holds the new jobs; reload it rather than trust memory.
+            self._reset_fingerprint()
+        raise
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.

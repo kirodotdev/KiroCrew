@@ -110,8 +110,12 @@ def owner_grant_holds(job: Any, execution: Any, config: Any) -> bool:
     *execution* is the record this fire runs (after the swap to the Bot's
     worker) and *config* the live configuration.
     """
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
     owner = getattr(job, "owner_member_id", "") or ""
     if not owner or getattr(job, "owner_approval_mode", "") != _CARRIED_MODE:
+        return False
+    if auto_withheld():
         return False
     if execution is None or config is None:
         return False

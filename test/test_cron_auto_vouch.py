@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ def _outside_sandbox(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
     )
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False, raising=False)
 
 
 def _store(tmp_path: Path) -> dict:
@@ -240,6 +242,8 @@ def _cli_cron_add_with_unreadable_vouch(tmp_path, monkeypatch, *, marker: bool) 
     from kiro_crew.cli import main
     from kiro_crew.config.loader import config_dir
 
+    if not hasattr(os, "geteuid"):
+        pytest.skip("chmod 000 does not refuse a read on Windows")
     if os.geteuid() == 0:
         pytest.skip("root reads a 000 file")
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -301,7 +305,7 @@ def _older_store_with_unzoned_auto_job(tmp_path: Path) -> str:
     data["version"] = 2
     data["jobs"][0]["timezone"] = ""
     _write_store(tmp_path, data)
-    (tmp_path / auto_vouch.VOUCH_LEAF / "auto.json").unlink()
+    shutil.rmtree(tmp_path / auto_vouch.VOUCH_LEAF)  # a data home from before vouching
     return job.id
 
 
@@ -338,6 +342,80 @@ def test_an_unrecorded_auto_job_in_an_older_store_gains_nothing_from_the_settle(
     assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
     _in_sandbox_add(tmp_path, monkeypatch)
     assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
+
+
+def test_a_fresh_home_trusts_no_auto_job_written_later(tmp_path):
+    """No store at the first host load: the empty baseline is recorded then."""
+    CronService(base_dir=tmp_path)
+    _write_store(tmp_path, {"version": 3, "jobs": [_planted()]})
+    assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
+
+
+def test_a_lost_vouch_file_trusts_no_grant(tmp_path):
+    job_id = _owner_auto_job(tmp_path)
+    (tmp_path / auto_vouch.VOUCH_LEAF / "auto.json").unlink()  # the baseline stays
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def test_an_unreadable_vouch_on_the_host_fires_without_auto_and_keeps_the_setting(tmp_path):
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        pytest.skip("needs a read-refusing chmod")
+    job_id = _owner_auto_job(tmp_path)
+    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
+    vouch.chmod(0)
+    try:
+        svc = CronService(base_dir=tmp_path)
+        job = _job(svc, job_id)
+        assert job.approval_mode == "auto"  # the owner's setting is not lost
+        assert effective_job_approval_mode(job.approval_mode) == ""  # but it does not fire
+        svc.add_job(name="other", message="hi", every_secs=3600)  # a save keeps it too
+    finally:
+        vouch.chmod(0o600)
+    svc = CronService(base_dir=tmp_path)
+    assert _job(svc, job_id).approval_mode == "auto"
+    assert effective_job_approval_mode("auto") == "auto"  # readable again
+
+
+def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
+    """A load that read the store before an owner turned auto off, and records its
+    loaded form after, must not put the pruned grant back."""
+    from kiro_crew.cron_service.store import decode_store
+
+    job_id = _owner_auto_job(tmp_path)
+    old_raw = (tmp_path / "crons.json").read_bytes()
+    old = decode_store(old_raw)
+    CronService(base_dir=tmp_path).update_job(job_id, approval_mode="")  # owner prunes
+
+    auto_vouch.vouch_loaded_jobs(tmp_path, old_raw, old.jobs, [], old.unknown_fields)
+    (tmp_path / "crons.json").write_bytes(old_raw)  # the old record put back
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def test_a_failed_narrowing_reports_a_retryable_error(tmp_path, _floor_monkeypatch):
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    job_id = _owner_auto_job(tmp_path)
+    svc = CronService(base_dir=tmp_path)
+    real = auto_vouch._write_vouched
+
+    def flaky(store_dir, macs):
+        if not set(macs):  # turning the only grant off narrows to an empty record
+            raise OSError("disk full")
+        real(store_dir, macs)
+
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", flaky)
+    with pytest.raises(CronStoreBusy):
+        svc.update_job(job_id, approval_mode="")
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
+    # The retry the error asks for lands the change and the narrowing.
+    svc.update_job(job_id, approval_mode="")
+    old = {**_store(tmp_path)["jobs"][0], "approval_mode": "auto"}
+    data = _store(tmp_path)
+    data["jobs"][0] = old
+    _write_store(tmp_path, data)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
 def test_the_stripped_note_names_the_one_step_re_enable():

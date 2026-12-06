@@ -948,8 +948,11 @@ def cron_job_auto_permitted() -> bool:
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies."""
-    if approval_mode == "auto" and not cron_job_auto_permitted():
+    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    or one the host cannot check against its approval record (``auto_vouch``)."""
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
+    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
         return ""
     return approval_mode
 
