@@ -378,6 +378,10 @@ async def test_nothing_is_copied_before_send_and_alice_is_told_once(env, card_st
         "done",
         2,
     )
+    # On disk too: a gateway restarted now still reads it.
+    reread = CardStore(card_store._path, clock=Clock())
+    await reread.warm()
+    assert reread.get(rec["id"])["result"]["receiver_notice"]["outcome"] == "posted"
     assert "bob" in text and "2" in text and "postgres" not in text
     (told,), dropped = memory_send_notice.take_unreported("alice-thread")
     assert dropped == 0

@@ -524,7 +524,7 @@ class CopyScheduler:
             logger.debug("memory send notice skipped", exc_info=True)
             told = {"outcome": "error", "detail": type(exc).__name__}
         if note is not None:
-            memory_send_notice.record_on_card(self._state, note, job, told)
+            await memory_send_notice.record_on_card(self._state, note, job, told)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):

@@ -158,11 +158,13 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
     return {"outcome": "posted", "chat": slot_key, "slot": str(getattr(slot, "key", ""))}
 
 
-def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]) -> None:
+async def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]) -> None:
     """Keep the copy's end and the notice's outcome on the card that started it.
 
     Data only, under the card's ``result``, so ``get_change_status`` reads it; the
-    dashboard draws nothing from it. A card gone from the store records nothing.
+    dashboard draws nothing from it. Flushed before it returns: the note is
+    already marked told, so an entry lost to a restart would never come back. A
+    card gone from the store records nothing.
     """
     from kiro_crew.dashboard.change_cards import CardError, card_store_for
 
@@ -173,7 +175,8 @@ def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]) -> N
             "receiver_notice",
             {**told, "job_phase": str(job.get("phase") or ""), **_counts(job)},
         )
-    except (CardError, AttributeError, TypeError):
+        await store.flush()
+    except (CardError, AttributeError, TypeError, OSError):
         logger.debug("memory send notice outcome not recorded", exc_info=True)
 
 
