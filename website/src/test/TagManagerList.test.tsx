@@ -600,12 +600,17 @@ describe('TagManagerList — agent policy A1', () => {
     try {
       renderList({ mode: 'manage' })
       const button = await screen.findByRole('button', { name: 'Keep human only' })
-      const listedBefore = vi.mocked(api.chatTags).mock.calls.length
+      // Another tab confirmed the grant: the server now lists it as active.
+      vi.mocked(api.chatTags).mockResolvedValue([
+        { id: 't3', name: 'Gamma', color: '#0000ff', order: 0, status: false, agent: 'add-remove', agent_provenanced: true, agent_store_degraded: false, agent_carried: null },
+      ])
       fireEvent.click(button)
       await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, { decline_carried: 'add-remove' }))
       expect(await screen.findByText('Agent permissions could not be set up for this tag. Try again.')).toBeInTheDocument()
-      // The conflict refetches the list, so the row can show the settled grant.
-      await waitFor(() => expect(vi.mocked(api.chatTags).mock.calls.length).toBeGreaterThan(listedBefore))
+      // The conflict refetches the list, so the row shows the settled grant.
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep human only' })).toBeNull())
+      // The setup row leaves through an exit animation, so wait for it to go.
+      await waitFor(() => expect(screen.queryByText(/Restored from backup/)).toBeNull())
       expect(screen.queryByText('The restored permission changed. Review the tag again.')).toBeNull()
     } finally {
       if (listed) vi.mocked(api.chatTags).mockImplementation(listed)

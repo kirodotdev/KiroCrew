@@ -268,7 +268,7 @@ async def api_chat_tag_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_tag_adopt(request: web.Request) -> web.Response:
-    """POST /api/chat/tags/{id}/adopt — record protected identity, or confirm a carried grant.
+    """POST /api/chat/tags/{id}/adopt — record protected identity, or decide a carried grant.
 
     ``{"status": <bool>}`` records a ``none`` row, as it always has. When a
     restore carried a grant for the tag, that plain adoption drops its pending
