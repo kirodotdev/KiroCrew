@@ -5859,8 +5859,12 @@ summed test seconds come out even, and a file with no weight keeps its hash
 owner. A pin only changes which shard owns a file, so a new or renamed file is
 still collected, on its hash shard. `scripts/ci_file_shard_pins.py --every-file`
 regenerates the pin file from the `linux-pytest-progress-<N>` artifacts of
-several green `main` runs; regenerate it when the Linux shards' `Run tests` times
-drift apart again. Without `--every-file` the script pins the 800 heaviest files
+several green runs. `shard-pin-refresh.yml` does that every Monday
+(`scripts/ci_file_shard_pins_refresh.py`): from the 20 newest green full-suite
+same-repository pull-request runs on the fleet runners, it plans pins from 15
+and replays them and the checked-in pins on the 5 newest, and it pushes a branch
+for a person to merge only when the checked-in pins leave the heaviest shard over
+1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
 carried a median 1.07x the mean test seconds with 800 pins and 1.02x with every

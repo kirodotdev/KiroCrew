@@ -510,6 +510,23 @@ function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: stri
   store = { ...store, [key]: nextBucket }
   for (const cb of listeners) cb()
   schedulePersist(key)
+  syncUnloadGuard()
+}
+
+/** A file tab's unsaved buffer lives in memory only: `serializeBucket` strips it, so a
+ *  reload or a closed browser tab restores a bare path and the edit is gone. While any
+ *  slot holds one, ask before the document unloads, as `RemoteFilesPanel` and the file
+ *  pop-out do. Dirty is the panel's own close rule (`content !== savedContent` on a
+ *  `file` tab). Re-checked on every store change, so a clean store holds no listener. */
+const warnUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+let unloadArmed = false
+function syncUnloadGuard(): void {
+  if (typeof window === 'undefined') return
+  const dirty = Object.values(store).some(b => b.tabs.some(t => t.kind === 'file' && t.content !== t.savedContent))
+  if (dirty === unloadArmed) return
+  unloadArmed = dirty
+  if (dirty) window.addEventListener('beforeunload', warnUnload)
+  else window.removeEventListener('beforeunload', warnUnload)
 }
 
 /* ── Plain opens of the side panel ─────────────────────────────────────────
@@ -978,6 +995,7 @@ export function __resetPanelTabs(): void {
     } catch { /* ignore */ }
   }
   for (const cb of listeners) cb()
+  syncUnloadGuard()
 }
 
 /**

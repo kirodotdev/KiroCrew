@@ -1,0 +1,157 @@
+name: Shard Pin Refresh
+
+# Keeps the eight Linux backend shards' test time even without a person
+# regenerating scripts/ci_file_shard_pins.txt by hand. Once a week, outside the
+# 16:00-22:00 UTC hours most pull-request runs happen in,
+# scripts/ci_file_shard_pins_refresh.py reads the pytest progress artifacts of
+# the newest green, full-suite, same-repository pull-request runs on the fleet
+# runners, plans new pins from most of them and replays the checked-in and the
+# new pins on the rest. It rewrites the pin file only when the checked-in pins
+# are past its bar and the new ones are within it, so a quiet week changes
+# nothing. The script's docstring owns those rules and the request bound.
+#
+# A rewritten pin file goes to the rolling branch ci/shard-pin-refresh and a pull
+# request for a person to review and merge; nothing here merges. GitHub Actions
+# may not open pull requests in this repository (test-durations.yml says why),
+# so on that refusal the job files, or comments on, one issue with the compare
+# link and the hold-out table: a weekly branch nobody is told about would leave
+# the drift this workflow exists to end. A push made with the job's token starts
+# no CI; opening the pull request does, and after a later push to an open one a
+# person closes and reopens it to test the new head (a re-run tests the old one).
+#
+# RUNNER: a standard hosted runner. A `schedule:` run cannot route to the
+# CodeBuild fleet (scheduled-failure-watch.yml says why), and this job only
+# downloads and adds up.
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: shard-pin-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh the Linux shard pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # persist-credentials retained: refresh / "Push the branch and open the pull request" runs git push --force origin
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rate-limit-aware gh
+        uses: ./.github/actions/gh-rate-limit
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      # scripts/ci_file_shards.py, whose path hash the plan places by, is a pytest
+      # plugin; this is the version pyproject.toml's dev group pins.
+      - name: Install pytest
+        run: python -m pip install --disable-pip-version-check pytest==9.0.3
+
+      - name: Plan and replay the pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The report names the coverage core this variable selects now.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
+        run: |
+          status=0
+          python scripts/ci_file_shard_pins_refresh.py --repo "$GITHUB_REPOSITORY" --report "$RUNNER_TEMP/refresh.md" || status=$?
+          if [ -f "$RUNNER_TEMP/refresh.md" ]; then
+            cat "$RUNNER_TEMP/refresh.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Push the branch and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- scripts/ci_file_shard_pins.txt; then
+            echo "The checked-in pins are within the bar; nothing to refresh."
+            exit 0
+          fi
+          BRANCH=ci/shard-pin-refresh
+          TITLE="ci: refresh the linux shard pin file"
+          body="$RUNNER_TEMP/body.md"
+          # PR Hygiene holds this body to the pull request template's sections.
+          {
+            cat <<'EOF'
+          ## Problem / Motivation
+
+          **Goal:** Keep the eight Linux backend shards even without a person regenerating their pin file by hand.
+
+          The checked-in pins have drifted: on recent pull-request runs the heaviest Linux backend shard is past the bar.
+
+          ## Why it matters
+
+          The slowest shard sets how long every pull request waits for its Linux backend tests.
+
+          ## Not a goal
+
+          - Changing how the pins are planned or the bar they are held to.
+
+          ## What changed (motivation → approach → change)
+
+          EOF
+            cat "$RUNNER_TEMP/refresh.md"
+            cat <<'EOF'
+
+          ## Tests
+
+          The pin file is data, and the replay above is its check. This pull request's CI runs the suite on the new pins.
+
+          ## Related Issues
+
+          Part of #16362
+          EOF
+          } > "$body"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          { echo "$TITLE"; echo; cat "$RUNNER_TEMP/refresh.md"; } > "$RUNNER_TEMP/message.txt"
+          git commit -q -F "$RUNNER_TEMP/message.txt" -- scripts/ci_file_shard_pins.txt
+          git push --force origin "$BRANCH"
+          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            echo "::notice::The open pull request for $BRANCH is updated. A push with this job's token starts no CI: close and reopen the pull request to test the new head."
+            exit 0
+          fi
+          rc=0
+          out="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$body" 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          fi
+          case "$out" in
+            *"not permitted to create or approve pull requests"*) ;;
+            *) exit "$rc" ;;
+          esac
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+          note="$RUNNER_TEMP/note.md"
+          {
+            echo "This week's refresh pushed \`$BRANCH\`, and GitHub Actions may not open pull requests here. Open it: $compare"
+            echo
+            echo "The description below already follows the pull request template; use it as is. Opening the pull request starts its CI."
+            echo
+            cat "$body"
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$note"
+          ISSUE="Shard Pin Refresh needs a person to open its pull request"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$ISSUE\"" \
+            --json number,title --jq "map(select(.title == \"$ISSUE\")) | .[0].number // empty")"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$note"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE" --body-file "$note"
+          fi
+          echo "::notice::$BRANCH is pushed; open it here: $compare"

@@ -1136,9 +1136,8 @@ async def _route_message(
     if not clean_text:
         _cleanup_attachment_temps()
         return
-
-    # ── !stop: intercept BEFORE handle_message to bypass session semaphore ──
-    if clean_text.strip().lower() == "!stop":
+    # ── !stop (either mention copy): intercept BEFORE handle_message to bypass session semaphore ──
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!stop":
         if not (is_owner(sender_id) or is_allowed_user(sender_id) or is_shared_user(sender_id)):
             sel().log_api_access(
                 caller=sender_id,
@@ -1845,6 +1844,7 @@ from kiro_crew.slack.events_inbound import _dm_single_session_enabled  # noqa: E
 from kiro_crew.slack.events_inbound import _dm_stop_flat_key  # noqa: E402
 from kiro_crew.slack.events_inbound import _handle_message_deleted  # noqa: E402
 from kiro_crew.slack.events_inbound import _maybe_prompt_owner  # noqa: E402
+from kiro_crew.slack.events_inbound import _past_own_mention  # noqa: E402
 from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402

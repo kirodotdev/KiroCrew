@@ -1035,8 +1035,10 @@ class ScriptHookStore:
         ``extra_hooks_cwd`` -- the session's workspace, where the harness that
         would otherwise run them runs them -- and their payload's ``cwd`` says so.
         On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an
-        extra hook whose ``command`` is, string for string, that of a stored hook
-        that already exited 0 with output in this fire is skipped, so a script that
+        extra hook whose command is a stored hook's, or for an agent spec's own hook the
+        Windows ``cmd.exe`` form a spec is written with (``_spec_hook_script``), where that
+        stored hook already
+        exited 0 with output in this fire, is skipped, so a script that
         is both is not injected twice. Every other event still runs both copies.
         ``tool_match_names``, when given, are every name the call is known by (its
         title, its canonical tool name, its ``@server/tool`` form); a tool matcher
@@ -1184,6 +1186,9 @@ class ScriptHookStore:
         # events each copy gets other input, and its result can block or start a turn.
         injected: set[str] = set()
         prompt_event = event in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT)
+        # circular import: agent imports hooks, which runs this module at load time.
+        from kiro_crew.agent import _spec_hook_script
+
         # Call time: an owner imports project modules only for type checking.
         from kiro_crew.hook_scope import in_scope, is_scoped, scope_key, scope_of
 
@@ -1203,9 +1208,15 @@ class ScriptHookStore:
                         caller_scope = await asyncio.to_thread(scope_of, caller)
                     if not in_scope(hook, caller_scope, caller):
                         continue
-                if id(hook) in extra_ids and hook.command in injected:
-                    logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
-                    continue
+                if id(hook) in extra_ids and injected:
+                    duplicate = hook.command in injected
+                    if not duplicate and hook.spec_origin in ("user", "project"):
+                        # Off the loop: the read-back stats the script, maybe on a mapped drive.
+                        script = await asyncio.to_thread(_spec_hook_script, hook.command)
+                        duplicate = script in injected
+                    if duplicate:
+                        logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
+                        continue
                 timing = HookFireTiming(hook.name or hook.id, event)
                 # Matcher filtering: for tool hooks, match tool name; for others, match context
                 if hook.matcher:
