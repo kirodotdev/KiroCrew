@@ -153,7 +153,11 @@ export function withoutDot(p: Picture, id: string): Picture {
  *  `total` tiles (both known; no estimate of pages). `building`: the server's
  *  last `building` answer while the read waits for the build (its stages), none
  *  once the tiles are read. */
-export type ReadProgress = { build: number | null; built: boolean; pages: number; total: number; building?: GraphOverview | null }
+export type ReadProgress = {
+  build: number | null; built: boolean; pages: number; total: number; building?: GraphOverview | null
+  /** Memories read so far, of the overview's total: set once the tiles are read. */
+  read?: number; of?: number
+}
 
 export class LayoutMoved extends Error {}
 
@@ -201,6 +205,8 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
   // What is known: the tiles. The bar counts tiles read whole, never an estimate of pages.
   progress.total = tiles.length
   progress.building = null
+  progress.read = 0
+  progress.of = total
   tell()
   const build = layoutBuild(o.layout)
   const rows = new Map<string, GraphDotRow>()
@@ -221,6 +227,9 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
         if (page.status !== 'ready' || layoutBuild(page.layout) !== build) throw new LayoutMoved()
         for (const r of page.nodes) rows.set(r.id, r)
         cursor = page.cursor
+        // The count is of memories read, never past the overview's total.
+        progress.read = Math.min(rows.size, total)
+        if (cursor) tell()
       } while (cursor)
       progress.pages++
       tell()

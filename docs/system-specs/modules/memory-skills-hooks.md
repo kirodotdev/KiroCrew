@@ -2670,8 +2670,11 @@ time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
 a press during a timed read makes it show. While such a read waits for a layout
 build, the build's stages are listed under its bar (the loading card's, or the
-one under Refresh, `GraphBar`), as during any build; while the tiles are read
-there is no stage list and no text of its own. The bar under Refresh follows the
+one under Refresh, `GraphBar`), as during any build; while the tiles are read,
+one stage `Reading memories` with the memories read of the overview's total
+(`build_phase_read`, `build_count`). The fresh read after a failed gone check
+shows the same loading card and stage, since nothing of the dropped picture is
+drawn. The bar under Refresh follows the
 loading card's rules: an empty track before a number, a sweep only after 3 s
 with none, and a sweep fades before a fill. The drawn picture stays usable
 (pan, zoom, tap, search, box select) until the read is done; then the new one is
