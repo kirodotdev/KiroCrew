@@ -526,7 +526,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
   chat's background start still in flight, else starts one at once
   (`schedule_eager_spawn` with no debounce, resuming a resumable session, at the
-  owner's start priority), and reads again. Then come `launch_request`,
+  owner's start priority), and reads again. Pause all is read once more there,
+  since bringing a cold chat's session up takes seconds: a chat held by then gets
+  the same 409 `crew_paused`. Then come `launch_request`,
   `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running

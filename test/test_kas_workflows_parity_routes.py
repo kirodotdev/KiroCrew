@@ -762,6 +762,45 @@ async def test_a_launch_where_no_session_comes_up_is_refused(kas, tmp_path, monk
     assert chat.rows == [] and kas.audits == []
 
 
+async def test_a_pause_that_lands_while_the_session_starts_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: an open chat with no session, and Pause all pressed while its
+    # background start brings the session up
+    rt, live = _kas_session()
+    sessions = _Sessions()
+    held: list[object] = []
+
+    def schedule(_state, slot, **_kwargs):
+        async def start() -> None:
+            held.append(slot)
+            sessions.provider = live.provider
+
+        return asyncio.get_running_loop().create_task(start())
+
+    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", schedule)
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
+    chat = _Chat(str(tmp_path))
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: main's paused-crew refusal, and nothing reached Kiro Agent or the chat
+    assert resp.status == 409
+    assert body == {
+        "error": "This crew is paused. Resume it from the Board.",
+        "code": "crew_paused",
+    }
+    assert rt.calls == [] and chat.rows == [] and kas.audits == []
+
+
 async def test_a_launch_into_a_chat_on_another_agent_is_refused_unsent(kas, tmp_path):
     # Given: an open chat whose live session runs on another agent
     rt, sessions = _kas_session()
