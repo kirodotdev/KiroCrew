@@ -152,6 +152,8 @@ BASE_NAMES = frozenset(
         "_origin_kwargs",
         "_queued_origin",
         "admit_inbound_callback",
+        # Added after the split, by the command-after-the-bot's-mention change.
+        "after_bot_mention",
         "annotations",
         "append_attachment_context",
         "asynccontextmanager",
