@@ -264,6 +264,21 @@ def can_hold_pins(session_key: str, log: Any = None) -> bool:
     return log._metadata_projection._metadata_replacement(session_key, head, {}) is not None
 
 
+def may_pin(session_key: str) -> bool:
+    """Whether pin code may act for *session_key* now, by :func:`chat_binding`'s rule.
+
+    A refusal answers ``False``; an unreadable chat raises, so a caller can ask again.
+    """
+    try:
+        chat_binding(session_key)
+    except Refused as exc:
+        if exc.reason == "binding_unknown":
+            # A read that failed, not a chat that may not pin: ask again later.
+            raise
+        return False
+    return True
+
+
 class HeaderFull(Exception):
     """The metadata line cannot hold these pins; nothing was written."""
 
@@ -668,6 +683,18 @@ def _fit(out: _Settled) -> _Settled:
     return out
 
 
+def measure(pins: Pins, vectors: Any) -> tuple[int, list[Pin]]:
+    """Characters the next send of *pins* takes, and the pins its size guard leaves out.
+
+    Reads the records as the send does (:func:`_settle`, which writes nothing): a
+    replaced lesson is followed to the live one and a record of another life is not
+    counted. The left-out pins are in pin order, as the block's last line names them.
+    """
+    settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
+    chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
+    return chars, [pin for pin, _ in settled.left_out]
+
+
 def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | None:
     """The live lesson the recorded replacements from *start* end on, through *key*.
 
@@ -892,7 +919,22 @@ def _send(session_key: str, log: Any, kinds: frozenset[str]) -> tuple[str, froze
         return "", frozenset()
     # Only what is sent whole: a pin left out by the size guard stays in the ranked block.
     sent = frozenset(pin.id for pin, _ in settled.entries if pin.kind in LESSON_KINDS)
+    if kinds == frozenset(KINDS):
+        # A send of fewer kinds measures less than the block holds.
+        _measured(session_key, settled)
     return render(settled.entries, settled.left_out), sent
+
+
+def _measured(session_key: str, settled: _Settled) -> None:
+    """Tell the upkeep reminder how big this send's pins are and which it left out."""
+    try:
+        from kiro_crew import pinned_memory_upkeep
+
+        chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
+        left_out = [f"{pin.kind} {pin.id}" for pin, _ in settled.left_out]
+        pinned_memory_upkeep.measured(session_key, chars, left_out, HARD_CHARS)
+    except Exception:
+        logger.debug("pinned memory: block not measured for %s", session_key, exc_info=True)
 
 
 # ── Per-process memory ──

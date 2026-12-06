@@ -635,6 +635,36 @@ def computer_use_block(mounted: bool) -> str:
     return "" if mounted else _COMPUTER_USE_UNAVAILABLE
 
 
+# The shipped prompt's line for the ``pinned_memory`` tool, on a line of its own in
+# the capability list. Present only while ``memory.pinned_memory`` is on: a session
+# where it is off is not told to pin anything. It rides the agent prompt, so it
+# reaches every harness on the one path that prompt takes, at session start and
+# after each compaction; ``pinned_memory_upkeep.intro_due`` sends it once to a
+# session that started before the switch went on.
+PINNED_MEMORY_TOKEN = "{{PINNED_MEMORY_BLOCK}}"
+PINNED_MEMORY_LINE = (
+    "- `pinned_memory`: memories this chat must not lose. Each pinned memory is sent "
+    "again whole after every compaction, so a fuller set is fine. Pin what the person "
+    "told you to remember or must not lose, standing rules, and facts the task depends "
+    "on: `op=pin` with the kind and id `memory_recall` or the Memory page gives, or "
+    "`op=remember_and_pin` to save new content and pin it. Unpin (`op=unpin`) what no "
+    "longer applies, and tidy when asked: merge pins that overlap, rewrite long ones "
+    "shorter. `op=list` shows the pins. A pin only points at a saved memory: a "
+    "correction still needs `learn_add` (or `remember_and_pin`) to be saved."
+)
+
+
+def resolve_pinned_memory(prompt: str, told: bool) -> str:
+    """*prompt* with its ``{{PINNED_MEMORY_BLOCK}}`` line resolved; an empty one leaves no line.
+
+    *told* is whether this session gets the line: the feature is on and the chat is
+    one pin code may act for (``pinned_memory.may_pin``).
+    """
+    if told:
+        return prompt.replace(PINNED_MEMORY_TOKEN, PINNED_MEMORY_LINE)
+    return prompt.replace(PINNED_MEMORY_TOKEN + "\n", "").replace(PINNED_MEMORY_TOKEN, "")
+
+
 # The shipped prompt marks its Browser section in place, each marker on a line of its
 # own, so the section is edited and pinned (``test/test_prompt_compact_contract.py``)
 # in ``config/prompt.md`` like every other section.

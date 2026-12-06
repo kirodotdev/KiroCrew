@@ -788,13 +788,17 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         )
     if op == "list":
         rows = d.get("pins") or []
-        if not rows:
-            return "Nothing is pinned in this chat."
-        return "\n".join(
-            f"[{row.get('kind')} {row.get('id')}] "
-            + (str(row.get("text") or "") if row.get("live") else "(no longer live)")
-            for row in rows
+        listed = (
+            "\n".join(
+                f"[{row.get('kind')} {row.get('id')}] "
+                + (str(row.get("text") or "") if row.get("live") else "(no longer live)")
+                for row in rows
+            )
+            if rows
+            else "Nothing is pinned in this chat."
         )
+        upkeep = _upkeep_lines(d.get("upkeep"))
+        return listed + ("\n\n" + upkeep if upkeep else "")
     if d.get("outcome") == "pinned":
         before = "Already saved, so nothing new was saved. " if d.get("existing") else ""
         return f"{before}Pinned {d.get('kind')} {d.get('id')}."
@@ -806,6 +810,40 @@ def _lesson_rule_max() -> int:
     from kiro_crew.validation import LEARN_ADD_SCHEMA
 
     return next(f.max_len for f in LEARN_ADD_SCHEMA.fields if f.name == "rule")
+
+
+def _upkeep_fill(fill: Any) -> str:
+    """One fill of the ``list`` answer's upkeep part: its reminders and pin changes."""
+    if not isinstance(fill, dict):
+        return "none"
+    reminders = [
+        str(r.get("stage"))
+        + (f" at {r['context_pct']:.0f}%" if isinstance(r.get("context_pct"), (int, float)) else "")
+        for r in fill.get("reminders") or []
+        if isinstance(r, dict)
+    ]
+    omitted = fill.get("omitted")
+    if reminders and isinstance(omitted, int) and omitted > 0:
+        reminders.append(f"and {omitted} earlier")
+    return (
+        f"reminders {', '.join(reminders) or 'none'}; "
+        f"pinned {fill.get('pinned', 0)}, unpinned {fill.get('unpinned', 0)}"
+    )
+
+
+def _upkeep_lines(upkeep: Any) -> str:
+    """The ``list`` answer's upkeep part: the block's size, this fill, the earlier ones."""
+    if not isinstance(upkeep, dict):
+        return ""
+    lines = []
+    chars, total = upkeep.get("chars"), upkeep.get("total")
+    if isinstance(chars, int) and isinstance(total, int) and total:
+        lines.append(f"Block: {chars:,} of {total:,} characters ({chars * 100 // total}%).")
+    if upkeep.get("current") is not None:
+        lines.append(f"Since the last compaction: {_upkeep_fill(upkeep['current'])}.")
+    for n, fill in enumerate(upkeep.get("earlier") or [], 1):
+        lines.append(f"Fill -{n}: {_upkeep_fill(fill)}.")
+    return "\n".join(lines)
 
 
 def _remember_lesson_and_pin(sk: str, content: str) -> str:

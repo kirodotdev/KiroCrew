@@ -6270,8 +6270,42 @@ again, as it reads now, after every compaction. `memory.pinned_memory` (`off` /
 and leaves each chat's list, and the tool answers that it is off. The Settings -> Memory
 switch, marked with the same Preview badge as other preview settings, turns it on
 (decision: [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
-The system prompt does not name the tool, so a session where it is off is not told to
-pin anything.
+While it is on, the agent prompt's capability list carries one `pinned_memory` line
+(`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
+`context_assembly/agent_spec._resolve_prompt_templates` through
+`sections.resolve_pinned_memory`, for `dashboard:` chats only), and a bot's member
+section one sentence (`conductor.pinned_memory_item`). Both ride the agent prompt and
+member section, so every harness gets them on the one path those take: at session start
+and after each compaction. A chat whose prompt was built before the switch went on, or
+by an earlier gateway process, gets the line once on its next turn instead
+(`pinned_memory_upkeep.intro_due`). While it is off, neither appears, so a session
+where it is off is not told to pin anything.
+
+- **Upkeep reminder (`pinned_memory_upkeep.py`).** While the feature is on, a chat's
+  next turn carries one `[Kiro Crew pinned memory]` line at each of four stages; no
+  extra turn runs and nothing is shown to the person. `warn`: the context reading
+  reaches one `CONTEXT_WARN_MARGIN_PCT` below the chat's compaction point (60%);
+  `last`: halfway from there to the compaction point (65%); each once per fill, read in
+  `CompactionCoordinator.check_context_usage` on every turn, whatever the backend
+  decides about compacting, so KAS and Claude Code chats that compact themselves get
+  them from their own readings. A backend with no reading counts turns since the last
+  compaction instead (40 and 60). A reading back under the warn point after a stage
+  fired starts a new fill, and so does the first reading after a context re-send that
+  is lower than the fill's highest (a `/compact` before the warn point; a rules edit
+  does not lower it); a chat with no reading starts one when its context is re-sent. A context
+  re-send (a compaction, a rules edit, a resume, or a full session start under the same
+  key, such as a reset without replay) also tells the chat again, so a custom
+  agent whose prompt has no `pinned_memory` line gets it on its next turn. A stage
+  armed on a turn that cannot carry it (pinning off, a minimal or read-blocked turn) is
+  not spent: a context stage is armed again by the next reading, and a size stage stays
+  armed for the next turn that can carry it. `full`: the pinned block reaches 80% of `HARD_CHARS`,
+  measured at each pin, unpin and send (`pinned_memory.measure`); once until it drops
+  under that share. `over`: the size guard leaves pins out; the line names them, and is
+  given again when that set changes. One line a turn, the most urgent; the others are
+  dropped. The tool's `list` answer reports the block's size against `HARD_CHARS`, and
+  per fill the reminders given (the newest 20; older ones are counted) and the pins
+  and unpins made, for the agent's own
+  review; this state lives in the gateway process and a restart starts a fresh fill.
 
 - **Which chats, and one binding.** Pinned memory serves ordinary dashboard chats, bot
   chats and a bot's work chats (`dashboard:` keys). A cron chat or any other headless
