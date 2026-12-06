@@ -1016,10 +1016,10 @@
     {
       "name": "ops-mission-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-      "commit": "25fc635db029cfde73da364e747c6431296cd24e",
-      "version": "0.2.5",
-      "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
-      "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+      "commit": "446226ea087b1b631c91c7690db40e2e9751f20e",
+      "version": "0.2.6",
+      "treeSha256": "182d8050f6090bc196d028f7b060849bb050ace45c2416d31ada3c96b7b95aba",
+      "archiveSha256": "10c6bd51aa6a055f8c1211521b7991a86dcabd2bb7706f6e58b55545efa03dca",
       "minAppSdkLevel": 59,
       "legacyNav": {
         "route": "/ops-mission-control",
