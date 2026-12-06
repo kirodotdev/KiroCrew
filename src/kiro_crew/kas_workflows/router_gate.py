@@ -164,8 +164,17 @@ async def _step_refusal(
         reason = "the tool-input screen could not run"
     if reason:
         return f"input screen: {reason}", False, event
+    slot_key = self.slot_of(owner[0]) or ""
+    step_session = (params or {}).get("sessionId")
     try:
-        verdict = await self._gate(event, self.slot_of(owner[0]) or "", fire_hooks=fire_hooks)
+        verdict = await self._gate(
+            event,
+            slot_key,
+            provider=self._slot_provider.get(slot_key),
+            agent=self.mirror.step_agent(*owner) or "",
+            step_session=step_session if isinstance(step_session, str) else "",
+            fire_hooks=fire_hooks,
+        )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
         return "tool gate: the tool gate could not run", False, event
