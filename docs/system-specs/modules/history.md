@@ -3051,7 +3051,9 @@ archived instead of being permanently deleted:
   detail serves. The count is `archived_prefix.count` while its record vouches
   and the window loaded after the newest rotation; an open slot's window, or an
   unvouched count, is placed in the full reader's deduplicated corpus instead
-  (`archived_prefix.live_offset`). Plain `read_messages_chained` keeps its
+  (`archived_prefix.live_offset`). A chain whose later member rotated keeps the
+  live-row cursor: its archive sits between live rows, so no flat offset places
+  the page. Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'

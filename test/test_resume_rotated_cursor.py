@@ -204,6 +204,36 @@ async def test_a_chat_that_never_rotated_keeps_its_cursor(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_chain_whose_later_member_rotated_keeps_the_live_cursor(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    # Only ``dashboard:chat-*`` transcripts join a tab chain.
+    tab, older, later = "tabrot0001", "dashboard:chat-1-100", "dashboard:chat-2-200"
+    for i in range(3):
+        log.append(older, "user", f"older-{i}", tab_id=tab)
+    monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", 60_000)
+    monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", _RESUME_PAGE)
+    for i in range(_ROWS):
+        role = "user" if i % 2 == 0 else "assistant"
+        log.append(later, role, f"row-{i:04d} " + "x" * 150, tab_id=tab)
+    await asyncio.to_thread(
+        log.update_metadata, later, {"closed": True, "closed_at": 1.0, "title": "Rotated"}
+    )
+    assert log.chain_mid_rotation(later), "fixture: the later member must rotate"
+    live = len(await asyncio.to_thread(log.read_messages_chained, later))
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/chat-2-200/resume", json={"key": later, "title": "chain"}
+        )
+        assert resp.status == 200
+        first = await resp.json()
+
+    # Known limit: the archive sits between live rows, so the answer stays main's.
+    assert (first["next_before"], first["total"]) == (live - _RESUME_PAGE, live)
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_archive_answers_the_live_window_cursor(tmp_path, monkeypatch):
     state = await _chat(tmp_path, monkeypatch)
     live = len(await asyncio.to_thread(state.conversation_log.read_messages_chained, _KEY))

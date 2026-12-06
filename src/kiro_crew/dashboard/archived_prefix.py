@@ -75,8 +75,8 @@ async def live_offset(
     (*window_may_predate_rotation*: an open slot keeps the ``_disk_older_count``
     it loaded with) or a count the record does not vouch for is placed in the
     corpus slot detail's full reader serves. 0 for a chat that never rotated,
-    and when the archive cannot be read: a resume does not fail for a derived
-    count.
+    for a chain whose later member rotated (:func:`_corpus_offset`), and when
+    the archive cannot be read: a resume does not fail for a derived count.
     """
     try:
         archived = await asyncio.to_thread(count, conv_log, key)
@@ -97,7 +97,11 @@ async def _corpus_offset(
     length less the window's; the read is the one slot detail's full reader
     makes, unflushed rows included and collapsed the same way.
     """
-    if conv_log is None:
+    # shortcut: a chain member after the first that rotated puts its archive
+    # between live rows, so the window's live rows are not one block of the
+    # corpus and no flat offset places them; that chain keeps the live-row
+    # cursor. Upgrade by building such a resume page from the corpus itself.
+    if conv_log is None or await asyncio.to_thread(conv_log.chain_mid_rotation, key):
         return 0
     from kiro_crew.dashboard.chat_handlers import (
         _append_unflushed_tail,
