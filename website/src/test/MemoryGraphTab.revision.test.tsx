@@ -1103,6 +1103,38 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     expect(screen.getByTestId('memory-graph-detail')).toBe(panel)
   })
 
+  it('the opened detail and its typed text are the same element in every state the page goes through', async () => {
+    renderTab()
+    const g = await drawn()
+    const box = await typeInEdit(g)
+    const same = () => {
+      expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
+      expect(box.value).toBe('typed, not saved')
+    }
+    // Dropped after `gone: null`, and the fresh read fails: re-reading, then the failed state.
+    vi.mocked(api.memoryGraphNodes).mockRejectedValue(new Error('offline'))
+    await PATHS['a gone check the server cannot answer']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
+    same()
+    const retry = await screen.findByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }, LAZY_INIT)
+    same()
+    // Retry reads an empty store: the empty state.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      o?.goneSince ? check() : Promise.resolve({ ...overview(), totals: {}, clusters: [], revision: 'R2', gone_at: 'G1' })) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    fireEvent.click(retry)
+    await screen.findByText(i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj'), {}, LAZY_INIT)
+    same()
+    // A read that brings the memories back: the graph again.
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      o?.goneSince ? check() : Promise.resolve({ ...overview(), revision: 'R3', gone_at: 'G1' })) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null } as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeTruthy(), LAZY_INIT)
+    same()
+  })
+
   it('a failed gone check keeps the picture and the typed text: nothing is read again, no notice', async () => {
     renderTab()
     const g = await drawn()
