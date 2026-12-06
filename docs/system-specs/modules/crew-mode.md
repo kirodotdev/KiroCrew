@@ -3755,9 +3755,13 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   characters as the Memory page shows it (redacted); `skip` is the only editable
   field. A card of more than five rows shows them five at a time
   (`MemoryChangesBody`, shared with the `crewmate.memory` card), with the range
-  ("6–10 of 37") and Previous / Next under them (`memoryEditing.page_range`,
+  ("6–10 of 37") and Previous / Next above them, under the card's intro line, so
+  they stay put while pages of different heights change below
+  (`memoryEditing.page_range`,
   `previous`, `next`, the Memory page's own pager words; 44 px buttons, disabled at
-  the ends, focus kept on the pager by `usePagerFocus`, the range announced): a
+  the ends, focus kept on the pager by `usePagerFocus`, the range announced; when
+  the chat's pin to its bottom moves the card during a page change, the card puts
+  its pager back where it was on screen, and pages are not padded to one height): a
   card holds up to 100 rows, and a list with its own scroller inside the chat's
   stuck under a finger on a phone. Ticks are the card's `skip`, so they hold across
   pages and the title counts them; Send stays in the footer on every page.

@@ -4,13 +4,15 @@
  * checkbox. A send card's rows are grouped by kind. A list longer than a page
  * shows five rows at a time with Previous / Next under them: a card holds up to
  * 100 rows, and a list scrolling inside the chat's scroller sticks under a finger
- * on a phone. Ticks are the card's own (`skip`), so they hold across pages, and
- * the card's buttons stay under the body on every page. Unticking a row re-previews the card with that row in `skip`,
+ * on a phone. The range and its buttons sit above the rows, so they stay put
+ * while pages of different heights change under them, and the card's top stays
+ * where it was: nothing scrolls. Ticks are the card's own (`skip`), so they hold
+ * across pages, and the card's buttons stay under the body on every page. Unticking a row re-previews the card with that row in `skip`,
  * so the plan the gateway runs is always the rows that are ticked. The last
  * ticked row cannot be unticked: declining the card is how to change nothing.
  */
 
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Btn, Checkbox } from '../components/ui'
 import { usePagerFocus } from '../hooks/usePagerFocus'
@@ -21,6 +23,15 @@ import type { KindBodyProps } from './kindBodies'
 
 /** Rows shown at a time; a list this long or shorter has no pager. */
 export const MEMORY_PAGE_SIZE = 5
+
+/** The nearest ancestor of *el* that scrolls vertically (the chat transcript). */
+function scrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let node = el?.parentElement ?? null; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node)
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) return node
+  }
+  return null
+}
 
 /** The `field` of each row (`change_card_memory.ROW_FIELD`). */
 export const MEMORY_ROW_FIELD = 'memory_change'
@@ -72,9 +83,26 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
   const rows = memoryRows(card)
   const [pageAt, setPage] = useState(0)
   const pager = usePagerFocus()
+  // Where the pager sat on screen when Previous / Next was pressed. A page of
+  // another height below it moves nothing above it, except the chat's own pin to
+  // its bottom: that would carry the card under the finger. Put it back.
+  const pagerRef = useRef<HTMLDivElement | null>(null)
+  const pressedAt = useRef<number | null>(null)
+  const turn = (to: number) => {
+    pressedAt.current = pagerRef.current?.getBoundingClientRect().top ?? null
+    setPage(to)
+  }
   const pages = Math.max(1, Math.ceil(rows.length / MEMORY_PAGE_SIZE))
   const page = Math.min(pageAt, pages - 1)
   const shown = rows.slice(page * MEMORY_PAGE_SIZE, (page + 1) * MEMORY_PAGE_SIZE)
+  useLayoutEffect(() => {
+    const before = pressedAt.current
+    pressedAt.current = null
+    const now = pagerRef.current?.getBoundingClientRect().top
+    if (before === null || now === undefined || Math.abs(now - before) < 1) return
+    const scroller = scrollParent(pagerRef.current)
+    if (scroller) scroller.scrollTop += now - before
+  }, [page])
   if (rows.length === 0) return null
   const sendTo = card.scope?.members?.[0] || String(card.params.to ?? '')
   const editable = card.status === 'pending' || card.status === 'failed'
@@ -86,6 +114,27 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
   }
   return (
     <>
+    {pages > 1 && (
+      <div ref={pagerRef} className="flex flex-wrap items-center justify-between gap-2 py-1" data-testid="change-card-memory-pager">
+        <span role="status" aria-live="polite" className="text-[12px] tabular-nums text-muted" data-testid="change-card-memory-range">
+          {i18nT('memoryEditing.page_range', {
+            from: fmtNumber(page * MEMORY_PAGE_SIZE + 1),
+            to: fmtNumber(page * MEMORY_PAGE_SIZE + shown.length),
+            total: fmtNumber(rows.length),
+          })}
+        </span>
+        <span className="flex gap-2">
+          <Btn ref={pager.prevRef} type="button" aria-label={i18nT('memoryEditing.previous')} className="min-h-11 min-w-11 justify-center"
+            disabled={page === 0} onClick={() => { turn(page - 1); pager.pressedPrev() }} data-testid="change-card-memory-prev">
+            <ChevronLeft className="lucide-inline" aria-hidden="true" />
+          </Btn>
+          <Btn ref={pager.nextRef} type="button" aria-label={i18nT('memoryEditing.next')} className="min-h-11 min-w-11 justify-center"
+            disabled={page === pages - 1} onClick={() => { turn(page + 1); pager.pressedNext() }} data-testid="change-card-memory-next">
+            <ChevronRight className="lucide-inline" aria-hidden="true" />
+          </Btn>
+        </span>
+      </div>
+    )}
     <ul className="m-0 list-none p-0 py-1" data-testid="change-card-memory-rows">
       {shown.map(row => {
         const index = row.index as number
@@ -137,27 +186,6 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
         )
       })}
     </ul>
-    {pages > 1 && (
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-1" data-testid="change-card-memory-pager">
-        <span role="status" aria-live="polite" className="text-[12px] tabular-nums text-muted" data-testid="change-card-memory-range">
-          {i18nT('memoryEditing.page_range', {
-            from: fmtNumber(page * MEMORY_PAGE_SIZE + 1),
-            to: fmtNumber(page * MEMORY_PAGE_SIZE + shown.length),
-            total: fmtNumber(rows.length),
-          })}
-        </span>
-        <span className="flex gap-2">
-          <Btn ref={pager.prevRef} type="button" aria-label={i18nT('memoryEditing.previous')} className="min-h-11 min-w-11 justify-center"
-            disabled={page === 0} onClick={() => { setPage(page - 1); pager.pressedPrev() }} data-testid="change-card-memory-prev">
-            <ChevronLeft className="lucide-inline" aria-hidden="true" />
-          </Btn>
-          <Btn ref={pager.nextRef} type="button" aria-label={i18nT('memoryEditing.next')} className="min-h-11 min-w-11 justify-center"
-            disabled={page === pages - 1} onClick={() => { setPage(page + 1); pager.pressedNext() }} data-testid="change-card-memory-next">
-            <ChevronRight className="lucide-inline" aria-hidden="true" />
-          </Btn>
-        </span>
-      </div>
-    )}
     </>
   )
 }

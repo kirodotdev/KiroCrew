@@ -67,6 +67,37 @@ describe('a memory card’s rows, five at a time', () => {
     expect((screen.getByTestId('change-card-memory-next') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('puts the range and its buttons above the rows, so a shorter page cannot move them', () => {
+    render(<MemoryChangesBody card={sendCard(12)} disabled={false} preview={vi.fn()} />)
+    const pager = screen.getByTestId('change-card-memory-pager')
+    const rows = screen.getByTestId('change-card-memory-rows')
+    expect(pager.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('puts the pager back where it was when the chat moved it during a page change', () => {
+    const { container } = render(
+      <div data-testid="chat" style={{ overflowY: 'auto' }}>
+        <MemoryChangesBody card={sendCard(12)} disabled={false} preview={vi.fn()} />
+      </div>,
+    )
+    const chat = screen.getByTestId('chat')
+    Object.defineProperty(chat, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(chat, 'clientHeight', { configurable: true, value: 600 })
+    chat.scrollTop = 900
+    const pager = () => container.querySelector('[data-testid="change-card-memory-pager"]') as HTMLElement
+    // At the press the pager sits at 300; once page 2 renders, the chat's pin to
+    // its bottom has carried it to 380.
+    const tops = [300, 380]
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this === pager() ? (tops.length > 1 ? tops.shift()! : tops[0]) : 0 } as DOMRect
+    })
+    fireEvent.click(screen.getByTestId('change-card-memory-next'))
+    expect(screen.getByTestId('change-card-memory-range').textContent).toBe('6–10 of 12')
+    // Scrolled by the 80 px it moved, so it is back at 300 on screen.
+    expect(chat.scrollTop).toBe(980)
+    vi.restoreAllMocks()
+  })
+
   it('keeps a row unticked on page 3 when the person goes back to page 1 and returns', () => {
     const preview = vi.fn()
     const { rerender } = render(<MemoryChangesBody card={sendCard(37)} disabled={false} preview={preview} />)
