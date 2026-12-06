@@ -535,19 +535,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "chain (inside URLs too) at the source, before it is put on an `Identity`.",
     ),
     (
-        "Azure DevOps comment bodies",
-        "apps/builtins/issue_radar/backend/azure_client_writes.py",
-        "The text Issue Radar posts as a work-item or pull-request comment on Azure "
-        "DevOps. A comment body is frequently model-authored -- a crew's reply, or an "
-        "AI summary the user accepted -- and publishing it is irreversible: it lands "
-        "somewhere public and permanent on the customer's own organization, so a "
-        "credential, inside a URL or not, cannot be walked back. `_comment_text` "
-        "therefore runs the two-pass chain at the client, immediately before the body "
-        "reaches `az devops invoke`, rather than trusting each caller to have "
-        "redacted; the crew path already redacts and loses nothing, because both "
-        "passes are idempotent.",
-    ),
-    (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
@@ -772,18 +759,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "code identifiers and shortened paths, but the artifact exists to be sent "
         "to a maintainer, and py-spy's raw output embeds absolute paths from the "
         "target process — so it is an egress boundary, redacted on the way out.",
-    ),
-    (
-        "Issue Radar provider CLI stderr",
-        "apps/builtins/issue_radar/backend/errors.py",
-        "`gh`/`glab` stderr quoted into provider exception messages, which the "
-        "issue-radar routes return in their error bodies and the frontend renders "
-        "verbatim. `sanitize_cli_stderr` runs only the host-path pass plus a "
-        "private-host filter, not the credential scanner: both CLIs take their "
-        "token from the environment rather than argv and neither echoes it, so host "
-        "topology is the disclosure risk here. The actionable phrasing (auth, "
-        "not-found, 403, timeout) is deliberately preserved so the user can "
-        "self-diagnose.",
     ),
     (
         "Auto-Improvement fallback tool audit",
@@ -1181,6 +1156,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "first and last line that names a cause, each cut to 120 characters, to the "
         "launch error the dashboard shows. Both pass the exfiltration-URL and "
         "credential redactors first.",
+    ),
+    (
+        "Failed launch log on the launch card",
+        "cloud/launch_failure_log.py",
+        "What a machine printed before a launch that did not start removed it, kept "
+        "on the launch job and shown on the failed launch card behind Show log: the "
+        "credential redactors run over the whole text, the user name in a home path "
+        "becomes ~, and only the last 60 lines of at most 400 characters are kept. "
+        "When redaction cannot run, the text is withheld.",
     ),
     (
         "Browser page text handed to an app",

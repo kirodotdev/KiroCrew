@@ -56,10 +56,10 @@ export function useArtifactDetailPageEditor({
     setSaveError, editGenerationRef, editBaseTokenRef, overwriteTokenRef, tokenWriteInFlightRef,
     setSaveConflict, setAddingTag, setNewTag,
   } = stateRead
-  const { isCurrent, artifact, editable, dirty } = documentRead
+  const { isCurrent, artifact, editable, renamable, tagsEditable, dirty } = documentRead
   // ── Tag editing handlers ────────────────────────────
   const updateTagsMut = useCallback(async (newTags: string[]) => {
-    if (!artifact) return
+    if (!artifact || !tagsEditable) return
     // Same in-flight window as commitRename / handleSave: the record still reads
     setSaveError(null)
     try {
@@ -70,7 +70,7 @@ export function useArtifactDetailPageEditor({
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
     }
-  }, [artifact, queryClient, slug, setSaveError])
+  }, [artifact, tagsEditable, queryClient, slug, setSaveError])
 
   const [reprobing, setReprobing] = useState(false)
   const [reprobeError, setReprobeError] = useState<string | null>(null)
@@ -172,10 +172,10 @@ export function useArtifactDetailPageEditor({
   // ── Inline title rename ────────────────────────────────────────────────────
   const titleButtonRef = useRef<HTMLButtonElement | null>(null)
   const startRenaming = useCallback(() => {
-    if (!artifact) return
+    if (!artifact || !renamable) return
     setNameDraft(artifact.name)
     setRenaming(true)
-  }, [artifact, setNameDraft, setRenaming])
+  }, [artifact, renamable, setNameDraft, setRenaming])
 
   // The input is about to unmount, which would drop keyboard focus to the body
   // and lose the user's place. A keyboard close (Enter/Escape) hands it back to

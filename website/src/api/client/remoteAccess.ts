@@ -170,6 +170,8 @@ export interface RemoteControlState {
   connecting?: boolean
   /** On, but this gateway runs no relay client (turned on since it started): only a restart connects it. */
   restart_needed?: boolean
+  /** A personal Crew on only by default that cannot host yet: nothing is connected. */
+  cannot_host_yet?: boolean
   relayed?: boolean
   /** Why config keeps a requested relay from starting, in plain words; absent otherwise. */
   problem?: string

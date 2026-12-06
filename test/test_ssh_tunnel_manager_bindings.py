@@ -81,6 +81,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_forwarder_identity_hints": ("function", True, "14d8a42cbf05", "ssh_tunnel_manager_ports"),
     "_hold_lent_port_by_number": ("function", False, "b11b34d0417d", "ssh_tunnel_manager_ports"),
     "_hold_lent_port_now": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_ports"),
+    "_hold_until_answered": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_remote_ops"),
     "_instance_on_port": ("function", False, "5f271c99d42f", "ssh_tunnel_manager_peer"),
     "_lent_hop_ttl": ("staticmethod", False, "8c9e104443bb", "ssh_tunnel_manager_tokens"),
     "_mark_recovered": ("function", True, "c25e8ef8253f", "ssh_tunnel_manager_self_heal"),
@@ -136,6 +137,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_retire_chained": ("function", True, "c4e68ce7224d", "ssh_tunnel_manager_tokens"),
     "_retry_recovery": ("function", False, "76aac80c9a77", "ssh_tunnel_manager_self_heal"),
     "_run_remote_subcommand": ("function", True, "5540a4d6be84", "ssh_tunnel_manager_remote_ops"),
+    "_run_restart_command": ("function", True, "7af831e4af80", "ssh_tunnel_manager_remote_ops"),
     "_schedule_chained_retirement": (
         "function",
         False,
@@ -168,6 +170,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "reconfigure": ("function", True, "9ebe2566e860", "ssh_tunnel_manager_lifecycle"),
     "refresh_token": ("function", True, "427800bb96d3", "ssh_tunnel_manager_tokens"),
     "remote_update_job": ("function", False, "0f4ffeaa2f07", "ssh_tunnel_manager_remote_ops"),
+    "restart_in_progress": ("function", False, "b58644c8fc47", "ssh_tunnel_manager_remote_ops"),
     "restart_remote": ("function", True, "eda7a3c85e67", "ssh_tunnel_manager_remote_ops"),
     "search_sessions_remote": ("function", True, "5ab0af6948cd", "ssh_tunnel_manager_peer"),
     "send_session_bundle": ("function", True, "e549c097311f", "ssh_tunnel_manager_peer"),

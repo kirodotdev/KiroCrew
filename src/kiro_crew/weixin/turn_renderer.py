@@ -3,7 +3,7 @@
 iLink has no message-edit / streaming primitive: every ``sendmessage`` creates a
 NEW chat bubble. So unlike the WeCom renderer (which replaces one bubble via WS
 frames), this renderer BUFFERS the whole turn and emits it once on ``on_done``,
-split into chunks by :mod:`kiro_crew.weixin.renderer_chunks`. While the turn
+split into chunks by :func:`kiro_crew.weixin.renderer.render_chunks`. While the turn
 runs it holds the native "typing…" indicator on, which is the only progress
 affordance iLink offers. A local image reference in the answer
 (``![alt](/abs/path.png)``) is cut out and sent after the text as a picture.
@@ -19,6 +19,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
     OutboundFile,
@@ -179,7 +180,7 @@ class WeixinRenderer(Renderer):
         if self.capabilities.files_outbound and self._uploads_allowed and self._upload_root:
             body, images = await self._extract_uploads(body)
         if not body and not images:
-            body = "…" if ok else _ERROR_TEXT
+            body = empty_turn_notice_zh(self.empty_turn_notice) or ("…" if ok else _ERROR_TEXT)
         # An answer that was nothing but pictures sends only the pictures.
         if body:
             await self._send(body)

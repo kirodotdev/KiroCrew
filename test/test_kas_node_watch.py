@@ -199,7 +199,8 @@ def test_a_harness_behind_files_one_issue_named_for_its_pin(
     assert f"`CLAUDE_ACP_TESTED_VERSION` in `{_CLAUDE_FILE}`" in text
     assert "`packaging/acp-adapters/package.json`" in text
     assert "`test/fixtures/acp_frames/claude/`" in text and "`_meta.note`" in text
-    assert "/pulls?q=is%3Apr%20is%3Aopen%20author%3Aapp%2Fdependabot" in text
+    assert "/blob/main/docs/guides/harness-auto-update.md" in text
+    assert "`chore/auto-update-claude`" in text and "dependabot" not in text.lower()
     assert text.rstrip().endswith("<sub>Filed by `.github/workflows/kas-node-watch.yml`.</sub>")
     assert close.read_text(encoding="utf-8") == ""
 
@@ -239,6 +240,19 @@ def test_the_close_list_leaves_an_issue_a_person_filed_under_the_label_open(
         ("0.1", {"0.1.15": "2026-09-22", "0.2.0": "2026-11-13"}, "0.2.0"),
         # A pin missing from the list is older than everything listed.
         ("1.50.1", {"1.61.1": "2026-11-26"}, "1.61.1"),
+        # A patch to an older line, published after the pin, is not newer: no pin moves down.
+        ("0.113.0", {"0.113.0": "2026-11-10", "0.112.5": "2026-11-20"}, ""),
+        # The highest release wins, not the last one published; 10 sorts above 9.
+        ("0.9.0", {"0.9.0": "2026-11-01", "0.10.0": "2026-11-18", "0.9.1": "2026-11-20"}, "0.10.0"),
+        ("0.2.0-rc.9", {"0.2.0-rc.9": "2026-11-01", "0.2.0-rc.10": "2026-11-18"}, "0.2.0-rc.10"),
+        # A word where the pin has a number is compared, not an error.
+        (
+            "0.2.0-rc.9",
+            {"0.2.0-rc.9": "2026-11-01", "0.2.0-rc.beta": "2026-11-18"},
+            "0.2.0-rc.beta",
+        ),
+        # A tag that is not a version is never a target.
+        ("1.50.1", {"1.61.1": "2026-11-20", "stable": "2026-11-26"}, "1.61.1"),
         # A list with no dates: behind when its newest release is not the pin.
         ("2.37.1", "3.8.2", "3.8.2"),
         ("3.8.2", "3.8.2", ""),
@@ -307,3 +321,109 @@ def test_runs_go_one_at_a_time_and_the_running_one_is_never_cancelled() -> None:
     workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
 
     assert workflow["concurrency"] == {"group": "kas-node-watch", "cancel-in-progress": False}
+
+
+def _title(row: str) -> str:
+    """The watch's title for `row` at the checkout's own pins, so no test names a release."""
+    return _WATCH.harness_title(row, _REPO_ROOT)
+
+
+def _bumps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], issues: tuple = (), heads: tuple = ()
+) -> tuple[int, str, str]:
+    (tmp_path / "issues.jsonl").write_text("".join(json.dumps(i) + "\n" for i in issues), "utf-8")
+    (tmp_path / "heads.txt").write_text("".join(f"{head}\n" for head in heads), "utf-8")
+    argv = ["--bumps", "--root", str(_REPO_ROOT), "--issues", str(tmp_path / "issues.jsonl")]
+    code = _WATCH.main([*argv, "--heads", str(tmp_path / "heads.txt")])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_a_behind_no_sign_in_harness_is_listed_for_one_upgrade_pr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # pi is one row of two pins: one issue, one line, one branch.
+    issues = (_issue(7, _title("pi")), _issue(8, _title("claude")), _issue(9, "Another issue"))
+    heads = ("chore/auto-update-codex", "fix/something-else")
+
+    code, out, err = _bumps(tmp_path, capsys, issues, heads)
+
+    assert code == 0, err
+    assert out == "claude\t8\tchore/auto-update-claude\npi\t7\tchore/auto-update-pi\n"
+    assert _title("pi").count(" and ") == 1
+
+
+@pytest.mark.parametrize(
+    ("issue", "heads"),
+    [
+        # An upgrade pull request is open from the row's branch; a draft is open too.
+        (_issue(8, "claude"), ("chore/auto-update-claude",)),
+        # A person closed the watch's issue by hand to leave the release out.
+        (_issue(8, "claude", "closed"), ()),
+        # A person's issue under the same title is not the watch saying the row is behind.
+        (_issue(8, "claude", login="a-person"), ()),
+        # Rows that need a sign-in, or that the owner left out, are never listed.
+        (_issue(8, "copilot"), ()),
+        (_issue(8, "kiro-cli"), ()),
+    ],
+    ids=["open-pr", "closed-by-hand", "a-persons-issue", "needs-sign-in", "left-out"],
+)
+def test_a_row_that_is_held_or_left_out_is_not_listed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], issue: dict[str, object], heads: tuple
+) -> None:
+    issue = {**issue, "title": _title(str(issue["title"]))}
+
+    code, out, err = _bumps(tmp_path, capsys, (issue,), heads)
+
+    assert (code, out) == (0, ""), err
+
+
+def test_no_issue_for_the_pins_as_they_are_lists_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every pin current: the watch has no open issue. Its issue for an older pin, still
+    # open until its next run closes it, does not make the moved pin due.
+    stale = _issue(8, "claude: pinned 0.0.1, a newer release is out")
+
+    assert _bumps(tmp_path, capsys)[:2] == (0, "")
+    assert _bumps(tmp_path, capsys, (stale,))[:2] == (0, "")
+
+
+def test_an_unread_list_of_issues_or_open_pull_requests_is_an_error_not_no_bump(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "issues.jsonl").write_text(json.dumps(_issue(8, _title("claude"))) + "\n", "utf-8")
+    argv = ["--bumps", "--root", str(_REPO_ROOT), "--issues", str(tmp_path / "issues.jsonl")]
+
+    assert _WATCH.main([*argv, "--heads", str(tmp_path / "never-downloaded.txt")]) != 0
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("kas_node_watch: ")
+    with pytest.raises(SystemExit):  # no list of open pull requests at all
+        _WATCH.main(argv)
+    assert capsys.readouterr().out == ""
+
+
+def test_every_row_is_either_bumped_by_itself_or_left_out_by_name() -> None:
+    # A new row has to choose: its recordings re-take with no sign-in, or it is listed here.
+    left_out = {"node", "copilot", "mimocode", "antigravity", "kiro-cli"}
+
+    assert set(_WATCH.AUTO) | left_out == set(_WATCH.ROWS)
+    assert not set(_WATCH.AUTO) & left_out
+
+
+def test_the_issue_of_a_left_out_row_sends_nobody_to_the_weekly_job() -> None:
+    lists = [{"time": {"99.0.0": "2026-01-01"}}]
+    _, body = _WATCH.harness_due("copilot", _REPO_ROOT, lists, datetime.fromisoformat(_NOW), "o/r")
+
+    assert "A person moves these pins." in body and "auto-update" not in body
+    assert (_REPO_ROOT / _WATCH.GUIDE_PATH).is_file()
+
+
+def test_dependabot_opens_no_version_pull_request_beside_the_upgrade() -> None:
+    # One upgrade pull request per harness: a second one for the same pin is Dependabot's.
+    text = (_REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    limits = {
+        u["directory"]: u.get("open-pull-requests-limit") for u in yaml.safe_load(text)["updates"]
+    }
+
+    assert limits["/test/real_adapters"] == 0 and limits["/packaging/acp-adapters"] == 0

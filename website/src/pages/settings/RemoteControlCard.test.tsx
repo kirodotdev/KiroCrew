@@ -157,6 +157,17 @@ describe('RemoteControlCard', () => {
     expect(screen.queryByText(/on but not connected/)).toBeNull()
   })
 
+  it('gives a Crew that cannot host yet one plain line with Turn off, not "on" and three ifs', async () => {
+    get.mockResolvedValue(state({ requested: true, running: false, cannot_host_yet: true }))
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Remote Control is waiting for a company SSO sign-in that allows remote access (Settings → Kiro account). Until then, nothing can reach this Crew.',
+    )
+    expect(screen.queryByText(/Remote Control is on/)).toBeNull()
+    expect(screen.queryByText(/restart Kiro Crew\. If/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
+  })
+
   it('shows a later read failure even while an earlier read is cached', async () => {
     get.mockResolvedValueOnce(state({ requested: true, running: true }))
     const { queryClient } = renderWithProviders(<RemoteControlCard />)

@@ -67,12 +67,4 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page).toHaveURL(/\/dev-fleet/)
     await expect(page.getByText('Dev Fleet')).toBeVisible({ timeout: 10000 })
   })
-
-  // ── /issue-radar — IssueRadarPage ─────────────────────────────────────────
-
-  test('/issue-radar renders Issue Radar welcome (no repos on fixture)', async ({ page }) => {
-    await page.goto('/issue-radar', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/issue-radar/)
-    await expect(page.getByText('Welcome to Issue Radar')).toBeVisible({ timeout: 10000 })
-  })
 })

@@ -141,6 +141,66 @@
           "404": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_grants_grant_id",
+        "summary": "Pause a grant or remove some of its Bots",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "grant_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateGrantRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "The grant as it is now",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Grant"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/grants/{grant_id}/resume": {
+      "post": {
+        "operationId": "post_v1_crew_owner_grants_grant_id_resume",
+        "summary": "Resume a paused grant",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "grant_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The grant as it is now",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Grant"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
       }
     },
     "/v1/crew/owner/grant-requests/{request_id}/decision": {
@@ -402,7 +462,17 @@
             "enum": ["read", "read_write", "none", null],
             "description": "The memory setting of its conversations with a Bot; null without bots:chat"
           },
-          "status": {"const": "active", "description": "A revoked grant is not listed"},
+          "status": {"enum": ["active", "paused"], "description": "A revoked grant is not listed"},
+          "pause": {
+            "type": ["object", "null"],
+            "description": "Null unless the owner paused the grant",
+            "required": ["by", "at"],
+            "additionalProperties": false,
+            "properties": {
+              "by": {"const": "user"},
+              "at": {"type": "integer"}
+            }
+          },
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
         }
@@ -416,6 +486,21 @@
           "first_id": {"type": ["string", "null"]},
           "last_id": {"type": ["string", "null"]},
           "has_more": {"type": "boolean"}
+        }
+      },
+      "UpdateGrantRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "description": "Only status and bots are served; quota, wake_limits, monitor and notify_per_hour answer 422",
+        "properties": {
+          "status": {"const": "paused"},
+          "bots": {
+            "type": "object",
+            "required": ["ids"],
+            "additionalProperties": false,
+            "properties": {"ids": {"type": "array", "items": {"type": "string"}}}
+          }
         }
       },
       "GrantRequestDecision": {

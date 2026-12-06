@@ -539,6 +539,16 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                # Its closing ``kill()`` is refused on a server taskkill is already
+                # stopping, and the refusal stores the exit code, so ``wait()`` would
+                # return while the server still holds the stderr capture it inherited,
+                # which Windows will not delete. Cleared, ``wait()`` waits on the process
+                # handle ``Popen`` keeps open, so a server that has exited returns at once.
+                # shortcut: a teardown longer than the grace wait still leaves the
+                # capture, as the fallback's ``kill()`` stores the code again, so its
+                # ``wait()`` returns at once; clearing the code there too needs a bound
+                # on that wait, worth adding if Windows runs show a leftover.
+                self._proc.returncode = None
                 self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
                 # A launcher script without ``exec`` runs the server as a grandchild;

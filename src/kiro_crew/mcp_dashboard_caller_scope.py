@@ -5,7 +5,8 @@ the tree, the app scope that narrows both (``_caller_app_scope``), the caller's 
 sidebar slot and the folder a session it creates inherits from it, the dispatch-time
 refusal of a ``channel:`` caller's board write, and
 ``_is_messaging_caller``, which tells a channel or messaging-thread caller apart.
-``SERVER_NAME`` is defined here because those refusals are audited under it.
+``SERVER_NAME`` (declared with the tool list) is bound here because those refusals are
+audited under it.
 :mod:`kiro_crew.mcp_dashboard` binds every name defined here, so each one reads, imports
 and patches as ``kiro_crew.mcp_dashboard.<name>``.
 """
@@ -15,11 +16,10 @@ from __future__ import annotations
 from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES
 from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_paths
 from kiro_crew.mcp_dashboard_references import _get_rows
+from kiro_crew.mcp_dashboard_tool_list import SERVER_NAME
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.sel import sel
 from kiro_crew.validation_parts.input_bounds import SLACK_THREAD_TS_RE
-
-SERVER_NAME = "kirocrew-dashboard"
 
 
 def _refuse_channel_board_write(name: str, caller_key: str) -> str | None:

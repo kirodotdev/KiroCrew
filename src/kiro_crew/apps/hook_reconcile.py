@@ -563,6 +563,15 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
         return
     done, pending = await asyncio.wait(app_tasks.keys(), timeout=PER_APP_PASS_WATCHDOG_SECS)
     for task in done:
+        if task.cancelled():
+            # An app's own hook can end its task cancelled (an ``on_shutdown`` that
+            # awaits a task it cancelled). ``task.exception()`` raises for such a
+            # task, and that error would leave the pass and end the poll loop.
+            logger.error(
+                "hook reconcile: %s was cancelled this tick; other apps unaffected, will retry",
+                app_tasks[task],
+            )
+            continue
         exc = task.exception()
         if exc is not None:
             logger.error(

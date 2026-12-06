@@ -116,9 +116,12 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.link_meta": ("_CACHE",),
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
+    _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # Each test sees its own first scoped-hook miss logged.
+    "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -143,6 +146,8 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
+    "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
 }
 
 
@@ -175,3 +180,17 @@ def _forget_dashboard_plain_caches():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_crew_workers_cache():
+    """Give every test an EMPTY Crew worker list cache (``handlers.crew_workers``).
+
+    The list read keeps closed workers, titles and ledger facts per root, process-wide,
+    and tests reuse root keys with other data. Read from ``sys.modules``, so it never
+    loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.handlers.crew_workers")
+    if mod is not None:
+        mod._reset_for_tests()
+    yield

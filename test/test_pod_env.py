@@ -332,7 +332,7 @@ class TestSeedPodOsHome:
 
     The ``.aws/sso/cache`` corridor is created (the pod's kiro-cli writes MCP OAuth
     grants there) and left empty: a copied host bearer token would be readable by any
-    agent shell in the pod, and sign-in comes from ``_RUNTIME_AUTH_STORES``.
+    agent shell in the pod, and sign-in comes from ``_runtime_auth_store_mappings()``.
 
     ``Path.home()`` here is the per-test ``HOME`` pin of ``_isolate_pod_host_state``
     (``pod_helpers.py``); tests fill its ``.aws/sso/cache`` as "the real host".

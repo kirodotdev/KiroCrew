@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import ntpath
+import re
 import shutil
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
 
@@ -78,20 +80,16 @@ def _mock_sel():
 
 
 @pytest.mark.asyncio
-async def test_empty_path_returns_empty():
-    """No path param returns empty diff and original."""
-    req = _req("")
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
-        resp = await api_file_diff(req)
-    assert resp.status == 200
-    body = json.loads(resp.body)
-    assert body == {"diff": "", "original": ""}
-
-
-@pytest.mark.asyncio
-async def test_nonexistent_file_returns_empty():
-    """Non-existent file returns empty diff and original."""
-    req = _req("/tmp/nonexistent_file_abc123.txt")
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("", id="empty_path"),
+        pytest.param("/tmp/nonexistent_file_abc123.txt", id="nonexistent_file"),
+    ],
+)
+async def test_no_file_returns_empty(path):
+    """No path param, or a non-existent file, returns empty diff and original."""
+    req = _req(path)
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -175,6 +173,43 @@ async def test_modified_file_in_git_repo(tmp_path, git_seed):
     assert body["diff"] != ""
     assert "modified content" in body["diff"]
     assert body["original"] == "original"
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_name_ending_in_a_space_shows_its_own_diff(tmp_path, git_seed):
+    """``note `` beside ``note``: the trailing space is part of the name."""
+    _git_repo(tmp_path, git_seed)
+    (tmp_path / "note").write_text("plain\n")
+    spaced = tmp_path / "note "
+    spaced.write_text("spaced\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    spaced.write_text("spaced, edited\n")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(spaced)))
+    body = json.loads(resp.body)
+    assert body["status"] == "modified"
+    assert body["original"] == "spaced\n"
+    assert "spaced, edited" in body["diff"]
+
+
+def test_no_dashboard_route_trims_the_path_it_is_given() -> None:
+    """A space at either end of ``?path=`` is part of the name, in every route
+    whose path names a file or folder on disk."""
+    # The skill trust store strips a project path when it grants and when it
+    # revokes, so the revoke route trims to match the key it stored.
+    trims_to_match_its_store = ["handlers/prompts_skill_catalog.py"]
+    trimmed_path = re.compile(r"""query\.get\(\s*["']path["'][^)]*\)\s*\.strip\(""")
+    dashboard = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard"
+    trimming = sorted(
+        source.relative_to(dashboard).as_posix()
+        for source in dashboard.rglob("*.py")
+        if trimmed_path.search(source.read_text(encoding="utf-8"))
+    )
+    assert trimming == trims_to_match_its_store
+    assert trimmed_path.search('raw = request.query.get("path", "").strip()')
 
 
 @pytest.mark.asyncio

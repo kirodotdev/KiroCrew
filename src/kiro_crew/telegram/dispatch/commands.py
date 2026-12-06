@@ -34,8 +34,13 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.session_resume import ResumeReleaseError
 from kiro_crew.session_map import ConversationOwnershipConflict
+from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT
 from kiro_crew.telegram.commands import parse_dashboard_argument
-from kiro_crew.telegram.renderer import md_to_telegram_html_safe
+from kiro_crew.telegram.renderer import (
+    _split_markdown_bounded,
+    _utf16_len,
+    md_to_telegram_html_safe,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
@@ -367,13 +372,33 @@ async def _reply_markdown(
     the translator would rejoin the halves into one rendered key.
     ``md_to_telegram_html_safe`` redacts against the rendered form first;
     off-loop because that scan is the expensive half.
+
+    A list reply (``/cron list``, ``/spawn list``) can render past one message,
+    and the client's cap would cut its tail, dropping the last rows unseen. So a
+    render over the cap is split by rendered length, as
+    ``TelegramTransport.send_markdown`` does, graded with the composed redactor,
+    and each part is sent rendered, in order, into the same Topic. A refused part
+    stops the rest.
     """
-    return await self._reply(
-        chat_id,
-        await asyncio.to_thread(md_to_telegram_html_safe, text),
-        thread=thread,
-        parse_mode="HTML",
-    )
+    html_text = await asyncio.to_thread(md_to_telegram_html_safe, text)
+    if _utf16_len(html_text) > TELEGRAM_MAX_TEXT:
+        from kiro_crew.platform.context import redact_via_context
+
+        parts = await asyncio.to_thread(
+            _split_markdown_bounded, text, TELEGRAM_MAX_TEXT, redact_via_context
+        )
+        if len(parts) > 1:
+            sent: int | None = None
+            for part in parts:
+                sent = await self._reply_markdown(chat_id, part, thread=thread)
+                if sent is None:
+                    return None
+            return sent
+        if parts:
+            # A part the splitter cannot cut smaller has still been through the
+            # composed redactor, so that part, not the first render, goes out.
+            html_text = await asyncio.to_thread(md_to_telegram_html_safe, parts[0])
+    return await self._reply(chat_id, html_text, thread=thread, parse_mode="HTML")
 
 
 async def _handle_link(

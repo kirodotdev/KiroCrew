@@ -159,8 +159,17 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ reason: 'principal_active_limit' })] } as never)
     mount(<QueuedSendLabel slotKey="s1" />)
     expect(await screen.findByText('Queued')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('Queued').closest('[title]')?.getAttribute('title')).toBe('Waiting on your limit'))
+    await waitFor(() => expect(screen.getByTestId('queued-send-why')).toHaveTextContent('Your limit: 2 of 2 running'))
     expect(screen.getByRole('button', { name: 'Cancel this queued message' })).toBeInTheDocument()
+  })
+
+  it('says nothing more than Queued when the reason is not known', async () => {
+    workRead.mockResolvedValue({ items: [work({ reason: null })] } as never)
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(null as never)
+    mount(<QueuedSendLabel slotKey="s1" />)
+    expect(await screen.findByText('Queued')).toBeInTheDocument()
+    await waitFor(() => expect(api.sharedCrewCapacity).toHaveBeenCalled())
+    expect(screen.queryByTestId('queued-send-why')).toBeNull()
   })
 
   it.each(['running', 'cancelling', 'completed', 'failed'] as const)('shows nothing for %s work', async (state) => {
@@ -414,7 +423,7 @@ describe('overload copy', () => {
 
   it('falls back to the reason when no capacity is known', () => {
     expect(queuedReason('crew_queue_full', null)).toBe('Waiting on the Crew limit')
-    expect(queuedReason(null, null)).toBe('Waiting')
+    expect(queuedReason(null, null)).toBeNull()
   })
 })
 

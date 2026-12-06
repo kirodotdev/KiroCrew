@@ -36,6 +36,7 @@ import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessF
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
+import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
@@ -52,6 +53,8 @@ import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { parseWholeNumber } from '../../utils/wholeNumber'
+import { useAppSelector } from '../../store'
+import { GuideTrustRootProvider } from '../../guide/trustRoot'
 
 export type { LinkPatternRule, LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
 export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
@@ -60,6 +63,13 @@ export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
  *  under it, or the lead alone when that error carries no text. */
 const loadFailure = (lead: string, reason: string | undefined) =>
   reason ? { title: lead, message: reason, messagePlacement: 'below' as const } : { message: lead }
+
+/** `dashboard.default_approval_mode`'s values, in the picker's order, and their picker names. */
+const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads']
+const defaultApprovalModeLabels = () => [
+  i18nT('components.approvalModePicker.normal_label'),
+  i18nT('components.approvalModePicker.reads_label'),
+]
 
 export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
@@ -173,7 +183,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   })
 
   // ── Since you left briefs (server-side; read on each qualifying return) ──
-  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? true
+  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? false
   const warmTaskBriefMut = useMutation({
     mutationFn: (v: boolean) => api.patchConfig('dashboard.warm_task_brief', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
@@ -348,6 +358,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     })
   }, [])
 
+  // The `approval_modes` policy denies Reads: the start-mode row is disabled.
+  const readsDenied = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)?.includes('trust_reads') ?? false
   const setDash = (patch: Partial<DashboardConfig>) => {
     dashMut.mutate(patch)
   }
@@ -1261,6 +1273,28 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
+          {/* The mode the owner's plain New chat opens on. Trust is not offered
+              (rfc-default-approval-mode, section 6); a policy that denies Reads
+              disables the row, and its line says the policy blocks Reads and
+              what Normal does. A trust
+              root like the composer picker: no guide points at it or at its
+              portalled choices (the row itself is excluded by id, SENSITIVE_IDS). */}
+          <GuideTrustRootProvider>
+            <SettingsSelect
+              label={i18nT('pages.settings.chatPanel.default_approval_mode')}
+              description={readsDenied ? i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied') : i18nT('pages.settings.chatPanel.default_approval_mode_reads')}
+              hint={i18nT('pages.settings.chatPanel.default_approval_mode_hint')}
+              value={!readsDenied && dashCfg.default_approval_mode === 'trust_reads' ? 'trust_reads' : 'normal'}
+              options={DEFAULT_APPROVAL_MODE_OPTIONS}
+              optionLabels={defaultApprovalModeLabels()}
+              onChange={v => setDash({ default_approval_mode: v === 'trust_reads' ? 'trust_reads' : 'normal' })}
+              disabled={dashDisabled || readsDenied}
+              // One save at a time: a pick made while an earlier one is still on
+              // its way could land first and leave the older choice stored.
+              busy={dashMut.isPending}
+              configKey="dashboard.default_approval_mode"
+            />
+          </GuideTrustRootProvider>
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} description={i18nT('pages.settings.chatPanel.new_chat_crew_mode_description')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}
@@ -1326,6 +1360,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             reserveWidthFor={[titleRefreshDefault, TITLE_REFRESH_MAX]}
             configKey="dashboard.title_refresh_every_turns"
           />
+          <TitleInstructionsSetting />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_source_links')} hint={i18nT('pages.settings.chatPanel.session_card_source_links_desc')} checked={dashCfg.session_card_source_links} onChange={v => setDash({ session_card_source_links: v })} disabled={dashDisabled} />
           <SettingsSelect label={i18nT('pages.settings.chatPanel.session_title_lines')} hint={i18nT('pages.settings.chatPanel.session_title_lines_desc')} value={String(chatCfg.sessionTitleLines)} options={[...CARD_LINE_OPTIONS]} onChange={v => { const n = Number(v); if (isCardLineCount(n)) setChat('sessionTitleLines', n) }} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_agent_name')} hint={i18nT('pages.settings.chatPanel.session_card_agent_name_desc')} checked={chatCfg.showAgentNameOnCards} onChange={v => setChat('showAgentNameOnCards', v)} />

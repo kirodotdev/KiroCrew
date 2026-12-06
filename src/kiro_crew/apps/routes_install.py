@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
 from kiro_crew.apps.bridges import register_app_crons_with_service
 from kiro_crew.apps.manager import (
@@ -75,8 +76,12 @@ async def handle_update_app(request: web.Request) -> web.Response:
     """
     from kiro_crew import bot_chat_app_tools
 
+    name = request.match_info["name"]
+    before = await permissions_waiting_note.snapshot(name)
     resp = await _update_app(request)
     await bot_chat_app_tools.after_app_change(request.app.get("state"))
+    if resp.status < 400:
+        await permissions_waiting_note.publish(request.app.get("state"), name, before=before)
     return resp
 
 
@@ -654,6 +659,8 @@ async def handle_register_external(request: web.Request) -> web.Response:
     # belongs in the subprocess executor while the loop owns the lock.
     ui_copy_error = ""
     async with app_lifecycle_lock(name):
+        # Read before the registration writes the app: only a re-registration is an update.
+        before = await permissions_waiting_note.snapshot(name)
         result = await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(),
             partial(
@@ -709,6 +716,9 @@ async def handle_register_external(request: web.Request) -> web.Response:
     sel().log_api_access(
         caller="dashboard", operation="app_register_external", outcome="completed", resources=name
     )
+    if before is not None:
+        # A re-registration holds back what its manifest adds, as an update does.
+        await permissions_waiting_note.publish(request.app.get("state"), name, before=before)
     resp = result.to_dict()
     # Include the generated app secret so the caller can use it for auth
     if result.secret:

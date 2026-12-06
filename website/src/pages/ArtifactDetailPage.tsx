@@ -141,12 +141,12 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
     })
   }, [slug, displayCommentCount, isMobile])
   const documentRead = useArtifactDetailPageDocument({ popout, stateRead })
-  const { detailQuery, isCurrent, versionQuery, artifact, dirty } = documentRead
+  const { detailQuery, isCurrent, versionQuery, artifact, revertable, dirty } = documentRead
   const editorRead = useArtifactDetailPageEditor({ stateRead, documentRead })
   const slugRef = useRef(slug)
   useEffect(() => { slugRef.current = slug }, [slug])
   const handleRevert = useCallback(async () => {
-    if (!artifact || !selectedVersion || isCurrent || confirmOpen) return
+    if (!artifact || !selectedVersion || !revertable || confirmOpen) return
     const targetSlug = artifact.slug
     const targetVersion = selectedVersion
     const newVersion = (detailQuery.data?.version ?? 1) + 1
@@ -173,6 +173,9 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
       // timeline can render it as a revert (not a generic edit) and skip
       // the broken 'from session dashboard:ui' link.
       const versionData = await api.artifactVersion(targetSlug, targetVersion)
+      // The version read masks like the live one; its placeholders must not become
+      // the live text.
+      if (versionData.content_redacted) return
       await api.updateArtifact(targetSlug, {
         content: versionData.content ?? '',
         event_type: 'reverted',
@@ -189,7 +192,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
     } finally {
       if (editGenerationRef.current === editGeneration) setSaving(false)
     }
-  }, [artifact, selectedVersion, isCurrent, detailQuery.data?.version, confirm, confirmOpen, queryClient, editGenerationRef, setSaveError, setSaving, setSelectedVersion])
+  }, [artifact, selectedVersion, revertable, detailQuery.data?.version, confirm, confirmOpen, queryClient, editGenerationRef, setSaveError, setSaving, setSelectedVersion])
   const commentsRead = useArtifactDetailPageComments({ durableComments, stateRead, documentRead })
   const { postAnchoredMut } = commentsRead
   // Anchored add (from the selection toolbar's composer).

@@ -212,6 +212,7 @@ class TestDeliverChannelReply:
             capabilities=SimpleNamespace(max_message_chars=90),
             send_message=AsyncMock(return_value="mid"),
         )
+        transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
         resolved = SimpleNamespace(channel_id="C77", thread_id=None)
         with patch.object(
             gw, "_resolve_channel_target", MagicMock(return_value=(resolved, transport))
@@ -255,6 +256,7 @@ def _channel_transport() -> MagicMock:
     # test_cross_surface_mirror.py and test_chat_runner_coverage_output.py declare it.
     transport.capabilities = MagicMock(max_message_chars=4096, max_message_bytes=0)
     transport.send_message = AsyncMock(return_value="m1")
+    transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
     transport.resolve_configured_target = AsyncMock(return_value=None)
     return transport
 

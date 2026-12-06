@@ -669,9 +669,17 @@ def failed_note(candidate: Candidate, error: str) -> dict[str, Any]:
     from kiro_crew.security import redact
 
     shown = " ".join(redact(error).split())[:300] or "unknown error"
+    # What happens next leads and the raw error comes last: the feed cuts a row
+    # at its end, and the note is posted once per version, so the owner learns
+    # here that later checks retry it.
+    still = candidate.installed or "The installed version"
     return {
         "title": f"{candidate.name} {candidate.published} could not be installed",
-        "body": f"{candidate.installed or 'The installed version'} is still running. {shown}",
+        "body": (
+            f"{still} is still running. Kiro Crew tries again at the next check, "
+            f"{MAX_FAILED_ATTEMPTS} tries in all. If the app stays on that version, "
+            f"check its source. Error: {shown}"
+        ),
         "meta": {
             "app": candidate.name,
             "latestVersion": candidate.published,

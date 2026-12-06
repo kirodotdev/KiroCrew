@@ -277,13 +277,17 @@ test.describe('E2E: sidebar tag columns', () => {
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
     await page.locator(`[data-testid="column-edit-${col.id}"]`).click()
-    await page.locator(`[data-testid="tag-status-${created.id}"]`).click()
+    const statusButton = page.locator(`[data-testid="tag-status-${created.id}"]`)
+    await statusButton.click()
     await expect.poll(async () => {
       const tags = await (await request.get('/api/chat/tags')).json()
       return tags.find((t: { id: string }) => t.id === created.id)?.status
     }).toBe(true)
+    // The API answers with the new status before this page has rendered the
+    // save, so the second click waits until the button shows the first toggle.
+    await expect(statusButton).toHaveAttribute('aria-pressed', 'true')
     // Click again → toggles back to non-status
-    await page.locator(`[data-testid="tag-status-${created.id}"]`).click()
+    await statusButton.click()
     await expect.poll(async () => {
       const tags = await (await request.get('/api/chat/tags')).json()
       return tags.find((t: { id: string }) => t.id === created.id)?.status

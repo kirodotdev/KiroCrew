@@ -451,6 +451,11 @@ _ACTIVE: Optional[PlatformContext] = None
 _GOVERNANCE_GENERATION = 0
 _GENERATION_LOCK = threading.Lock()
 
+# The context the lazy default in :func:`current_context` installed, while it is still
+# the active one. Written only by :func:`_install`, which clears it on every declared
+# install, so it never outlives the context it names.
+_LAZY_DEFAULT: Optional[PlatformContext] = None  # process-cache-ok: reset_context clears it
+
 # Callbacks run on every DECLARED install of ``_ACTIVE`` (every one except the silent
 # lazy default -- see ``register_ceiling_install_hook``), so a consumer that must
 # re-derive something from the new ceiling is PUSHED the change instead of polling.
@@ -576,11 +581,12 @@ def _install(ctx: Optional[PlatformContext], *, notify: bool = True) -> None:
     ``notify=False`` is for the lazy default alone; see
     :func:`register_ceiling_install_hook` for why that one install is silent.
     """
-    global _ACTIVE, _GOVERNANCE_GENERATION
+    global _ACTIVE, _GOVERNANCE_GENERATION, _LAZY_DEFAULT
     if notify:
         _notify_ceiling_invalidating()
     with _GENERATION_LOCK:
         _ACTIVE = ctx
+        _LAZY_DEFAULT = None if notify else ctx
         _GOVERNANCE_GENERATION += 1
     if notify:
         _notify_ceiling_installed(ctx)
@@ -601,13 +607,18 @@ def governance_generation() -> int:
         return _GOVERNANCE_GENERATION
 
 
+def is_lazy_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default :func:`current_context` built, still installed?"""
+    return ctx is _LAZY_DEFAULT
+
+
 def set_context(ctx: PlatformContext) -> None:
     """Install the process-global active context (called once at boot).
 
     Also called after boot by ``policy_distribution.apply_ceiling`` when a
     centrally-fetched policy replaces the ceiling mid-session, and by
     ``bootstrap.resolve_context_unbooted`` when it recomposes the context it
-    installed after a policy file changed.
+    installed, or a cache-only standalone default, after a policy file changed.
     """
     _install(ctx)
 

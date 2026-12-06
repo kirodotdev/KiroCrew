@@ -65,7 +65,7 @@ from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew import memory_shadow_trace as _trace
 from kiro_crew.config.memory_sections import lesson_origin_gate_mode_from
 from kiro_crew.crew_log.projection_workers import _RELAY_PREFIX
-from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY, is_retracted_steer_row
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC, authored_lesson_applies
 from kiro_crew.vector_memory_constants import _MAX_LESSONS_PER_CONSOLIDATION
 
@@ -128,7 +128,8 @@ def classify_turn(row: object) -> str | None:
     role = row.get("role")
     if role in _AUTOMATIC_ROLES:
         return TURN_AUTOMATIC
-    if role != "user":
+    if role != "user" or is_retracted_steer_row(row):
+        # A steer the person took back is no input: the turn never read it.
         return None
     meta = row.get("meta")
     meta = meta if isinstance(meta, dict) else {}

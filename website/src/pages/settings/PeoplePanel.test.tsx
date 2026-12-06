@@ -766,7 +766,7 @@ describe('PeoplePanel connect card, owner rows and Advanced', () => {
     await waitFor(() => expect(patchApi).toHaveBeenCalledWith('dashboard.shared_crew.admission_enabled', true))
     fireEvent.click(screen.getByRole('switch', { name: 'Direct tailnet link' }))
     await waitFor(() => expect(patchApi).toHaveBeenCalledWith('dashboard.shared_crew.tailnet_direct', true))
-    expect(advanced).toHaveTextContent('changes need a restart')
+    expect(advanced).toHaveTextContent('takes effect after a restart')
     // The SSM switch names its outcome and says where the result shows up.
     expect(advanced).toHaveTextContent("Restart to turn this on. Invite then has an AWS SSM tab.")
     fireEvent.click(screen.getByRole('switch', { name: 'Let teammates join over AWS SSM' }))

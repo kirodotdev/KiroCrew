@@ -452,8 +452,9 @@ class WhatsAppTransport(MessagingTransport):
         """Send one extracted image after the renderer's own decode screen.
 
         A picture the screen refuses (undecodable, past the pixel budget) answers
-        False rather than reaching :meth:`send_image`, whose image build would
-        fail on it.
+        False, so the caller names it as not sent. :meth:`send_image` screens
+        nothing: it would upload an undecodable picture broken, with no preview,
+        and decode an oversized one to build its preview.
         """
         from kiro_crew.whatsapp.files import _decode_refusal
 

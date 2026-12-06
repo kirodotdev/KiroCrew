@@ -37,6 +37,7 @@ import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
+import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -327,6 +328,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
   'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
+  // The Title instructions editor ChatPanel's Sessions page mounts.
+  'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
@@ -744,6 +747,8 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
+  guidable: boolean
 }
 
 /**
@@ -776,6 +781,9 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
+    // runs on its own entries); the gateway pins this against its own rule.
+    guidable: isLinkGuidableSetting(entry),
   }))
 }
 

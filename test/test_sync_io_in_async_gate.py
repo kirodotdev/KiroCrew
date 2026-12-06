@@ -457,15 +457,16 @@ class TestBaselineRatchet:
         with pytest.raises(SystemExit):
             gate._read_baseline(tmp_path / "nope.txt")
 
-    def test_malformed_baseline_line_is_rejected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("not-a-count src/x.py\n", id="malformed_baseline_line"),
+            pytest.param("1 src/x.py\n2 src/x.py\n", id="duplicate_baseline_entry"),
+        ],
+    )
+    def test_bad_baseline_is_rejected(self, tmp_path: Path, text: str) -> None:
         path = tmp_path / "b.txt"
-        path.write_text("not-a-count src/x.py\n", encoding="utf-8")
-        with pytest.raises(SystemExit):
-            gate._read_baseline(path)
-
-    def test_duplicate_baseline_entry_is_rejected(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.txt"
-        path.write_text("1 src/x.py\n2 src/x.py\n", encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(SystemExit):
             gate._read_baseline(path)
 

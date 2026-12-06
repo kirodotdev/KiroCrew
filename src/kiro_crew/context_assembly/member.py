@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 
@@ -346,8 +347,10 @@ def build_member_section(
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
-    ``briefing_out``, when given, receives the layer-4 text exactly as it sits
-    in the section, so a delivery can acknowledge it apart from the rest.
+    ``briefing_out``, when given, receives the layer-4 text and the
+    ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
+    delivery can acknowledge them apart from the rest: both change on their own,
+    the briefing on an edit and the block on every ``dashboard_save``.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -585,13 +588,15 @@ def build_member_section(
             else "conductor.goal_readings_no_tools"
         )
         parts.append(_fill("conductor.goals_head", readings=readings) + goals)
+    # Where the span a delivery acknowledges apart begins: the briefing, else the
+    # ``[DASHBOARD]`` block. Nothing is appended between the two.
+    volatile_from: int | None = None
     if briefing_writable:
         parts.append(
             _fill("conductor.assignment_head", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty"))
         )
-        if briefing_out is not None:
-            briefing_out.append(parts[-1])
+        volatile_from = len(parts) - 1
     elif briefing_ok:
         # Read, but not the member's to write, so the header says whose file it
         # is now: it names the file, so a member can point the user at a stale
@@ -602,8 +607,7 @@ def build_member_section(
             _fill("conductor.assignment_head_read_only", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty_read_only"))
         )
-        if briefing_out is not None:
-            briefing_out.append(parts[-1])
+        volatile_from = len(parts) - 1
     elif desk_withheld:
         # No layer 4 and no placeholder: placeholders speak to a member AT ITS
         # DESK, and a turn off the desk has no layer 4 to miss. Its memory scope
@@ -625,6 +629,10 @@ def build_member_section(
         dashboard = dashboard_agentic.turn_block(slug, member)
         if dashboard:
             parts.append("\n\n" + dashboard)
+            if volatile_from is None:
+                volatile_from = len(parts) - 1
+    if briefing_out is not None and volatile_from is not None:
+        briefing_out.append("".join(parts[volatile_from:]))
     parts.append("\n[END MEMBER IDENTITY]\n\n")
     return "".join(parts)
 
@@ -652,11 +660,12 @@ def build_v2_essentials(
     provider_type: str | None,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
     ``briefing_out``, when given, receives the member's ``[CURRENT ASSIGNMENT]``
-    text as rendered inside the returned envelope.
+    and ``[DASHBOARD]`` text as rendered inside the returned envelope.
 
     ``desk_withheld`` is :func:`_desk_withheld`'s verdict for the turn being
     built and is handed to the member-section builder unchanged: the
@@ -674,6 +683,12 @@ def build_v2_essentials(
 
     ``template_dir`` is a directory whose ``.kiro/agents`` is searched for the
     templates when ``project`` is ``None``; no project guide is read from it.
+
+    ``loads_project_memory`` is the live provider's record that the session loads
+    the project's memory files (``LLMProvider.loads_project_memory``). With
+    ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
+    itself, the same answer the steering load takes, and the snapshot then leaves
+    that file out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
@@ -725,6 +740,14 @@ def build_v2_essentials(
         and ctx.label_inherits_kiro_defaults(provider_type)
     ):
         inherits_default_resources = ctx.member_inherits_default_resources(project)
+    # A validation pass keeps the file, as it keeps inheritance.
+    reads_agents_md = (
+        profile_overrides is None
+        and include_project
+        and _agent_spec.harness_reads_agents_md(
+            provider_type, project, loads_project_memory=loads_project_memory
+        )
+    )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
     # profile anchors and recall note appended below) is never left out; every
     # other document the readers return is a guide the fit below may drop whole.
@@ -737,6 +760,7 @@ def build_v2_essentials(
         trigger_text=trigger_text,
         include_project=include_project,
         inherits_default_resources=inherits_default_resources,
+        harness_reads_agents_md=reads_agents_md,
         core_sources_out=core_sources,
         template_dir=template_dir,
     )
@@ -750,6 +774,7 @@ def build_v2_essentials(
             trigger_text=trigger_text,
             include_project=include_project,
             inherits_default_resources=inherits_default_resources,
+            harness_reads_agents_md=reads_agents_md,
             core_sources_out=core_sources,
             template_dir=template_dir,
         ):

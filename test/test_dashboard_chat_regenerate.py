@@ -476,7 +476,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _empty_turn(*a, **kw):
             # The turn's end, as ``_end_turn_tail`` runs it, with no reply.
@@ -506,7 +506,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _turn(*a, **kw):
             # A reply the turn recorded, then the turn's own append-only save.
@@ -541,7 +541,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _notice_only_turn(*a, **kw):
             chat_runner.note_regenerate_notice(slot, "Compacting...")
@@ -586,7 +586,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         key = _history_key_for(slot.key)
         persisted = state.conversation_log.read_messages(key)
         ai = [m for m in persisted if m.get("role") == "assistant"][0]
@@ -789,7 +789,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history, restore_recent_sessions
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Clear in-memory state and restore via production path
         state._slots.clear()
         restore_recent_sessions(state, window_minutes=9999)

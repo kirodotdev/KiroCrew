@@ -8,6 +8,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { api, type GoalKeyResult, type MemberGoal, type MemberGoals, type UsagePeriod } from '../../api/client'
 import { Btn, Input } from '../../components/ui'
 import SegmentedControl from '../../components/SegmentedControl'
+import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
@@ -225,7 +226,10 @@ export function useMemberUsage(slug: string, member: string, days: UsagePeriod) 
  *  counting, never the last period's figures. Hidden until the first answer,
  *  and when an answer has no figures. Last used is left out while a figure
  *  reads At least (a dropped worker may be newer); Paused since is the owner's
- *  `pausedAt` from the page's pause read, '' for anyone else or no pause. */
+ *  `pausedAt` from the page's pause read, '' for anyone else or no pause. By
+ *  model lists each model's credits and dollar cost, both when both are set,
+ *  and is left out while the figures read At least (a dropped worker may have
+ *  used a model it misses). */
 function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: string; name: string; pausedAt: string }) {
   const { t } = useTranslation()
   const [days, setDays] = useState<UsagePeriod>(DEFAULT_USAGE_PERIOD)
@@ -240,15 +244,17 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
     if (value === null || usage?.status !== 'reported') return t('pages.membersPage.goals_spend_not_reported')
     return usage.partial ? t('pages.membersPage.goals_usage_at_least', { value: format(value) }) : format(value)
   }
+  const usd = (v: number) => fmtCurrency(v, 'USD', { maximumFractionDigits: 4 })
   const rows = usage?.status === 'reported' ? [
     ['credits', t('pages.membersPage.goals_usage_credits'), figure(usage.credits, fmtCredits)],
-    ['cost', t('pages.membersPage.goals_usage_cost'), figure(usage.cost, v => fmtCurrency(v, 'USD', { maximumFractionDigits: 4 }))],
+    ['cost', t('pages.membersPage.goals_usage_cost'), figure(usage.cost, usd)],
     ['model-calls', t('pages.membersPage.goals_usage_model_calls'), figure(usage.model_calls, v => fmtNumber(v))],
     ['input-tokens', t('pages.membersPage.goals_usage_input_tokens'), figure(usage.input_tokens, v => fmtNumber(v))],
     ['output-tokens', t('pages.membersPage.goals_usage_output_tokens'), figure(usage.output_tokens, v => fmtNumber(v))],
     ...(usage.last_used && !usage.partial ? [['last-used', t('pages.membersPage.goals_usage_last_used'), fmtDateTime(usage.last_used)] as const] : []),
     ...(pausedAt ? [['paused-since', t('pages.membersPage.goals_usage_paused_since'), fmtDateTime(pausedAt)] as const] : []),
   ] : []
+  const models = usage?.status === 'reported' && !usage.partial ? usage.models : []
   return (
     <Section title={t('pages.membersPage.goals_usage')} icon={Activity} tone="quiet" testId="crew-goals-usage">
       <div data-testid="crew-goals-usage-body" data-days={days} data-fetching={q.isFetching ? 'true' : 'false'}>
@@ -276,6 +282,26 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
               </div>
             ))}
           </dl>
+        )}
+        {models.length > 0 && (
+          <div className="mt-3" data-testid="crew-goals-usage-by-model">
+            <div className="text-[11px] leading-none font-semibold tracking-wide uppercase text-muted mb-2" aria-hidden="true">{t('pages.membersPage.goals_usage_by_model')}</div>
+            <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 m-0" aria-label={t('pages.membersPage.goals_usage_by_model')}>
+              {models.map(m => (
+                <div key={m.model} className="contents" data-testid="crew-goals-usage-model">
+                  <dt className="min-w-0 text-[13px] text-muted">
+                    {m.model ? <TruncatedText full={m.model} className="block font-mono" /> : t('pages.membersPage.goals_usage_model_not_reported')}
+                  </dt>
+                  <dd className="m-0 text-[13px] font-semibold text-text tabular-nums text-right">
+                    {[
+                      m.credits === null ? '' : t('pages.membersPage.goals_spend_value', { credits: fmtCredits(m.credits) }),
+                      m.cost === null ? '' : usd(m.cost),
+                    ].filter(Boolean).join(' · ')}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
         )}
         <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_hint', { name })}</span>
       </div>
