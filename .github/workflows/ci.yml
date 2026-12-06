@@ -2593,10 +2593,15 @@ jobs:
         # test/windows-expected-failures.txt, which is the mechanism a whole-file deselect
         # was standing in for.
 
+      # Report only: a hang here ran a passing shard into the job cap twice (#46344).
+      # The step's own timeout ends it, and the trace names the command that hung.
       - name: Report peak memory
         if: ${{ always() }}
         shell: bash
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
+          set -x
           total=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
           echo "peak memory in use: $(cat "$RUNNER_TEMP/mem-peak-mib" 2>/dev/null || echo unknown) MiB of ${total} MiB"
 
