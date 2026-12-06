@@ -968,8 +968,8 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
   })
   /** The picture goes: a gone check that could not answer, or a Refresh of a rebuilt layout. */
   const PATHS = {
-    'a gone check that failed': async () => {
-      check = () => Promise.reject(new Error('down'))
+    'a gone check the server cannot answer': async () => {
+      check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
       act(() => { shown('hidden') }); act(() => { shown('visible') })
     },
     'a rebuild': async () => {
@@ -1024,7 +1024,7 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     const refreshBefore = screen.getByTestId('memory-graph-refresh')
     expect(titleRow.parentElement!.firstElementChild).toBe(titleRow)
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
-    await PATHS['a gone check that failed']()
+    await PATHS['a gone check the server cannot answer']()
     await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
     const kept = screen.getByTestId('memory-graph-controls')
     expect(kept.tagName).toBe('FIELDSET')
@@ -1054,7 +1054,101 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     await waitFor(() => expect(screen.queryByText(selected(2))).toBeNull(), LAZY_INIT)
   })
 
-  it.each(Object.keys(PATHS))('after %s: an opened detail closes', async path => {
+  /** Opens bb's detail, opens its edit box and types into it: the box. */
+  async function typeInEdit(g: { positions: Float32Array; config: { onPointClick?: (i: number) => void } }) {
+    act(() => g.config.onPointClick!(1))
+    const panel = await screen.findByTestId('memory-record-detail', {}, LAZY_INIT)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const box = within(await screen.findByRole('dialog')).getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'typed, not saved' } })
+    return box
+  }
+  /** Every tile read from now on waits; `land` answers them all with `nodes`. */
+  function holdReads() {
+    let land: (nodes: typeof NODES) => void = () => {}
+    const read = new Promise(r => { land = nodes => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(read as never)
+    return (nodes: typeof NODES) => act(async () => { land(nodes) })
+  }
+
+  it('a re-read keeps the opened detail, its edit box and the typed text mounted when the fresh picture holds the memory', async () => {
+    renderTab()
+    const g = await drawn()
+    const box = await typeInEdit(g)
+    const land = holdReads()
+    await PATHS['a gone check the server cannot answer']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    // The fresh picture's own check answers.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
+    expect(box.value).toBe('typed, not saved')
+    await land(NODES)
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeTruthy(), LAZY_INIT)
+    expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
+    expect(box.value).toBe('typed, not saved')
+  })
+
+  it('a re-read keeps an opened detail with no edit box open when the fresh picture holds the memory', async () => {
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(1))
+    const panel = await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)
+    const land = holdReads()
+    await PATHS['a gone check the server cannot answer']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    // The fresh picture's own check answers.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    await land(NODES)
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeTruthy(), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-detail')).toBe(panel)
+  })
+
+  it('a failed gone check keeps the picture and the typed text: nothing is read again, no notice', async () => {
+    renderTab()
+    const g = await drawn()
+    const box = await typeInEdit(g)
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    check = () => Promise.reject(new TypeError('Failed to fetch'))
+    await act(async () => { shown('hidden'); shown('visible') })
+    await waitFor(() => expect(vi.mocked(api.memoryGraphOverview).mock.calls.some(c => (c[1] as { goneSince?: string } | undefined)?.goneSince)).toBe(true))
+    expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
+    expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
+    expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads)
+    expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
+    expect(box.value).toBe('typed, not saved')
+  })
+
+  it('a re-read whose fresh picture no longer holds the opened memory closes its detail when nothing was typed', async () => {
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(1))
+    expect(await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)).toBeTruthy()
+    const land = holdReads()
+    await PATHS['a gone check the server cannot answer']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    // The fresh picture's own check answers.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    await land(NODES.filter((_n, i) => i !== 1))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
+  })
+
+  it('a re-read whose fresh picture no longer holds the opened memory keeps its edit box and the typed text', async () => {
+    renderTab()
+    const g = await drawn()
+    const box = await typeInEdit(g)
+    const land = holdReads()
+    await PATHS['a gone check the server cannot answer']()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    // The fresh picture's own check answers.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    await land(NODES.filter((_n, i) => i !== 1))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeTruthy(), LAZY_INIT)
+    expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
+    expect(box.value).toBe('typed, not saved')
+  })
+
+  it.each(['a rebuild'])('after %s: an opened detail closes', async path => {
     renderTab()
     const g = await drawn()
     act(() => g.config.onPointClick!(1))
