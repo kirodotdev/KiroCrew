@@ -85,6 +85,11 @@ class TestContextStages:
         lines = [_turn(None) for _ in range(up.FALLBACK_TURNS["last"])]
         assert sum(bool(x) for x in lines) == 2
 
+    def test_a_turn_without_a_reading_after_many_with_does_not_arm_the_fallback(self):
+        assert not any(_turn(30.0) for _ in range(up.FALLBACK_TURNS["last"] + 5))
+        up.rebuilt(KEY)
+        assert not _turn(None)
+
 
 class TestSizeStages:
     @pytest.mark.parametrize("left_out,stage", [([], "full"), (["fact a"], "over")])

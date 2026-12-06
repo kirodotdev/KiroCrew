@@ -18,7 +18,7 @@ fires once each time the pins rise to the share again, and over each time the se
 of left-out pins changes.
 
 The context reading drives warn and last. A chat whose backend reports no reading
-counts its turns since the last compaction instead (:data:`FALLBACK_TURNS`).
+counts its turns in a row without one instead (:data:`FALLBACK_TURNS`).
 
 The block's size at the last measure is kept for the ``pinned_memory`` tool's
 ``list`` answer.
@@ -152,7 +152,9 @@ def observe(key: str, pct: float | None, compact_at: float, warn_margin: float) 
         return
     with _lock:
         chat = _chat(key)
-        chat.turns += 1
+        # The turn fallback counts only turns in a row with no reading, so a chat
+        # that has readings is not told it is filling up after one turn without.
+        chat.turns = chat.turns + 1 if pct is None else 0
         chat.had_reading = pct is not None
         if pct is not None and chat.fired and pct < compact_at - warn_margin:
             _new_fill(chat)

@@ -6297,7 +6297,8 @@ where it is off is not told to pin anything.
   `CompactionCoordinator.check_context_usage` on every turn, whatever the backend
   decides about compacting, so KAS and Claude Code chats that compact themselves get
   them from their own readings. A backend with no reading counts turns since the last
-  compaction instead (40 and 60). A reading back under the warn point after a stage
+  compaction instead (40 and 60); any turn with a reading starts that count again, so
+  one turn without a reading in a chat that has them arms nothing. A reading back under the warn point after a stage
   fired starts a new fill (a rules edit at 62% does not); a chat with no reading
   starts one when its context is re-sent. A context
   re-send (a compaction, a rules edit, a resume, or a full session start under the same
