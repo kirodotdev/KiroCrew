@@ -810,7 +810,11 @@ class WhatsAppRenderer(Renderer):
         Called from every event that means the agent is working again, because an
         approval pause has no completion signal of its own to restart on.
         """
-        if self._finalized:
+        if self._finalized or self._unprompted:
+            # An unprompted group turn may end up choosing silence, and "composing"
+            # is a mark the whole group sees: it stays invisible until it speaks,
+            # as it does for the reaction (``_react``) and the streamed bubble
+            # (``_schedule_flush``).
             return
         if self._typing_task is not None and not self._typing_task.done():
             return
@@ -833,4 +837,7 @@ class WhatsAppRenderer(Renderer):
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        if self._unprompted:
+            # Nothing was shown, so there is nothing to clear.
+            return
         await self._client.send_typing(self._chat, False)
