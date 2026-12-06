@@ -740,7 +740,7 @@ ACP_BACKEND_FORBIDDEN_MODES: dict = {
     ACP_BACKEND_COPILOT: frozenset(
         {"https://agentclientprotocol.com/protocol/session-modes#autopilot"}
     ),
-    ACP_BACKEND_ANTIGRAVITY: frozenset({"auto_edit", "yolo"}),
+    ACP_BACKEND_ANTIGRAVITY: frozenset({"accept-edits", "auto"}),
 }
 
 

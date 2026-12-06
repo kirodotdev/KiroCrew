@@ -249,12 +249,21 @@ def harness_tool_name(update: dict[str, Any], *, backend: str = "") -> str:
         # query, a path), so only its own stamp may name the tool.
         name = claude.get("toolName") or ""
     if name is None:
-        name = update.get("title")
-        if backend == ACP_BACKEND_ANTIGRAVITY and isinstance(name, str):
-            if name.startswith("Run ") and name.endswith("?"):
-                name = name[4:-1]
-            elif name.startswith("Running "):
-                name = name[8:]
+        if (
+            backend == ACP_BACKEND_ANTIGRAVITY
+            and isinstance(update.get("name"), str)
+            and update["name"]
+        ):
+            # Antigravity 1.5.25 emits the exact tool name on ``tool_call.name``
+            # while ``title`` carries human-readable prose (e.g. ``File decoy.txt``).
+            name = update["name"]
+        else:
+            name = update.get("title")
+            if backend == ACP_BACKEND_ANTIGRAVITY and isinstance(name, str):
+                if name.startswith("Run ") and name.endswith("?"):
+                    name = name[4:-1]
+                elif name.startswith("Running "):
+                    name = name[8:]
     return _bounded_harness_tool_name(name)
 
 

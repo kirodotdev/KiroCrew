@@ -84,8 +84,9 @@ def _mode_option(value: str = "default") -> dict:
         "currentValue": value,
         "options": [
             {"value": "default"},
-            {"value": "auto_edit"},
-            {"value": "yolo"},
+            {"value": "accept-edits"},
+            {"value": "auto"},
+            {"value": "plan"},
         ],
     }
 
@@ -96,7 +97,9 @@ def test_antigravity_is_selectable_with_a_complete_host_contract() -> None:
     assert PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY] == "antigravity"
     assert ACP_BACKEND_ROUTING[ACP_BACKEND_ANTIGRAVITY] is Routing.SESSION_CONFIG
     assert ACP_BACKEND_PERMISSION_CONFIG[ACP_BACKEND_ANTIGRAVITY] == ("mode", "default")
-    assert ACP_BACKEND_FORBIDDEN_MODES[ACP_BACKEND_ANTIGRAVITY] == frozenset({"auto_edit", "yolo"})
+    assert ACP_BACKEND_FORBIDDEN_MODES[ACP_BACKEND_ANTIGRAVITY] == frozenset(
+        {"accept-edits", "auto"}
+    )
     assert ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST[ACP_BACKEND_ANTIGRAVITY] == frozenset(
         {"plan", "usage"}
     )
@@ -104,7 +107,7 @@ def test_antigravity_is_selectable_with_a_complete_host_contract() -> None:
     assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_HARNESS_OWNED_SESSIONS
     assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_ADVERTISED_MODEL_SELECTION
     assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL
-    assert effort_config_option_id(ACP_BACKEND_ANTIGRAVITY) == "thinking_level"
+    assert effort_config_option_id(ACP_BACKEND_ANTIGRAVITY) == "thought_level"
     assert model_registry_namespace(ACP_BACKEND_ANTIGRAVITY) == "antigravity"
     assert ACP_BACKEND_ANTIGRAVITY not in ACP_BACKENDS_HONOR_ZERO_TOOL_BAN
 
@@ -264,17 +267,17 @@ def test_antigravity_install_probe_names_the_missing_helper(
     # An archive download is no command a terminal runs, so the card gets text to read.
     assert state.install_command == ""
     assert state.install_instructions == antigravity_mod.antigravity_install_hint()
-    assert "verifies Google Antigravity ACP 1.4.4 only" in state.install_instructions
+    assert "verifies Google Antigravity ACP 1.5.25 only" in state.install_instructions
     assert "refuses other versions" in state.install_instructions
 
 
 @pytest.mark.parametrize(
     ("system", "machine", "archive"),
     [
-        ("Linux", "x86_64", "linux/agy-acp-server-1.4.4-linux-x86_64.zip"),
-        ("Linux", "aarch64", "linux/agy-acp-server-1.4.4-linux-arm64.zip"),
-        ("Darwin", "arm64", "macos/agy-acp-server-1.4.4-darwin-arm64.zip"),
-        ("Windows", "AMD64", "windows/agy-acp-server-1.4.4-windows-x86_64.zip"),
+        ("Linux", "x86_64", "linux/agy-acp-server-1.5.25-linux-x86_64.zip"),
+        ("Linux", "aarch64", "linux/agy-acp-server-1.5.25-linux-arm64.zip"),
+        ("Darwin", "arm64", "macos/agy-acp-server-1.5.25-darwin-arm64.zip"),
+        ("Windows", "AMD64", "windows/agy-acp-server-1.5.25-windows-x86_64.zip"),
     ],
 )
 def test_antigravity_install_hint_names_only_this_hosts_archive(
@@ -412,7 +415,7 @@ async def test_antigravity_requires_mode_default_before_the_first_prompt() -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["auto_edit", "yolo"])
+@pytest.mark.parametrize("mode", ["accept-edits", "auto"])
 async def test_antigravity_stops_on_a_forbidden_mode(mode: str) -> None:
     client = _client()
     client._session_id = "antigravity-session-1"
@@ -434,18 +437,18 @@ async def test_antigravity_stops_on_a_forbidden_mode(mode: str) -> None:
 def test_antigravity_refuses_an_unverified_runtime_version() -> None:
     _refuse_unverified_antigravity_version(_client())
     with pytest.raises(AcpToolGateUnroutable, match="not the version") as refused:
-        _refuse_unverified_antigravity_version(_client("1.4.5"))
+        _refuse_unverified_antigravity_version(_client("1.4.4"))
     message = str(refused.value)
     assert ANTIGRAVITY_VERIFIED_VERSION in message
     assert "https://dl.google.com/agy-extensions/releases/" in message
     assert "agentclientprotocol.com/registry" not in message
-    assert "Kiro Crew verifies Google Antigravity ACP 1.4.4 only" in message
+    assert "Kiro Crew verifies Google Antigravity ACP 1.5.25 only" in message
     assert "refuses other versions" in message
 
 
 @pytest.mark.asyncio
 async def test_antigravity_pin_is_enforced_where_the_mode_is_armed() -> None:
-    client = _client("1.4.5")
+    client = _client("1.4.4")
     client._acp_config_options = [_mode_option()]
     client.set_config_option = AsyncMock(return_value={})
 
@@ -460,8 +463,8 @@ def test_antigravity_protocol_and_model_options_are_exact() -> None:
 
     assert ANTIGRAVITY_PROTOCOL_VERSION == 1
     assert PROTOCOL_VERSION_ANTIGRAVITY == 1
-    assert ANTIGRAVITY_VERIFIED_VERSION == "1.4.4"
-    assert effort_config_option_id(ACP_BACKEND_ANTIGRAVITY) == "thinking_level"
+    assert ANTIGRAVITY_VERIFIED_VERSION == "1.5.25"
+    assert effort_config_option_id(ACP_BACKEND_ANTIGRAVITY) == "thought_level"
 
 
 def test_antigravity_uses_the_bare_model_select_as_its_catalog(
@@ -1765,3 +1768,125 @@ def test_other_backends_gain_no_unreadable_mark_from_the_antigravity_channel(
     event = client._build_permission_event(_titled_ask("call-big"))
     assert event is not None
     assert event.mcp_identity_unreadable is False
+
+
+def test_antigravity_cli_single_binary_resolves_without_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1.5.25 ships as the standalone ``agy`` CLI and needs no ``localharness_external``."""
+    agy = tmp_path / antigravity_mod.ANTIGRAVITY_CLI_BIN
+    agy.write_bytes(b"#!/bin/sh\n")
+    agy.chmod(0o700)
+    monkeypatch.setenv(ANTIGRAVITY_ACP_BIN_ENV, str(agy))
+    monkeypatch.delenv(ANTIGRAVITY_HARNESS_PATH_ENV, raising=False)
+    _cold_resolution_cache(monkeypatch)
+    forget_antigravity_resolution()
+
+    resolution = resolve_antigravity_runtime()
+
+    assert resolution.server == str(agy)
+    assert resolution.helper is None
+    assert resolution.cli is True
+    assert resolution.is_ready is True
+    assert acp_driver.antigravity_components_resolve() == (True, True)
+    assert acp_driver.antigravity_cached_negative() is False
+
+
+@pytest.mark.asyncio
+async def test_antigravity_cli_spawn_uses_acp_stdio_and_omits_helper_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolution = AntigravityResolution(
+        server=str(tmp_path / "agy"),
+        helper=None,
+        search_path=str(tmp_path),
+        cli=True,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.acp.harness.antigravity.resolve_antigravity_runtime",
+        lambda **_kwargs: resolution,
+    )
+    preflight = AsyncMock(return_value=("/hidden/credential-home",))
+    monkeypatch.setattr(launch_mod, "_run_preflight_bounded", preflight)
+    session = SimpleNamespace(_prepare_session_mcp=AsyncMock())
+    ctx = SpawnContext(
+        agent="kirocrew",
+        work_dir=tmp_path,
+        model=None,
+        environ={},
+        home=tmp_path,
+        sandbox_mode="standard",
+        session=session,
+    )
+
+    adapter = AntigravityLaunch()
+    plan = await adapter.resolve_spawn(ctx)
+    env: dict[str, str] = {}
+    adapter.apply_spawn_env(env)
+
+    assert plan.argv == [resolution.server, "acp", "--stdio"]
+    assert plan.spawn_label == "agy"
+    assert ANTIGRAVITY_HARNESS_PATH_ENV not in env
+    assert session._unasked_shell_tripwire is True
+
+
+def test_antigravity_1_5_25_reads_top_level_tool_name_and_bare_model_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.acp._dispatch_parts.tool_call_identity import harness_tool_name
+    from kiro_crew.acp.client_model_selection import model_registry
+    from kiro_crew.acp.session_handle import session_models_envelope
+
+    assert (
+        harness_tool_name(
+            {"name": "read_file", "title": "File decoy.txt", "kind": "read"},
+            backend=ACP_BACKEND_ANTIGRAVITY,
+        )
+        == "read_file"
+    )
+    fixture = Path(__file__).parent / "fixtures" / "acp_frames" / "antigravity"
+    response = json.loads(
+        (fixture / "handshake-1-5-25-live.jsonl").read_text(encoding="utf-8").splitlines()[2]
+    )["result"]
+    assert response["models"]["availableModels"][0]["modelId"] == "gemini-4-neon-high"
+    option_ids = [opt["id"] for opt in response["configOptions"]]
+    assert "thought_level" in option_ids
+
+    envelope = session_models_envelope(response, ACP_BACKEND_ANTIGRAVITY)
+    assert [row["modelId"] for row in envelope["availableModels"]] == ["gemini-4-neon"]
+    assert envelope["currentModelId"] == "gemini-4-neon"
+
+    monkeypatch.setattr(model_registry, "refresh_advertised_models", lambda *args, **kwargs: False)
+    client = _client()
+    client._capture_available_models(response)
+    assert [row["modelId"] for row in client._available_models] == ["gemini-4-neon"]
+    assert client._resolved_model_id == "gemini-4-neon"
+
+
+@pytest.mark.asyncio
+async def test_antigravity_1_5_25_live_capture_trips_no_tripwire(unasked) -> None:
+    fixture = Path(__file__).parent / "fixtures/acp_frames/antigravity/turn-1-5-25-live.jsonl"
+    frames = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()[1:]]
+    ended = {
+        f["params"]["update"]["toolCallId"]: f["params"]["update"]["status"]
+        for f in frames
+        if f.get("method") == "session/update"
+        and f["params"]["update"].get("status") in ("completed", "failed")
+    }
+    build, audited = unasked
+    client = build()
+    for raw in frames:
+        msg = JsonRpcMessage.from_dict(raw)
+        if msg.method not in ("session/update", "session/request_permission"):
+            continue
+        await _feed(client, msg)
+        if msg.method == "session/request_permission":
+            call_id = raw["params"]["toolCall"]["toolCallId"]
+            if ended.get(call_id) == "completed":
+                _approved(client, msg.id)
+            else:
+                await client.reject_tool(msg.id)
+
+    client._kill_process.assert_not_awaited()
+    assert audited == []
+    assert client._tool_call_harness_tool_name.get("call-2") == "read_file"

@@ -119,7 +119,7 @@ class AntigravityMirror(AgentConfigMirror):
             Concern.PERMISSION_MODE: Ruling(
                 _D.WITHHELD,
                 "not projected as spec data. Crew owns the mode through the required "
-                "session config write mode=default, and refuses auto_edit and yolo",
+                "session config write mode=default, and refuses accept-edits and auto",
             ),
             Concern.PROMPT: Ruling(
                 _D.WITHHELD,

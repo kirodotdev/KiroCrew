@@ -1285,25 +1285,28 @@ def self_served_resolves(backend: str) -> bool:
 
 
 def antigravity_components_resolve() -> tuple[bool, bool]:
-    """``(server, helper)`` for Google Antigravity's two-file distribution.
+    """``(server, helper)`` for Google Antigravity's CLI or two-file distribution.
 
-    The install probe must distinguish a complete archive from either half, so
-    unlike a self-served binary this is not one conjunction. The fresh resolve
-    does not replace the spawn cache: a probe after an install reports
-    ``restart_required`` instead of changing what the running gateway will spawn.
+    When the single-binary ``agy`` CLI resolves, both slots are True (no sibling
+    helper is needed). For the legacy two-file archive, the install probe still
+    distinguishes a complete archive from either half. The fresh resolve does not
+    replace the spawn cache: a probe after an install reports ``restart_required``
+    instead of changing what the running gateway will spawn.
     """
     from kiro_crew.acp.harness.antigravity import probe_antigravity_runtime
 
     resolution = probe_antigravity_runtime()
+    if resolution.cli and resolution.server:
+        return True, True
     return bool(resolution.server), bool(resolution.helper)
 
 
 def antigravity_cached_negative() -> bool:
-    """Whether the running process cached an incomplete Antigravity pair."""
+    """Whether the running process cached an unusable Antigravity resolution."""
     from kiro_crew.acp.harness.antigravity import antigravity_cached_resolution
 
     cached = antigravity_cached_resolution()
-    return cached is not None and (not cached.server or not cached.helper)
+    return cached is not None and not cached.is_ready
 
 
 def antigravity_install_hint() -> str:

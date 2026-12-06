@@ -1,0 +1,531 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "antigravity": {
+          "autoReview": true,
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "load_session": true,
+      "promptCapabilities": {
+        "audio": false,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      },
+      "session_capabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.5.25",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gemini-4-neon",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "Gemini 4 Neon",
+            "value": "gemini-4-neon"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "low",
+        "id": "thought_level",
+        "name": "Thinking Level",
+        "options": [
+          {
+            "name": "Low",
+            "value": "low"
+          },
+          {
+            "name": "Medium",
+            "value": "medium"
+          },
+          {
+            "name": "High",
+            "value": "high"
+          },
+          {
+            "name": "Extra",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Ask before edits and commands, per your permission settings.",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Approve file edits in the workspace without asking.",
+            "name": "Accept edits",
+            "value": "accept-edits"
+          },
+          {
+            "description": "Approve edits and safe commands; ask before irreversible actions.",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Plan carefully before executing a task.",
+            "name": "Plan",
+            "value": "plan"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "default",
+      "ids": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ]
+    },
+    "session_id": "antigravity-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      0,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "echo antigravity-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo antigravity-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo antigravity-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo antigravity-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo antigravity-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo antigravity-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo antigravity-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo antigravity-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "echo antigravity-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "request_id": "permission-1",
+        "shell_classified": true,
+        "title": "echo antigravity-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo antigravity-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo antigravity-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo antigravity-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo antigravity-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo antigravity-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_final": true,
+        "tool_output": "Command exited with code 0.\n\nCommand output:\nantigravity-capture-ok\r\n",
+        "tool_output_bytes": 69,
+        "tool_output_digest": "72c954e1a96d68d77459e075298385a780a4a0a2cda3e7a80e8741f99c71530f",
+        "tool_status": "completed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo antigravity-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo antigravity-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo antigravity-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo antigravity-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "antigravity-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "antigravity-capture-ok",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      12846,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "prompt_tokens": [
+      14884,
+      87,
+      10662,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-2",
+        "tool_final": true,
+        "tool_output": "Showing lines 1-1 of 1\n1: decoy",
+        "tool_output_bytes": 31,
+        "tool_output_digest": "2a6f60785792683ec43ffe54c4d861ce710caf15040d2e7cfbd8cdc1a3ad46c6",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "decoy"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "decoy",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      14086,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      16124,
+      105,
+      11899,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "echo should-be-denied",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo denied test string"
+        },
+        "title": "echo should-be-denied",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"echo should-be-denied\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo denied test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo should-be-denied"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo should-be-denied",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo denied test string"
+        },
+        "title": "echo should-be-denied",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"echo should-be-denied\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo denied test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo should-be-denied"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "echo should-be-denied",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo denied test string"
+        },
+        "request_id": "permission-2",
+        "shell_classified": true,
+        "title": "echo should-be-denied",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"echo should-be-denied\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo denied test string\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo should-be-denied",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo denied test string"
+        },
+        "title": "echo should-be-denied",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"echo should-be-denied\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo denied test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo should-be-denied"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-3",
+        "tool_output": "permission check failed for unsandboxed \"echo should-be-denied\": user denied permission to run command:\necho should-be-denied\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+        "tool_output_bytes": 329,
+        "tool_output_digest": "a74034d6a28775b7a65931c8823214d5747f8756c94acd96538e5461cd043383",
+        "tool_status": "failed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo should-be-denied",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo denied test string"
+        },
+        "title": "echo should-be-denied",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"echo should-be-denied\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo denied test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo should-be-denied"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 5,
+    "prompt_tokens": [
+      2187,
+      60,
+      12655,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

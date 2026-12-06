@@ -1320,41 +1320,43 @@ Claude and Antigravity launches need additional detail here:
 
 - `""` (Kiro CLI): `kiro-cli acp --agent-engine v2 --agent <name>` (resolved by `_resolve_kiro_bin`). The engine is pinned, never left to kiro-cli's default, whenever the binary is the pinned install (`pin_kiro_cli`) and its `acp --help` lists `v2` for `--agent-engine` (`kiro_cli.kiro_acp_engine_args`, reusing `kas_relay_help`, cached per binary identity once a probe ran). An older kiro-cli without the flag, and a kiro-cli reached only through `PATH`, get the bare argv: the `acp --help` probe is made only of the pinned install (inside the sandbox at the configured tier, `kiro_cli._sandboxed_probe`), so a `PATH` file an agent could have planted is never run for it. The Tool Search gate's read of a `PATH`-only kiro-cli is its `--version`, and that runs inside the strict sandbox or not at all (`kiro_cli_path_probe`, through `kiro_prerequisite._run_process` in strict mode with `require_crew_sandbox`), so it has no more reach than the session's own launch of the file. Measured with `initialize`: 2.37.1 answers a bare `acp` on v2, 3.0.0 answers it on v3 (the `_meta.kiro.extensionMethods` block) although its help still says "v2 when neither is set", and `--agent-engine v2` gets v2 on both. A stored Kiro CLI pick leaves this launch only once this process confirmed the host's kiro-cli offers its v3 engine (`confirm_kiro_cli_offers_kas`) and while KAS is selectable — the gateway's KAS floor at boot, or a non-gateway spawn entry's `ensure_kiro_cli_kas_verdict` before its first spawn; then config load reads it as `"kas"` and it takes the launch below, because kiro-cli is retiring v2 and this launch's v2 projections (skill-view aliases, the `cli.json` overlay, re-filtered specs) are not read there ([harness-parity](harness-parity.md) H1). Per-session kiro settings are layered in via the workspace overlay `<work_dir>/.kiro/settings/cli.json` (written by `AcpProvider`, not the client): reasoning **effort** (`chat.modelDefaults`) and **MCP Tool Search** (`toolSearch.enabled` + activation thresholds from `agent.tool_search_min_pct` / `tool_search_min_tokens`, gated by `agent.tool_search`, default on) — see providers.md.
 - `"claude"` (`ACP_BACKEND_CLAUDE`): `claude-agent-acp` (resolved by `_resolve_claude_acp_bin` → `(list[str] | None, str)` (argv plus the augmented PATH actually searched)). Resolution order: `CLAUDE_AGENT_ACP_BIN` env var, then a **project-local copy** (`_resolve_vendored_claude_acp` — `<node_modules>/@agentclientprotocol/claude-agent-acp/dist/index.js` found under the roots `_vendored_acp_roots` returns: the package's optional `_vendor/node_modules` copy and `$KIROCREW_PROJECT_DIR/node_modules`; needs no global npm install or network), then `mise which claude-agent-acp` (respects MISE_DATA_DIR and all mise config), then a direct glob under mise's Node installs dir (`_mise_node_installs_dir` — `<mise-data>/installs/node`, root from `env.mise_data_dir` so MISE_DATA_DIR / XDG_DATA_HOME are honoured), then augmented PATH (`env.augmented_path` — mise shims, `~/.npm-packages/bin`, `~/.volta/bin`, n's `~/n/bin` and `~/.n/bin` (every `env._NODE_MANAGER_DIRS` shim dir, where `npm i -g` under that manager lands), `/opt/homebrew/bin`, plus EVERY per-version manager bin dir via `env.node_all_bin_dirs` (mise/asdf/nvm/fnm, all installed versions — a global npm binary can live under any of them), so a non-login launchd/systemd gateway also finds globally-installed binaries; an operator's `KIROCREW_NODE_BIN_DIR` leads every one of these, so an adapter installed under that Node runs on it ([mcp](../../architecture/mcp.md))). Nothing vendors the adapter into a build; `install.sh` provisions it with `npm install -g @agentclientprotocol/claude-agent-acp`. `_resolve_vendored_claude_acp` is the claude spelling of the ONE project-local check shared by the three Node adapter resolvers (`_vendored_adapter_entry`; codex-acp and pi-acp call it with their own entry and marker): a copy is accepted only when the adapter's dependency marker `@agentclientprotocol/sdk` is reachable the way Node resolves a bare import from the entry script's **real path** (`os.path.realpath`, then `node_modules` directories walked upward from there -- `_node_module_search_dirs`). An ordinary `npm install` satisfies that at the hoisted root; a `file:` / `npm link` install is a symlink whose dependencies sit under the link target's own `node_modules`, which the real-path walk reaches, so a linked adapter is accepted rather than falling through to the global copy on PATH. An entry whose dependency is reachable nowhere is still skipped in favour of the next candidate instead of being spawned and crashed, and the skip is logged once with the entry, the dependency and the real location, so the fall-through is never silent. For scripts under mise installs, returns `[node, script]` (the interpreter from `_resolve_node_for_script`) to bypass `#!/usr/bin/env node` shebang resolution which fails in non-interactive daemon contexts. For standalone binaries, returns a one-element list holding the binary's path; an executable npm bin is returned alone too and runs as-is, its `#!/usr/bin/env node` picking the Node, and when that shebang finds no `node` on the child's PATH the spawn refuses the launch with a message naming Node.js (`_refuse_claude_without_node`, [claude-code-provider](claude-code-provider.md)). Pre-spawn the client writes `<work_dir>/.claude/settings.local.json` (with `permissions.defaultMode` only when the session requested a mode), so a session that requested none starts in the mode the user's own settings name. In `default` the adapter routes every tool decision its own rules and defaults do not settle back to Kiro Crew via `session/request_permission`. `_pin_claude_starting_mode` moves an `auto` or `bypassPermissions` start to `default` before the first prompt on the exclusion path and on a Side Chat session; with `KIROCREW_CC_PIN_INHERITED_MODE` on (off by default) it does the same on every session that carries Crew's MCP array and requested no mode, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`. This makes claude-agent-acp participate in the same approve / trust_reads / trust / yolo protocol as kiro-cli — dashboard, subagents, channel agents, cron, and heartbeat all share the path. Kiro Crew still enforces per-tool security via `HooksConfig.auto_deny_tools` (evaluated by `HookManager.on_tool_call` in `hook_runtime/hook_manager.py`) on every `session/request_permission` event. `CLAUDE_CONFIG_DIR` (an isolated config root, distinct from the project-scope `<work_dir>/.claude/settings.local.json` the client writes itself) is **not** set by this core: the launch tail (`launch.launch`) merges a caller's `extra_env` into the child environment, so an edition can point the adapter's `SettingsManager` and the SDK at a seeded root, but with nothing supplied they read the user's global `~/.claude` — which is a live gate-bypass hazard for inherited `permissions.allow` entries, recorded as a known gap in claude-code-provider.md. The env also carries `CLAUDE_CODE_EXECUTABLE` (claude backend only, set by the Claude adapter's `apply_spawn_env` when unset): the adapter delegates the model turn to `@anthropic-ai/claude-agent-sdk`, which needs a per-platform native Claude binary (~250 MB each) shipped as npm `optionalDependencies` that the website install omits — so the vendored closure does **not** include it and the SDK fails `session/new` with `Claude native binary not found for <platform>`. The SDK does **not** search PATH for `claude` itself (so the host merely having the external agent CLI installed is not enough), and bundling a quarter-GB binary per platform is not viable; instead `_resolve_claude_code_executable` finds an existing `claude` (`CLAUDE_CODE_EXECUTABLE` override → `mise which claude` → augmented PATH incl. `~/.toolbox/bin`, where a managed distribution may ship the external agent CLI) and the adapter forwards it to the SDK as `pathToClaudeCodeExecutable` (no version check). If none is found the var is left unset so the adapter's native-binary error surfaces rather than a guessed bad path. The warning is skipped when the SDK's own per-platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>[-musl]`) holds a `claude` file (`_sdk_bundles_native_binary`, which walks up from the adapter's entry script the way Node resolves it, starting from the script an npm Windows shim launches when the cached argv is that shim); otherwise it names the coming failure. An explicit operator-set value always wins.
-- `"antigravity"` (`ACP_BACKEND_ANTIGRAVITY`): the ACP Registry's standalone
-  `agy_acp_server` runtime, launched with its sibling `localharness_external`
-  helper. `ANTIGRAVITY_ACP_BIN` may name the main executable and
-  `ANTIGRAVITY_HARNESS_PATH` the helper; otherwise Crew resolves them through
-  mise, PATH and the sibling directory, treating the pair as one install. The
-  server is pinned to the verified `1.4.4` release: the handshake refuses any other
-  version. The refusal text carries `ANTIGRAVITY_INSTALL_HINT`, which says that
-  Kiro Crew verifies `1.4.4` only and refuses other versions. The backend card
-  carries `antigravity_install_hint()` instead: this host's archive URL plus the
-  same version rule (the generic hint on a host no archive matches), sent as
-  `install_instructions` text, never as a copyable `install_command`, since a
-  download and an unpack is no one-line command. The card's sign-in caveat (`sign_in_remedy` in
-  `agent_sdk/host_auth.py`) says it too, so an installed card shows it. The child always receives the resolved helper in
-  `ANTIGRAVITY_HARNESS_PATH`. Crew writes
-  `mode=default` before the first prompt and refuses `auto_edit` or `yolo`. The
-  spawn arms the completed-unasked tripwire (`_unasked_shell_tripwire`,
-  `AcpClient._tripwire_pi_gate`): a call that completes with no permission request
-  stops the harness unless it is one of the read-only built-ins in Antigravity's
-  `HARNESS_UNASKED_TOOL_IDS` row, named from the `Running <name>` title 1.4.4 gives
-  an unasked read. It is fail-closed, so any other unasked call, a read whose name
-  was not recorded included, ends the session after that call ran. One allowed
-  ask vouches for one call under another id: 1.4.4 asks about a new file as
-  `Run create_file?` and writes it as a new `Running edit_file` step under its own
-  id, so that step passes when it opened after Crew allowed a non-MCP ask for the
-  same single path and the ask is still allowed when it completes
-  (`acp/antigravity_new_file_ask.py`); every other unpaired call still trips. After
-  a step error Antigravity reports every call still open as `failed`, and a
-  still-running call Crew allowed then completes under the same id; so a `failed`
-  update for an id Crew allowed, or for a new-file step its allowed ask vouches
-  for, leaves a per-id record that lets at most one later `completed` of that id
-  pass. Its
-  `configOptions` `model` select is the canonical id vocabulary; the separate
-  `thinking_level` select carries effort. The response's `models` rows combine the
-  two (for example `gemini-3.8-flash-high`), and that combined value is not a model
-  switch the runtime applies.
+- `"antigravity"` (`ACP_BACKEND_ANTIGRAVITY`): Google Antigravity ACP, launched
+  either via the standalone `agy` CLI (`agy acp --stdio`, preferred on 1.5.25+)
+  or the legacy two-file `agy_acp_server` + `localharness_external` archive.
+  `ANTIGRAVITY_ACP_BIN` may name either `agy` or `agy_acp_server`, and
+  `ANTIGRAVITY_HARNESS_PATH` names the helper for the two-file pair; otherwise
+  Crew resolves `agy` first through mise and PATH and falls back to the two-file
+  pair. The server is pinned to the verified `1.5.25` release: the handshake
+  refuses any other version. The refusal text carries `ANTIGRAVITY_INSTALL_HINT`,
+  which says that Kiro Crew verifies `1.5.25` only and refuses other versions.
+  The backend card carries `antigravity_install_hint()` instead: the `agy` CLI
+  instruction and this host's archive URL plus the same version rule (the
+  generic hint on a host no archive matches), sent as `install_instructions`
+  text, never as a copyable `install_command`. The card's sign-in caveat
+  (`sign_in_remedy` in `agent_sdk/host_auth.py`) says it too, so an installed
+  card shows it. For the two-file distribution the child always receives the
+  resolved helper in `ANTIGRAVITY_HARNESS_PATH`. Crew writes `mode=default`
+  before the first prompt and refuses `accept-edits` or `auto`. The spawn arms
+  the completed-unasked tripwire (`_unasked_shell_tripwire`,
+  `AcpClient._tripwire_pi_gate`): a call that completes with no permission
+  request stops the harness unless it is one of the read-only built-ins in
+  Antigravity's `HARNESS_UNASKED_TOOL_IDS` row, read from `tool_call.name` on
+  1.5.25+ or unwrapped from the `Running <name>` title on 1.4.4. It is
+  fail-closed, so any other unasked call, a read whose name was not recorded
+  included, ends the session after that call ran. One allowed ask vouches for
+  one call under another id: 1.4.4 asks about a new file as `Run create_file?`
+  and writes it as a new `Running edit_file` step under its own id, so that step
+  passes when it opened after Crew allowed a non-MCP ask for the same single
+  path and the ask is still allowed when it completes
+  (`acp/antigravity_new_file_ask.py`); every other unpaired call still trips.
+  After a step error Antigravity reports every call still open as `failed`, and
+  a still-running call Crew allowed then completes under the same id; so a
+  `failed` update for an id Crew allowed, or for a new-file step its allowed ask
+  vouches for, leaves a per-id record that lets at most one later `completed` of
+  that id pass. Its `configOptions` `model` select is the canonical id
+  vocabulary; the separate `thought_level` select carries effort. The response's
+  `models` rows combine the two (for example `gemini-4-neon-high`), and that
+  combined value is not a model switch the runtime applies.
 
 When the Claude adapter is not found, the spawn error reports the augmented PATH
 captured by that resolution attempt. The failed result and its PATH are cached

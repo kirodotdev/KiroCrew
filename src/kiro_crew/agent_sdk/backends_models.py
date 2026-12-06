@@ -272,7 +272,7 @@ EFFORT_CONFIG_OPTION_IDS: Mapping[str, str] = {
     ACP_BACKEND_GOOSE: "thinking_effort",
     ACP_BACKEND_KAS: "effortLevel",
     ACP_BACKEND_PI: "thought_level",
-    ACP_BACKEND_ANTIGRAVITY: "thinking_level",
+    ACP_BACKEND_ANTIGRAVITY: "thought_level",
 }
 
 #: The spelling used by every backend without a row in
@@ -579,9 +579,9 @@ ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE = frozenset({ACP_BACKEND_CODEX})
 # object. Most advertised-selection hosts advertise one list or the other; this
 # set exists for a host that advertises both with different values.
 #
-# Antigravity ACP 1.4.4 advertises ``models.availableModels`` as model+thinking
-# pairs (``gemini-3.8-flash-high``) while its ``model`` select accepts the bare
-# model id and its ``thinking_level`` select carries the effort. A write of the
+# Antigravity ACP advertises ``models.availableModels`` as model+thinking pairs
+# (e.g. ``gemini-4-neon-high``) while its ``model`` select accepts the bare
+# model id and its ``thought_level`` select carries the effort. A write of the
 # pair returns success but leaves ``currentValue`` unchanged, so treating the
 # pair list as the picker vocabulary makes a model switch silently do nothing.
 # The select is therefore the authority for this host.

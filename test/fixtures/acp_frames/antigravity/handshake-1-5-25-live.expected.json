@@ -1,0 +1,206 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "antigravity": {
+          "autoReview": true,
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "load_session": true,
+      "promptCapabilities": {
+        "audio": false,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      },
+      "session_capabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.5.25",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gemini-4-neon",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "Gemini 4 Neon",
+            "value": "gemini-4-neon"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "high",
+        "id": "thought_level",
+        "name": "Thinking Level",
+        "options": [
+          {
+            "name": "Low",
+            "value": "low"
+          },
+          {
+            "name": "Medium",
+            "value": "medium"
+          },
+          {
+            "name": "High",
+            "value": "high"
+          },
+          {
+            "name": "Extra",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Ask before edits and commands, per your permission settings.",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Approve file edits in the workspace without asking.",
+            "name": "Accept edits",
+            "value": "accept-edits"
+          },
+          {
+            "description": "Approve edits and safe commands; ask before irreversible actions.",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Plan carefully before executing a task.",
+            "name": "Plan",
+            "value": "plan"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "default",
+      "ids": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ]
+    },
+    "session_id": "antigravity-session-1"
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gemini-4-neon",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "Gemini 4 Neon",
+            "value": "gemini-4-neon"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "low",
+        "id": "thought_level",
+        "name": "Thinking Level",
+        "options": [
+          {
+            "name": "Low",
+            "value": "low"
+          },
+          {
+            "name": "Medium",
+            "value": "medium"
+          },
+          {
+            "name": "High",
+            "value": "high"
+          },
+          {
+            "name": "Extra",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Ask before edits and commands, per your permission settings.",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Approve file edits in the workspace without asking.",
+            "name": "Accept edits",
+            "value": "accept-edits"
+          },
+          {
+            "description": "Approve edits and safe commands; ask before irreversible actions.",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Plan carefully before executing a task.",
+            "id": "plan",
+            "name": "Plan"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 3
+  },
+  {
+    "frame": "response",
+    "id": 4
+  }
+]

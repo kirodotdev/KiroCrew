@@ -92,6 +92,7 @@ _MANAGED_AGENT_BASENAMES: frozenset[bytes] = frozenset(
         *agent_process_markers(),
         "claude",
         "kiro-cli-chat",
+        "agy",
         "agy_acp_server.par",
     }
 )

@@ -228,7 +228,7 @@ provider.
 | `goose` | goose | Uses goose's native ACP server. Each session runs on a separate goose home Kiro Crew builds, so your own `permission.yaml` approves nothing there. That home is built on macOS and Linux only: on Windows a goose session is refused; run goose under WSL. |
 | `deepseek` | DeepSeek Harness | Runs `dsh --profile acp` with Kiro Crew's gate plugin; provider keys come from `agent.deepseek_env`. |
 | `copilot` | GitHub Copilot CLI | Runs `copilot --acp --stdio`; signs in with its own login. A project carrying Copilot CLI's own hooks, settings or MCP config is refused. |
-| `antigravity` | Google Antigravity | Runs the standalone ACP Registry runtime (`agy_acp_server` plus `localharness_external`). Signs in with its own Google/API-key configuration and runs in `default` permission mode; `auto_edit` and `yolo` are refused. Kiro Crew verifies Antigravity ACP 1.4.4 only and refuses other versions, including the newer release the ACP Registry serves; install the 1.4.4 archive the backend card names. |
+| `antigravity` | Google Antigravity | Runs the `agy` CLI (`agy acp --stdio`) or the legacy standalone ACP Registry runtime (`agy_acp_server` plus `localharness_external`). Signs in with its own Google/API-key configuration and runs in `default` permission mode; `accept-edits` and `auto` are refused. Kiro Crew verifies Antigravity ACP 1.5.25 only and refuses other versions. |
 
 Codex runs with the credential stores Kiro Crew's agent may never read hidden
 on purpose, apart from Codex's own sign-in file. They include `~/.aws`,
@@ -336,8 +336,8 @@ To use Gemini models with your Google AI Pro or Ultra subscription, without a
 separate API key, select the `antigravity` backend. The Antigravity runtime signs
 in with your Google account itself:
 
-1. Install the Google Antigravity ACP 1.4.4 archive the backend card names. Kiro
-   Crew refuses other versions.
+1. Install Google Antigravity ACP 1.5.25 (`agy` CLI on PATH, or the archive the
+   backend card names). Kiro Crew refuses other versions.
 2. Set `agent.acp_backend` to `antigravity`.
 3. In a terminal on the gateway host, set `auth.type` to `oauth-personal` in
    `~/.gemini/antigravity-acp/settings.json` (under `$GEMINI_HOME` when that is

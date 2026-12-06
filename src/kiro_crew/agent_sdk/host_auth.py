@@ -954,7 +954,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
             "host, set auth.type to oauth-personal in "
             "$GEMINI_HOME/antigravity-acp/settings.json and start a new chat; the "
             f"runtime opens Google sign-in in the browser. {HOST_TERMINAL_NOTE} Kiro "
-            "Crew verifies Google Antigravity ACP 1.4.4 only and refuses other versions."
+            "Crew verifies Google Antigravity ACP 1.5.25 only and refuses other versions."
         ),
         signed_out_message=(
             "Google Antigravity ACP is not signed in. In a terminal on the gateway host, "
