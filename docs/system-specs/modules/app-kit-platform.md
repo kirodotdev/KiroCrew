@@ -8902,7 +8902,9 @@ level 56 adds `--expect-checkout` on `pod down` (§40);
 level 57 adds `ctx.checkout_start_reservation`, an in-process start held against removal
 leases (§52);
 level 58 adds `link_thread` on `ctx.slack`, an app's own thread linked to its own chat slot
-(§57).
+(§57);
+level 59 adds the manifest's `ownerCeilings`, a first-party app's owner-only ceiling file
+edited on its page in core and never by the app (§59).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55, and level 48 has one name, so an app that needs one
@@ -15943,6 +15945,172 @@ added `network` from a folder and from a registry, an added `ui.frameSources` or
 from a folder, the memory consent hold and the stop flag at both looks. `test_restart_waits_for_app_update.py` pins both restarts
 waiting for an applying update and refused when it outlives the wait, and the
 in-flight census that leaves one out.
+
+## 59. An app's owner-only ceiling, edited in core (seam level 59)
+
+Some of an app's settings are its ceiling over its own agents: how much it may do on its
+own, and on what. The party a ceiling constrains is the agent, so no agent may raise it,
+and the app, which its agents drive, gets no way to write it either (owner ruling D11 on
+#26967, option A: the app's page only shows the current ceiling and links to core's
+owner-only settings page). The app declares the file and what it holds; core shows it on
+the app's page and is its only writer.
+
+**The declaration** (`apps/owner_ceiling_shape.py`, parsed into `AppManifest.ownerCeilings`
+and signed with the manifest when non-empty):
+
+```json
+"ownerCeilings": [
+  {
+    "file": "my_app_policy.json",
+    "title": "What My App may do on its own",
+    "description": "optional, one paragraph",
+    "fields": [
+      {"key": "mode", "label": "Most it may do", "type": "choice",
+       "choices": [{"value": "observe", "label": "Only watch"},
+                   {"value": "act", "label": "Act on its own"}]},
+      {"key": "rules", "label": "Signals it may act on", "type": "list", "maxItems": 20,
+       "fields": [{"key": "source", "label": "Source", "type": "text", "required": true}]}
+    ]
+  }
+]
+```
+
+At most 4 ceilings of at most 16 fields. `file` is one `.json` name at the data-home root
+that starts with the app's name, `-` as `_`, then `_` (`my_app_policy.json` for
+`my-app`), so one app cannot name another's file. A field is `choice` (one listed value),
+`choices` (any listed values, stored as a list), `text` (one line, `maxLength` up to 1,024,
+256 by default), `pairs` (name and value rows, stored as an object, `maxItems` up to 100)
+or `list` (rows of up to 8 fields of the other four types, `maxItems` up to 100). `key`,
+`label` and `type` are required; `help` and `required` are optional; a field takes only
+the options of its type. `required` binds what the owner saves, not what the file holds: a
+file that lacks the field (it may already hold the app's other values) still shows, and
+the owner fills the field in to save. Labels, help and choice names are the app's own text, shown as
+written. Any error refuses the whole declaration, and the manifest, at install.
+
+**Which file core serves** (`apps/owner_ceilings.serving_refusal`). A declaration only
+names a file, and core reads or writes it only when all of these hold, each re-checked on
+every read and write:
+
+1. the name follows the grammar above;
+2. the app is first-party: a built-in this build ships (`execution.shipped_builtin_app_root`)
+   or a former built-in with a row in the adoption pin table. Core's own records at the
+   data-home root carry names a third-party app could also start with (an app called
+   `aws-service` and `aws_service_consent.json`), and only a first-party app ever had core
+   put a file of its own there;
+3. the file is already on both halves of core's floor over the agent: in
+   `security._CREW_SECRET_LEAVES` (the agent's file tools refuse it) and in
+   `sandbox._CREW_HIDDEN_LEAVES` or `_CREW_READONLY_LEAVES`. This seam reads those tables
+   and never changes them: a ceiling the agent could write would constrain nothing, and
+   which files are on the floor stays a core decision;
+4. the file is not one the sandbox treats as a credential
+   (`sandbox._CREW_HARDLINK_REFUSED_LEAVES`), because the owner sees a ceiling in plain text.
+
+A table that cannot be read refuses (`owner_ceiling_floor_unreadable`). Today exactly one
+file passes, Ops Mission Control's autonomy ceiling `ops_mission_control_policy.json`,
+which is HIDDEN; its provider tokens beside it are refused as a credential.
+`test_app_owner_ceilings.py` judges every root leaf on the floor for every first-party app
+and pins that set, so a new one, or a core record whose name starts like a first-party
+app's, shows up there first.
+
+**The routes** (`apps/owner_ceilings_routes.py`, both `unstable`, mounted in the app's
+namespace, so `owner-ceilings` is in `CORE_APP_ROUTE_SEGMENTS`):
+
+| Route | Action | Answers |
+|---|---|---|
+| `GET /api/apps/{name}/owner-ceilings` | `apps.owner_ceilings.read` | every declared ceiling: the declaration, `state`, `revision`, and `values` in a state a save may go over; in any other state but `refused`, the file's `path` (and, out of shape, the declared key it fails on as `errorField`), since the owner fixes it by hand |
+| `PUT /api/apps/{name}/owner-ceilings/{file}` | `apps.owner_ceilings.write` | `{"values": {...}, "revision": "..."}` replaces the declared fields; the new view |
+
+Both answer the owner's dashboard only, the read too, since the app reads its file itself:
+403 `app_token_forbidden` for an app token (its own included, though the path is in its
+namespace), `dashboard_session_required` for an internal caller (an agent's MCP tools and
+kiro-cli), and `owner_only` from `require_owner_dashboard_request` for any other session.
+The owner gate is the one every owner setting uses, so a Shared Crew teammate it admits
+is admitted here too, as on the built-in's own settings route.
+
+**The read** fails closed. The file is opened without following a link at its name and
+without blocking (`platform_compat.open_file_no_reparse(..., nonblocking=True)`, so a FIFO
+at the name is refused rather than waited on) and must be a regular file with one name, under
+256 KiB. Its `revision` is a SHA-256 over the declaration and the file's bytes (or their
+absence), so a save is refused when either changed since the page read it: a form opened
+before an app update that declares one more field would otherwise save without that field
+and delete its stored value. Its states: `absent` (no file: the empty ceiling), `ok`,
+`unreadable` (any error, a link, a second name, too large), `corrupt` (not UTF-8 JSON, or
+not an object at its root), `outside_shape` (a declared field holds a value that does not
+fit it) and `refused` (core does not serve the file). Only `ok` and `absent` carry values
+or accept a save, so a save never replaces what the page could not show. A stored empty
+value of a `choice`, `choices`, `text` or `pairs` (`""`, `[]`, `{}`, `null`), and a
+`list` stored as `null`, are outside the shape: the page spells empty one way (the key is
+absent; a `list` with no rows is `[]`), and an app may read an empty list differently
+from an absent key. Ops Mission Control's act-rules are the case: a rule without
+`actions` grants every action and one with `actions: []` grants none, so reading the
+second and saving it back as the first would widen the grant. A declared value the page
+would save differently is outside the shape too (a text, a pair name or a pair value with
+spaces around it, which the write trims): a save of an unrelated field would rewrite it,
+and an app that compares a label exactly would then match signals it did not before.
+
+**The write** checks the values against the declaration (only declared keys, each of its
+type, under its caps, a listed choice, every required field set, a `list` row never
+empty) and then, under one in-process lock per file (the gateway is the only writer, so
+there is no lock file an agent could hold), reads the file again, refuses a state other
+than `ok` or `absent` (`owner_ceiling_<state>`, 409) and a `revision` that is not the
+current one (`owner_ceiling_changed`, 409), replaces the declared keys and keeps
+every other key as it is (the file may hold the app's other values), refuses a result over
+the read's 256 KiB cap (`owner_ceiling_too_large`, 413: escaped text can pass every
+declared cap and still produce one, and the next read would refuse it), and publishes the
+result through `hidden_leaf_staging.publish_through_auth_store_staging`, the masked
+staging directory every HIDDEN root file publishes through, so no temp beside the file
+holds the payload and an unprotectable file is never published.
+
+**Audit.** Every refusal of either route leaves one Security Event Log row, `denied`, with
+the code as its error; a read row only for a `refused` file. A save leaves `allowed`,
+written `critical=True` after every check and before the publish, so a save whose row
+cannot land is not made (500 `owner_ceiling_not_saved`), and `failed` when the publish
+does not land. A row names the app, the file and the keys a save replaced, never a value.
+
+**The page** (`website/src/pages/AppDetailOwnerCeilings.tsx`). The app's detail page shows
+one card per declared ceiling for an installed app, with a control per field: radio
+buttons for a `choice` (with "Not set (the app's default)" unless required), checkboxes for `choices`, a text
+box, name and value entries, and rows of those for a `list`; never raw JSON; Save, with what
+the last save said, stays pinned at the bottom of a long form (the shared card's
+`overflow: hidden` and `relative` children would stop a plain `sticky`, so the card clips
+with `!overflow-clip` and the bar is `!sticky`). A state other than `ok` or `absent` shows why and no
+form: it names the file by its path (and, out of shape, the field by its label) and says
+the file is fixed by hand, since no agent can reach it, with the agent hand-off labelled
+"Ask the agent why", which asks for an explanation, not a fix; a stale save says it was
+changed somewhere else (another tab, an app update, a hand edit of the file) and reads the
+file again; name and value entries that cannot become one object as entered (two
+entries with one name, a value with no name) are worked out as the owner types and turn Save off, with a
+hint beside it (not an error: nothing failed), instead of dropping an entry; "row" is kept
+for a whole item of a `list`; text goes to the gateway as entered, so the gateway is
+the one place that trims and a value shown unchanged is saved back byte for byte; a
+draft is rebuilt in the same render that a new declaration arrives, so no control renders
+against a value of another shape; a session the owner gate refuses sees nothing. An
+app's own page links to
+`/apps/detail/<name>#owner-ceilings`, and the page scrolls there once the ceilings load.
+
+**The app's read.** The app reads its own file and nothing here reads it for the app. An
+in-process backend (`backend.hooks`) runs in the gateway and opens
+`ctx.data_home / <file>`, which is how Ops Mission Control reads its ceiling, so no read
+seam is added. A spawned backend runs in the sandbox, which masks a HIDDEN file for it as
+for every process; an app that needs that must ask for a read seam.
+
+**Residuals, unchanged by this seam.** A HIDDEN file leaf absent when a sandbox started is
+not masked in that sandbox, so a first save that creates the file is visible to sessions
+already running until they start again, and a file such a session creates at the name first
+reads as the ceiling (for the app as for this page, which shows it), as it was when the
+built-in wrote it. The file's
+disposition, its tool-gate rows and its staging are the ones it had.
+
+**Seam level.** `ownerCeilings` is level 59, and `scripts/adoption_pin.py` counts a
+declaration at 59. An older host keeps the key in `extra` and serves nothing, so an app checks
+the host's level (`ctx.sdk_level`, or `APP_SDK_LEVEL` on its page) before it links.
+
+Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
+`apps/owner_ceilings_routes.py`, `apps/manifest.py`, `apps/discovery.py`, `apps/routes.py`,
+`dashboard/route_access.py`, `apps/app_sdk_level.py`, `scripts/adoption_pin.py`,
+`website/src/pages/AppDetailOwnerCeilings.tsx`,
+`website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
+`website/src/pages/AppDetailOwnerCeilings.test.tsx`.
 
 ## Windows stale-backend cleanup capacity
 
