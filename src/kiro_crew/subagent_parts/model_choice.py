@@ -329,15 +329,14 @@ def _spawn_effective_model(
             # The factory receives the bound provider template, never the alias.
             # This matters when the member defers to the template's own model.
             agent = member.kiro_agent
+        # Only a named kind is passed: a spawn that names none passes no
+        # ``task_kind`` to either reader.
+        kind_kwargs: dict[str, str] = {"task_kind": task_kind} if task_kind else {}
         if override is None:
             # No kwarg: get_or_create resolves the session chain and passes
             # its result (possibly None) as model_override.
             override = _session_model(
-                cfg,
-                agent or None,
-                crew_agent=claim,
-                backend_override=backend,
-                task_kind=task_kind or None,
+                cfg, agent or None, crew_agent=claim, backend_override=backend, **kind_kwargs
             )
         # A per-spawn backend is translated into ITS namespace, as the factory
         # does once the override wins the selection gate.
@@ -347,9 +346,7 @@ def _spawn_effective_model(
 
             namespace = capabilities_for(backend).model_id_namespace
         return (
-            cfg.acp_effective_model(
-                agent or None, override, namespace=namespace, task_kind=task_kind or None
-            )
+            cfg.acp_effective_model(agent or None, override, namespace=namespace, **kind_kwargs)
             or ""
         )
     except Exception:
