@@ -1387,6 +1387,31 @@ class TestCloudConsoleShowsErrorsOnly(_ReportConsole):
         assert capsys.readouterr().err == ""
 
 
+class TestPolicyConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew policy`` without ``-v`` keeps the profile store's traceback off its
+    terminal, as the command names a broken profile's cause itself, and shows every
+    other warning."""
+
+    @pytest.mark.parametrize("verbose, shown", [(0, False), (1, True)])
+    def test_a_profile_store_traceback_reaches_the_console_only_with_v(self, verbose, shown):
+        _setup_cli_logging("policy", verbose)
+        try:
+            raise ValueError("profile bind.type must be surface|app|task, got ''")
+        except ValueError:
+            logging.getLogger("kiro_crew.platform.governance_profiles").warning(
+                "profile deny-cron.json is invalid", exc_info=True
+            )
+        assert ("Traceback" in self.console.getvalue()) is shown
+        assert "Traceback" in (config_dir() / "gateway.log").read_text(encoding="utf-8")
+
+    def test_a_parser_warning_without_a_traceback_still_reaches_the_console(self):
+        _setup_cli_logging("policy", 0)
+        logging.getLogger("kiro_crew.platform.governance_parts.archetypes").warning(
+            "host deny entry 'https://x.example/' can never match"
+        )
+        assert "can never match" in self.console.getvalue()
+
+
 def _overlay_world_writable() -> None:
     path = MagicMock()
     path.is_file.return_value = True

@@ -545,6 +545,9 @@ def _policy(args: argparse.Namespace) -> None:
     ``boot_platform`` first), so ``current_context().governance`` carries the
     effective ceiling.  No mutation — purely diagnostic, so it is MCP-safe.
     """
+    # Deferred like the platform imports beside it: it imports the profile store,
+    # which only the ``policy`` command needs.
+    from kiro_crew.cli_policy_text import control_text, profile_load_error
     from kiro_crew.platform.context import current_context
     from kiro_crew.platform.governance import CAPABILITY, SCOPE_CATALOG
     from kiro_crew.platform.governance_profiles import get_store_profile
@@ -570,7 +573,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not ceiling.controls:
             print("   (no governed scopes)")
         for scope in sorted(ceiling.controls):
-            print(f"   • {scope}: {ceiling.controls[scope]}")
+            print(f"   • {scope}: {control_text(ceiling.controls[scope])}")
         _print_denied_command_summary(ids=getattr(args, "ids", False))
 
     elif action == "validate":
@@ -643,6 +646,9 @@ def _policy(args: argparse.Namespace) -> None:
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
+                cause = profile_load_error(f.stem) if failed else None
+                if cause:
+                    print(f"      cause: {cause}")
         else:
             print("   (no profiles directory)")
         if not ok:
@@ -695,9 +701,14 @@ def _policy(args: argparse.Namespace) -> None:
         from kiro_crew.platform.governance_profiles import fallback_profile_names
 
         if args.name in fallback_profile_names():
+            cause = profile_load_error(args.name)
+            why = (
+                f"({cause})"
+                if cause
+                else "(unreadable, invalid, or a missing, chained or broken 'extends' parent)"
+            )
             print(
-                f"⚠️  profile {args.name!r} failed to load (unreadable, invalid, or a "
-                "missing, chained or broken 'extends' parent) and is running as the "
+                f"⚠️  profile {args.name!r} failed to load {why} and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
                 "in ~/.kiro/crew/profiles/.",
                 file=sys.stderr,
@@ -707,7 +718,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not prof.controls:
             print("   (no governed scopes — inherits policy ceiling unchanged)")
         for scope in sorted(prof.controls):
-            print(f"   • {scope}: {prof.controls[scope]}")
+            print(f"   • {scope}: {control_text(prof.controls[scope])}")
 
     elif action == "source":
         _print_policy_source()

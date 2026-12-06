@@ -4723,7 +4723,15 @@ issuer string. `validate` reads the profile store's unrecoverable set before it 
 profiles directory: a directory it could not list (a file at that path, or `EACCES`, recorded as a
 `<dir:...>` entry) prints INVALID and exits 1 under a policy ceiling, as the boot gate
 (`assert_profiles_within_ceiling`) would refuse it, and only warns on a standalone host; a missing
-directory still prints `(no profiles directory)`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
+directory still prints `(no profiles directory)`. Under each INVALID profile, `validate` prints a
+`cause:` line, and `profile <name>` puts the same cause in its fallback warning:
+`cli_policy_text.profile_load_error` re-reads the file and names what fails (unreadable, not UTF-8,
+not JSON, not an object, or `parse_profile`'s message, such as the field it refused). A file that
+parses but runs as the fallback through its `extends` parent keeps the generic wording. `show` and
+`profile` print each control in words (`cli_policy_text.control_text`: `allow only: a, b`,
+`allow all except: x`, `enabled`, an ordinal's value), never a dataclass repr. Without `-v`, the
+`policy` terminal drops only the store's traceback-bearing warning for a broken profile, which
+goes to `gateway.log`; every other warning, such as a dead-rule notice, still shows. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
 the question `gate_decision`'s main loop asks of each pair, though its alias groups, deny-only
 aliases and `own_scopes` off-scope pairs refuse on an allow-mode miss less often (an explicit deny
 binds in all of them) — and, as `gate verdict`, `gate_decision` over the item read as a display

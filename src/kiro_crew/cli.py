@@ -1527,6 +1527,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kept_on_console,
         _move_console_echo_off_loop,
         _own_stream,
+        _policy_console_filter,
         _prune_older_boot_logs,
         _redirect_fds_to,
         _release_own_streams,

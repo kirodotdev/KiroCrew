@@ -577,6 +577,17 @@ def _chat_console_filter(record: logging.LogRecord) -> bool:
     return _kept_on_console(record, "kiro_crew.cli_chat")
 
 
+def _policy_console_filter(record: logging.LogRecord) -> bool:
+    """The ``kirocrew policy`` terminal without ``-v``: drops only the profile store's
+    traceback-bearing warning, whose cause the command names itself; every other
+    warning, such as a parser's dead-rule notice, still shows."""
+    return not (
+        record.name == "kiro_crew.platform.governance_profiles"
+        and record.exc_info
+        and record.levelno < logging.ERROR
+    )
+
+
 class _CountingConsoleFilter(logging.Filter):
     """The ``kirocrew doctor`` or ``kirocrew cloud`` terminal without ``-v``; counts
     what it keeps off it."""
@@ -822,15 +833,20 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
         target_logger.addHandler(fh)
 
     # The chat terminal is the conversation, and doctor's and cloud's are their
-    # reports: without -v each shows our errors only. After the file handler, so a
-    # log file that cannot open keeps the full echo.
-    if command in ("chat", "doctor", "cloud") and verbose == 0:
+    # reports: without -v each shows our errors only. Policy names a broken
+    # profile's cause itself, so only the store's traceback stays in gateway.log.
+    # After the file handler, so a log file that cannot open keeps the full echo.
+    if command in ("chat", "doctor", "cloud", "policy") and verbose == 0:
         for handler in logging.getLogger().handlers:
             if type(handler) is logging.StreamHandler:
                 handler.addFilter(
                     _chat_console_filter
                     if command == "chat"
-                    else _CountingConsoleFilter(f"kiro_crew.cli_{command}")
+                    else (
+                        _policy_console_filter
+                        if command == "policy"
+                        else _CountingConsoleFilter(f"kiro_crew.cli_{command}")
+                    )
                 )
 
     # Install secret redaction filter — scrubs Bearer tokens from all kiro_crew
