@@ -267,6 +267,19 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     expect(screen.getAllByText('Not restricted').length).toBeGreaterThan(0)
   })
 
+  it('shows a cut-off governance value in the tip on keyboard focus, never in a native title', async () => {
+    ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govGoverned())
+    renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
+
+    const line = await screen.findByText(/Enabled · agents: Allow-list · 1 rule/)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows a soft notice when governance resolution is unavailable', async () => {
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(
       govNoPolicy({ unavailable: true }),
