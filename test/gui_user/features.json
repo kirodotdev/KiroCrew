@@ -2660,7 +2660,7 @@
       "title": "WakaTime coding activity and export",
       "user_story": "As a freelancer, I want coding stats and project-grouped hours exported as CSV/JSON, so that I can invoice billable time.",
       "start_url": "/settings/overview",
-      "entry_path": "Settings → Overview → WakaTime drill-in (?view=wakatime)",
+      "entry_path": "Settings → Secrets → WAKATIME_API_KEY → Open WakaTime report (?view=wakatime)",
       "preconditions": {
         "seed": "rich",
         "members": [],
