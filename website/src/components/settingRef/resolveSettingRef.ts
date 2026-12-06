@@ -48,7 +48,7 @@ export interface AllSettingsRecord {
   /** Registry id of the owning Settings control, for `mode: 'control'`. */
   settingId?: string
   /** The Settings page that writes the key, for `mode: 'control'` with no registry row. */
-  page?: { tab: string; sub?: string; highlight?: string }
+  page?: { tab: string; sub?: string; highlight?: string; params?: Record<string, string> }
   /** Why a `mode: 'readonly'` row cannot be changed here. */
   reason?: 'safety' | 'sign_in' | 'reach' | 'share' | 'owned' | 'marker' | 'alias' | 'text' | 'locked' | 'compound'
 }

@@ -5583,7 +5583,7 @@ control. The frontend holds no list of keys. `GET /api/config/schema` adds an
 |---|---|
 | absent | not listed: a `sensitive` or `deprecated` field, a whole section, a map, a list of non-strings, a `*` path |
 | `{"mode": "control", "settingId"}` | a Settings control names the key: its registry `configKey` (`settings-registry.generated.json`), a `PUT /api/dashboard/config` row, or a `PUT /api/config/theme` row; the row links to that control |
-| `{"mode": "control", "page": {tab, sub?, highlight?}}` | the key's control lives on a page that does not name it: `_OWNING_PAGES` (each row checked against the page's own writer), a channel section (`slack.*`, `teams.*` …, the channel's page writes the whole section), or a preview flag (Feature Previews) |
+| `{"mode": "control", "page": {tab, sub?, highlight?, params?}}` | the key's control lives on a page that does not name it: `_OWNING_PAGES` (each row checked against the page's own writer; `params` is the query that opens the tab holding the control, e.g. `?focus=settings` on Settings → Memory), a channel section (`slack.*`, `teams.*` …, the channel's page writes the whole section), or a preview flag (Feature Previews) |
 | `{"mode": "readonly", "reason"}` | shown, never written here; `reason` is a `WHY_*` code the page turns into one plain sentence |
 | `{"mode": "edit", "control", "resettable", ...bounds}` | the row offers `control` (`bool`, `enum`, `int`, `float`, `str`, `str_list`) |
 
@@ -5595,8 +5595,9 @@ Its control names it with `configKey`, or `DASHBOARD_SETTINGS` lists it, and a t
 reads `_allowed` from the route's source to check each key.
 The same holds for a key another route writes with its own rule: `_OWNING_PAGES`
 links it to that route's page (`memory.history_max_days` and
-`memory.history_idle_hours` to Overview, whose `PUT /api/memory/settings` keeps at
-least 7 days and 0.5 hours; `agent.log_level` to Developer → Logs), so a generic
+`memory.history_idle_hours` to Settings → Memory's Settings tab, whose
+`PUT /api/memory/settings` keeps at least 7 days and 0.5 hours; `agent.log_level`
+to Developer → Logs), so a generic
 write cannot skip that rule. A key such a route writes as one step with other keys
 and that has no control (`memory.embedding_provider`) is read-only (`owned`).
 The two MCP safety switches, `mcp.protect_kiro_permission_rules` and
