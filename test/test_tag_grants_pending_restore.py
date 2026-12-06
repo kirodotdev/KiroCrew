@@ -26,6 +26,7 @@ from kiro_crew import snapshot as snap
 from kiro_crew.dashboard import chat_tag_grants, chat_tags, token_secret
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.testing.wait import async_wait_until
 
 ADD_REMOVE = "0a1b2c3d4e5f"
 ADD_ONLY = "abcdef012345"
@@ -635,6 +636,28 @@ async def test_a_failed_delete_puts_back_what_the_drop_removed(tmp_path, monkeyp
     assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
 
 
+async def _let_the_cancel_unwind() -> None:
+    # Loop turns, not wall time: an undrained handler finishes unwinding within a
+    # few turns once the cancel is delivered, while a drained one stays parked on
+    # the worker the test holds.
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def _settle_paused_delete(
+    task: asyncio.Future, release: threading.Event, finished: threading.Event
+) -> BaseException | object:
+    """Release the paused worker, wait until it has returned, then settle the handler.
+
+    Runs on every exit, a failed assertion included, so neither the worker thread nor
+    the handler can write after the fixture resets the environment.
+    """
+    release.set()
+    await async_wait_until(finished.is_set, describe=lambda: "paused worker still running")
+    (outcome,) = await asyncio.gather(task, return_exceptions=True)
+    return outcome
+
+
 @pytest.mark.asyncio
 async def test_a_cancelled_delete_finishes_putting_the_pending_grant_back(tmp_path, monkeypatch):
     """A cancel during the rollback waits for the restore before the handler lets go."""
@@ -646,13 +669,16 @@ async def test_a_cancelled_delete_finishes_putting_the_pending_grant_back(tmp_pa
     def _disk_full(_snapshot):
         raise OSError("disk full")
 
-    entered, release = threading.Event(), threading.Event()
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     real_add = chat_tag_grants.add_pending_grants
 
     def _slow_add(entries, **kwargs):
         entered.set()
-        assert release.wait(10)
-        return real_add(entries, **kwargs)
+        try:
+            assert release.wait(10)
+            return real_add(entries, **kwargs)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
     monkeypatch.setattr(chat_tags, "add_pending_grants", _slow_add)
@@ -661,14 +687,13 @@ async def test_a_cancelled_delete_finishes_putting_the_pending_grant_back(tmp_pa
     )
     task = asyncio.ensure_future(chat_tags.api_chat_tag_delete(request))
     try:
-        assert await asyncio.to_thread(entered.wait, 10)
+        await async_wait_until(entered.is_set, describe=lambda: "pending restore not reached")
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _let_the_cancel_unwind()
         assert not task.done(), "the handler let go while its pending restore was still running"
     finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        outcome = await _settle_paused_delete(task, release, finished)
+    assert isinstance(outcome, asyncio.CancelledError), outcome
     assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
 
 
@@ -684,13 +709,16 @@ async def test_a_cancelled_delete_finishes_re_minting_the_grant(tmp_path, monkey
     def _disk_full(_snapshot):
         raise OSError("disk full")
 
-    entered, release = threading.Event(), threading.Event()
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     real_mint = chat_tag_grants.mint_grant
 
     def _slow_mint(*args, **kwargs):
         entered.set()
-        assert release.wait(10)
-        return real_mint(*args, **kwargs)
+        try:
+            assert release.wait(10)
+            return real_mint(*args, **kwargs)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
     monkeypatch.setattr(chat_tags, "mint_grant", _slow_mint)
@@ -699,14 +727,13 @@ async def test_a_cancelled_delete_finishes_re_minting_the_grant(tmp_path, monkey
     )
     task = asyncio.ensure_future(chat_tags.api_chat_tag_delete(request))
     try:
-        assert await asyncio.to_thread(entered.wait, 10)
+        await async_wait_until(entered.is_set, describe=lambda: "grant re-mint not reached")
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _let_the_cancel_unwind()
         assert not task.done(), "the handler let go while its grant re-mint was still running"
     finally:
-        release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        outcome = await _settle_paused_delete(task, release, finished)
+    assert isinstance(outcome, asyncio.CancelledError), outcome
     chat_tag_grants.refresh_cache()
     assert chat_tag_grants.resolve_grant(ADD_REMOVE) == ("add-remove", False)
     # The cancel landed during the re-mint; the pending put-back after it still ran.
