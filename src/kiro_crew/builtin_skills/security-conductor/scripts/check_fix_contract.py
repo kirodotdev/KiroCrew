@@ -25,7 +25,7 @@ So the conductor declares it. Before a fixer is dispatched it writes
 
 and this script asserts the fix against it::
 
-    python3 check_fix_contract.py --worktree DIR --base origin/main [--contract PATH]
+    python3 check_fix_contract.py --worktree DIR --base refs/remotes/origin/main [--contract PATH]
 
 ``allowed_paths`` and ``forbidden_paths`` are repository-relative PREFIXES, matched
 as whole path segments: ``test/`` covers ``test/test_x.py`` and
@@ -137,9 +137,11 @@ UNTRACKED_RESIDUE = (".kiro", ".kirocrew.breadcrumb")
 #: ``test/test_s10_*.py`` report honoured.
 POC_PATTERNS = ("test/test_s*_*.py", "test/test_secaudit*.py")
 
-#: The revision a fix is assumed to have branched from when neither the caller nor
-#: the contract names one.
-DEFAULT_BASE = "origin/main"
+#: The revision a fix is assumed to have branched from when the caller names none.
+#: Spelled in full: git reads a short ``origin/main`` as a local branch or tag of
+#: that name first, and one at the fix's own tip would drop every committed change
+#: from the judged range.
+DEFAULT_BASE = "refs/remotes/origin/main"
 
 #: How long git gets to answer. Bounded because a hung child would hold the
 #: conductor open with no verdict, which is worse than a named unreadable.

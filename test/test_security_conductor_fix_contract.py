@@ -149,7 +149,7 @@ def build_repo(
     ``<merge-base>..HEAD`` reports; ``staged`` is written and added to the index but
     never committed, which is how an untracked proof-of-concept copy reaches the
     gate. The remote ref is written by hand because the default base is
-    ``origin/main`` and a scratch repository has no remote.
+    ``refs/remotes/origin/main`` and a scratch repository has no remote.
 
     Shared with the ``verify_fix.py`` suite: both need a checkout git can answer
     about, and a second copy of this would be a second thing to keep correct.
@@ -529,9 +529,20 @@ class TestTheBaseIsTheCallersAlone:
         result = run(worktree)
         assert result.returncode == EXIT_VIOLATED, result.stdout
         body = payload(result)
-        assert body["base"] == "origin/main"
+        assert body["base"] == "refs/remotes/origin/main"
         assert body["violations"]["outside_allowed"] == ["src/kiro_crew/security.py"]
         assert "base" not in body["contract"]
+
+    def test_a_local_branch_named_origin_main_does_not_move_the_base(self, repo) -> None:
+        """git reads a short ``origin/main`` as a local branch of that name first, and
+        one at the fix's own tip would drop every committed change from the judged
+        range."""
+        worktree = repo("namesake", committed=("src/kiro_crew/security.py",))
+        write_contract(worktree, CONTRACT)
+        git(worktree, "branch", "origin/main", "HEAD")
+        result = run(worktree)
+        assert result.returncode == EXIT_VIOLATED, result.stdout
+        assert payload(result)["violations"]["outside_allowed"] == ["src/kiro_crew/security.py"]
 
     def test_an_explicit_base_is_used(self, repo) -> None:
         worktree = repo("explicit-base", committed=("test/test_x.py",))
@@ -541,7 +552,7 @@ class TestTheBaseIsTheCallersAlone:
         assert payload(result)["base"] == "refs/remotes/origin/main"
 
     def test_the_default_is_origin_main(self, mod) -> None:
-        assert mod.DEFAULT_BASE == "origin/main"
+        assert mod.DEFAULT_BASE == "refs/remotes/origin/main"
 
 
 class TestInvalidInputIsTwoNotAVerdict:
